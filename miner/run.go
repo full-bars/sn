@@ -583,6 +583,16 @@ func Run(args []string) {
 		startStartupHostAudit()
 	}
 
+	// docopt sets one flag per word, so a longer command that reuses a word sets
+	// that word's flag too: service status, fleet status and wallet hotkey
+	// status all set "status". A command group named on the line keeps its own
+	// subcommand, and only the rest reach the front commands below.
+	group := false
+	for _, owner := range []string{"fleet", "wallet"} {
+		if chosen, _ := opts.Bool(owner); chosen {
+			group = true
+		}
+	}
 	for _, command := range []struct {
 		name string
 		run  func(docopt.Opts, io.Writer, io.Writer) int
@@ -594,7 +604,7 @@ func Run(args []string) {
 		{"doctor", func(opts docopt.Opts, stdout io.Writer, _ io.Writer) int { return doctorCmd(opts, stdout) }},
 		{"update", updateCmd},
 	} {
-		if chosen, _ := opts.Bool(command.name); chosen {
+		if chosen, _ := opts.Bool(command.name); chosen && !group {
 			os.Exit(command.run(opts, os.Stdout, os.Stderr))
 		}
 	}
@@ -659,8 +669,11 @@ func Run(args []string) {
 			panic(err)
 		}
 	} else if fleet_, _ := opts.Bool("fleet"); fleet_ {
+		// a refusal is an answer, not a crash: its message and exit 1, whatever
+		// stderr is. As a panic it became a stack trace off a terminal
 		if err := fleetCommand(opts); err != nil {
-			panic(err)
+			writeCliError(os.Stderr, err.Error())
+			os.Exit(1)
 		}
 	} else if auth_, _ := opts.Bool("auth"); auth_ {
 		if _, err := opts.String("--operator"); err == nil {
