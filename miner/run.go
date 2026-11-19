@@ -2854,11 +2854,17 @@ func providerStatePath(name string) (string, error) {
 // files, never one credential holding either identity; an address configured
 // once keeps its historical name byte-identical.
 func providerClientJwtPath(identities providerSlotIdentities, proxySettings *connect.ProxySettings) (string, error) {
+	return providerStatePath(providerClientJwtName(identities, proxySettings))
+}
+
+// providerClientJwtName is the file name of a slot's client credential in its
+// state directory.
+func providerClientJwtName(identities providerSlotIdentities, proxySettings *connect.ProxySettings) string {
 	if proxySettings == nil {
-		return providerStatePath(".provider.jwt")
+		return ".provider.jwt"
 	}
 	sum := identities.hash(proxySettings)
-	return providerStatePath(fmt.Sprintf(".provider-%x.jwt", sum[:8]))
+	return fmt.Sprintf(".provider-%x.jwt", sum[:8])
 }
 
 // providerExtenderKeyPath gives each provider slot its own extender identity.
@@ -3537,8 +3543,12 @@ func readProxySettings() []*connect.ProxySettings {
 // internal-config reader used by the dead-proxy removal and desired-set
 // queries.
 func readProxySettingsLegacy() []*connect.ProxySettings {
-	proxyConfig := readProxyConfig()
+	return proxySettingsOf(readProxyConfig())
+}
 
+// proxySettingsOf is one slot's settings for each proxy server of a proxy
+// configuration.
+func proxySettingsOf(proxyConfig *ProxyConfig) []*connect.ProxySettings {
 	if proxyConfig.Servers == nil {
 		return nil
 	}
