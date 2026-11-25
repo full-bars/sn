@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -226,7 +228,7 @@ func TestStartProxyScanReportsAlreadyRunning(t *testing.T) {
 	})
 	globalProxyScanRunner = &proxyScanRunner{}
 	settings := []*connect.ProxySettings{{Network: "tcp", Address: "198.51.100.1:1080"}}
-	scanOnlineSettingsFn = func(time.Time, time.Time) []*connect.ProxySettings { return settings }
+	scanOnlineSettingsFn = func(time.Time, time.Time) ([]*connect.ProxySettings, error) { return settings, nil }
 	release := make(chan struct{})
 	scanCheckFn = func(ctx context.Context, _ *connect.ProxySettings, _ time.Time) proxyUDPResult {
 		select {
@@ -269,7 +271,7 @@ func TestProxyScanCommandDispatch(t *testing.T) {
 	})
 	globalProxyScanRunner = &proxyScanRunner{}
 	settings := []*connect.ProxySettings{{Network: "tcp", Address: "198.51.100.1:1080"}}
-	scanOnlineSettingsFn = func(time.Time, time.Time) []*connect.ProxySettings { return settings }
+	scanOnlineSettingsFn = func(time.Time, time.Time) ([]*connect.ProxySettings, error) { return settings, nil }
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	scanCheckFn = func(ctx context.Context, _ *connect.ProxySettings, _ time.Time) proxyUDPResult {
@@ -421,4 +423,126 @@ func TestScanContextHelpers(t *testing.T) {
 	if fmt.Sprint(proxyScanWorkers) != "16" {
 		t.Fatalf("unexpected scan worker count %d", proxyScanWorkers)
 	}
+}
+
+
+func TestStartProxyScanZeroCandidatesRunsDirectProbe(t *testing.T) {
+	withTempHome(t)
+	prevRunner, prevSettings, prevDirect, prevStore := globalProxyScanRunner, scanOnlineSettingsFn, probeDirectFn, globalProxyUDPCheck
+	t.Cleanup(func() {
+		globalProxyScanRunner, scanOnlineSettingsFn, probeDirectFn, globalProxyUDPCheck = prevRunner, prevSettings, prevDirect, prevStore
+	})
+	runner := &proxyScanRunner{}
+	globalProxyScanRunner = runner
+	globalProxyUDPCheck = newProxyUDPCheckStore(nil)
+	scanOnlineSettingsFn = func(time.Time, time.Time) ([]*connect.ProxySettings, error) {
+		return nil, nil
+	}
+	var probed atomic.Bool
+	probeDirectFn = func(ctx context.Context) (proxyUDPResult, v6Verdict) {
+		if _, ok := ctx.Deadline(); !ok {
+			t.Error("direct probe context has no deadline")
+		}
+		probed.Store(true)
+		return proxyUDPResult{Status: proxyUDPOK, TCPExit: "198.51.100.7", UDPExit: "198.51.100.7"}, v6Yes
+	}
+	t.Cleanup(runner.stopAndWait)
+
+	started, reason := startProxyScan(context.Background())
+	if !started || reason != "started" {
+		t.Fatalf("startProxyScan=(%v, %q), want (true, started)", started, reason)
+	}
+	runner.wait()
+	if !probed.Load() {
+		t.Fatal("probeDirectFn was not called for zero candidates")
+	}
+	udpRes, v6Res, ok := globalProxyUDPCheck.directResult()
+	if !ok || udpRes.Status != proxyUDPOK || v6Res != v6Yes {
+		t.Fatalf("directResult=(%+v, %v, %v), want ok/yes/true", udpRes, v6Res, ok)
+	}
+	globalProxyUDPCheck.mu.Lock()
+	complete := globalProxyUDPCheck.scanComplete
+	globalProxyUDPCheck.mu.Unlock()
+	if !complete {
+		t.Fatal("zero-candidate scan was not marked complete")
+	}
+}
+
+func TestStartProxyScanDiscoveryErrorsStayResumable(t *testing.T) {
+	withTempHome(t)
+	prevRunner, prevSettings, prevStore := globalProxyScanRunner, scanOnlineSettingsFn, globalProxyUDPCheck
+	t.Cleanup(func() {
+		globalProxyScanRunner, scanOnlineSettingsFn, globalProxyUDPCheck = prevRunner, prevSettings, prevStore
+	})
+
+	statePath, err := proxyStatePath()
+	if err != nil {
+		t.Fatalf("state path: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	assertDiscoveryFailsResumable := func(t *testing.T) {
+		t.Helper()
+		runner := &proxyScanRunner{}
+		globalProxyScanRunner = runner
+		store := newProxyUDPCheckStore(nil)
+		t0 := time.Now().Round(0)
+		store.scanGeneration(t0)
+		globalProxyUDPCheck = store
+		scanOnlineSettingsFn = scanOnlineSettings
+
+		started, reason := startProxyScan(context.Background())
+		if started {
+			runner.stopAndWait()
+			t.Fatalf("startProxyScan succeeded (%q), want failure", reason)
+		}
+		if reason == "" || reason == "running" {
+			t.Fatalf("unexpected reason=%q", reason)
+		}
+		if proxyScanState().Running {
+			t.Fatal("runner remained running after discovery failure")
+		}
+		store.mu.Lock()
+		complete := store.scanComplete
+		genStart := store.scanStart
+		store.mu.Unlock()
+		if complete || !genStart.Equal(t0) {
+			t.Fatalf("generation modified on error: start=%v complete=%v, want %v false", genStart, complete, t0)
+		}
+	}
+
+	t.Run("proxy state read error", func(t *testing.T) {
+		if err := os.WriteFile(statePath, []byte("{corrupt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Remove(statePath) })
+		assertDiscoveryFailsResumable(t)
+	})
+
+	t.Run("proxy lock held error", func(t *testing.T) {
+		lockPath, err := proxyLockPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		release, err := acquireProxyLockAt(lockPath)
+		if err != nil {
+			t.Fatalf("acquire lock: %v", err)
+		}
+		defer release()
+		assertDiscoveryFailsResumable(t)
+	})
+
+	t.Run("proxy url read error", func(t *testing.T) {
+		urlPath, err := proxyURLStatePath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(urlPath, []byte("{corrupt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Remove(urlPath) })
+		assertDiscoveryFailsResumable(t)
+	})
 }
