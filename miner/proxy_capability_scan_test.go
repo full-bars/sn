@@ -6,8 +6,11 @@ package miner
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"sync"
@@ -467,7 +470,6 @@ func TestScanContextHelpers(t *testing.T) {
 	}
 }
 
-
 func TestStartProxyScanZeroCandidatesRunsDirectProbe(t *testing.T) {
 	withTempHome(t)
 	prevRunner, prevSettings, prevDirect, prevStore := globalProxyScanRunner, scanOnlineSettingsFn, probeDirectFn, globalProxyUDPCheck
@@ -676,5 +678,88 @@ func TestScanDeadlineExtensionKeepsContextAlive(t *testing.T) {
 	status := runProxyScanWith(context.Background(), candidates, time.Now(), cfg)
 	if status.Reason != "complete" || status.Checked != 101 {
 		t.Fatalf("status=%+v, want complete 101/101 after deadline extension", status)
+	}
+}
+
+func TestNativeDirectDialsAreBoundedAndIPv4Pinned(t *testing.T) {
+	prevExit, prevTargets, prevLimit, prevTCPDial, prevV6Dial := udpCheckTcpExitServers, nativeIPv6Targets, directProbeDialLimit, nativeTCPExitDialFn, nativeIPv6DialFn
+	t.Cleanup(func() {
+		udpCheckTcpExitServers = prevExit
+		nativeIPv6Targets = prevTargets
+		directProbeDialLimit = prevLimit
+		nativeTCPExitDialFn = prevTCPDial
+		nativeIPv6DialFn = prevV6Dial
+	})
+	directProbeDialLimit = 100 * time.Millisecond
+
+	var tcpNetwork string
+	var tcpDeadline time.Time
+	nativeTCPExitDialFn = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		tcpNetwork = network
+		var ok bool
+		tcpDeadline, ok = ctx.Deadline()
+		if !ok {
+			t.Fatal("nativeTCPExit dial context has no deadline")
+		}
+		return nil, errors.New("dial failed")
+	}
+
+	stun, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
+	if err != nil {
+		t.Fatalf("listen stun: %v", err)
+	}
+	t.Cleanup(func() { stun.Close() })
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, addr, err := stun.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			if n < 20 {
+				continue
+			}
+			req := append([]byte(nil), buf[:n]...)
+			resp := []byte{0x01, 0x01, 0x00, 0x0c, 0x21, 0x12, 0xa4, 0x42}
+			resp = append(resp, req[8:20]...)
+			resp = binary.BigEndian.AppendUint16(resp, stunAttrXorMapped)
+			resp = binary.BigEndian.AppendUint16(resp, 8)
+			resp = append(resp, 0, stunFamilyIpv4)
+			resp = binary.BigEndian.AppendUint16(resp, uint16(12345)^0x2112)
+			for i, b := range []byte{127, 0, 0, 1} {
+				resp = append(resp, b^[]byte{0x21, 0x12, 0xa4, 0x42}[i])
+			}
+			stun.WriteToUDP(resp, addr)
+		}
+	}()
+	prevStun := udpCheckStunServers
+	t.Cleanup(func() { udpCheckStunServers = prevStun })
+	udpCheckStunServers = []string{stun.LocalAddr().String()}
+	udpCheckTcpExitServers = []udpCheckTcpExitServer{{address: "127.0.0.1:1", host: "127.0.0.1"}}
+	nativeIPv6Targets = []string{"2001:db8::1"}
+
+	var v6Deadline time.Time
+	nativeIPv6DialFn = func(ctx context.Context, addr string) (net.Conn, error) {
+		var ok bool
+		v6Deadline, ok = ctx.Deadline()
+		if !ok {
+			t.Fatal("nativeIPv6Capability dial context has no deadline")
+		}
+		return nil, errors.New("dial failed")
+	}
+
+	probeDirectCapability(context.Background())
+	if tcpNetwork != "tcp4" {
+		t.Fatalf("probeDirectCapability TCP exit network=%q, want tcp4", tcpNetwork)
+	}
+	if time.Until(tcpDeadline) > 200*time.Millisecond || time.Until(v6Deadline) > 200*time.Millisecond {
+		t.Fatalf("deadlines exceeded limit: tcp=%v v6=%v", time.Until(tcpDeadline), time.Until(v6Deadline))
+	}
+
+	shortCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, _ = nativeTCPExit(shortCtx, "tcp4", udpCheckTcpExitServers[0])
+	if time.Until(tcpDeadline) > 30*time.Millisecond {
+		t.Fatalf("nativeTCPExit ignored earlier parent deadline: remaining=%v", time.Until(tcpDeadline))
 	}
 }
