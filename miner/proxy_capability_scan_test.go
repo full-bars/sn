@@ -1,0 +1,424 @@
+package miner
+
+// Tests for the one-shot capability scan, adapted to the miner's v6 pin
+// controller. Every state directory comes from t.TempDir(); no test dials a
+// real proxy, STUN server or address service.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/connect"
+)
+
+func TestScanForceBypassesFreshResultAndUsesScanSlots(t *testing.T) {
+	now := time.Now()
+	calls := 0
+	store := newProxyUDPCheckStore(func(ctx context.Context, settings *connect.ProxySettings) proxyUDPResult {
+		calls++
+		return proxyUDPResult{Status: proxyUDPOK, TCPExit: "198.51.100.1", UDPExit: "198.51.100.1"}
+	})
+	settings := &connect.ProxySettings{Network: "tcp", Address: "198.51.100.1:1080"}
+
+	store.Check(context.Background(), settings, now)
+	if calls != 1 {
+		t.Fatalf("first check calls=%d, want 1", calls)
+	}
+	store.Check(context.Background(), settings, now)
+	if calls != 1 {
+		t.Fatalf("non-forced fresh check calls=%d, want 1", calls)
+	}
+
+	scanSlots := make(chan struct{}, 1)
+	scanSlots <- struct{}{}
+	ctx, cancel := context.WithTimeout(withForceCheck(withScanSlots(context.Background(), scanSlots)), 20*time.Millisecond)
+	defer cancel()
+	result := store.Check(ctx, settings, now)
+	if calls != 1 {
+		t.Fatalf("forced check with occupied scan slots called the probe: calls=%d, want 1", calls)
+	}
+	if result.Status != proxyUDPUnknown {
+		t.Fatalf("blocked forced check status=%v, want unknown", result.Status)
+	}
+	if cap(store.slots) != 1 && len(store.slots) != 0 {
+		t.Fatalf("forced check used the global slot pool: len=%d", len(store.slots))
+	}
+}
+
+func TestScanGenerationResume(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "proxy_udp_state.json")
+	t0 := time.Now().Round(0)
+	store := newProxyUDPCheckStore(nil)
+	store.enablePersistence(path, t0)
+
+	start, complete := store.scanGeneration(t0)
+	if !start.Equal(t0) || complete {
+		t.Fatalf("first generation start=%v complete=%v, want %v false", start, complete, t0)
+	}
+	again, complete := store.scanGeneration(t0.Add(time.Minute))
+	if !again.Equal(t0) || complete {
+		t.Fatalf("partial generation was restamped: start=%v complete=%v", again, complete)
+	}
+	if !store.flushPersistWithin(3 * time.Second) {
+		t.Fatal("generation marker was not written")
+	}
+
+	reopened := newProxyUDPCheckStore(nil)
+	reopened.enablePersistence(path, t0.Add(time.Minute))
+	start, complete = reopened.scanGeneration(t0.Add(2 * time.Minute))
+	if !start.Equal(t0) || complete {
+		t.Fatalf("restart lost the partial generation: start=%v complete=%v", start, complete)
+	}
+
+	reopened.markScanComplete()
+	if !reopened.flushPersistWithin(3 * time.Second) {
+		t.Fatal("completion was not written")
+	}
+	fresh := newProxyUDPCheckStore(nil)
+	fresh.enablePersistence(path, t0.Add(2*time.Minute))
+	start, complete = fresh.scanGeneration(t0.Add(3 * time.Minute))
+	if !start.Equal(t0.Add(3*time.Minute)) || complete {
+		t.Fatalf("completed generation was reused: start=%v complete=%v", start, complete)
+	}
+}
+
+func TestDirectPersistsWithoutCandidates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "proxy_udp_state.json")
+	now := time.Now().Round(0)
+	store := newProxyUDPCheckStore(nil)
+	store.enablePersistence(path, now)
+	store.recordDirect(
+		proxyUDPResult{Status: proxyUDPOK, TCPExit: "198.51.100.9", UDPExit: "198.51.100.9"},
+		v6Yes,
+		now,
+	)
+	if !store.flushPersistWithin(3 * time.Second) {
+		t.Fatal("direct result was not written")
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read state: %v", err)
+	}
+	var state udpPersistFile
+	if err := json.Unmarshal(data, &state); err != nil {
+		t.Fatalf("decode state: %v", err)
+	}
+	if state.Direct == nil || state.Direct.Status != proxyUDPOK || state.Direct.V6 != v6Yes {
+		t.Fatalf("direct result missing from state: %+v", state.Direct)
+	}
+	for _, entry := range state.Entries {
+		if entry.Key == udpPersistKey("direct") {
+			t.Fatal("direct result was stored as an ordinary proxy entry")
+		}
+	}
+
+	reopened := newProxyUDPCheckStore(nil)
+	reopened.enablePersistence(path, now)
+	result, v6, ok := reopened.directResult()
+	if !ok || result.Status != proxyUDPOK || v6 != v6Yes {
+		t.Fatalf("direct result was not restored: result=%+v v6=%v ok=%v", result, v6, ok)
+	}
+}
+
+func TestScanCandidatesForceDueAndSkipFresh(t *testing.T) {
+	now := time.Now().Round(0)
+	start := now.Add(-time.Hour)
+	settings := []*connect.ProxySettings{
+		{Network: "tcp", Address: "198.51.100.1:1080"},
+		{Network: "tcp", Address: "198.51.100.2:1080"},
+	}
+	lookup := func(key string) *proxyUDPCheckEntry {
+		switch key {
+		case settings[0].Key():
+			return &proxyUDPCheckEntry{at: start.Add(time.Minute), result: proxyUDPResult{Status: proxyUDPOK}}
+		case settings[1].Key():
+			return &proxyUDPCheckEntry{at: start.Add(-time.Minute), result: proxyUDPResult{Status: proxyUDPOK}}
+		default:
+			return nil
+		}
+	}
+	got := scanCandidates(now, start, settings, lookup)
+	if len(got) != 1 || got[0].key != settings[1].Key() {
+		t.Fatalf("candidates=%v, want only %s", got, settings[1].Key())
+	}
+}
+
+func TestScanDeadlineStopsWithPartialResults(t *testing.T) {
+	settings := []*connect.ProxySettings{
+		{Network: "tcp", Address: "198.51.100.1:1080"},
+		{Network: "tcp", Address: "198.51.100.2:1080"},
+		{Network: "tcp", Address: "198.51.100.3:1080"},
+	}
+	candidates := scanCandidates(time.Now(), time.Time{}, settings, func(string) *proxyUDPCheckEntry { return nil })
+	calls := 0
+	cfg := proxyScanConfig{
+		Workers: 1,
+		MaxWall: 60 * time.Millisecond,
+		Check: func(ctx context.Context, _ *connect.ProxySettings, _ time.Time) proxyUDPResult {
+			select {
+			case <-time.After(30 * time.Millisecond):
+			case <-ctx.Done():
+			}
+			if ctx.Err() != nil {
+				return proxyUDPResult{Status: proxyUDPUnknown}
+			}
+			calls++
+			return proxyUDPResult{Status: proxyUDPOK}
+		},
+	}
+	status := runProxyScanWith(context.Background(), candidates, time.Now(), cfg)
+	if status.Running {
+		t.Fatal("scan still reports running after the deadline")
+	}
+	if status.Reason != "deadline" {
+		t.Fatalf("reason=%q, want deadline", status.Reason)
+	}
+	if status.Checked == 0 || status.Checked >= status.Total {
+		t.Fatalf("checked=%d total=%d, want partial", status.Checked, status.Total)
+	}
+	if calls != status.Checked {
+		t.Fatalf("probe calls=%d checked=%d", calls, status.Checked)
+	}
+}
+
+func TestScanPressurePauseDispatchesNothing(t *testing.T) {
+	settings := []*connect.ProxySettings{{Network: "tcp", Address: "198.51.100.1:1080"}}
+	candidates := scanCandidates(time.Now(), time.Time{}, settings, func(string) *proxyUDPCheckEntry { return nil })
+	calls := 0
+	cfg := proxyScanConfig{
+		Workers:    1,
+		MaxWall:    time.Second,
+		Pressure:   func() float64 { return 1.0 },
+		PauseStep:  time.Millisecond,
+		PauseLimit: 2 * time.Millisecond,
+		Wait: func(ctx context.Context, d time.Duration) error {
+			select {
+			case <-time.After(d):
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+		Check: func(ctx context.Context, _ *connect.ProxySettings, _ time.Time) proxyUDPResult {
+			calls++
+			return proxyUDPResult{Status: proxyUDPOK}
+		},
+	}
+	status := runProxyScanWith(context.Background(), candidates, time.Now(), cfg)
+	if status.Reason != "deferred" {
+		t.Fatalf("reason=%q, want deferred", status.Reason)
+	}
+	if calls != 0 {
+		t.Fatalf("probe called %d times while under pressure", calls)
+	}
+}
+
+func TestStartProxyScanReportsAlreadyRunning(t *testing.T) {
+	prevRunner, prevSettings, prevCheck, prevDirect := globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn
+	t.Cleanup(func() {
+		globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn = prevRunner, prevSettings, prevCheck, prevDirect
+	})
+	globalProxyScanRunner = &proxyScanRunner{}
+	settings := []*connect.ProxySettings{{Network: "tcp", Address: "198.51.100.1:1080"}}
+	scanOnlineSettingsFn = func(time.Time, time.Time) []*connect.ProxySettings { return settings }
+	release := make(chan struct{})
+	scanCheckFn = func(ctx context.Context, _ *connect.ProxySettings, _ time.Time) proxyUDPResult {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return proxyUDPResult{Status: proxyUDPOK}
+	}
+	probeDirectFn = func(context.Context) (proxyUDPResult, v6Verdict) {
+		return proxyUDPResult{Status: proxyUDPOK}, v6Unknown
+	}
+
+	started, reason := startProxyScan(context.Background())
+	if !started || reason != "started" {
+		t.Fatalf("first start started=%v reason=%q", started, reason)
+	}
+	started, reason = startProxyScan(context.Background())
+	if started || reason != "running" {
+		t.Fatalf("second start started=%v reason=%q, want false running", started, reason)
+	}
+	state := proxyScanState()
+	if !state.Running || state.Total != 1 {
+		t.Fatalf("state=%+v, want running with one candidate", state)
+	}
+	close(release)
+	deadline := time.Now().Add(3 * time.Second)
+	for proxyScanState().Running && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if proxyScanState().Running {
+		t.Fatal("scan did not finish after the check was released")
+	}
+}
+
+func TestProxyScanCommandDispatch(t *testing.T) {
+	withTempHome(t)
+	prevRunner, prevSettings, prevCheck, prevDirect := globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn
+	t.Cleanup(func() {
+		globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn = prevRunner, prevSettings, prevCheck, prevDirect
+	})
+	globalProxyScanRunner = &proxyScanRunner{}
+	settings := []*connect.ProxySettings{{Network: "tcp", Address: "198.51.100.1:1080"}}
+	scanOnlineSettingsFn = func(time.Time, time.Time) []*connect.ProxySettings { return settings }
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	scanCheckFn = func(ctx context.Context, _ *connect.ProxySettings, _ time.Time) proxyUDPResult {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return proxyUDPResult{Status: proxyUDPOK}
+	}
+	probeDirectFn = func(context.Context) (proxyUDPResult, v6Verdict) {
+		return proxyUDPResult{Status: proxyUDPOK}, v6Unknown
+	}
+
+	resp := handleControlRequest(globalControlState, controlRequest{Cmd: "proxy_scan"})
+	if !resp.OK || resp.Value != "started" {
+		t.Fatalf("first dispatch response=%+v, want started", resp)
+	}
+	resp = handleControlRequest(globalControlState, controlRequest{Cmd: "proxy_scan"})
+	if resp.OK || resp.Error != "running" {
+		t.Fatalf("second dispatch response=%+v, want running", resp)
+	}
+}
+
+func TestSnapshotCarriesScanAndDirect(t *testing.T) {
+	withTempHome(t)
+	prevRunner := globalProxyScanRunner
+	t.Cleanup(func() { globalProxyScanRunner = prevRunner })
+	now := time.Now().Round(0)
+	globalProxyScanRunner = &proxyScanRunner{}
+	globalProxyScanRunner.running = true
+	globalProxyScanRunner.status = SnapshotProxyScan{Running: true, Started: now, Checked: 2, Total: 5}
+	globalProxyUDPCheck.mu.Lock()
+	prevDirect := globalProxyUDPCheck.direct
+	globalProxyUDPCheck.direct = &udpPersistEntry{Key: "direct", Status: proxyUDPOK, At: now, TCPExit: "198.51.100.2", UDPExit: "198.51.100.2"}
+	globalProxyUDPCheck.mu.Unlock()
+	t.Cleanup(func() {
+		globalProxyUDPCheck.mu.Lock()
+		globalProxyUDPCheck.direct = prevDirect
+		globalProxyUDPCheck.mu.Unlock()
+	})
+
+	snap, err := buildMinerSnapshot()
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if snap.Proxies.Scan == nil || !snap.Proxies.Scan.Running || snap.Proxies.Scan.Checked != 2 {
+		t.Fatalf("snapshot scan=%+v", snap.Proxies.Scan)
+	}
+	if snap.Proxies.Direct == nil || snap.Proxies.Direct.UDP != "ok" {
+		t.Fatalf("snapshot direct=%+v", snap.Proxies.Direct)
+	}
+}
+
+// TestScanUsesExistingV6Ledger is the core adaptation check: a forced scan
+// records its IPv6 verdict in the pin controller's ledger, never in a second
+// registry, and the pin follows that verdict.
+func TestScanUsesExistingV6Ledger(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v6-ledger.json")
+	ledger := loadV6Ledger(path, nil)
+	controller := newV6PinController(ledger, newV6LedgerPersister(path, ledger, true))
+	probe := &scriptedProbe{verdicts: []v6Verdict{v6Yes}}
+	controller.runProbe = probe.run
+	controller.log = func(string, ...any) {}
+	previous := currentV6Pins()
+	setProcessV6Pins(controller)
+	t.Cleanup(func() { setProcessV6Pins(previous) })
+
+	settings := testProxy("198.51.100.40:1080")
+	device := &fakePinDevice{}
+	stop := controller.register(context.Background(), settings, "scan slot", device,
+		"wss://connect-v6.test.invalid", "wss://connect-v4.test.invalid")
+	t.Cleanup(stop)
+
+	if got := ledger.Verdict(settings.Key()); got != v6Unknown {
+		t.Fatalf("verdict before scan = %v, want unknown", got)
+	}
+	round := controller.forceProbe(context.Background(), settings)
+	if round.verdict != v6Yes {
+		t.Fatalf("forced round verdict = %v, want yes", round.verdict)
+	}
+	if got := ledger.Verdict(settings.Key()); got != v6Yes {
+		t.Fatalf("ledger verdict after scan = %v, want yes", got)
+	}
+	if probe.count() != 1 {
+		t.Fatalf("probe rounds = %d, want exactly one", probe.count())
+	}
+	waitForPin(t, "the pin to come on", device.pinOn)
+	if !device.pinOn() {
+		t.Fatal("the scan's verdict did not reach the slot's pin")
+	}
+}
+
+func TestScanCheckUsesV6Controller(t *testing.T) {
+	prevCheck := scanCheckFn
+	prevPins := currentV6Pins()
+	t.Cleanup(func() { scanCheckFn = prevCheck; setProcessV6Pins(prevPins) })
+
+	path := filepath.Join(t.TempDir(), "v6-ledger.json")
+	ledger := loadV6Ledger(path, nil)
+	controller := newV6PinController(ledger, newV6LedgerPersister(path, ledger, true))
+	probe := &scriptedProbe{verdicts: []v6Verdict{v6No}}
+	controller.runProbe = probe.run
+	controller.log = func(string, ...any) {}
+	setProcessV6Pins(controller)
+
+	settings := testProxy("198.51.100.41:1080")
+	stop := controller.register(context.Background(), settings, "scan slot", &fakePinDevice{},
+		"wss://connect-v6.test.invalid", "wss://connect-v4.test.invalid")
+	t.Cleanup(stop)
+	// The production default is the seam; call it directly so the test does
+	// not need a UDP socket.
+	store := newProxyUDPCheckStore(func(ctx context.Context, ps *connect.ProxySettings) proxyUDPResult {
+		return proxyUDPResult{Status: proxyUDPOK, TCPExit: "198.51.100.41", UDPExit: "198.51.100.41"}
+	})
+	prevGlobal := globalProxyUDPCheck
+	globalProxyUDPCheck = store
+	t.Cleanup(func() { globalProxyUDPCheck = prevGlobal })
+
+	_ = scanCheckFn(context.Background(), settings, time.Now())
+	if got := ledger.Verdict(settings.Key()); got != v6No {
+		t.Fatalf("ledger verdict after scan check = %v, want no", got)
+	}
+}
+
+func TestScanContextHelpers(t *testing.T) {
+	if slots := scanSlotsFromContext(context.Background()); slots != nil {
+		t.Fatal("background context unexpectedly carries scan slots")
+	}
+	if forceCheckFromContext(context.Background()) {
+		t.Fatal("background context unexpectedly forces a check")
+	}
+	slots := make(chan struct{}, 2)
+	ctx := withForceCheck(withScanSlots(context.Background(), slots))
+	if got := scanSlotsFromContext(ctx); got != slots {
+		t.Fatal("scan slots were not carried through the context")
+	}
+	if !forceCheckFromContext(ctx) {
+		t.Fatal("force flag was not carried through the context")
+	}
+	store := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
+		return proxyUDPResult{Status: proxyUDPOK}
+	})
+	if got := store.slotsForCheck(ctx); got != slots {
+		t.Fatal("slotsForCheck ignored the scan pool")
+	}
+	if got := store.slotsForCheck(context.Background()); got != store.slots {
+		t.Fatal("slotsForCheck replaced the global pool outside a scan")
+	}
+	if fmt.Sprint(proxyScanWorkers) != "16" {
+		t.Fatalf("unexpected scan worker count %d", proxyScanWorkers)
+	}
+}
