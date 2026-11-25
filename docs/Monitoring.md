@@ -227,6 +227,12 @@ mostly healthy, while the same 482 against 1077 members would read as half the
 pool being down. `target=0` means there is no combined size to judge, and the
 verdict then falls back to every member.
 
+## Proxy capability scan
+
+`urnet-tools proxy scan` starts a bounded UDP and IPv6 refresh on one provider. The miner logs `🔍 [proxy][scan] started:` with the candidate and worker counts, then a completion line with the reason, checked count, total and duration. Reasons are complete, deadline, deferred and partial.
+
+The snapshot carries `proxies.scan` with running, started, checked, total and reason, and `proxies.direct` with the native UDP and IPv6 result. Status and top show the same fields. The scan adds no new metric; existing UDP and IPv6 coverage gauges update as results land. IPv6 verdicts continue to come from the v6 ledger, not from a second registry.
+
 ## Metrics for proxies that cannot carry traffic
 
 A proxy can pass its SOCKS login and still be unable to reach the platform: the dial through it times out inside the proxy's own connect step. These failures are counted in a category of their own and never as auth failures, because the auth counters drive renewing or deleting an identity, which is the wrong remedy for a bad proxy. The `[health][proxies]` line shows them as `proxy-leg:N`.
