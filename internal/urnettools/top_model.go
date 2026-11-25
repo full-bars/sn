@@ -6,6 +6,7 @@ import (
 	"math"
 	"net"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -332,6 +333,32 @@ func (m *topModel) provider() Provider {
 		return Provider{}
 	}
 	return m.providers[m.cur]
+}
+
+// sendTopScanRequest is a seam for tests. The command is non-persisted: a
+// restart cancels the scan and nothing is queued for the next start.
+var sendTopScanRequest = func(sockPath string) (controlResponse, error) {
+	return sendSocketRequest(sockPath, controlRequest{Cmd: "proxy_scan"})
+}
+
+// triggerProxyScan sends the one-shot capability scan command to the selected
+// provider. It is a render-side action only; no top settings are changed.
+func (m *topModel) triggerProxyScan() {
+	p := m.provider()
+	if p.StateDir == "" {
+		m.menuNote = "proxy scan: no provider selected"
+		return
+	}
+	resp, err := sendTopScanRequest(filepath.Join(p.StateDir, "provider.sock"))
+	if err != nil {
+		m.menuNote = "proxy scan: " + err.Error()
+		return
+	}
+	if !resp.OK {
+		m.menuNote = "proxy scan: " + resp.Error
+		return
+	}
+	m.menuNote = "proxy scan " + resp.Value
 }
 
 // hasExtender reports whether an extender reading is present for the current provider.
@@ -800,6 +827,10 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			return topQuit
 		case '?':
 			m.help = !m.help
+		case 's', 'S':
+			if !m.overview && !m.help && !m.menu && m.panel == "" && m.drag == nil {
+				m.triggerProxyScan()
+			}
 		case 'm':
 			m.menu, m.help, m.menuNote = true, false, ""
 		case 'M':

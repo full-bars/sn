@@ -1269,6 +1269,7 @@ var helpLines = []string{
 	"w                zoom the graphs to the last 15 seconds",
 	"u                switch units between GiB (binary) and GB (decimal)",
 	"m                menu: color theme and graph style",
+	"s                start a UDP and IPv6 capability scan on the selected provider",
 	"M                mouse on/off (Shift+drag selects text in most terminals)",
 	"t                cycle graph history: 10m, 1h, 24h",
 	"o                show all providers",

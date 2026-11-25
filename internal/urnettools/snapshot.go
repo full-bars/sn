@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/term"
 )
@@ -199,6 +200,30 @@ type SnapshotProxies struct {
 	Configured    int    `json:"configured,omitempty"`
 	TrimCap       int    `json:"trim_cap,omitempty"`
 	TrimCapSource string `json:"trim_cap_source,omitempty"`
+
+	// Scan is the one-shot capability scan's progress, omitted by a provider
+	// that has not started one.
+	Scan *SnapshotProxyScan `json:"scan,omitempty"`
+	// Direct is the box's native capability, never counted as a proxy.
+	Direct *SnapshotDirectCapability `json:"direct,omitempty"`
+}
+
+// SnapshotProxyScan mirrors the provider's one-shot scan state.
+type SnapshotProxyScan struct {
+	Running bool      `json:"running"`
+	Started time.Time `json:"started,omitempty"`
+	Checked int       `json:"checked"`
+	Total   int       `json:"total"`
+	Reason  string    `json:"reason,omitempty"`
+}
+
+// SnapshotDirectCapability is display-only; it is not a proxy.
+type SnapshotDirectCapability struct {
+	UDP     string    `json:"udp,omitempty"`
+	IPv6    string    `json:"ipv6,omitempty"`
+	TCPExit string    `json:"tcp_exit,omitempty"`
+	UDPExit string    `json:"udp_exit,omitempty"`
+	At      time.Time `json:"at,omitempty"`
 }
 
 // SnapshotClientIDs is the running provider slots by how this run's identity
