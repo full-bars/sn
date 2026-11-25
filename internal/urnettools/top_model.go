@@ -305,9 +305,16 @@ type topModel struct {
 	gorScroll int
 	gorHeight int
 
-	help  bool
-	quit  bool
-	panel string
+	help        bool
+	quit        bool
+	panel       string
+	scanPending *topScanPending
+}
+
+type topScanPending struct {
+	gen      int
+	sockPath string
+	fromMenu bool
 }
 
 func newTopModel(providers []Provider, cur int, interval time.Duration, th tui.Theme, now func() time.Time) *topModel {
@@ -341,24 +348,59 @@ var sendTopScanRequest = func(sockPath string) (controlResponse, error) {
 	return sendSocketRequest(sockPath, controlRequest{Cmd: "proxy_scan"})
 }
 
-// triggerProxyScan sends the one-shot capability scan command to the selected
+// triggerProxyScan queues the one-shot capability scan command for the selected
 // provider. It is a render-side action only; no top settings are changed.
 func (m *topModel) triggerProxyScan() {
 	p := m.provider()
 	if p.StateDir == "" {
-		m.menuNote = "proxy scan: no provider selected"
+		m.applyProxyScan(m.gen, controlResponse{}, errors.New("no provider selected"), m.menu)
 		return
 	}
-	resp, err := sendTopScanRequest(filepath.Join(p.StateDir, "provider.sock"))
+	m.scanPending = &topScanPending{
+		gen:      m.gen,
+		sockPath: filepath.Join(p.StateDir, "provider.sock"),
+		fromMenu: m.menu,
+	}
+}
+
+func (m *topModel) wantProxyScan() (gen int, sockPath string, fromMenu bool, ok bool) {
+	if m.scanPending == nil {
+		return 0, "", false, false
+	}
+	req := m.scanPending
+	m.scanPending = nil
+	return req.gen, req.sockPath, req.fromMenu, true
+}
+
+func (m *topModel) applyProxyScan(gen int, resp controlResponse, err error, fromMenu bool) {
+	if gen != m.gen {
+		return
+	}
 	if err != nil {
-		m.menuNote = "proxy scan: " + err.Error()
+		msg := "proxy scan: " + err.Error()
+		m.addEvent(m.now(), msg, topBad)
+		if fromMenu && m.menu {
+			m.menuNote = msg
+		}
 		return
 	}
 	if !resp.OK {
-		m.menuNote = "proxy scan: " + resp.Error
+		reason := resp.Error
+		if reason == "" {
+			reason = "failed"
+		}
+		msg := "proxy scan: " + reason
+		m.addEvent(m.now(), msg, topWarn)
+		if fromMenu && m.menu {
+			m.menuNote = msg
+		}
 		return
 	}
-	m.menuNote = "proxy scan " + resp.Value
+	msg := "proxy scan " + resp.Value
+	m.addEvent(m.now(), msg, topInfo)
+	if fromMenu && m.menu {
+		m.menuNote = msg
+	}
 }
 
 // hasExtender reports whether an extender reading is present for the current provider.
@@ -923,6 +965,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.rt.reset()
 	m.rt.showing = showing // the view choice is the user's, not the provider's
 	m.eventScroll, m.gorScroll = 0, 0
+	m.scanPending = nil
 	return topRefetch
 }
 
