@@ -641,6 +641,13 @@ func (s *controlDirectionSampler) sample(cur map[int]trafficLanes, now time.Time
 func (s *controlDirectionSampler) history(lane int) []float64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.historyLocked(lane)
+}
+
+// historyLocked is history for a caller that already holds the sampler lock:
+// sync.Mutex is not reentrant, so a read of several lanes under one
+// acquisition uses this variant.
+func (s *controlDirectionSampler) historyLocked(lane int) []float64 {
 	out := make([]float64, s.count)
 	start := (s.next - s.count + snapshotRingSize) % snapshotRingSize
 	for i := 0; i < s.count; i++ {
@@ -651,7 +658,14 @@ func (s *controlDirectionSampler) history(lane int) []float64 {
 
 // direction builds one lane's figures from its history.
 func (s *controlDirectionSampler) direction(lane int) snapshotTrafficDirection {
-	h := s.history(lane)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.directionLocked(lane)
+}
+
+// directionLocked is direction for a caller that already holds the lock.
+func (s *controlDirectionSampler) directionLocked(lane int) snapshotTrafficDirection {
+	h := s.historyLocked(lane)
 	if len(h) == 0 {
 		return snapshotTrafficDirection{}
 	}
@@ -663,35 +677,42 @@ func (s *controlDirectionSampler) direction(lane int) snapshotTrafficDirection {
 	}
 }
 
-// block builds the whole per-direction block from the current samples.
+// block builds the whole per-direction block from one sampler generation.
+// Every lane is read under a single lock acquisition: reading them one at a
+// time let a sample() run between two lanes, so the block could report the
+// billable row from one tick and the IPv4 / IPv6 rows from the next.
 func (s *controlDirectionSampler) block() snapshotTrafficDirections {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return snapshotTrafficDirections{
-		BillableRx: s.direction(dirBillableRx),
-		BillableTx: s.direction(dirBillableTx),
-		TotalRx:    s.direction(dirTotalRx),
-		TotalTx:    s.direction(dirTotalTx),
-		Families:   s.familyBlock(),
+		BillableRx: s.directionLocked(dirBillableRx),
+		BillableTx: s.directionLocked(dirBillableTx),
+		TotalRx:    s.directionLocked(dirTotalRx),
+		TotalTx:    s.directionLocked(dirTotalTx),
+		Families:   s.familyBlockLocked(),
 	}
 }
 
-// familySplit builds one quantity's V4 and V6 rates. V4 is reconciled from raw
-// byte deltas in sample while proxy identity is still available, so a base
-// counter catching up cannot steal another proxy's traffic and a per-proxy
-// deficit never survives that proxy leaving.
-func (s *controlDirectionSampler) familySplit(v4Lane, v6Lane int) snapshotFamilySplit {
+// familySplitLocked builds one quantity's V4 and V6 rates for a caller that
+// already holds the lock. V4 is reconciled from raw byte deltas in sample while
+// proxy identity is still available, so a base counter catching up cannot steal
+// another proxy's traffic and a per-proxy deficit never survives that proxy
+// leaving.
+func (s *controlDirectionSampler) familySplitLocked(v4Lane, v6Lane int) snapshotFamilySplit {
 	return snapshotFamilySplit{
-		V4: s.direction(v4Lane),
-		V6: s.direction(v6Lane),
+		V4: s.directionLocked(v4Lane),
+		V6: s.directionLocked(v6Lane),
 	}
 }
 
-// familyBlock builds the IP family split of the four directional quantities.
-func (s *controlDirectionSampler) familyBlock() *snapshotTrafficFamilies {
+// familyBlockLocked builds the IP family split of the four directional
+// quantities for a caller that already holds the lock.
+func (s *controlDirectionSampler) familyBlockLocked() *snapshotTrafficFamilies {
 	return &snapshotTrafficFamilies{
-		BillableRx: s.familySplit(dirBillableRxV4, dirBillableRxV6),
-		BillableTx: s.familySplit(dirBillableTxV4, dirBillableTxV6),
-		TotalRx:    s.familySplit(dirTotalRxV4, dirTotalRxV6),
-		TotalTx:    s.familySplit(dirTotalTxV4, dirTotalTxV6),
+		BillableRx: s.familySplitLocked(dirBillableRxV4, dirBillableRxV6),
+		BillableTx: s.familySplitLocked(dirBillableTxV4, dirBillableTxV6),
+		TotalRx:    s.familySplitLocked(dirTotalRxV4, dirTotalRxV6),
+		TotalTx:    s.familySplitLocked(dirTotalTxV4, dirTotalTxV6),
 	}
 }
 

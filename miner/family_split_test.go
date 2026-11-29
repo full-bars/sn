@@ -2,6 +2,7 @@ package miner
 
 import (
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -137,6 +138,71 @@ func TestDirectionSamplerIPv4NeverNegativeWhenV6Leads(t *testing.T) {
 	}
 	if got := sampler.direction(dirBillableRxV6).NowBps; got != 50 {
 		t.Fatalf("v6 rate after the debt was paid = %v, want 50", got)
+	}
+}
+
+// One block comes from one sampler generation: every lane it carries is read
+// under a single lock acquisition, so a sample() landing between two lane reads
+// cannot put the billable row on one tick and the IPv4 / IPv6 rows on the next.
+// The lanes share a ring position, so a mixed block is visible as lanes with
+// different history lengths.
+func TestDirectionSamplerBlockReadsOneGeneration(t *testing.T) {
+	var sampler controlDirectionSampler
+	t0 := time.Unix(1_800_000_000, 0)
+	sampler.sample(map[int]trafficLanes{1: {BillableRx: 1}}, t0)
+
+	stop := make(chan struct{})
+	var writer sync.WaitGroup
+	writer.Add(1)
+	go func() {
+		defer writer.Done()
+		for i := 1; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			sampler.sample(map[int]trafficLanes{1: {BillableRx: uint64(i)}}, t0.Add(time.Duration(i)*time.Second))
+		}
+	}()
+	defer func() {
+		close(stop)
+		writer.Wait()
+	}()
+
+	for blocks := 0; blocks < 4000; blocks++ {
+		b := sampler.block()
+		type lane struct {
+			name string
+			d    snapshotTrafficDirection
+		}
+		lanes := []lane{
+			{"billable rx", b.BillableRx},
+			{"billable tx", b.BillableTx},
+			{"total rx", b.TotalRx},
+			{"total tx", b.TotalTx},
+		}
+		if b.Families == nil {
+			t.Fatal("block carried no family rows")
+		}
+		for _, f := range []struct {
+			name string
+			s    snapshotFamilySplit
+		}{
+			{"billable rx", b.Families.BillableRx},
+			{"billable tx", b.Families.BillableTx},
+			{"total rx", b.Families.TotalRx},
+			{"total tx", b.Families.TotalTx},
+		} {
+			lanes = append(lanes, lane{f.name + " v4", f.s.V4}, lane{f.name + " v6", f.s.V6})
+		}
+		want := len(b.BillableRx.HistoryBps)
+		for _, l := range lanes {
+			if got := len(l.d.HistoryBps); got != want {
+				t.Fatalf("block %d mixes two sampler generations: the %s lane holds %d samples, the billable rx lane %d",
+					blocks, l.name, got, want)
+			}
+		}
 	}
 }
 
