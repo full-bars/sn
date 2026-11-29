@@ -405,27 +405,119 @@ t "the install guard refuses a relay candidate for a miner binary" bash -c 'URNE
 t "the install guard accepts a matching miner candidate" bash -c 'URNET_TOOLS_SOURCE_ONLY=1 . "$1" && upd_install_compatible "$2" "$3"' _ "$REPO/docker/miner/urnet-tools.sh" "$tmp/ut-miner-stub2" "$tmp/ut-miner-stub"
 t "the install guard refuses an unclassifiable candidate" bash -c 'URNET_TOOLS_SOURCE_ONLY=1 . "$1" && ! upd_install_compatible "$2" "$3"' _ "$REPO/docker/miner/urnet-tools.sh" "$tmp/ut-none-stub" "$tmp/ut-miner-stub"
 
-# The dispatcher keeps the Go client for everything except the update path.
-cp "$REPO"/docker/miner/urnet-tools-dispatch.sh "$tmp/urnet-tools-dispatch"
-chmod +x "$tmp/urnet-tools-dispatch"
+# The dispatcher keeps the Go client for everything except the update path
+# (routed to the shell wrapper) and host-only commands (refused in Docker).
+dispatch="$REPO/docker/miner/urnet-tools-dispatch.sh"
+t "the dispatcher is executable" test -x "$dispatch"
+t "the dispatcher has LF line endings" bash -c '! LC_ALL=C grep -q "$(printf "\r")" "$1"' _ "$dispatch"
+
 cat > "$tmp/dd-wrapper" <<'B'
 #!/bin/sh
-echo "wrapper:$*"
+printf 'wrapper\n'
+for a in "$@"; do printf '<%s>\n' "$a"; done
+exit "${STUB_EXIT:-0}"
 B
 cat > "$tmp/dd-go" <<'B'
 #!/bin/sh
-echo "go:$*"
+printf 'go\n'
+for a in "$@"; do printf '<%s>\n' "$a"; done
+exit "${STUB_EXIT:-0}"
 B
 chmod +x "$tmp/dd-wrapper" "$tmp/dd-go"
 
-out="$(env URNET_TOOLS_WRAPPER="$tmp/dd-wrapper" URNET_TOOLS_GO_BINARY="$tmp/dd-go" "$tmp/urnet-tools-dispatch" update --tag v1)"
-t "the dispatcher routes update to the shell wrapper" [ "$out" = "wrapper:update --tag v1" ]
-out="$(env URNET_TOOLS_WRAPPER="$tmp/dd-wrapper" URNET_TOOLS_GO_BINARY="$tmp/dd-go" "$tmp/urnet-tools-dispatch" idle-update --threshold 1)"
-t "the dispatcher routes idle-update to the shell wrapper" [ "$out" = "wrapper:idle-update --threshold 1" ]
-out="$(env URNET_TOOLS_WRAPPER="$tmp/dd-wrapper" URNET_TOOLS_GO_BINARY="$tmp/dd-go" "$tmp/urnet-tools-dispatch" status --json)"
-t "every other command keeps the Go client" [ "$out" = "go:status --json" ]
-out="$(env URNET_TOOLS_WRAPPER="$tmp/dd-wrapper" URNET_TOOLS_GO_BINARY="$tmp/dd-go" "$tmp/urnet-tools-dispatch")"
-t "a bare dispatcher call runs the Go client" [ "$out" = "go:" ]
+run_dispatch() {
+  env URNET_TOOLS_WRAPPER="$tmp/dd-wrapper" URNET_TOOLS_GO_BINARY="$tmp/dd-go" "$dispatch" "$@"
+}
+
+out="$(run_dispatch update --tag v1)"
+t "the dispatcher routes update to the shell wrapper" [ "$out" = "$(printf 'wrapper\n<update>\n<--tag>\n<v1>')" ]
+out="$(run_dispatch idle-update --threshold 1)"
+t "the dispatcher routes idle-update to the shell wrapper" [ "$out" = "$(printf 'wrapper\n<idle-update>\n<--threshold>\n<1>')" ]
+out="$(run_dispatch status --json)"
+t "every other command keeps the Go client" [ "$out" = "$(printf 'go\n<status>\n<--json>')" ]
+out="$(run_dispatch)"
+t "a bare dispatcher call runs the Go client" [ "$out" = "go" ]
+
+# Leading Go persistent flags (booleans and value flags in both forms) must be
+# skipped before selecting the command, with all original arguments preserved.
+out="$(run_dispatch -f update)"
+t "the dispatcher routes -f update to the shell wrapper" [ "$out" = "$(printf 'wrapper\n<-f>\n<update>')" ]
+out="$(run_dispatch --force update --tag v1)"
+t "the dispatcher routes --force update to the shell wrapper" [ "$out" = "$(printf 'wrapper\n<--force>\n<update>\n<--tag>\n<v1>')" ]
+out="$(run_dispatch -n idle-update)"
+t "the dispatcher routes -n idle-update to the shell wrapper" [ "$out" = "$(printf 'wrapper\n<-n>\n<idle-update>')" ]
+out="$(run_dispatch --dry-run idle-update)"
+t "the dispatcher routes --dry-run idle-update to the shell wrapper" [ "$out" = "$(printf 'wrapper\n<--dry-run>\n<idle-update>')" ]
+out="$(run_dispatch --unit urnet update)"
+t "the dispatcher skips --unit value before update" [ "$out" = "$(printf 'wrapper\n<--unit>\n<urnet>\n<update>')" ]
+out="$(run_dispatch --user=urnet update)"
+t "the dispatcher skips --user=value before update" [ "$out" = "$(printf 'wrapper\n<--user=urnet>\n<update>')" ]
+out="$(run_dispatch --network main idle-update)"
+t "the dispatcher skips --network value before idle-update" [ "$out" = "$(printf 'wrapper\n<--network>\n<main>\n<idle-update>')" ]
+out="$(run_dispatch --network-id=net1 update)"
+t "the dispatcher skips --network-id=value before update" [ "$out" = "$(printf 'wrapper\n<--network-id=net1>\n<update>')" ]
+out="$(run_dispatch --state-dir /tmp/s idle-update)"
+t "the dispatcher skips --state-dir value before idle-update" [ "$out" = "$(printf 'wrapper\n<--state-dir>\n</tmp/s>\n<idle-update>')" ]
+out="$(run_dispatch --state-dir=x idle-update)"
+t "the dispatcher skips --state-dir=value before idle-update" [ "$out" = "$(printf 'wrapper\n<--state-dir=x>\n<idle-update>')" ]
+out="$(run_dispatch --unit u -f --state-dir=x update)"
+t "the dispatcher skips multiple leading flags before update" [ "$out" = "$(printf 'wrapper\n<--unit>\n<u>\n<-f>\n<--state-dir=x>\n<update>')" ]
+
+# Host-only commands and their Cobra aliases are refused in the container with
+# one line naming urnet-docker.
+for cmd in uninstall reinstall self-update selfupdate auto-update autoupdate auto-start autostart install-service self-heal selfheal do-restart __do-restart; do
+  rc=0
+  out="$(run_dispatch "$cmd" 2>&1)" || rc=$?
+  lines="$(printf '%s\n' "$out" | wc -l | tr -d ' ')"
+  t "the dispatcher refuses host-only command $cmd" sh -c '[ "$1" -ne 0 ] && [ "$2" -eq 1 ] && printf "%s" "$3" | grep -q "urnet-docker"' _ "$rc" "$lines" "$out"
+done
+rc=0
+out="$(run_dispatch -f uninstall 2>&1)" || rc=$?
+t "the dispatcher refuses -f uninstall" sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q "urnet-docker"' _ "$rc" "$out"
+rc=0
+out="$(run_dispatch --state-dir=x reinstall 2>&1)" || rc=$?
+t "the dispatcher refuses --state-dir=x reinstall" sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q "urnet-docker"' _ "$rc" "$out"
+rc=0
+out="$(run_dispatch --state-dir -h uninstall 2>&1)" || rc=$?
+t "the dispatcher refuses --state-dir -h uninstall (-h is flag value)" sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q "urnet-docker"' _ "$rc" "$out"
+
+# Near-miss command names are neither routed to the wrapper nor refused.
+for cmd in updates uninstaller reinstaller; do
+  out="$(run_dispatch "$cmd")"
+  t "the dispatcher passes near-miss $cmd to Go" [ "$out" = "$(printf 'go\n<%s>' "$cmd")" ]
+done
+
+# Help forms always reach the Go client.
+out="$(run_dispatch --help)"
+t "the dispatcher routes --help to Go" [ "$out" = "$(printf 'go\n<--help>')" ]
+out="$(run_dispatch -h)"
+t "the dispatcher routes -h to Go" [ "$out" = "$(printf 'go\n<-h>')" ]
+out="$(run_dispatch help uninstall)"
+t "the dispatcher routes help uninstall to Go" [ "$out" = "$(printf 'go\n<help>\n<uninstall>')" ]
+out="$(run_dispatch help update)"
+t "the dispatcher routes help update to Go" [ "$out" = "$(printf 'go\n<help>\n<update>')" ]
+out="$(run_dispatch uninstall --help)"
+t "the dispatcher routes uninstall --help to Go" [ "$out" = "$(printf 'go\n<uninstall>\n<--help>')" ]
+out="$(run_dispatch uninstall -h)"
+t "the dispatcher routes uninstall -h to Go" [ "$out" = "$(printf 'go\n<uninstall>\n<-h>')" ]
+out="$(run_dispatch update --help)"
+t "the dispatcher routes update --help to Go" [ "$out" = "$(printf 'go\n<update>\n<--help>')" ]
+out="$(run_dispatch -f reinstall --help)"
+t "the dispatcher routes -f reinstall --help to Go" [ "$out" = "$(printf 'go\n<-f>\n<reinstall>\n<--help>')" ]
+
+# Argument preservation (spaces, empty strings, glob chars) on both targets.
+out="$(run_dispatch update "my tag" "" "*")"
+t "the dispatcher preserves spaces, empty strings and globs to wrapper" [ "$out" = "$(printf 'wrapper\n<update>\n<my tag>\n<>\n<*>')" ]
+out="$(run_dispatch status "my node" "" "*")"
+t "the dispatcher preserves spaces, empty strings and globs to Go" [ "$out" = "$(printf 'go\n<status>\n<my node>\n<>\n<*>')" ]
+
+# Exit-code propagation on both targets.
+rc=0
+STUB_EXIT=7 run_dispatch update >/dev/null 2>&1 || rc=$?
+t "the dispatcher propagates wrapper exit code" [ "$rc" -eq 7 ]
+rc=0
+STUB_EXIT=9 run_dispatch status >/dev/null 2>&1 || rc=$?
+t "the dispatcher propagates Go exit code" [ "$rc" -eq 9 ]
 
 echo "--- Dockerfile ships the image contract ---"
 t "the wrapper is copied to /app/urnet-tools.sh" grep -q 'COPY docker/miner/urnet-tools.sh /app/urnet-tools.sh' "$REPO/Dockerfile"
@@ -437,6 +529,7 @@ t "logs is symlinked onto PATH" grep -q 'ln -sf /app/logs.sh /usr/local/bin/logs
 t "urnet-tools-sh points at the wrapper" grep -q 'ln -sf /app/urnet-tools.sh /usr/local/bin/urnet-tools-sh' "$REPO/Dockerfile"
 t "update_verify.sh is symlinked onto PATH" grep -q 'ln -sf /app/update_verify.sh /usr/local/bin/update_verify.sh' "$REPO/Dockerfile"
 t "jwt_verify.sh is symlinked onto PATH" grep -q 'ln -sf /app/jwt_verify.sh /usr/local/bin/jwt_verify.sh' "$REPO/Dockerfile"
+t "CI runs test_miner_entrypoint.sh" grep -q './docker/miner/test_miner_entrypoint.sh' "$REPO/.github/workflows/build.yml"
 
 echo "--- jwt helpers ---"
 # shellcheck source=docker/miner/jwt_verify.sh

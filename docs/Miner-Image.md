@@ -8,7 +8,9 @@ in as `provider`, the binary whose CLI carries `provide --all-operators`,
 `operators`, `auth --operator`, `wallet`, `claim`, `claim-daemon(-v2)` and
 `fleet`, plus `urnet-tools`: the Go client
 (`urnet-tools-go`) behind a dispatcher that sends `update`/`idle-update` to
-the verified shell update wrapper.
+the verified shell update wrapper and refuses host-only commands (`uninstall`,
+`reinstall`, `self-update`, `auto-update`, `auto-start`, `install-service`,
+`self-heal`, `do-restart`).
 
 The image publishes no ports. The miner dials outbound only. It also serves
 Prometheus `/metrics` by default. Inside a container the listener binds all
@@ -113,7 +115,7 @@ and `AUTH` wins.
 |---|---|
 | `/app/urnetwork_<arch>_stable`, `provider` | the miner (the program whose usage is `provider ...`) |
 | `/app/urnet-tools.sh`, `urnet-tools-sh` | the verified shell update wrapper (`do_update`: release digest check, `update-pending` marker, respawn verification, Pelican refusal) |
-| `urnet-tools` | dispatcher: `update`/`idle-update` go to the shell wrapper, every other command goes to the Go client |
+| `urnet-tools` | dispatcher: `update`/`idle-update` go to the shell wrapper (even after leading global flags), host-only commands (`uninstall`, `reinstall`, `self-update`, `auto-update`, `auto-start`, `install-service`, `self-heal`, `do-restart`) are refused in favor of `urnet-docker` on the host, and every other command (plus help forms) goes to the Go client |
 | `urnet-tools-go` | the Go client |
 | `proxy-health`, `proxy-traffic`, `logs` | state-file helpers on PATH |
 | `/app/{entrypoint,start_miner,provider_env,jwt_verify,update_verify}.sh` | startup scripts and their helpers |
