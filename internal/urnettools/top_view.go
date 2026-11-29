@@ -33,6 +33,10 @@ const (
 	proxyGridMinH = 8
 	// proxyGridMinW is the minimum box width at which the grid is used.
 	proxyGridMinW = 20
+	// minProxyIPv6FooterRows is the box height at which the IPv6 layer keeps
+	// two rows under the grid for the UDP split and the dead count. A shorter
+	// box gives those rows to the grid instead.
+	minProxyIPv6FooterRows = 12
 	// topGraphMinRows is the height the throughput graphs must keep even when
 	// the Proxies box grows to show the grid.
 	topGraphMinRows = 4
@@ -193,7 +197,11 @@ func (m *topModel) drawFull(b *tui.Buffer) {
 		}
 		m.drawGraph(box(left[0], "graph", m.graphTitle(title, sr, sr.billable, sr.scaleB, left[0].W-2)), sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph)
 	}
-	m.drawProxies(box(left[1], "proxies", "Proxies"))
+	proxiesTitle := "Proxies"
+	if m.proxyHeatmapIPv6 && m.hasProxyGridData() {
+		proxiesTitle = "Proxies [IPv6]"
+	}
+	m.drawProxies(box(left[1], "proxies", proxiesTitle))
 	m.proxyPopupRect = tui.Rect{X: left[1].X + 1, Y: left[1].Y + 1, W: max(0, left[1].W-2), H: max(0, left[1].H-2)}
 	m.drawEvents(box(left[2], "events", "Events"))
 	m.drawNow(box(side[0], "now", "Now"))
@@ -580,8 +588,20 @@ func (m *topModel) drawProxies(b *tui.Buffer) {
 		return
 	}
 	// Grid mode: the provider feeds proxy_cells and the box is tall enough.
-	if m.hasProxyGridData() && proxiesBoxMode(b.Height(), b.Width()) == proxyBoxGrid {
-		m.drawProxyGrid(b)
+	gridH := b.Height()
+	// The IPv6 layer asks for two footer rows under the grid on a tall box.
+	// A short box keeps the rows for the grid and shows the layer legend only.
+	footerRows := 0
+	if m.proxyHeatmapIPv6 && gridH >= minProxyIPv6FooterRows {
+		footerRows = 2
+	}
+	if m.hasProxyGridData() && proxiesBoxMode(gridH-footerRows, b.Width()) == proxyBoxGrid {
+		if footerRows == 0 {
+			m.drawProxyGrid(b)
+		} else {
+			m.drawProxyGrid(b.Sub(tui.Rect{W: b.Width(), H: gridH - footerRows}))
+			m.drawIPv6LayerFooter(b, gridH-footerRows)
+		}
 		return
 	}
 	p := m.snap.Proxies
@@ -1274,10 +1294,12 @@ var helpLines = []string{
 	"o                show all providers",
 	"a / i / v        alerts / resource gauges / carriers",
 	"g                list where goroutines are parked",
+	"h                toggle Proxies heatmap between health and IPv6",
 	"billed, moved    billable and total bytes this session",
 	"?                show or hide this help",
-	"Grid state: up green, dropped yellow, connecting blue, dead red.",
-	"Parked is dim. Green brightness is throughput.",
+	"Grid state: up green (UDP ok bright, unch mid, no UDP lime), dead slate.",
+	"Connecting/dropped blue, parked dim. Green brightness is throughput.",
+	"IPv6 layer (h): yes+UDP blue, unch mid blue, no UDP lime, no gray, unk navy.",
 	"A bright dot fades after recent traffic. proxy.afterglow_seconds sets the time.",
 	"One dot is one proxy. A cell has upper and lower dots.",
 	"Groups show the worst state. Hover or click for addresses.",

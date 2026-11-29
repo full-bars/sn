@@ -258,38 +258,125 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 
 	ascii := th.ASCII
 	now := m.now()
+	if m.proxyHeatmapIPv6 {
+		for y := 0; y < gridH; y++ {
+			for x := 0; x < w; x++ {
+				upperIdx, lowerIdx := layout.indices(x, y)
+				upperV6, lowerV6, worstV6 := proxyIPv6ClassDead, proxyIPv6ClassDead, proxyIPv6ClassDead
+				hasUpper, hasLower := false, false
+				for k := 0; k < group; k++ {
+					if ui := upperIdx + k*capacity; upperIdx >= 0 && ui < len(cells) {
+						cls := m.proxyIPv6ClassFor(cells[ui])
+						if !hasUpper || cls > upperV6 {
+							upperV6 = cls
+						}
+						if (!hasUpper && !hasLower) || cls > worstV6 {
+							worstV6 = cls
+						}
+						hasUpper = true
+					}
+					if li := lowerIdx + k*capacity; lowerIdx >= 0 && li < len(cells) {
+						cls := m.proxyIPv6ClassFor(cells[li])
+						if !hasLower || cls > lowerV6 {
+							lowerV6 = cls
+						}
+						if (!hasUpper && !hasLower) || cls > worstV6 {
+							worstV6 = cls
+						}
+						hasLower = true
+					}
+				}
+				if !hasUpper && !hasLower {
+					continue
+				}
+				st := m.proxyIPv6Style(worstV6)
+				if ascii && (th.Name != "mono" || layout.sparse) {
+					b.Set(x, y, tui.Cell{Rune: proxyIPv6ASCII(worstV6), Style: st})
+					continue
+				}
+				if layout.sparse {
+					b.Set(x, y, tui.Cell{Rune: '∙', Style: st})
+					continue
+				}
+				upperStyle := m.proxyIPv6Style(upperV6)
+				lowerStyle := m.proxyIPv6Style(lowerV6)
+				glyph := '▀'
+				if !hasUpper {
+					glyph = '▄'
+					upperStyle = lowerStyle
+				}
+				if hasUpper && hasLower {
+					if th.Name == "colorblind" || th.Name == "mono" || upperStyle.FG.Kind == tui.ColorDefault || lowerStyle.FG.Kind == tui.ColorDefault {
+						glyph = '█'
+						upperStyle = st
+					} else {
+						upperStyle.BG = lowerStyle.FG
+					}
+				}
+				b.Set(x, y, tui.Cell{Rune: glyph, Style: upperStyle})
+			}
+		}
+		m.drawProxyIPv6Legend(b, gridH)
+		return
+	}
 	for y := 0; y < gridH; y++ {
 		for x := 0; x < w; x++ {
 			upperIdx, lowerIdx := layout.indices(x, y)
 			var worst uint8 = ProxyCellUp
 			var worstBucket uint8
+			var worstUDP proxyUDPClass
+			hasWorstUp := false
 			upperState, lowerState := uint8(ProxyCellUp), uint8(ProxyCellUp)
 			var upperBucket, lowerBucket uint8
+			var upperUDP, lowerUDP proxyUDPClass
 			hasUpper, hasLower := false, false
+			hasUpperUp, hasLowerUp := false, false
 			for k := 0; k < group; k++ {
 				if ui := upperIdx + k*capacity; upperIdx >= 0 && ui < len(cells) {
 					hasUpper = true
-					if proxyCellSeverity(cells[ui].state) > proxyCellSeverity(upperState) {
-						upperState = cells[ui].state
+					c := cells[ui]
+					if proxyCellSeverity(c.state) > proxyCellSeverity(upperState) {
+						upperState = c.state
 					}
-					upperBucket = max(upperBucket, m.proxyGlowBucket(cells[ui], now))
-					if proxyCellSeverity(cells[ui].state) > proxyCellSeverity(worst) {
-						worst = cells[ui].state
+					if c.state == ProxyCellUp {
+						u := m.proxyUDPClassFor(c.index)
+						if !hasUpperUp || u > upperUDP {
+							upperUDP, hasUpperUp = u, true
+						}
+						if !hasWorstUp || u > worstUDP {
+							worstUDP, hasWorstUp = u, true
+						}
 					}
-					if bucket := m.proxyGlowBucket(cells[ui], now); bucket > worstBucket {
+					bucket := m.proxyGlowBucket(c, now)
+					upperBucket = max(upperBucket, bucket)
+					if proxyCellSeverity(c.state) > proxyCellSeverity(worst) {
+						worst = c.state
+					}
+					if bucket > worstBucket {
 						worstBucket = bucket
 					}
 				}
 				if li := lowerIdx + k*capacity; lowerIdx >= 0 && li < len(cells) {
 					hasLower = true
-					if proxyCellSeverity(cells[li].state) > proxyCellSeverity(lowerState) {
-						lowerState = cells[li].state
+					c := cells[li]
+					if proxyCellSeverity(c.state) > proxyCellSeverity(lowerState) {
+						lowerState = c.state
 					}
-					lowerBucket = max(lowerBucket, m.proxyGlowBucket(cells[li], now))
-					if proxyCellSeverity(cells[li].state) > proxyCellSeverity(worst) {
-						worst = cells[li].state
+					if c.state == ProxyCellUp {
+						u := m.proxyUDPClassFor(c.index)
+						if !hasLowerUp || u > lowerUDP {
+							lowerUDP, hasLowerUp = u, true
+						}
+						if !hasWorstUp || u > worstUDP {
+							worstUDP, hasWorstUp = u, true
+						}
 					}
-					if bucket := m.proxyGlowBucket(cells[li], now); bucket > worstBucket {
+					bucket := m.proxyGlowBucket(c, now)
+					lowerBucket = max(lowerBucket, bucket)
+					if proxyCellSeverity(c.state) > proxyCellSeverity(worst) {
+						worst = c.state
+					}
+					if bucket > worstBucket {
 						worstBucket = bucket
 					}
 				}
@@ -297,7 +384,7 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 			if !hasUpper && !hasLower {
 				continue
 			}
-			st := m.proxyCellStyle(worst, worstBucket)
+			st := m.proxyCellStyleWithUDP(worst, worstBucket, worstUDP)
 			if ascii && (th.Name != "mono" || layout.sparse) {
 				glyph := proxyCellASCII(worst)
 				if worst == ProxyCellUp {
@@ -310,8 +397,8 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 				b.Set(x, y, tui.Cell{Rune: '∙', Style: st})
 				continue
 			}
-			upperStyle := m.proxyCellStyle(upperState, upperBucket)
-			lowerStyle := m.proxyCellStyle(lowerState, lowerBucket)
+			upperStyle := m.proxyCellStyleWithUDP(upperState, upperBucket, upperUDP)
+			lowerStyle := m.proxyCellStyleWithUDP(lowerState, lowerBucket, lowerUDP)
 			glyph := '▀'
 			if !hasUpper {
 				glyph = '▄'
@@ -351,17 +438,7 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 		}
 	}
 	for i, name := range names {
-		st := th.OK
-		switch i {
-		case 1:
-			st = th.Warn
-		case 2:
-			st = tui.Style{}
-		case 3:
-			st = th.Bad
-		case 4:
-			st = th.Dim
-		}
+		st := m.proxyLegendStateStyle(uint8(i))
 		if counts[i] == 0 {
 			st = th.Dim
 		}
@@ -376,7 +453,17 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 // proxyCellStyle picks the style for a grid cell: state color, with up cells
 // brightened by their throughput bucket.
 func (m *topModel) proxyCellStyle(state, bucket uint8) tui.Style {
+	return m.proxyCellStyleWithUDP(state, bucket, proxyUDPClassUnchecked)
+}
+
+// proxyCellStyleWithUDP adds the up proxy's UDP relay class, so the three up
+// shades of Palette A say whether the proxy can carry UDP. Themes without a
+// color of their own keep their marks and ignore the class.
+func (m *topModel) proxyCellStyleWithUDP(state, bucket uint8, udp proxyUDPClass) tui.Style {
 	th := m.theme
+	if m.usesPaletteA() {
+		return paletteAHealthStyle(m.heatmapDepth(), state, bucket, udp)
+	}
 	switch state {
 	case ProxyCellDead:
 		return th.Bad
@@ -403,15 +490,357 @@ func (m *topModel) proxyCellStyle(state, bucket uint8) tui.Style {
 		}
 		return st
 	}
-	ramp := []tui.Color{
-		th.OK.FG,
-		tui.Xterm(28), tui.Xterm(34), tui.Xterm(40), tui.Xterm(46),
-		tui.Xterm(83), tui.Xterm(118), tui.Xterm(154),
+	return th.OK
+}
+
+// proxyUDPClass groups per-proxy UDP check verdicts into the three Palette A
+// up shades. Ordering matches worst-case priority for grouped cells: a proxy
+// with no UDP relay surfaces over unchecked, which surfaces over ok.
+type proxyUDPClass uint8
+
+const (
+	proxyUDPClassOK proxyUDPClass = iota
+	proxyUDPClassUnchecked
+	proxyUDPClassNoUDP
+)
+
+func (m *topModel) proxyUDPClassFor(index int) proxyUDPClass {
+	d, ok := m.proxyDetail[index]
+	if !ok {
+		return proxyUDPClassUnchecked
 	}
-	if int(bucket) >= len(ramp) {
-		bucket = uint8(len(ramp) - 1)
+	switch d.UDP {
+	case "ok", "direct":
+		return proxyUDPClassOK
+	case "no_relay", "mismatch":
+		return proxyUDPClassNoUDP
 	}
-	return tui.Style{FG: ramp[bucket]}
+	return proxyUDPClassUnchecked
+}
+
+// heatmapDepth is the color depth the heatmap draws at: the neon theme carries
+// the depth it was built in on its colors, every other theme uses the
+// terminal's own.
+func (m *topModel) heatmapDepth() tui.Depth {
+	if m.theme.Name == "neon" {
+		switch m.theme.OK.FG.Kind {
+		case tui.Color256:
+			return tui.Depth256
+		case tui.Color16:
+			return tui.Depth16
+		}
+	}
+	return m.colorDepth
+}
+
+// usesPaletteA reports whether the heatmap draws palette A: every theme that
+// carries a color of its own, except colorblind, whose hues are chosen for
+// red-green perception and must not be replaced. Mono and ASCII keep their
+// symbols and no color.
+func (m *topModel) usesPaletteA() bool {
+	th := m.theme
+	return th.OK.FG.Kind != tui.ColorDefault && th.Name != "colorblind" && !th.ASCII
+}
+
+// proxyLegendStateStyle picks a readable style for the health legend row.
+// Palette A dead cells sit in dark slate on the grid so live cells pop, so the
+// dead label uses Dim text to stay legible on dark terminals.
+func (m *topModel) proxyLegendStateStyle(state uint8) tui.Style {
+	if m.usesPaletteA() {
+		if state == ProxyCellDead {
+			return m.theme.Dim
+		}
+		if state == ProxyCellUp {
+			return m.proxyCellStyleWithUDP(ProxyCellUp, 0, proxyUDPClassOK)
+		}
+		return m.proxyCellStyleWithUDP(state, 0, proxyUDPClassUnchecked)
+	}
+	return m.proxyCellStyle(state, 4)
+}
+
+// proxyCellStyleFor picks the style for one proxy cell, folding in its cached
+// UDP or IPv6 check status for the active heatmap layer.
+func (m *topModel) proxyCellStyleFor(c proxyCell, bucket uint8) tui.Style {
+	if m.proxyHeatmapIPv6 {
+		return m.proxyIPv6Style(m.proxyIPv6ClassFor(c))
+	}
+	return m.proxyCellStyleWithUDP(c.state, bucket, m.proxyUDPClassFor(c.index))
+}
+
+// proxyIPv6Class ranks IPv6 layer states from lowest (dead) to highest (live
+// IPv6 with working UDP). Higher values surface in grouped dots so live IPv6
+// proxies stay visible on dense pools.
+type proxyIPv6Class uint8
+
+const (
+	proxyIPv6ClassDead proxyIPv6Class = iota
+	proxyIPv6ClassUnknown
+	proxyIPv6ClassNo
+	proxyIPv6ClassYesUnchecked
+	proxyIPv6ClassYesNoUDP
+	proxyIPv6ClassYesUDPOK
+)
+
+// proxyIPv6ClassFor folds one proxy's state and its cached IPv6 verdict into a
+// layer class. A proxy with no live verdict of its own reads unknown, so an
+// unprobed pool stays visibly distinct from a pool that answered no.
+func (m *topModel) proxyIPv6ClassFor(c proxyCell) proxyIPv6Class {
+	if c.state == ProxyCellDead {
+		return proxyIPv6ClassDead
+	}
+	if c.state == ProxyCellConnecting || c.state == ProxyCellParked {
+		return proxyIPv6ClassUnknown
+	}
+	d, ok := m.proxyDetail[c.index]
+	if !ok {
+		return proxyIPv6ClassUnknown
+	}
+	switch d.IPv6 {
+	case "yes":
+		switch d.IPv6UDP {
+		case "yes":
+			return proxyIPv6ClassYesUDPOK
+		case "no", "mismatch":
+			return proxyIPv6ClassYesNoUDP
+		}
+		return proxyIPv6ClassYesUnchecked
+	case "no":
+		return proxyIPv6ClassNo
+	}
+	return proxyIPv6ClassUnknown
+}
+
+// proxyIPv6Style colors one IPv6 layer class: palette A where the heatmap uses
+// it, the theme's own roles otherwise.
+func (m *topModel) proxyIPv6Style(cls proxyIPv6Class) tui.Style {
+	th := m.theme
+	if m.usesPaletteA() {
+		return paletteAIPv6Style(m.heatmapDepth(), cls)
+	}
+	if th.OK.FG.Kind == tui.ColorDefault {
+		return th.OK
+	}
+	switch cls {
+	case proxyIPv6ClassYesUDPOK:
+		return th.OK.With(tui.AttrBold)
+	case proxyIPv6ClassYesUnchecked:
+		return th.OK
+	case proxyIPv6ClassYesNoUDP:
+		return th.Warn.With(tui.AttrBold)
+	case proxyIPv6ClassDead:
+		return th.Bad
+	}
+	return th.Dim
+}
+
+// proxyIPv6ASCII is the ASCII/mono symbol for one IPv6 layer state.
+func proxyIPv6ASCII(cls proxyIPv6Class) rune {
+	switch cls {
+	case proxyIPv6ClassYesUDPOK:
+		return '6'
+	case proxyIPv6ClassYesUnchecked:
+		return 'v'
+	case proxyIPv6ClassYesNoUDP:
+		return '!'
+	case proxyIPv6ClassNo:
+		return '.'
+	case proxyIPv6ClassDead:
+		return 'x'
+	}
+	return '?'
+}
+
+// proxyIPv6Counts tallies the IPv6 layer from the live proxy cells and the
+// detail map, so the legend describes the same pool the grid draws.
+func (m *topModel) proxyIPv6Counts() (yes, no, unknown, notProbed, udpYes, udpNo, udpUnknown int) {
+	for _, c := range m.proxyCells {
+		if c.index == 0 || c.state == ProxyCellDead || c.state == ProxyCellConnecting || c.state == ProxyCellParked {
+			continue
+		}
+		d, ok := m.proxyDetail[c.index]
+		if !ok || d.IPv6 == "" {
+			notProbed++
+			continue
+		}
+		switch d.IPv6 {
+		case "yes":
+			yes++
+			switch d.IPv6UDP {
+			case "yes":
+				udpYes++
+			case "no", "mismatch":
+				udpNo++
+			default:
+				udpUnknown++
+			}
+		case "no":
+			no++
+		case "unknown":
+			unknown++
+		default:
+			notProbed++
+		}
+	}
+	return yes, no, unknown, notProbed, udpYes, udpNo, udpUnknown
+}
+
+// drawProxyIPv6Legend draws the IPv6 layer counts and UDP split on row y in
+// colors matching the IPv6 heatmap layer. Segments are dropped from the end
+// when the row is too narrow, so the counts that matter survive a small panel.
+func (m *topModel) drawProxyIPv6Legend(b *tui.Buffer, y int) {
+	if y < 0 || y >= b.Height() {
+		return
+	}
+	th := m.theme
+	yes, no, unknown, notProbed, udpYes, udpNo, udpUnknown := m.proxyIPv6Counts()
+	yesStyle := m.proxyIPv6Style(proxyIPv6ClassYesUDPOK)
+	unchStyle := m.proxyIPv6Style(proxyIPv6ClassYesUnchecked)
+	noUDPStyle := m.proxyIPv6Style(proxyIPv6ClassYesNoUDP)
+	noStyle := m.proxyIPv6Style(proxyIPv6ClassNo)
+	if yes == 0 {
+		yesStyle = th.Dim
+	}
+	if no == 0 {
+		noStyle = th.Dim
+	}
+
+	type piece struct {
+		text  string
+		style tui.Style
+	}
+	type seg struct {
+		parts    []piece
+		keep     bool
+		optional bool
+	}
+	segWidth := func(sg seg) int {
+		w := 0
+		for _, p := range sg.parts {
+			w += tui.StringWidth(p.text)
+		}
+		return w
+	}
+	build := func(short bool) (string, []seg) {
+		prefix := "IPv6: "
+		unkLabel, npLabel := "unknown", "not probed"
+		if short {
+			prefix = "v6: "
+			unkLabel, npLabel = "unk", "unprobed"
+		}
+		var segs []seg
+		segs = append(segs, seg{parts: []piece{{fmt.Sprintf("%d yes", yes), yesStyle}}, keep: true})
+		udpParts := []piece{{"(udp: ", th.Dim}}
+		okSt := yesStyle
+		if udpYes == 0 {
+			okSt = th.Dim
+		}
+		udpParts = append(udpParts, piece{fmt.Sprintf("%d ok", udpYes), okSt})
+		if udpUnknown > 0 {
+			udpParts = append(udpParts, piece{", ", th.Dim}, piece{fmt.Sprintf("%d unch", udpUnknown), unchStyle})
+		}
+		if udpNo > 0 {
+			udpParts = append(udpParts, piece{", ", th.Dim}, piece{fmt.Sprintf("%d no", udpNo), noUDPStyle})
+		}
+		udpParts = append(udpParts, piece{")", th.Dim})
+		segs = append(segs, seg{parts: udpParts, keep: true, optional: true})
+		segs = append(segs, seg{parts: []piece{{fmt.Sprintf("%d no", no), noStyle}}})
+		segs = append(segs, seg{parts: []piece{{fmt.Sprintf("%d %s", unknown, unkLabel), th.Dim}}})
+		if notProbed > 0 {
+			segs = append(segs, seg{parts: []piece{{fmt.Sprintf("%d %s", notProbed, npLabel), th.Dim}}})
+		}
+		return prefix, segs
+	}
+
+	gap := 2
+	if b.Width() < 60 {
+		gap = 1
+	}
+	totalWidth := func(prefix string, segs []seg) int {
+		w := tui.StringWidth(prefix)
+		for i, sg := range segs {
+			if i > 0 {
+				w += gap
+			}
+			w += segWidth(sg)
+		}
+		return w
+	}
+	prefix, segs := build(b.Width() < 60)
+	if totalWidth(prefix, segs) > b.Width() {
+		gap = 1
+		prefix, segs = build(true)
+	}
+	for totalWidth(prefix, segs) > b.Width() {
+		drop := -1
+		for i := len(segs) - 1; i >= 0; i-- {
+			if !segs[i].keep {
+				drop = i
+				break
+			}
+		}
+		if drop < 0 {
+			for i := len(segs) - 1; i >= 0; i-- {
+				if segs[i].optional {
+					drop = i
+					break
+				}
+			}
+		}
+		if drop < 0 {
+			break
+		}
+		segs = append(segs[:drop], segs[drop+1:]...)
+	}
+	x := b.Put(prefix, 0, y, th.Dim)
+	for i, sg := range segs {
+		if i > 0 {
+			x += gap
+		}
+		for _, p := range sg.parts {
+			x = b.Put(p.text, x, y, p.style)
+		}
+	}
+}
+
+// drawIPv6LayerFooter fills the extra coverage rows under the IPv6 heatmap
+// with the IPv6 UDP split and dead count in matching colors.
+func (m *topModel) drawIPv6LayerFooter(b *tui.Buffer, y int) {
+	if y >= b.Height() {
+		return
+	}
+	th := m.theme
+	yes, _, _, _, udpYes, udpNo, udpUnknown := m.proxyIPv6Counts()
+	okSt := m.proxyIPv6Style(proxyIPv6ClassYesUDPOK)
+	unchSt := m.proxyIPv6Style(proxyIPv6ClassYesUnchecked)
+	noUDPSt := m.proxyIPv6Style(proxyIPv6ClassYesNoUDP)
+	if udpYes == 0 {
+		okSt = th.Dim
+	}
+	if udpUnknown == 0 {
+		unchSt = th.Dim
+	}
+	if udpNo == 0 {
+		noUDPSt = th.Dim
+	}
+	x := b.Put("IPv6 UDP: ", 0, y, th.Dim)
+	x = b.Put(fmt.Sprintf("%d ok", udpYes), x, y, okSt)
+	x = b.Put("  ", x, y, tui.Style{})
+	x = b.Put(fmt.Sprintf("%d unchecked", udpUnknown), x, y, unchSt)
+	x = b.Put("  ", x, y, tui.Style{})
+	b.Put(fmt.Sprintf("%d no UDP", udpNo), x, y, noUDPSt)
+	if y+1 < b.Height() {
+		dead := 0
+		for _, c := range m.proxyCells {
+			if c.index != 0 && c.state == ProxyCellDead {
+				dead++
+			}
+		}
+		pct := "n/a of IPv6 yes"
+		if yes > 0 {
+			pct = fmt.Sprintf("%d%% of IPv6 yes", udpYes*100/yes)
+		}
+		b.Put(fmt.Sprintf("%s  %d dead  h health layer", pct, dead), 0, y+1, th.Dim)
+	}
 }
 
 // proxyCellASCII is the ASCII-theme glyph for a state.
@@ -438,6 +867,17 @@ type ProxyCellDetail struct {
 	Clients       int64  `json:"clients"`
 	IntervalBytes uint64 `json:"interval_bytes"`
 	AgeSeconds    int64  `json:"age_seconds"`
+	// UDP is the provider's last relay check: ok, no_relay, mismatch or
+	// unchecked, and direct for the direct slot, which has no proxy to check.
+	UDP     string `json:"udp,omitempty"`
+	TCPExit string `json:"tcp_exit,omitempty"`
+	UDPExit string `json:"udp_exit,omitempty"`
+	// IPv6 is the provider's IPv6 verdict for the proxy: yes or no. Empty
+	// means it has no live verdict, which reads as not probed.
+	IPv6 string `json:"ipv6,omitempty"`
+	// IPv6UDP is the relay verdict for a proxy whose IPv6 verdict is yes:
+	// yes, no or mismatch.
+	IPv6UDP string `json:"ipv6_udp,omitempty"`
 }
 
 // fetchProxyCellDetail asks the provider for the full per-proxy records. It is
@@ -509,24 +949,63 @@ func (m *topModel) proxyCellInfo(index int) []string {
 		return nil
 	}
 	st := proxyCellStateName(c.state)
-	addr, intervalBytes, age := "?", "?", "?"
+	addr, intervalBytes, age, udp := "?", "?", "?", "?"
 	clients := int64(c.clients)
 	if d, ok := m.proxyDetail[c.index]; ok {
 		addr = proxyDisplayAddress(d.Addr)
 		intervalBytes = fmt.Sprint(d.IntervalBytes)
 		clients = d.Clients
 		age = tui.Duration(time.Duration(d.AgeSeconds) * time.Second)
+		udp = proxyUDPDisplay(d.UDP)
 	}
 	if index == 0 {
 		addr = "direct (this host)"
 	}
-	return []string{
+	lines := []string{
 		fmt.Sprintf("proxy[%d] %s", c.index, addr),
 		fmt.Sprintf("state %s", st),
+		fmt.Sprintf("udp %s", udp),
 		fmt.Sprintf("clients %d", clients),
 		fmt.Sprintf("bytes in interval %s", intervalBytes),
 		fmt.Sprintf("age %s", age),
 	}
+	if d, ok := m.proxyDetail[c.index]; ok && index != 0 {
+		for _, exit := range []struct{ name, address string }{{"TCP", d.TCPExit}, {"UDP", d.UDPExit}} {
+			if ip := net.ParseIP(exit.address); ip != nil {
+				family := "IPv6"
+				if ip.To4() != nil {
+					family = "IPv4"
+				}
+				lines = append(lines, fmt.Sprintf("%s exit (%s) %s", exit.name, family, ip.String()))
+			}
+		}
+		st := d.IPv6
+		if st == "" {
+			st = "unknown"
+		}
+		lines = append(lines, fmt.Sprintf("IPv6 %s", st))
+	}
+	return lines
+}
+
+// proxyUDPDisplay names a provider UDP check state the way the UDP row does.
+// An empty value is a provider that predates the field.
+func proxyUDPDisplay(state string) string {
+	switch state {
+	case "ok":
+		return "ok"
+	case "no_relay":
+		return "no UDP"
+	case "mismatch":
+		return "mismatch"
+	case "unknown":
+		return "unknown"
+	case "unchecked":
+		return "unchecked"
+	case "direct":
+		return "native (no relay)"
+	}
+	return "?"
 }
 
 // proxyCellIndices returns all proxies represented by a text cell.
@@ -582,6 +1061,9 @@ func (m *topModel) drawProxyPopup(b *tui.Buffer) {
 		return
 	}
 	lines := []string{}
+	// exitCount is the number of trailing lines that are the exit details of
+	// one proxy; a popup too short to show every line keeps those.
+	exitCount := 0
 	if len(m.proxyPopupIndices) > 2 {
 		lines = append(lines, fmt.Sprintf("%d proxies. Worst first", len(m.proxyPopupIndices)))
 	}
@@ -593,6 +1075,9 @@ func (m *topModel) drawProxyPopup(b *tui.Buffer) {
 		lines = append(lines, info[0]+" "+info[1])
 		if len(m.proxyPopupIndices) == 1 {
 			lines = append(lines, info[2:]...)
+			if n := len(info) - 6; n > 0 {
+				exitCount = n
+			}
 		}
 		if len(lines) >= 5 {
 			break
@@ -600,6 +1085,12 @@ func (m *topModel) drawProxyPopup(b *tui.Buffer) {
 	}
 	if len(lines) == 0 {
 		return
+	}
+	// A short popup has too few rows for every line, and the exits are the last
+	// lines, so they would be the ones clipped. Keep the title and the exits and
+	// drop the middle fields that do not fit.
+	if inner := r.H - 2; exitCount > 0 && inner > 0 && len(lines) > inner {
+		lines = fitPopupLines(lines, inner, exitCount)
 	}
 	w := 0
 	for _, line := range lines {
@@ -614,6 +1105,27 @@ func (m *topModel) drawProxyPopup(b *tui.Buffer) {
 	for i, line := range lines {
 		in.Put(tui.Truncate(line, in.Width(), m.theme.ASCII), 0, i, tui.Style{})
 	}
+}
+
+// fitPopupLines cuts lines to fit rows rows: the first line (the title) and the
+// last exitCount lines (the exit details) stay, and the fields between them keep
+// what room is left, in order. When the exits alone do not fit, the last ones
+// stay, so the result never has more than rows lines.
+func fitPopupLines(lines []string, rows int, exitCount int) []string {
+	if rows <= 0 || len(lines) <= rows || exitCount <= 0 || exitCount >= len(lines) {
+		return lines
+	}
+	exits := lines[len(lines)-exitCount:]
+	if rows <= exitCount {
+		return append([]string(nil), exits[exitCount-rows:]...)
+	}
+	middle := lines[1 : len(lines)-exitCount]
+	room := min(rows-1-exitCount, len(middle))
+	out := make([]string, 0, rows)
+	out = append(out, lines[0])
+	out = append(out, middle[:room]...)
+	out = append(out, exits...)
+	return out
 }
 
 // proxyDisplayAddress also protects the screen when an older provider sends a URL.

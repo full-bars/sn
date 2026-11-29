@@ -152,10 +152,11 @@ type topEvent struct {
 }
 
 type topModel struct {
-	theme     tui.Theme
-	providers []Provider
-	cur       int
-	interval  time.Duration
+	theme      tui.Theme
+	colorDepth tui.Depth
+	providers  []Provider
+	cur        int
+	interval   time.Duration
 	// discoveryNote is the warning shown on the footer row when the provider
 	// list came from a pass that ran out of budget. Empty when it did not.
 	discoveryNote string
@@ -252,8 +253,13 @@ type topModel struct {
 	proxyGridW, proxyGridH int
 	// proxyDetail is the full per-proxy records from proxy_cell_detail, keyed
 	// by index, for the hover/click popup. Fetched on demand, not polled.
-	proxyDetail              map[int]ProxyCellDetail
-	proxyDetailAt            time.Time
+	proxyDetail   map[int]ProxyCellDetail
+	proxyDetailAt time.Time
+	// proxyHeatmapIPv6 draws the IPv6 layer instead of the health layer, and
+	// proxyLayerFetch asks the run loop for a detail fetch so the layer has
+	// per-proxy verdicts without waiting for a popup.
+	proxyHeatmapIPv6         bool
+	proxyLayerFetch          bool
 	proxyPopup               bool
 	proxyPopupFetch          bool
 	proxyPopupX, proxyPopupY int
@@ -838,6 +844,14 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			if m.rt.gOK && m.rt.ok {
 				m.rt.showing = !m.rt.showing
 				m.rt.gLast = time.Time{}
+			}
+		case 'h', 'H':
+			// The Proxies panel toggles between the health layer and the IPv6
+			// layer. The IPv6 layer reads the per-proxy verdicts from the
+			// detail map, so turning it on asks for a fetch.
+			m.proxyHeatmapIPv6 = !m.proxyHeatmapIPv6
+			if m.proxyHeatmapIPv6 {
+				m.proxyLayerFetch = true
 			}
 		}
 	}
