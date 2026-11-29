@@ -13,7 +13,7 @@ An extender is a provider that also listens on a port the internet can reach, so
     udp-443:   12.0 MiB     3.0 MiB     0.0 B/s      0.0 B/s     0 now, 40 total
 ```
 
-`in` is the bytes from clients and `out` is the bytes to them. The rates are measured between two samples of the counters. `top` shows the same totals in its Extender box, one row per carrier that has carried traffic, and `/metrics` exports `urnet_extender_carrier_bytes_total{carrier,direction}` and `urnet_extender_carrier_connections{carrier}`.
+`in` is the bytes from clients and `out` is the bytes to them. The rates are measured between two samples of the counters. `top` shows the same totals in its Extender box, one row per carrier that has carried traffic, with an `ipv4` and an `ipv6` row under each carrier. `urnet-tools extender status` prints the same split. `/metrics` exports `urnet_extender_carrier_bytes_total{carrier,direction,family}` and `urnet_extender_carrier_connections{carrier,family}`, with `family` `v4` or `v6`.
 
 These are the bytes this extender relayed. What the network credits depends on the contracts it counts, so these figures measure relayed traffic and are not a statement of earnings. The counts start at zero when the provider starts.
 
