@@ -248,6 +248,14 @@ type topModel struct {
 	proxyCellsAt          time.Time
 	proxyGlow             map[int]proxyGlowSample
 	proxyAfterglowSeconds int
+	// proxyHeatmapStyle picks the Proxies heatmap renderer; the zero value is
+	// Glow, the grid with the state legend.
+	proxyHeatmapStyle heatmapStyle
+	// proxyTimeline is the Timeline renderer's history, one sample per minute
+	// while it is visible, and proxyTimelineGroups is the row count it was
+	// recorded at.
+	proxyTimeline       []proxyTimelineSample
+	proxyTimelineGroups int
 	// proxyGridW and proxyGridH are the text-cell size of the drawn grid, used
 	// for hit testing. Set by drawProxyGrid each frame.
 	proxyGridW, proxyGridH int

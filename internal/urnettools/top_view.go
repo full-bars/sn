@@ -597,9 +597,9 @@ func (m *topModel) drawProxies(b *tui.Buffer) {
 	}
 	if m.hasProxyGridData() && proxiesBoxMode(gridH-footerRows, b.Width()) == proxyBoxGrid {
 		if footerRows == 0 {
-			m.drawProxyGrid(b)
+			m.drawProxyHeatmap(b)
 		} else {
-			m.drawProxyGrid(b.Sub(tui.Rect{W: b.Width(), H: gridH - footerRows}))
+			m.drawProxyHeatmap(b.Sub(tui.Rect{W: b.Width(), H: gridH - footerRows}))
 			m.drawIPv6LayerFooter(b, gridH-footerRows)
 		}
 		return

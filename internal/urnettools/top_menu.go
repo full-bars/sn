@@ -15,6 +15,7 @@ const (
 	topMenuTheme = iota
 	topMenuGraph
 	topMenuAfterglow
+	topMenuHeatmap
 	topMenuRows
 )
 
@@ -32,6 +33,7 @@ func (m *topModel) applySettings(s topSettings) {
 		m.graph = g
 	}
 	m.proxyAfterglowSeconds = s.ProxyAfterglowSeconds
+	m.proxyHeatmapStyle = s.ProxyHeatmapStyle
 	m.layout = topLayout{SideWidth: s.LayoutSideWidth, Dividers: s.LayoutDividers}
 }
 
@@ -45,7 +47,7 @@ func (m *topModel) settings() topSettings {
 	if m.themeLocked {
 		theme = m.savedTheme
 	}
-	return topSettings{Theme: theme, Graph: m.graph.String(), ProxyAfterglowSeconds: m.proxyAfterglowSeconds, LayoutSideWidth: m.layout.SideWidth, LayoutDividers: m.layout.Dividers}
+	return topSettings{Theme: theme, Graph: m.graph.String(), ProxyAfterglowSeconds: m.proxyAfterglowSeconds, ProxyHeatmapStyle: m.proxyHeatmapStyle, LayoutSideWidth: m.layout.SideWidth, LayoutDividers: m.layout.Dividers}
 }
 
 // menuHandle applies one input event while the menu is open. It reports whether
@@ -124,6 +126,13 @@ func (m *topModel) menuCycle(d int) {
 			seconds = defaultProxyAfterglowSeconds
 		}
 		m.proxyAfterglowSeconds = (seconds-1+d+60)%60 + 1
+	case topMenuHeatmap:
+		n := len(heatmapStyles)
+		i := slices.Index(heatmapStyles[:], m.proxyHeatmapStyle)
+		if i < 0 {
+			i = 0
+		}
+		m.proxyHeatmapStyle = heatmapStyles[((i+d)%n+n)%n]
 	}
 	if err := saveTopSettings(m.settingsPath, m.settings()); err != nil {
 		m.menuNote = "could not save: " + err.Error()
@@ -142,6 +151,7 @@ func (m *topModel) drawMenu(b *tui.Buffer) {
 		topMenuTheme:     {"Theme", m.theme.Name},
 		topMenuGraph:     {"Graph style", m.graph.String()},
 		topMenuAfterglow: {"Proxy afterglow", strconv.Itoa(seconds) + " s"},
+		topMenuHeatmap:   {"Heatmap style", m.proxyHeatmapStyle.String()},
 	}
 	const w = 46
 	h := topMenuRows + 6
