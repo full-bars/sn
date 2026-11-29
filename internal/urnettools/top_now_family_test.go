@@ -198,13 +198,13 @@ func TestTopNowFamilyBytesRespawnUsesSingleBaseline(t *testing.T) {
 	if !strings.Contains(got, "billed    100.0 GiB") {
 		t.Fatalf("expected session billed total 100.0 GiB in output:\n%s", got)
 	}
-	if !strings.Contains(got, "  ipv4      2.0 GiB      20%") || !strings.Contains(got, "  ipv6      8.0 GiB      80%") {
+	if !strings.Contains(got, "  live v4   2.0 GiB      20%") || !strings.Contains(got, "  live v6   8.0 GiB      80%") {
 		t.Fatalf("expected live-baseline billable split 2.0 GiB (20%%) / 8.0 GiB (80%%):\n%s", got)
 	}
 	if !strings.Contains(got, "moved     200.0 GiB") {
 		t.Fatalf("expected session moved total 200.0 GiB in output:\n%s", got)
 	}
-	if !strings.Contains(got, "  ipv4      5.0 GiB      25%") || !strings.Contains(got, "  ipv6     15.0 GiB      75%") {
+	if !strings.Contains(got, "  live v4   5.0 GiB      25%") || !strings.Contains(got, "  live v6  15.0 GiB      75%") {
 		t.Fatalf("expected live-baseline total split 5.0 GiB (25%%) / 15.0 GiB (75%%):\n%s", got)
 	}
 	if strings.Contains(got, "92.0 GiB") || strings.Contains(got, "185.0 GiB") {
@@ -246,7 +246,7 @@ func TestTopNowFamilyOlderProviderAndZeroTraffic(t *testing.T) {
 		if strings.Count(got, "  ipv4         0 B/s") != 2 || strings.Count(got, "  ipv6         0 B/s") != 2 {
 			t.Fatalf("expected two zero rate split pairs:\n%s", got)
 		}
-		if strings.Count(got, "  ipv4         0 B  ") != 2 || strings.Count(got, "  ipv6         0 B  ") != 2 {
+		if strings.Count(got, "  live v4      0 B") != 2 || strings.Count(got, "  live v6      0 B") != 2 {
 			t.Fatalf("expected two zero byte split pairs:\n%s", got)
 		}
 		for _, line := range strings.Split(got, "\n") {
@@ -270,7 +270,7 @@ func TestTopNowFamilyShareAndNarrowBox(t *testing.T) {
 			t.Fatalf("familyShare(30.5, 7.7) = (%d, %d, %v), want (80, 20, false)", p4, p6, idle)
 		}
 		b := tui.New(28, 2)
-		m.kvFamilySplit(b, 0, "38.2 MiB/s", v4, v6, tui.Rate, v4Style, v6Style)
+		m.kvFamilySplit(b, 0, "38.2 MiB/s", v4, v6, familyRateRowKeys, tui.Rate, v4Style, v6Style)
 		lines := strings.Split(strings.TrimRight(b.String(), "\n"), "\n")
 		if len(lines) != 2 {
 			t.Fatalf("expected 2 lines, got %d: %q", len(lines), lines)
@@ -297,7 +297,7 @@ func TestTopNowFamilyShareAndNarrowBox(t *testing.T) {
 
 	t.Run("both zero shows no percent", func(t *testing.T) {
 		b := tui.New(28, 2)
-		m.kvFamilySplit(b, 0, "0 B/s", 0, 0, tui.Rate, m.theme.Dim, m.theme.Dim)
+		m.kvFamilySplit(b, 0, "0 B/s", 0, 0, familyRateRowKeys, tui.Rate, m.theme.Dim, m.theme.Dim)
 		plain := b.String()
 		if strings.Contains(plain, "%") {
 			t.Fatalf("both zero should show no percent:\n%s", plain)
@@ -312,7 +312,7 @@ func TestTopNowFamilyShareAndNarrowBox(t *testing.T) {
 		// 10 (key col) + 10 ("30.5 MiB/s") + 1 (gap) + 3 ("80%") = 24, so at
 		// width 23 the percent drops and both numbers stay whole.
 		b23 := tui.New(23, 2)
-		m.kvFamilySplit(b23, 0, "38.2 MiB/s", 30.5*mib, 7.7*mib, tui.Rate, v4Style, v6Style)
+		m.kvFamilySplit(b23, 0, "38.2 MiB/s", 30.5*mib, 7.7*mib, familyRateRowKeys, tui.Rate, v4Style, v6Style)
 		plain23 := b23.String()
 		if strings.Contains(plain23, "%") {
 			t.Fatalf("width 23 should drop percent:\n%s", plain23)
@@ -322,7 +322,7 @@ func TestTopNowFamilyShareAndNarrowBox(t *testing.T) {
 		}
 
 		b24 := tui.New(24, 2)
-		m.kvFamilySplit(b24, 0, "38.2 MiB/s", 30.5*mib, 7.7*mib, tui.Rate, v4Style, v6Style)
+		m.kvFamilySplit(b24, 0, "38.2 MiB/s", 30.5*mib, 7.7*mib, familyRateRowKeys, tui.Rate, v4Style, v6Style)
 		lines24 := strings.Split(strings.TrimRight(b24.String(), "\n"), "\n")
 		if want := "  ipv4    30.5 MiB/s 80%"; lines24[0] != want {
 			t.Fatalf("width 24 row 0 = %q, want %q", lines24[0], want)
@@ -336,7 +336,7 @@ func TestTopNowFamilyShareAndNarrowBox(t *testing.T) {
 		mono := newTestModel(tui.MonoTheme(), topProviders(1), clock)
 		mv4, mv6 := familyPalette(mono.theme)
 		b := tui.New(28, 2)
-		mono.kvFamilySplit(b, 0, "38.2 MiB/s", 30.5*(1<<20), 7.7*(1<<20), tui.Rate, mv4, mv6)
+		mono.kvFamilySplit(b, 0, "38.2 MiB/s", 30.5*(1<<20), 7.7*(1<<20), familyRateRowKeys, tui.Rate, mv4, mv6)
 		if got := b.Cell(10, 0).Style; got != (tui.Style{}) {
 			t.Fatalf("mono v4 style = %+v, want plain", got)
 		}
@@ -419,8 +419,9 @@ func TestTopNowFamilyHeightBudgetPreservesResourcesAndExtender(t *testing.T) {
 	if !mExt.showFamilyRates || !mExt.showFamilyBytes || !mExt.showExtender {
 		t.Fatalf("expected all family rows and extender at 120x40 (rates=%v bytes=%v ext=%v)", mExt.showFamilyRates, mExt.showFamilyBytes, mExt.showExtender)
 	}
-	if strings.Count(got40, "  ipv4") != 4 || strings.Count(got40, "  ipv6") != 4 {
-		t.Fatalf("expected 4 ipv4 and 4 ipv6 rows at 120x40:\n%s", got40)
+	if strings.Count(got40, "  ipv4") != 2 || strings.Count(got40, "  live v4") != 2 ||
+		strings.Count(got40, "  ipv6") != 2 || strings.Count(got40, "  live v6") != 2 {
+		t.Fatalf("expected 2 rate and 2 live rows per family at 120x40:\n%s", got40)
 	}
 	if !strings.Contains(got40, "Resources") {
 		t.Fatalf("Resources must stay visible at 120x40:\n%s", got40)
