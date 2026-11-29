@@ -256,13 +256,13 @@ func (bw *ProxyBandwidth) Snapshot() *ProxyBandwidth {
 		return nil
 	}
 	out := &ProxyBandwidth{}
+	// Every base and IPv6 pair is read under trafficMu, together, so the copy
+	// cannot hold IPv6 bytes above the matching base.
+	bw.trafficMu.Lock()
 	out.TotalRx.Store(bw.TotalRx.Load())
 	out.TotalTx.Store(bw.TotalTx.Load())
 	out.BillableRx.Store(bw.BillableRx.Load())
 	out.BillableTx.Store(bw.BillableTx.Load())
-	// The base and IPv6 pairs are read under trafficMu, together, so the copy
-	// cannot hold IPv6 bytes above the matching base.
-	bw.trafficMu.Lock()
 	out.TotalRxV6.Store(bw.TotalRxV6.Load())
 	out.TotalTxV6.Store(bw.TotalTxV6.Load())
 	out.BillableRxV6.Store(bw.BillableRxV6.Load())
