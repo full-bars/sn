@@ -114,6 +114,45 @@ Exclusion uses `proxy remove --match=<pattern>`. Matching removes proxies and pe
 
 The dashboard uses the writable `/root/.urnetwork` mount for its settings when that mount is present. Use a named volume or a bind mount and reuse it when recreating the container. An anonymous volume is not automatically reused. Without a writable state mount, settings remain in the container and can be lost on recreation. Terminal colors follow `TERM` and `COLORTERM` when they are set on the host. Container network interfaces describe the container namespace, not necessarily the host network.
 
+## The Proxies heatmap in `urnet-tools top`
+
+The Proxies panel turns into a heatmap grid when the window has room: one dot per proxy, two dots stacked in a text cell when the pool is dense. The count for the direct connection is separate from the proxy counts, and a cell that holds more than one proxy shows the worst state in its group. Hover or click a cell for the address, state and clients of the proxies it holds.
+
+Colors use a lit-on-dark palette on every color theme (`default`, `neon` and the rest), so live proxies stand out from dead ones by lightness as well as hue:
+
+| State | Truecolor | xterm 256 | ANSI 16 |
+| --- | --- | --- | --- |
+| up, UDP ok | `#87FB67` | `119` | `10` |
+| up, UDP unchecked | `#4C9A3A` | `71` | `2` |
+| up, no UDP (`no_relay`, `mismatch`) | `#EFF7BB` | `229` | `11` |
+| connecting | `#0099FF` | `33` | `12` |
+| dropped | `#007ACC` | `32` | `6` |
+| parked | `#4B5563` | `240` | `7` dim |
+| dead | `#1C232B` | `235` | `8` |
+
+The up shades brighten slightly with throughput. `NO_COLOR`, the mono theme, the ASCII theme and the colorblind theme keep their own symbols and colors.
+
+### The IPv6 layer on key `h`
+
+Press `h` to switch the Proxies heatmap from the health layer to the IPv6 layer, and again to go back. The choice lasts for the session and is not saved in `top.conf`. The panel title reads `Proxies [IPv6]` while the layer is on.
+
+| IPv6 state | Truecolor | xterm 256 | ANSI 16 |
+| --- | --- | --- | --- |
+| yes, UDP ok | `#0099FF` | `33` | `12` |
+| yes, UDP unchecked | `#2F6F9F` | `25` | `4` |
+| yes, no UDP | `#EFF7BB` | `229` | `11` |
+| no | `#5B6674` | `242` | `7` |
+| unknown or not probed | `#16324D` | `17` | `6` |
+| dead | `#1C232B` | `235` | `8` |
+
+The legend under the grid switches to `yes`, `no`, `unknown` and `not probed` counts with the UDP split in the matching colors. On a panel 12 rows or taller, two rows under the grid carry the IPv6 UDP split and how much of the IPv6 pool answers UDP ok. Hit testing, the per-proxy popup and the `m` menu keep working in both layers.
+
+The provider answers per proxy from state it already keeps: the IPv6 verdict is the pin ledger's trusted answer for that proxy, and the UDP row is the last completed relay check with its TCP and UDP exits. The provider starts no check and no probe to fill the panel. A proxy with no live verdict reads `unknown`, and its popup reads `IPv6 unknown`.
+
+### Heatmap styles
+
+The `m` menu has a `Heatmap style` row that cycles six ways to draw the same pool: `Glow` (the default grid with the state legend), `Aurora` (waves across contiguous index ranges), `Sonar` (angle is index order, distance is throughput), `Locality` (adjacent indices along a Hilbert curve), `Blocks` (index ranges as health rectangles) and `Timeline` (one column per minute while the panel is visible). The choice is saved as `proxy.heatmap_style` in `top.conf`, and an unknown or missing value falls back to `Glow`.
+
 ## Targeting and Selectors
 
 The tool accepts selectors in both space-separated and equals-separated format (`--flag value` or `--flag=value`):
