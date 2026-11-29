@@ -95,7 +95,7 @@ type proxyScanConfig struct {
 // scanCandidates selects identities that have no result newer than the scan
 // generation marker. It never changes stored result times: a forced check
 // bypasses the freshness gate inside the store instead.
-func scanCandidates(now time.Time, start time.Time, online []*connect.ProxySettings, lookup func(string) *proxyUDPCheckEntry) []proxyScanCandidate {
+func scanCandidates(now time.Time, start time.Time, online []*connect.ProxySettings, lookup func(string) (time.Time, bool)) []proxyScanCandidate {
 	seen := make(map[string]bool, len(online))
 	out := make([]proxyScanCandidate, 0, len(online))
 	for _, settings := range online {
@@ -107,7 +107,9 @@ func scanCandidates(now time.Time, start time.Time, online []*connect.ProxySetti
 			continue
 		}
 		seen[key] = true
-		if entry := lookup(key); entry != nil && !entry.at.IsZero() && !entry.at.Before(start) {
+		// the stamp is read through the store, so the scan never reads a field a
+		// completing check is writing
+		if at, ok := lookup(key); ok && !at.IsZero() && !at.Before(start) {
 			continue
 		}
 		out = append(out, proxyScanCandidate{udpProbeCandidate: udpProbeCandidate{key: key, online: true}, settings: settings})
@@ -480,11 +482,7 @@ func startProxyScan(parent context.Context) (bool, string) {
 		runner.finish(SnapshotProxyScan{Started: start, Reason: "error"})
 		return false, err.Error()
 	}
-	candidates := scanCandidates(now, start, settings, func(key string) *proxyUDPCheckEntry {
-		globalProxyUDPCheck.mu.Lock()
-		defer globalProxyUDPCheck.mu.Unlock()
-		return globalProxyUDPCheck.cachedEntryLocked(key)
-	})
+	candidates := scanCandidates(now, start, settings, globalProxyUDPCheck.scanEntryAt)
 
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
