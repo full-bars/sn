@@ -31,6 +31,19 @@ type ProxyCellDetail struct {
 	Clients       int64  `json:"clients"`
 	IntervalBytes uint64 `json:"interval_bytes"`
 	AgeSeconds    int64  `json:"age_seconds"`
+	// UDP is the last completed relay check: ok, no_relay, mismatch or
+	// unknown, and direct for the direct slot, which has no proxy to check.
+	UDP     string `json:"udp,omitempty"`
+	TCPExit string `json:"tcp_exit,omitempty"`
+	UDPExit string `json:"udp_exit,omitempty"`
+	// IPv6 is the pin ledger's trusted verdict for the proxy: yes or no.
+	// Absent means no live verdict, which the client shows as not probed.
+	IPv6 string `json:"ipv6,omitempty"`
+	// IPv6UDP restates the relay verdict for a proxy whose IPv6 verdict is
+	// yes: yes, no or mismatch. A proxy with no working UDP relay carries no
+	// client UDP, over IPv4 or IPv6, so the relay verdict is the only UDP
+	// evidence this provider collects per proxy.
+	IPv6UDP string `json:"ipv6_udp,omitempty"`
 }
 
 type proxyCellRaw struct {
@@ -235,6 +248,7 @@ func (c *proxyCellStore) Detail(now time.Time) []ProxyCellDetail {
 		if clients < 0 {
 			clients = 0
 		}
+		udp, tcpExit, udpExit, ipv6, ipv6UDP := proxyCellCheckDetail(p)
 		out = append(out, ProxyCellDetail{
 			Index:         p.Index,
 			Addr:          proxyCellSafeAddress(p.Index, p.Addr),
@@ -242,9 +256,43 @@ func (c *proxyCellStore) Detail(now time.Time) []ProxyCellDetail {
 			Clients:       clients,
 			IntervalBytes: deltas[p.Index],
 			AgeSeconds:    int64(p.Age / time.Second),
+			UDP:           udp,
+			TCPExit:       tcpExit,
+			UDPExit:       udpExit,
+			IPv6:          ipv6,
+			IPv6UDP:       ipv6UDP,
 		})
 	}
 	return out
+}
+
+// proxyCellCheckDetail reads the read-only check state for one proxy: the last
+// UDP relay verdict with its exits, and the IPv6 pin ledger's verdict. The
+// direct slot has no proxy to check, so its UDP row reads direct and it carries
+// no exits or IPv6 verdict. IPv6UDP restates the relay verdict for a proxy whose
+// IPv6 verdict is yes, because a proxy with no working UDP relay carries no
+// client UDP at all, over IPv4 or IPv6.
+func proxyCellCheckDetail(p proxyCellRaw) (udp, tcpExit, udpExit, ipv6, ipv6UDP string) {
+	if p.Index == 0 {
+		return "direct", "", "", "", ""
+	}
+	detail := globalProxyUDPCheck.detailFor(p.Key)
+	udp, tcpExit, udpExit = detail.Status, detail.TCPExit, detail.UDPExit
+	switch currentV6Pins().verdict(p.Key) {
+	case v6Yes:
+		ipv6 = "yes"
+		switch udp {
+		case "ok":
+			ipv6UDP = "yes"
+		case "no_relay":
+			ipv6UDP = "no"
+		case "mismatch":
+			ipv6UDP = "mismatch"
+		}
+	case v6No:
+		ipv6 = "no"
+	}
+	return udp, tcpExit, udpExit, ipv6, ipv6UDP
 }
 
 // proxyCellSafeAddress limits the detail response to a dial host and port.

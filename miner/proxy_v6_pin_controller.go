@@ -468,6 +468,17 @@ func currentV6Pins() *v6PinController {
 	return processV6Pins
 }
 
+// verdict is the ledger's trusted IPv6 answer for a proxy key: yes or no
+// inside the entry's window, unknown for a missing or expired entry. It is
+// read-only and never starts a probe, so a reporting path can ask per proxy on
+// every poll. A nil controller (no provider run) answers unknown.
+func (self *v6PinController) verdict(key string) v6Verdict {
+	if self == nil || self.ledger == nil {
+		return v6Unknown
+	}
+	return self.ledger.Verdict(key)
+}
+
 // stopV6LedgerWritesForDrain is the hot-swap parent's side: from the start
 // of its drain its closing transports only produce stale evidence, so it
 // writes once and stops.
