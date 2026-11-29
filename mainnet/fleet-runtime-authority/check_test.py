@@ -29,6 +29,7 @@ SPEC_VERSION = 8001
 CODE = b"\x52\xbc\x53\x76synthetic runtime code"
 METADATA = b"meta\x0esynthetic runtime metadata"
 COMMIT = "ab" * 20
+TAG_OBJECT = "ef" * 20
 HEAD = "0x" + "50" * 32
 VERSION = {"specName": "synthetic-subtensor", "specVersion": SPEC_VERSION, "transactionVersion": 1, "stateVersion": 1}
 
@@ -57,9 +58,10 @@ class Upstream:
     """The chain at each endpoint and the release at upstream, by URL. Assets
     maps a published asset's name to its bytes; no release answers 404."""
 
-    def __init__(self, assets, release=True):
+    def __init__(self, assets, release=True, annotated=False):
         self.assets = dict(assets)
         self.release = release
+        self.annotated = annotated
 
     def fetch(self, request, timeout=120):
         url = request.full_url
@@ -73,7 +75,13 @@ class Upstream:
             names = sorted(self.assets)
             return json.dumps({"tag_name": f"v{SPEC_VERSION}", "assets": [{"name": name, "browser_download_url": downloads + name} for name in names]}).encode()
         if url.endswith(f"/repos/{REPO}/git/ref/tags/v{SPEC_VERSION}"):
-            return json.dumps({"ref": f"refs/tags/v{SPEC_VERSION}", "object": {"sha": COMMIT, "type": "commit"}}).encode()
+            if self.annotated:
+                target = {"sha": TAG_OBJECT, "type": "tag"}
+            else:
+                target = {"sha": COMMIT, "type": "commit"}
+            return json.dumps({"ref": f"refs/tags/v{SPEC_VERSION}", "object": target}).encode()
+        if url.endswith(f"/repos/{REPO}/git/tags/{TAG_OBJECT}"):
+            return json.dumps({"sha": TAG_OBJECT, "object": {"sha": COMMIT, "type": "commit"}}).encode()
         raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
 
     def rpc(self, url, method, params):
@@ -154,6 +162,12 @@ class Check(unittest.TestCase):
         for url in RPCS:
             self.assertIn(f"FAIL release wasm code hash vs {url} :code: {blake2b_256(other)}", output)
         self.assertIn("NOT VERIFIED release deployment code hash", output)
+
+    def test_annotated_release_tag_resolves_to_its_commit(self):
+        status, output = run_check(Upstream(release_assets(deployment=True), annotated=True))
+        self.assertEqual(status, 0, output)
+        self.assertIn(f"ok   release tag target: {COMMIT}", output)
+        self.assertNotIn("FAIL", output)
 
     def test_release_without_any_code_asset_is_not_verified(self):
         status, output = run_check(Upstream(release_assets(wasm=None)))

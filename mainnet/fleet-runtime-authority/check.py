@@ -99,11 +99,17 @@ def observe_release(repo, spec_version):
     deployment = asset("deployment.json")
     wasm = asset("subtensor.wasm")
     tag = github(f"git/ref/tags/v{spec_version}")
+    # A lightweight tag names its commit directly; an annotated tag names a tag
+    # object, which names the commit. Follow each tag object to its target.
+    target = None if tag is None else tag["object"]
+    while target is not None and target["type"] == "tag":
+        object_ = github(f"git/tags/{target['sha']}")
+        target = None if object_ is None else object_["object"]
     return {
         "published": release is not None,
         "assets": sorted(assets),
         "deployment": None if deployment is None else json.loads(deployment),
-        "tag_target": None if tag is None else tag["object"]["sha"],
+        "tag_target": None if target is None else target["sha"],
         "wasm_code_hash": None if wasm is None else blake2b_256(wasm),
     }
 
