@@ -155,6 +155,53 @@ func TestRepublishedRegistryKeepsItsIPv6BytesCountedOnce(t *testing.T) {
 	}
 }
 
+// Two records that retire at the same registry index each keep their IPv6
+// bytes. The index is reused by the record that replaces a departed proxy, so
+// keying the retirement figure by index alone dropped the first record's bytes
+// when the second one retired.
+func TestRetiredRecordsAtOneIndexKeepTheirIPv6Bytes(t *testing.T) {
+	withTempHome(t)
+	swapMetricsCounterStore(t, filepath.Join(t.TempDir(), "counters.json"))
+	resetControlRuntimeForTest()
+	t.Cleanup(resetControlRuntimeForTest)
+
+	// Record A counts its IPv6 bytes and then leaves the registry: index 11
+	// retires with A's figure.
+	first := bandwidth.NewRegistry()
+	a := first.Register(11)
+	storeIPv6(a, 1_000, 100, 500, 60, 2_000, 40, 900, 30)
+	controlRuntime.setBandwidthRegistry(first)
+	if err := metricsCounters.flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	controlRuntime.setBandwidthRegistry(bandwidth.NewRegistry())
+	retired := readTrafficV6()
+	if want := (trafficV6{60, 30, 100, 40}); retired != want {
+		t.Fatalf("IPv6 totals after A retired = %+v, want %+v", retired, want)
+	}
+
+	// A replacement record B registers at the same index and counts more.
+	second := bandwidth.NewRegistry()
+	b := second.Register(11)
+	storeIPv6(b, 200, 20, 100, 12, 60, 6, 40, 4)
+	controlRuntime.setBandwidthRegistry(second)
+	live := readTrafficV6()
+	if want := (trafficV6{72, 34, 120, 46}); live != want {
+		t.Fatalf("IPv6 totals with B live = %+v, want A's figure plus B's = %+v", live, want)
+	}
+
+	// B retires too. A's bytes must stay counted: the total is A's figure
+	// plus B's, not B's alone.
+	controlRuntime.setBandwidthRegistry(bandwidth.NewRegistry())
+	after := readTrafficV6()
+	if after != live {
+		t.Fatalf("IPv6 totals after B retired = %+v, want the reading while B was live %+v", after, live)
+	}
+	if after.totalRx != 120 || after.billableRx != 72 {
+		t.Fatalf("A's retired IPv6 bytes were dropped: total rx %d billable rx %d, want 120/72", after.totalRx, after.billableRx)
+	}
+}
+
 // The IPv6 counters keep the provider lifetime rule: they start at zero on
 // every start and are never written to the counter store, so a restart resumes
 // the base totals and begins the IPv6 share again.
