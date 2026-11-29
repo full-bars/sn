@@ -182,6 +182,18 @@ func (s *controlRuntimeState) setBandwidthRegistry(registry *bandwidth.ProxyRegi
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// A registry this run publishes replaces the previous one, and the entries
+	// it no longer carries stop being live here. Their base totals already
+	// continue through the persisted counter store; their IPv6 counters have no
+	// other carrier, so their final values move into the store's in-memory
+	// retirement total before the new registry is published. Both happen under
+	// s.mu, so no reader can see the new live set with the departed entries'
+	// IPv6 bytes counted neither live nor retired.
+	if prev := s.registry; prev != nil && prev != registry {
+		for index, bw := range prev.Snapshot() {
+			metricsCounters.retireProxyV6(index, bw)
+		}
+	}
 	s.registry = registry
 }
 
@@ -297,7 +309,17 @@ func (s *controlRuntimeState) trafficReading() trafficReading {
 	reading.TotalTx += retired.TotalTx
 	reading.ContractUsedIngress += retired.ContractUsedIngress
 	reading.ContractUsedEgress += retired.ContractUsedEgress
-	if snapshot == nil && retired.isZero() {
+	// The IPv6 share of a departed entry is carried in the store (the counters
+	// are not persisted), so it is added here: those bytes were counted in this
+	// process and the live sum no longer has them. All four IPv6 totals
+	// therefore never step down within a run, and the IPv4 remainder stays
+	// inside the base totals above.
+	retiredV6 := metricsCounters.retiredV6Totals(snapshot)
+	reading.BillableRxV6 += retiredV6.BillableRx
+	reading.BillableTxV6 += retiredV6.BillableTx
+	reading.TotalRxV6 += retiredV6.TotalRx
+	reading.TotalTxV6 += retiredV6.TotalTx
+	if snapshot == nil && retired.isZero() && retiredV6.isZero() {
 		return reading
 	}
 	reading.OK = true
