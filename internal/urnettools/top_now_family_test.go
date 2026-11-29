@@ -470,8 +470,50 @@ func TestTopNowFamilyBytesClearedWhenProviderLost(t *testing.T) {
 	}
 }
 
-// The family rate rows follow the same live window as the parent rate, not the
-// snapshot's once-a-second figure.
+// The demo source carries the same split a real provider does, so `--demo`
+// draws the family rows and they agree with the live counters it reports.
+func TestDemoSourceCarriesTheFamilySplit(t *testing.T) {
+	now := time.Date(2026, 9, 21, 12, 0, 0, 0, time.UTC)
+	src := newDemoTopSource(func() time.Time { return now })
+	now = now.Add(2 * time.Second)
+
+	snap, err := src.Fetch(Provider{})
+	if err != nil || snap == nil {
+		t.Fatalf("demo fetch: %v %v", snap, err)
+	}
+	if snap.Traffic == nil || snap.Traffic.Directions == nil || snap.Traffic.Directions.Families == nil {
+		t.Fatalf("demo snapshot has no family block: %+v", snap.Traffic)
+	}
+	f := snap.Traffic.Directions.Families
+	if f.BillableRx.V4.NowBps <= 0 || f.BillableRx.V6.NowBps <= 0 {
+		t.Fatalf("demo family rates are empty: %+v", f.BillableRx)
+	}
+	// Each split pair sums to its directional figure (to the rounding of whole
+	// bytes per second).
+	pair := func(s SnapshotFamilySplit) float64 { return s.V4.NowBps + s.V6.NowBps }
+	if got, want := pair(f.BillableRx), snap.Traffic.Directions.BillableRx.NowBps; math.Abs(got-want) > 2 {
+		t.Fatalf("billable rx family pair %v does not sum to %v", got, want)
+	}
+	if got, want := pair(f.TotalTx), snap.Traffic.Directions.TotalTx.NowBps; math.Abs(got-want) > 2 {
+		t.Fatalf("total tx family pair %v does not sum to %v", got, want)
+	}
+
+	lt, err := src.(topTrafficSource).FetchTraffic(Provider{})
+	if err != nil || lt == nil {
+		t.Fatalf("demo traffic: %v %v", lt, err)
+	}
+	fb := familyBytesFromLive(lt)
+	if !fb.ok {
+		t.Fatalf("demo live reply carries no family split: %+v", lt)
+	}
+	if fb.billableV4+fb.billableV6 != lt.BillableBytes {
+		t.Fatalf("billable split %d+%d does not sum to %d", fb.billableV4, fb.billableV6, lt.BillableBytes)
+	}
+	if fb.totalV4+fb.totalV6 != lt.TotalBytes {
+		t.Fatalf("total split %d+%d does not sum to %d", fb.totalV4, fb.totalV6, lt.TotalBytes)
+	}
+}
+
 func TestTopNowFamilyRatesFollowLiveWindow(t *testing.T) {
 	const kib = 1 << 10
 	clock := &fakeClock{t: topBase}
