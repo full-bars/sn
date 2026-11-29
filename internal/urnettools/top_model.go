@@ -392,6 +392,19 @@ func (m *topModel) applyExtender(gen int, reading ExtenderReading) {
 	}
 }
 
+// wantProxyDetail reports whether the run loop should fetch proxy detail now.
+func (m *topModel) wantProxyDetail(now time.Time) bool {
+	if (m.proxyPopup && m.proxyPopupFetch) || m.proxyLayerFetch {
+		if m.proxyDetailAt.IsZero() || now.Sub(m.proxyDetailAt) >= 5*time.Second {
+			m.proxyPopupFetch = false
+			m.proxyLayerFetch = false
+			return true
+		}
+		return false
+	}
+	return len(m.proxyCells) > 0 && (m.proxyDetailAt.IsZero() || now.Sub(m.proxyDetailAt) >= 15*time.Second)
+}
+
 // wantFetch reports whether a snapshot should be requested now and, if so,
 // marks one in flight. A connected provider is polled every interval, though
 // never faster than topSnapshotEvery; a silent one is retried on the

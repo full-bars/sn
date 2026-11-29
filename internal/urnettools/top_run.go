@@ -237,19 +237,8 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 			lastMouse = m.mouse
 		}
 		if !detailBusy && m.cur >= 0 && m.cur < len(m.providers) {
-			if _, ok := src.(socketTopSource); ok {
-				if (m.proxyPopup && m.proxyPopupFetch) || m.proxyLayerFetch {
-					m.proxyPopupFetch = false
-					m.proxyLayerFetch = false
-					if m.proxyDetailAt.IsZero() || m.now().Sub(m.proxyDetailAt) >= 5*time.Second {
-						fetchDetail(m.gen, m.providers[m.cur])
-					}
-				} else if len(m.proxyCells) > 0 && (m.proxyDetailAt.IsZero() || m.now().Sub(m.proxyDetailAt) >= 15*time.Second) {
-					// Keep the detail map fresh enough that turning on the
-					// IPv6 layer draws verdicts instead of a pool of unknowns,
-					// without paying for a poll per grid refresh.
-					fetchDetail(m.gen, m.providers[m.cur])
-				}
+			if _, ok := src.(socketTopSource); ok && m.wantProxyDetail(m.now()) {
+				fetchDetail(m.gen, m.providers[m.cur])
 			}
 		}
 		if gen, p, ok := m.wantFetch(m.now()); ok {
