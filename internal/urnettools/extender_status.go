@@ -33,6 +33,17 @@ type ExtenderCarrierBytes struct {
 	LiveConns    uint64   `json:"live_conns"`
 	ConnsTotal   uint64   `json:"conns_total"`
 	Minutes      []uint32 `json:"minutes,omitempty"`
+	// The IP family split of the same figures. Every relayed byte and
+	// connection is counted in exactly one family, so each total above is the
+	// sum of its two fields here. Omitted by a provider that predates the split.
+	IngressBytesV4 uint64 `json:"ingress_bytes_v4,omitempty"`
+	IngressBytesV6 uint64 `json:"ingress_bytes_v6,omitempty"`
+	EgressBytesV4  uint64 `json:"egress_bytes_v4,omitempty"`
+	EgressBytesV6  uint64 `json:"egress_bytes_v6,omitempty"`
+	LiveConnsV4    uint64 `json:"live_conns_v4,omitempty"`
+	LiveConnsV6    uint64 `json:"live_conns_v6,omitempty"`
+	ConnsTotalV4   uint64 `json:"conns_total_v4,omitempty"`
+	ConnsTotalV6   uint64 `json:"conns_total_v6,omitempty"`
 }
 
 // ExtenderCarrierStats holds cumulative served and refused request counts for one carrier.
@@ -308,20 +319,32 @@ func formatExtenderCarrierStats(w io.Writer, carriers []ExtenderCarrierStats) {
 }
 
 // formatExtenderTraffic prints the traffic this extender relayed, per carrier, in
-// human units. "in" is from clients and "out" is to clients.
+// human units. "in" is from clients and "out" is to clients. A carrier that
+// counted any family figures gets an ipv4 and an ipv6 row under it, aligned
+// with the carrier row, so the split reads as part of the same table.
 func formatExtenderTraffic(w io.Writer, carriers []ExtenderCarrierBytes) {
 	if len(carriers) == 0 {
 		return
 	}
 	fmt.Fprintln(w, "  Traffic relayed (since the provider started):")
 	fmt.Fprintf(w, "    %-9s %11s %11s %12s %12s  %s\n", "carrier", "in", "out", "rate in", "rate out", "connections")
+	row := func(name string, in, out uint64, rateIn, rateOut string, live, total uint64) {
+		fmt.Fprintf(w, "    %-9s %11s %11s %12s %12s  %d now, %d total\n", name,
+			formatBytes(float64(in)), formatBytes(float64(out)), rateIn, rateOut, live, total)
+	}
 	var in, out uint64
 	for _, c := range carriers {
 		in += c.IngressBytes
 		out += c.EgressBytes
-		fmt.Fprintf(w, "    %-9s %11s %11s %12s %12s  %d now, %d total\n", c.Carrier+":",
-			formatBytes(float64(c.IngressBytes)), formatBytes(float64(c.EgressBytes)),
+		row(c.Carrier+":", c.IngressBytes, c.EgressBytes,
 			formatBytes(float64(c.RateInBps))+"/s", formatBytes(float64(c.RateOutBps))+"/s", c.LiveConns, c.ConnsTotal)
+		if c.IngressBytesV4 > 0 || c.EgressBytesV4 > 0 || c.LiveConnsV4 > 0 || c.ConnsTotalV4 > 0 ||
+			c.IngressBytesV6 > 0 || c.EgressBytesV6 > 0 || c.LiveConnsV6 > 0 || c.ConnsTotalV6 > 0 {
+			// The rate rings cover the carrier as a whole: a family has no
+			// rate of its own, so the column is left blank rather than zeroed.
+			row("  ipv4:", c.IngressBytesV4, c.EgressBytesV4, "-", "-", c.LiveConnsV4, c.ConnsTotalV4)
+			row("  ipv6:", c.IngressBytesV6, c.EgressBytesV6, "-", "-", c.LiveConnsV6, c.ConnsTotalV6)
+		}
 	}
 	fmt.Fprintf(w, "    %-9s %11s %11s\n", "all:", formatBytes(float64(in)), formatBytes(float64(out)))
 }

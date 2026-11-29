@@ -56,16 +56,70 @@ type SnapshotTraffic struct {
 	TotalAvg1mBps         float64   `json:"total_avg_1m_bps"`
 	TotalAvg5mBps         float64   `json:"total_avg_5m_bps"`
 	TotalHistoryBps       []float64 `json:"total_history_bps"` // oldest first, newest last
+
+	// Directions is the same rate and history figures split by rx and tx, and
+	// by IP family. Nil from a provider that predates them.
+	Directions *SnapshotTrafficDirections `json:"directions,omitempty"`
+}
+
+// SnapshotTrafficDirection is one direction's billable or total rate, with the
+// same per-second history as SnapshotRate.
+type SnapshotTrafficDirection struct {
+	NowBps     float64   `json:"now_bps"`
+	Avg1mBps   float64   `json:"avg_1m_bps"`
+	Avg5mBps   float64   `json:"avg_5m_bps"`
+	HistoryBps []float64 `json:"history_bps"`
+}
+
+// SnapshotTrafficDirections is the billable versus total split by direction:
+// rx (download, toward the client) and tx (upload, away from the client).
+type SnapshotTrafficDirections struct {
+	BillableRx SnapshotTrafficDirection `json:"billable_rx"`
+	BillableTx SnapshotTrafficDirection `json:"billable_tx"`
+	TotalRx    SnapshotTrafficDirection `json:"total_rx"`
+	TotalTx    SnapshotTrafficDirection `json:"total_tx"`
+	// Families is the per-family split, nil from a provider with no IPv6
+	// counters to split on.
+	Families *SnapshotTrafficFamilies `json:"families,omitempty"`
+}
+
+// SnapshotFamilySplit is one directional quantity split by IP family: V4
+// derived from the base rate, V6 counted directly.
+type SnapshotFamilySplit struct {
+	V4 SnapshotTrafficDirection `json:"v4"`
+	V6 SnapshotTrafficDirection `json:"v6"`
+}
+
+// SnapshotTrafficFamilies is the IP family split of the directional quantities.
+type SnapshotTrafficFamilies struct {
+	BillableRx SnapshotFamilySplit `json:"billable_rx"`
+	BillableTx SnapshotFamilySplit `json:"billable_tx"`
+	TotalRx    SnapshotFamilySplit `json:"total_rx"`
+	TotalTx    SnapshotFamilySplit `json:"total_tx"`
 }
 
 // LiveTraffic is the light reply to the "traffic" command: live counter sums
 // and the provider's clock when they were read. top polls it at up to 100ms and
 // derives rates from the deltas. The sums drop when a proxy is removed or
 // respawns, so a decrease is skipped, not read as negative traffic.
+//
+// The directional sums and their IPv6 shares are pointers so a provider that
+// predates them leaves them nil instead of sending a zero that reads as "no
+// IPv6 traffic".
 type LiveTraffic struct {
 	AtUnixNano    int64  `json:"at_unix_nano"`
 	BillableBytes uint64 `json:"billable_bytes"`
 	TotalBytes    uint64 `json:"total_bytes"`
+
+	BillableRxBytes *uint64 `json:"billable_rx_bytes,omitempty"`
+	BillableTxBytes *uint64 `json:"billable_tx_bytes,omitempty"`
+	TotalRxBytes    *uint64 `json:"total_rx_bytes,omitempty"`
+	TotalTxBytes    *uint64 `json:"total_tx_bytes,omitempty"`
+
+	BillableRxBytesV6 *uint64 `json:"billable_rx_bytes_v6,omitempty"`
+	BillableTxBytesV6 *uint64 `json:"billable_tx_bytes_v6,omitempty"`
+	TotalRxBytesV6    *uint64 `json:"total_rx_bytes_v6,omitempty"`
+	TotalTxBytesV6    *uint64 `json:"total_tx_bytes_v6,omitempty"`
 }
 
 // errTrafficUnsupported means the provider predates the "traffic" command. top

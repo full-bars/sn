@@ -68,12 +68,23 @@ func demoRateAtF(t time.Time) float64 {
 // demo: everything moved is billable plus 60%.
 const demoTotalFactor = 1.6
 
+// The demo's directional and family shape: billable and total are split 68/32
+// between receive and transmit, and IPv6 carries a share that moves with the
+// clock so the family rows and their percentages are visibly live.
+const demoTxShare = 0.32
+
+func demoV6Share(t time.Time) float64 {
+	s := float64(t.UnixNano()) / 1e9
+	return 0.22 + 0.08*math.Sin(2*math.Pi*s/240)
+}
+
 // demoLive integrates the demo rate into cumulative counters for the light
 // traffic poll, the way a real provider's byte counters grow.
 type demoLive struct {
 	mu       sync.Mutex
 	last     time.Time
 	billable float64
+	v6       float64
 }
 
 // demoTopSource serves synthetic snapshots computed from now(), and live
@@ -87,7 +98,8 @@ func newDemoTopSource(now func() time.Time) topSource {
 	return demoTopSource{now: now, live: &demoLive{}}
 }
 
-// FetchTraffic advances the counters to now in 100ms steps and reports them.
+// FetchTraffic advances the counters to now in 100ms steps and reports them,
+// with the directional sums and their IPv6 shares from the same counters.
 func (d demoTopSource) FetchTraffic(Provider) (*LiveTraffic, error) {
 	now := d.now()
 	d.live.mu.Lock()
@@ -97,15 +109,91 @@ func (d demoTopSource) FetchTraffic(Provider) (*LiveTraffic, error) {
 	}
 	for t := d.live.last; t.Before(now); {
 		step := min(100*time.Millisecond, now.Sub(t))
-		d.live.billable += demoRateAtF(t.Add(step/2)) * step.Seconds()
+		rate := demoRateAtF(t.Add(step / 2))
+		d.live.billable += rate * step.Seconds()
+		d.live.v6 += rate * demoV6Share(t.Add(step/2)) * step.Seconds()
 		t = t.Add(step)
 	}
 	d.live.last = now
+	billable := uint64(d.live.billable)
+	total := uint64(d.live.billable * demoTotalFactor)
+	v6 := uint64(d.live.v6)
+	v6Total := uint64(d.live.v6 * demoTotalFactor)
+	rx := uint64(float64(billable) * (1 - demoTxShare))
+	tx := billable - rx
+	rxV6 := uint64(float64(v6) * (1 - demoTxShare))
+	txV6 := v6 - rxV6
+	rxTotal := uint64(float64(total) * (1 - demoTxShare))
+	txTotal := total - rxTotal
+	rxTotalV6 := uint64(float64(v6Total) * (1 - demoTxShare))
+	txTotalV6 := v6Total - rxTotalV6
 	return &LiveTraffic{
-		AtUnixNano:    now.UnixNano(),
-		BillableBytes: uint64(d.live.billable),
-		TotalBytes:    uint64(d.live.billable * demoTotalFactor),
+		AtUnixNano:        now.UnixNano(),
+		BillableBytes:     billable,
+		TotalBytes:        total,
+		BillableRxBytes:   &rx,
+		BillableTxBytes:   &tx,
+		TotalRxBytes:      &rxTotal,
+		TotalTxBytes:      &txTotal,
+		BillableRxBytesV6: &rxV6,
+		BillableTxBytesV6: &txV6,
+		TotalRxBytesV6:    &rxTotalV6,
+		TotalTxBytesV6:    &txTotalV6,
 	}, nil
+}
+
+// demoDirection builds one directional rate figure from a per-second series.
+func demoDirection(series []float64) SnapshotTrafficDirection {
+	var sum1, sum5 float64
+	for i, v := range series {
+		if i >= len(series)-60 {
+			sum1 += v
+		}
+		if i >= len(series)-300 {
+			sum5 += v
+		}
+	}
+	dir := SnapshotTrafficDirection{HistoryBps: series}
+	if len(series) > 0 {
+		dir.NowBps = series[len(series)-1]
+		dir.Avg1mBps = math.Round(sum1 / 60)
+		dir.Avg5mBps = math.Round(sum5 / 300)
+	}
+	return dir
+}
+
+// demoFamilyDirections splits one per-second series into the receive and
+// transmit family series the snapshot carries. Every sample is split by the
+// directional share and then by the IPv6 share at that sample's own second, so
+// the series agree with the live counters the demo poll reports.
+func demoFamilyDirections(series []float64, now time.Time) (rx, tx SnapshotFamilySplit) {
+	v6 := make([]float64, len(series))
+	for i := range series {
+		v6[i] = demoV6Share(now.Add(-time.Duration(len(series)-1-i) * time.Second))
+	}
+	// scaled multiplies each sample by its directional share and its family
+	// fraction: v4 gets (1 - v6), v6 gets v6.
+	scaled := func(share float64, v6f func(i int) float64) []float64 {
+		out := make([]float64, len(series))
+		for i, v := range series {
+			out[i] = math.Round(v * share * v6f(i))
+		}
+		return out
+	}
+	rxShare := 1 - demoTxShare
+	v4 := func(i int) float64 { return 1 - v6[i] }
+	v6f := func(i int) float64 { return v6[i] }
+	return SnapshotFamilySplit{V4: demoDirection(scaled(rxShare, v4)), V6: demoDirection(scaled(rxShare, v6f))},
+		SnapshotFamilySplit{V4: demoDirection(scaled(demoTxShare, v4)), V6: demoDirection(scaled(demoTxShare, v6f))}
+}
+
+// demoShare multiplies one per-second series by a constant share.
+func demoShare(series []float64, share float64) []float64 {
+	out := make([]float64, len(series))
+	for i, v := range series {
+		out[i] = math.Round(v * share)
+	}
+	return out
 }
 
 func (d demoTopSource) Fetch(Provider) (*NodeSnapshot, error) {
@@ -141,6 +229,20 @@ func (d demoTopSource) Fetch(Provider) (*NodeSnapshot, error) {
 	for i, v := range hist {
 		totalHist[i] = math.Round(v * demoTotalFactor)
 	}
+	billableRx, billableTx := demoFamilyDirections(hist, now)
+	totalRx, totalTx := demoFamilyDirections(totalHist, now)
+	directions := &SnapshotTrafficDirections{
+		BillableRx: demoDirection(demoShare(hist, 1-demoTxShare)),
+		BillableTx: demoDirection(demoShare(hist, demoTxShare)),
+		TotalRx:    demoDirection(demoShare(totalHist, 1-demoTxShare)),
+		TotalTx:    demoDirection(demoShare(totalHist, demoTxShare)),
+		Families: &SnapshotTrafficFamilies{
+			BillableRx: billableRx,
+			BillableTx: billableTx,
+			TotalRx:    totalRx,
+			TotalTx:    totalTx,
+		},
+	}
 	uptime := now.Sub(demoAnchor).Seconds()
 	lifetime := uint64(281 * 1024 * 1024 * 1024 * 1024)
 	traffic := &SnapshotTraffic{
@@ -151,6 +253,7 @@ func (d demoTopSource) Fetch(Provider) (*NodeSnapshot, error) {
 		TotalAvg1mBps:         math.Round(sum1 / 60 * demoTotalFactor),
 		TotalAvg5mBps:         math.Round(sum5 / 300 * demoTotalFactor),
 		TotalHistoryBps:       totalHist,
+		Directions:            directions,
 	}
 
 	return &NodeSnapshot{
