@@ -26,6 +26,9 @@ import (
 
 const fleetCliTestNoDocument = "no reviewed fleet runtime authority document is published for the chain's current runtime"
 
+// The command cannot know what is published; a missing flag names the input.
+const fleetCliTestRequiredDocument = "the fleet runtime authority document is required"
+
 // Pinned as text: an operator follows this link from the message.
 const fleetCliTestReadme = "https://github.com/urfoundation/sn/blob/main/mainnet/fleet-runtime-authority/README.md"
 
@@ -119,7 +122,7 @@ func TestFleetCliRefusesMainnetWithoutAuthorityDocument(t *testing.T) {
 		{"fleet", "revoke", manifest, clientId, "--client_seed_file=" + absent, "--effective_epoch=2", "--rpc=https://evm.example", "--relayer_key_file=" + absent},
 	} {
 		code, stdout, stderr := runFleetCli(t, args...)
-		requireFleetCliRefusal(t, args[1], code, stdout, stderr, fleetCliTestNoDocument, "--mainnet-runtime-authority=<absolute path>", fleetCliTestReadme)
+		requireFleetCliRefusal(t, args[1], code, stdout, stderr, fleetCliTestRequiredDocument, "--mainnet-runtime-authority=<absolute path>", fleetCliTestReadme)
 	}
 }
 
