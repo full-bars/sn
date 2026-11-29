@@ -216,6 +216,49 @@ func TestScanCandidatesReadTheStampUnderTheStoreLock(t *testing.T) {
 	wg.Wait()
 }
 
+// A stalled name lookup for a STUN server must end with the probe: the lookup
+// runs under the probe context, not on a background one.
+func TestNativeUDPExitResolvesUnderTheProbeContext(t *testing.T) {
+	prevDial, prevServers := nativeUDPDialFn, udpCheckStunServers
+	t.Cleanup(func() { nativeUDPDialFn, udpCheckStunServers = prevDial, prevServers })
+	udpCheckStunServers = []string{"stun.invalid:3478"}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	dialStarted := make(chan struct{})
+	nativeUDPDialFn = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if network != "udp4" {
+			t.Errorf("native UDP dial network=%q, want udp4", network)
+		}
+		close(dialStarted)
+		// the resolver stall: the dial returns only when the probe context ends
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	go func() {
+		<-dialStarted
+		cancel()
+	}()
+
+	type result struct {
+		exit string
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		exit, err := nativeUDPExit(ctx)
+		done <- result{exit: exit, err: err}
+	}()
+	select {
+	case got := <-done:
+		if !errors.Is(got.err, context.Canceled) {
+			t.Fatalf("nativeUDPExit err=%v, want the probe context error", got.err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("nativeUDPExit did not return after the probe context ended")
+	}
+}
+
 func TestScanDeadlineStopsWithPartialResults(t *testing.T) {
 	settings := []*connect.ProxySettings{
 		{Network: "tcp", Address: "198.51.100.1:1080"},
