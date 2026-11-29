@@ -125,6 +125,48 @@ func (t minerMetricsByteTotals) isZero() bool {
 		t.ContractUsedIngress == 0 && t.ContractUsedEgress == 0
 }
 
+// minerMetricsV6Totals is the sum of the four IPv6 byte fields. It lives only
+// in memory: the IPv6 counters start at zero on every provider start and are
+// never written to the store, because the IPv4 share is derived as the base
+// total minus the IPv6 one and a persisted IPv6 figure would make a restart's
+// remainder read short.
+type minerMetricsV6Totals struct {
+	TotalRx    uint64
+	TotalTx    uint64
+	BillableRx uint64
+	BillableTx uint64
+}
+
+func (t minerMetricsV6Totals) isZero() bool {
+	return t.TotalRx == 0 && t.TotalTx == 0 && t.BillableRx == 0 && t.BillableTx == 0
+}
+
+// minerMetricsV6Retired is the IPv6 byte figure one retired registry record
+// keeps contributing, and the record it came from. The record identifies the
+// figure: the same record published live again adds its live counters instead,
+// and a replacement record for the same index counts its bytes from zero.
+type minerMetricsV6Retired struct {
+	record *bandwidth.ProxyBandwidth
+	totals minerMetricsV6Totals
+}
+
+// minerMetricsV6RetiredIndex is one registry index's IPv6 retirement state.
+// total sums the final figures of every record that retired at this index, so
+// a record that replaces a departed proxy adds to its predecessor's bytes
+// instead of overwriting them. records remembers the most recent retirements by
+// identity, because a record published live again contributes its live
+// counters and the figure it contributed while retired has to leave total for
+// as long as it is live.
+type minerMetricsV6RetiredIndex struct {
+	total   minerMetricsV6Totals
+	records []minerMetricsV6Retired
+}
+
+// retiredV6Records is how many retired records of one index are remembered by
+// identity. The entries past it stay counted in the index total; they only
+// lose the live-again test, which reaches one publication back at most.
+const retiredV6Records = 4
+
 // minerMetricsCountersFile is the on-disk shape. PID and SavedAt are written
 // for operators and for diagnosing a concurrent writer; they never decide
 // whether a stored value is valid.
@@ -170,6 +212,14 @@ type metricsCounterStore struct {
 	// longer carries them, so retiredTotals has to add them or the exported
 	// lifetime total would fall.
 	retired minerMetricsByteTotals
+
+	// retiredV6Seen is the IPv6 bytes the records of each registry index
+	// carried when they left, keyed by index. The base totals outlive a
+	// departure through base and retired; the IPv6 counters are held only by
+	// the live entry, so this is their only carrier. In memory on purpose: the
+	// IPv6 counters are not persisted and the counter file format does not
+	// change.
+	retiredV6Seen map[int]*minerMetricsV6RetiredIndex
 
 	// applied is how much of the STORED totals this process has already folded
 	// into its live counters. A catch-up adds only the difference, so it can
@@ -717,6 +767,128 @@ func (s *metricsCounterStore) retiredTotals(live map[int]struct{}) minerMetricsB
 	totals = addMinerMetricsByteTotals(totals, s.retired)
 	s.mu.Unlock()
 	return totals
+}
+
+// retireProxyV6 records the IPv6 bytes a departing registry entry carried. It
+// is the IPv6 counterpart of the base retirement: the bytes a departed proxy
+// keeps contributing are its final ones, so the exported IPv6 totals do not
+// step down and the IPv4 share (base minus IPv6) stays inside the base total.
+//
+// The runtime state publishes its registry under its own lock and calls this
+// inside it, so the live set and the retired bytes move together. Nothing takes
+// this store's lock and then the runtime's, which keeps the order one-way.
+func (s *metricsCounterStore) retireProxyV6(index int, record *bandwidth.ProxyBandwidth) {
+	if record == nil {
+		return
+	}
+	// One coherent read of the pairs: an IPv6 credit writes the base and the
+	// IPv6 counter together.
+	lanes := record.TrafficLanes()
+	live := minerMetricsV6Totals{
+		TotalRx:    lanes.TotalRxV6,
+		TotalTx:    lanes.TotalTxV6,
+		BillableRx: lanes.BillableRxV6,
+		BillableTx: lanes.BillableTxV6,
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.retiredV6Seen == nil {
+		s.retiredV6Seen = map[int]*minerMetricsV6RetiredIndex{}
+	}
+	retired := s.retiredV6Seen[index]
+	if retired == nil {
+		retired = &minerMetricsV6RetiredIndex{}
+		s.retiredV6Seen[index] = retired
+	}
+	// The index total is a high-water mark per record: the same record retired
+	// twice adds only the growth since its previous retirement, a replacement
+	// record for the same index adds its own figure, and neither replaces the
+	// bytes a different record already contributed.
+	seen := minerMetricsV6Totals{}
+	at := -1
+	for i := range retired.records {
+		if retired.records[i].record == record {
+			seen = retired.records[i].totals
+			at = i
+			break
+		}
+	}
+	observed := maxMinerMetricsV6Totals(seen, live)
+	retired.total = addMinerMetricsV6Totals(retired.total, subMinerMetricsV6Totals(observed, seen))
+	if 0 <= at {
+		retired.records[at].totals = observed
+		return
+	}
+	if len(retired.records) >= retiredV6Records {
+		// Drop the oldest identity in place, so the backing array does not keep
+		// a pointer to a record that is already folded into total.
+		copy(retired.records, retired.records[1:])
+		retired.records = retired.records[:len(retired.records)-1]
+	}
+	retired.records = append(retired.records, minerMetricsV6Retired{record: record, totals: observed})
+}
+
+// retiredV6Totals is the IPv6 bytes carried from the entries this process
+// retired. Every record that retired at an index contributes, so a replacement
+// record never discards its predecessor's bytes. A retired record that a later
+// registry publishes live again adds its live counters instead of this figure,
+// so it is counted once either way.
+func (s *metricsCounterStore) retiredV6Totals(live map[int]*bandwidth.ProxyBandwidth) minerMetricsV6Totals {
+	var totals minerMetricsV6Totals
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for index, retired := range s.retiredV6Seen {
+		sum := retired.total
+		if record, ok := live[index]; ok {
+			// The record is live at this index, so its live counters are the
+			// figures the reader adds. Leave its retired figure out of the sum
+			// while that is true.
+			for i := range retired.records {
+				if retired.records[i].record == record {
+					sum = subMinerMetricsV6Totals(sum, retired.records[i].totals)
+					break
+				}
+			}
+		}
+		totals = addMinerMetricsV6Totals(totals, sum)
+	}
+	return totals
+}
+
+// addMinerMetricsV6Totals sums two IPv6 byte totals.
+func addMinerMetricsV6Totals(a, b minerMetricsV6Totals) minerMetricsV6Totals {
+	return minerMetricsV6Totals{
+		TotalRx:    a.TotalRx + b.TotalRx,
+		TotalTx:    a.TotalTx + b.TotalTx,
+		BillableRx: a.BillableRx + b.BillableRx,
+		BillableTx: a.BillableTx + b.BillableTx,
+	}
+}
+
+// maxMinerMetricsV6Totals keeps the larger figure of each IPv6 quantity.
+func maxMinerMetricsV6Totals(a, b minerMetricsV6Totals) minerMetricsV6Totals {
+	return minerMetricsV6Totals{
+		TotalRx:    maxU64(a.TotalRx, b.TotalRx),
+		TotalTx:    maxU64(a.TotalTx, b.TotalTx),
+		BillableRx: maxU64(a.BillableRx, b.BillableRx),
+		BillableTx: maxU64(a.BillableTx, b.BillableTx),
+	}
+}
+
+// subMinerMetricsV6Totals returns hi minus lo, each quantity floored at zero.
+func subMinerMetricsV6Totals(hi, lo minerMetricsV6Totals) minerMetricsV6Totals {
+	diff := func(a, b uint64) uint64 {
+		if a <= b {
+			return 0
+		}
+		return a - b
+	}
+	return minerMetricsV6Totals{
+		TotalRx:    diff(hi.TotalRx, lo.TotalRx),
+		TotalTx:    diff(hi.TotalTx, lo.TotalTx),
+		BillableRx: diff(hi.BillableRx, lo.BillableRx),
+		BillableTx: diff(hi.BillableTx, lo.BillableTx),
+	}
 }
 
 func (s *metricsCounterStore) baseSnapshot() map[int]minerMetricsProxyCounters {

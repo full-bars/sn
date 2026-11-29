@@ -16,6 +16,7 @@ package bandwidth
 
 import (
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,6 +28,11 @@ import (
 // Safe for concurrent use from multiple goroutines and transport paths.
 type ProxyBandwidth struct {
 	TotalRx, TotalTx, BillableRx, BillableTx atomic.Uint64
+	// The IPv6 counters are written only for IPv6 traffic, so the IPv4 figure
+	// is the matching base counter minus the IPv6 one. A reader clamps that
+	// difference at zero; the IPv4 path pays no extra atomic add.
+	TotalRxV6, TotalTxV6       atomic.Uint64
+	BillableRxV6, BillableTxV6 atomic.Uint64
 	// ContractUsedIngress and ContractUsedEgress are the bytes the platform
 	// contracts have used, summed from the engine's per-contract accounting
 	// (ContractStatsObserver). Ingress is the receive-side contracts (traffic
@@ -38,10 +44,97 @@ type ProxyBandwidth struct {
 	LatencyNs                               atomic.Int64
 	SocksLatencyNs                          atomic.Int64
 
+	// trafficMu pairs a base counter with its IPv6 counter for readers: a
+	// writer that credits both takes it, and a reader that takes the base
+	// before the credit and the IPv6 counter after it could see IPv6 bytes
+	// above the matching base.
+	trafficMu sync.Mutex
+
 	mu            sync.Mutex
 	sessions      map[any]time.Time
 	presenceSince time.Time
 	lastActivity  time.Time
+}
+
+// WithTrafficUpdate groups related traffic counter changes into one update.
+// The callback must not call a snapshot or another traffic update.
+func (self *ProxyBandwidth) WithTrafficUpdate(update func()) {
+	self.trafficMu.Lock()
+	defer self.trafficMu.Unlock()
+	update()
+}
+
+// addTraffic credits count to the base counter and, for IPv6 traffic, to the
+// matching IPv6 counter. Only the IPv6 pair takes trafficMu: an IPv4 credit is
+// a single atomic add, so a reader sees it either whole or not at all, and the
+// IPv4 path stays free of the lock. Callers that credit several counters from
+// one reading wrap the group in WithTrafficUpdate themselves.
+func (self *ProxyBandwidth) addTraffic(base, v6 *atomic.Uint64, count uint64, isV6 bool) {
+	if !isV6 {
+		base.Add(count)
+		return
+	}
+	self.WithTrafficUpdate(func() {
+		base.Add(count)
+		v6.Add(count)
+	})
+}
+
+// TrafficLanes is one counter's cumulative byte figures, one per quantity and
+// direction, each with its IPv6 share. A reader derives the IPv4 figure from
+// the base minus the IPv6 one, clamped at zero.
+type TrafficLanes struct {
+	BillableRx, BillableTx     uint64
+	TotalRx, TotalTx           uint64
+	BillableRxV6, BillableTxV6 uint64
+	TotalRxV6, TotalTxV6       uint64
+}
+
+// TrafficLanes reads every counter once, with each base and IPv6 pair read
+// together: an IPv6 credit writes both under trafficMu, so a reader that took
+// a base before the credit and its IPv6 counter after it would place IPv6
+// bytes above the matching base and derive a negative IPv4 figure.
+func (bw *ProxyBandwidth) TrafficLanes() TrafficLanes {
+	var lanes TrafficLanes
+	bw.WithTrafficUpdate(func() {
+		lanes = TrafficLanes{
+			BillableRx:   bw.BillableRx.Load(),
+			BillableTx:   bw.BillableTx.Load(),
+			TotalRx:      bw.TotalRx.Load(),
+			TotalTx:      bw.TotalTx.Load(),
+			BillableRxV6: bw.BillableRxV6.Load(),
+			BillableTxV6: bw.BillableTxV6.Load(),
+			TotalRxV6:    bw.TotalRxV6.Load(),
+			TotalTxV6:    bw.TotalTxV6.Load(),
+		}
+	})
+	return lanes
+}
+
+// addrIsV6 reports whether addr names an IPv6 endpoint. Anything unparseable
+// counts as IPv4: a family the code cannot prove is never credited to IPv6.
+func addrIsV6(addr net.Addr) bool {
+	if addr == nil {
+		return false
+	}
+	// The concrete address already carries a parsed IP. Reading it directly
+	// also keeps its zone, which ParseIP rejects in a string literal.
+	switch a := addr.(type) {
+	case *net.TCPAddr:
+		return a.IP != nil && a.IP.To4() == nil
+	case *net.UDPAddr:
+		return a.IP != nil && a.IP.To4() == nil
+	}
+	host, _, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		host = addr.String()
+	}
+	// A zone is part of a valid IPv6 literal, not part of the address to parse.
+	if i := strings.LastIndex(host, "%"); 0 <= i {
+		host = host[:i]
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.To4() == nil
 }
 
 const clientPresenceGrace = 10 * time.Second
@@ -163,10 +256,18 @@ func (bw *ProxyBandwidth) Snapshot() *ProxyBandwidth {
 		return nil
 	}
 	out := &ProxyBandwidth{}
+	// Every base and IPv6 pair is read under trafficMu, together, so the copy
+	// cannot hold IPv6 bytes above the matching base.
+	bw.trafficMu.Lock()
 	out.TotalRx.Store(bw.TotalRx.Load())
 	out.TotalTx.Store(bw.TotalTx.Load())
 	out.BillableRx.Store(bw.BillableRx.Load())
 	out.BillableTx.Store(bw.BillableTx.Load())
+	out.TotalRxV6.Store(bw.TotalRxV6.Load())
+	out.TotalTxV6.Store(bw.TotalTxV6.Load())
+	out.BillableRxV6.Store(bw.BillableRxV6.Load())
+	out.BillableTxV6.Store(bw.BillableTxV6.Load())
+	bw.trafficMu.Unlock()
 	out.ContractUsedIngress.Store(bw.ContractUsedIngress.Load())
 	out.ContractUsedEgress.Store(bw.ContractUsedEgress.Load())
 	out.Clients.Store(bw.Clients.Load())
@@ -269,6 +370,11 @@ type Conn struct {
 	bw        *ProxyBandwidth
 	proxyAddr string
 
+	// v6 is the address family of the connection, read once from its remote
+	// address when it is wrapped. A connection's family never changes, so the
+	// byte counters pay one field test and no address parse.
+	v6 bool
+
 	sessionMu sync.Mutex
 	tracked   bool // counted in bw.Clients and bw.sessions
 	closed    bool
@@ -281,7 +387,7 @@ func NewConn(conn net.Conn, bw *ProxyBandwidth, proxyAddr string) *Conn {
 	if c, ok := conn.(*Conn); ok && c.bw == bw {
 		return c
 	}
-	return &Conn{Conn: conn, bw: bw, proxyAddr: proxyAddr}
+	return &Conn{Conn: conn, bw: bw, proxyAddr: proxyAddr, v6: addrIsV6(conn.RemoteAddr())}
 }
 
 // NewSessionConn wraps conn like NewConn and also counts it as one live
@@ -333,7 +439,7 @@ func (c *Conn) Close() error {
 func (c *Conn) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
 	if n > 0 {
-		c.bw.TotalRx.Add(uint64(n))
+		c.bw.addTraffic(&c.bw.TotalRx, &c.bw.TotalRxV6, uint64(n), c.v6)
 	}
 	return n, err
 }
@@ -341,7 +447,7 @@ func (c *Conn) Read(b []byte) (int, error) {
 func (c *Conn) Write(b []byte) (int, error) {
 	n, err := c.Conn.Write(b)
 	if n > 0 {
-		c.bw.TotalTx.Add(uint64(n))
+		c.bw.addTraffic(&c.bw.TotalTx, &c.bw.TotalTxV6, uint64(n), c.v6)
 	}
 	return n, err
 }
@@ -368,7 +474,7 @@ func NewPacketConn(pc net.PacketConn, bw *ProxyBandwidth, proxyAddr string) *Pac
 func (pc *PacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	n, addr, err := pc.PacketConn.ReadFrom(p)
 	if n > 0 {
-		pc.bw.TotalRx.Add(uint64(n))
+		pc.bw.addTraffic(&pc.bw.TotalRx, &pc.bw.TotalRxV6, uint64(n), addrIsV6(addr))
 	}
 	return n, addr, err
 }
@@ -376,7 +482,7 @@ func (pc *PacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 func (pc *PacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	n, err := pc.PacketConn.WriteTo(p, addr)
 	if n > 0 {
-		pc.bw.TotalTx.Add(uint64(n))
+		pc.bw.addTraffic(&pc.bw.TotalTx, &pc.bw.TotalTxV6, uint64(n), addrIsV6(addr))
 	}
 	return n, err
 }

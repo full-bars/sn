@@ -70,8 +70,10 @@ type controlRuntimeState struct {
 	lastStartedVersion string
 
 	// rate is the billable/total byte rate ring behind the snapshot's rate and
-	// traffic history.
-	rate controlRateSampler
+	// traffic history, and directions is the per-direction, per-family ring
+	// behind the traffic block's directional and IPv4 / IPv6 figures.
+	rate       controlRateSampler
+	directions controlDirectionSampler
 }
 
 // minerVersionBreadcrumb is the version file written at every run start
@@ -180,6 +182,18 @@ func (s *controlRuntimeState) setBandwidthRegistry(registry *bandwidth.ProxyRegi
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// A registry this run publishes replaces the previous one, and the entries
+	// it no longer carries stop being live here. Their base totals already
+	// continue through the persisted counter store; their IPv6 counters have no
+	// other carrier, so their final values move into the store's in-memory
+	// retirement total before the new registry is published. Both happen under
+	// s.mu, so no reader can see the new live set with the departed entries'
+	// IPv6 bytes counted neither live nor retired.
+	if prev := s.registry; prev != nil && prev != registry {
+		for index, bw := range prev.Snapshot() {
+			metricsCounters.retireProxyV6(index, bw)
+		}
+	}
 	s.registry = registry
 }
 
@@ -239,11 +253,22 @@ func (s *controlRuntimeState) bandwidthSnapshot() map[int]*bandwidth.ProxyBandwi
 type trafficReading struct {
 	BillableRx, BillableTx                  uint64
 	TotalRx, TotalTx                        uint64
+	BillableRxV6, BillableTxV6              uint64
+	TotalRxV6, TotalTxV6                    uint64
 	ContractUsedIngress, ContractUsedEgress uint64
 	Clients                                 int64
 	// OK is false when this run has no registry yet and nothing was restored,
 	// so /metrics can omit the counters instead of exporting a fabricated zero.
 	OK bool
+}
+
+// trafficLanes is one registry entry's cumulative byte counters, one field per
+// quantity and per direction, each with its IPv6 share.
+type trafficLanes = bandwidth.TrafficLanes
+
+// lanes reads one entry's counters with its base and IPv6 pairs together.
+func lanes(bw *bandwidth.ProxyBandwidth) trafficLanes {
+	return bw.TrafficLanes()
 }
 
 // trafficReading reads the registry's per-direction byte sums and the live
@@ -264,10 +289,15 @@ func (s *controlRuntimeState) trafficReading() trafficReading {
 			continue
 		}
 		live[index] = struct{}{}
-		reading.BillableRx += bw.BillableRx.Load()
-		reading.BillableTx += bw.BillableTx.Load()
-		reading.TotalRx += bw.TotalRx.Load()
-		reading.TotalTx += bw.TotalTx.Load()
+		lanes := lanes(bw)
+		reading.BillableRx += lanes.BillableRx
+		reading.BillableTx += lanes.BillableTx
+		reading.TotalRx += lanes.TotalRx
+		reading.TotalTx += lanes.TotalTx
+		reading.BillableRxV6 += lanes.BillableRxV6
+		reading.BillableTxV6 += lanes.BillableTxV6
+		reading.TotalRxV6 += lanes.TotalRxV6
+		reading.TotalTxV6 += lanes.TotalTxV6
 		reading.ContractUsedIngress += bw.ContractUsedIngress.Load()
 		reading.ContractUsedEgress += bw.ContractUsedEgress.Load()
 		reading.Clients += bw.Clients.Load()
@@ -279,11 +309,40 @@ func (s *controlRuntimeState) trafficReading() trafficReading {
 	reading.TotalTx += retired.TotalTx
 	reading.ContractUsedIngress += retired.ContractUsedIngress
 	reading.ContractUsedEgress += retired.ContractUsedEgress
-	if snapshot == nil && retired.isZero() {
+	// The IPv6 share of a departed entry is carried in the store (the counters
+	// are not persisted), so it is added here: those bytes were counted in this
+	// process and the live sum no longer has them. All four IPv6 totals
+	// therefore never step down within a run, and the IPv4 remainder stays
+	// inside the base totals above.
+	retiredV6 := metricsCounters.retiredV6Totals(snapshot)
+	reading.BillableRxV6 += retiredV6.BillableRx
+	reading.BillableTxV6 += retiredV6.BillableTx
+	reading.TotalRxV6 += retiredV6.TotalRx
+	reading.TotalTxV6 += retiredV6.TotalTx
+	if snapshot == nil && retired.isZero() && retiredV6.isZero() {
 		return reading
 	}
 	reading.OK = true
 	return reading
+}
+
+// liveTrafficLanes is the per-proxy counter set the direction sampler
+// differences each tick, keyed by registry index. An index is one proxy
+// identity for the life of the process, so a key that leaves the map is a
+// record the sampler drops its pending family debt for.
+func (s *controlRuntimeState) liveTrafficLanes() map[int]trafficLanes {
+	snapshot := s.bandwidthSnapshot()
+	if len(snapshot) == 0 {
+		return nil
+	}
+	out := make(map[int]trafficLanes, len(snapshot))
+	for index, bw := range snapshot {
+		if bw == nil {
+			continue
+		}
+		out[index] = lanes(bw)
+	}
+	return out
 }
 
 // trafficTotals is the named-field view of trafficReading for its existing
@@ -433,6 +492,230 @@ func (s *controlRateSampler) totalHistory() (now, avg1m, avg5m float64, history 
 	return history[len(history)-1], avgTailFloat(history, 60), avgTailFloat(history, 300), history
 }
 
+// The directional lanes, in sampler order: billable rx, billable tx, total rx,
+// total tx, plus their IPv6 shares and the IPv4 shares derived from them.
+const (
+	dirBillableRx = iota
+	dirBillableTx
+	dirTotalRx
+	dirTotalTx
+	dirBillableRxV6
+	dirBillableTxV6
+	dirTotalRxV6
+	dirTotalTxV6
+	dirBillableRxV4
+	dirBillableTxV4
+	dirTotalRxV4
+	dirTotalTxV4
+	directionLaneCount
+)
+
+// controlFamilyDebt tracks IPv6 bytes observed before the matching base bytes
+// for one proxy, per quantity. It is cleared when that proxy leaves the
+// sampler, so another proxy's traffic can never pay it.
+type controlFamilyDebt struct {
+	billableRx, billableTx, totalRx, totalTx uint64
+}
+
+// controlDirectionSampler turns the per-proxy directional counters into one
+// rate ring per quantity, direction and family. It differences keys present in
+// both samples, ignores new and removed keys, and treats a counter that went
+// down (a respawned proxy starts over) as no traffic for that tick rather than
+// as a wrapped uint64 subtraction.
+type controlDirectionSampler struct {
+	mu       sync.Mutex
+	prev     map[int]trafficLanes
+	prevTime time.Time
+	rings    [directionLaneCount][snapshotRingSize]float64
+	next     int // slot the next sample is written to
+	count    int // valid samples, capped at snapshotRingSize
+	// debt holds IPv6 bytes observed before their base bytes, per proxy.
+	// Guarded by mu; entries disappear when a proxy leaves the sampler.
+	debt map[int]controlFamilyDebt
+}
+
+// sample records one tick. cur maps registry index to that entry's cumulative
+// counters. The first call only establishes the baseline and records nothing.
+func (s *controlDirectionSampler) sample(cur map[int]trafficLanes, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	first := s.prev == nil
+	var deltas [directionLaneCount]uint64
+	// A counter that went down (a respawned proxy starts from zero) adds
+	// nothing for this tick; uint64 subtraction would wrap instead.
+	delta := func(cur, prev uint64) uint64 {
+		if cur < prev {
+			return 0
+		}
+		return cur - prev
+	}
+	// Match this proxy's IPv6 bytes against its own base bytes. A deficit left
+	// by an earlier tick is carried only for this proxy and cleared when it
+	// leaves, so another proxy's traffic can never pay it.
+	pay := func(base, v6 uint64, debt *uint64) uint64 {
+		need := v6 + *debt
+		if need < v6 {
+			need = ^uint64(0)
+		}
+		if base >= need {
+			*debt = 0
+			return base - need
+		}
+		*debt = need - base
+		return 0
+	}
+	if s.debt == nil {
+		s.debt = map[int]controlFamilyDebt{}
+	}
+	for k, v := range cur {
+		p, ok := s.prev[k]
+		if !ok {
+			continue
+		}
+		bRx := delta(v.BillableRx, p.BillableRx)
+		bTx := delta(v.BillableTx, p.BillableTx)
+		tRx := delta(v.TotalRx, p.TotalRx)
+		tTx := delta(v.TotalTx, p.TotalTx)
+		v6BRx := delta(v.BillableRxV6, p.BillableRxV6)
+		v6BTx := delta(v.BillableTxV6, p.BillableTxV6)
+		v6TRx := delta(v.TotalRxV6, p.TotalRxV6)
+		v6TTx := delta(v.TotalTxV6, p.TotalTxV6)
+		deltas[dirBillableRx] += bRx
+		deltas[dirBillableTx] += bTx
+		deltas[dirTotalRx] += tRx
+		deltas[dirTotalTx] += tTx
+		deltas[dirBillableRxV6] += v6BRx
+		deltas[dirBillableTxV6] += v6BTx
+		deltas[dirTotalRxV6] += v6TRx
+		deltas[dirTotalTxV6] += v6TTx
+		d := s.debt[k]
+		// A respawned proxy reports counters starting over. Its old debt
+		// belongs to the previous record, not to the bytes that follow.
+		if v.BillableRx < p.BillableRx || v.BillableRxV6 < p.BillableRxV6 {
+			d.billableRx = 0
+		}
+		if v.BillableTx < p.BillableTx || v.BillableTxV6 < p.BillableTxV6 {
+			d.billableTx = 0
+		}
+		if v.TotalRx < p.TotalRx || v.TotalRxV6 < p.TotalRxV6 {
+			d.totalRx = 0
+		}
+		if v.TotalTx < p.TotalTx || v.TotalTxV6 < p.TotalTxV6 {
+			d.totalTx = 0
+		}
+		deltas[dirBillableRxV4] += pay(bRx, v6BRx, &d.billableRx)
+		deltas[dirBillableTxV4] += pay(bTx, v6BTx, &d.billableTx)
+		deltas[dirTotalRxV4] += pay(tRx, v6TRx, &d.totalRx)
+		deltas[dirTotalTxV4] += pay(tTx, v6TTx, &d.totalTx)
+		s.debt[k] = d
+	}
+	next := make(map[int]trafficLanes, len(cur))
+	for k, v := range cur {
+		next[k] = v
+	}
+	for k := range s.debt {
+		if _, ok := next[k]; !ok {
+			delete(s.debt, k)
+		}
+	}
+	elapsed := now.Sub(s.prevTime).Seconds()
+	s.prev = next
+	s.prevTime = now
+	if first {
+		return
+	}
+	if elapsed < 1 {
+		elapsed = 1
+	}
+	for i := range deltas {
+		s.rings[i][s.next] = float64(deltas[i]) / elapsed
+	}
+	s.next = (s.next + 1) % snapshotRingSize
+	if s.count < snapshotRingSize {
+		s.count++
+	}
+}
+
+// history returns the samples of lane oldest first. Never nil.
+func (s *controlDirectionSampler) history(lane int) []float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.historyLocked(lane)
+}
+
+// historyLocked is history for a caller that already holds the sampler lock:
+// sync.Mutex is not reentrant, so a read of several lanes under one
+// acquisition uses this variant.
+func (s *controlDirectionSampler) historyLocked(lane int) []float64 {
+	out := make([]float64, s.count)
+	start := (s.next - s.count + snapshotRingSize) % snapshotRingSize
+	for i := 0; i < s.count; i++ {
+		out[i] = s.rings[lane][(start+i)%snapshotRingSize]
+	}
+	return out
+}
+
+// direction builds one lane's figures from its history.
+func (s *controlDirectionSampler) direction(lane int) snapshotTrafficDirection {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.directionLocked(lane)
+}
+
+// directionLocked is direction for a caller that already holds the lock.
+func (s *controlDirectionSampler) directionLocked(lane int) snapshotTrafficDirection {
+	h := s.historyLocked(lane)
+	if len(h) == 0 {
+		return snapshotTrafficDirection{}
+	}
+	return snapshotTrafficDirection{
+		NowBps:     h[len(h)-1],
+		Avg1mBps:   avgTailFloat(h, 60),
+		Avg5mBps:   avgTailFloat(h, 300),
+		HistoryBps: h,
+	}
+}
+
+// block builds the whole per-direction block from one sampler generation.
+// Every lane is read under a single lock acquisition: reading them one at a
+// time let a sample() run between two lanes, so the block could report the
+// billable row from one tick and the IPv4 / IPv6 rows from the next.
+func (s *controlDirectionSampler) block() snapshotTrafficDirections {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return snapshotTrafficDirections{
+		BillableRx: s.directionLocked(dirBillableRx),
+		BillableTx: s.directionLocked(dirBillableTx),
+		TotalRx:    s.directionLocked(dirTotalRx),
+		TotalTx:    s.directionLocked(dirTotalTx),
+		Families:   s.familyBlockLocked(),
+	}
+}
+
+// familySplitLocked builds one quantity's V4 and V6 rates for a caller that
+// already holds the lock. V4 is reconciled from raw byte deltas in sample while
+// proxy identity is still available, so a base counter catching up cannot steal
+// another proxy's traffic and a per-proxy deficit never survives that proxy
+// leaving.
+func (s *controlDirectionSampler) familySplitLocked(v4Lane, v6Lane int) snapshotFamilySplit {
+	return snapshotFamilySplit{
+		V4: s.directionLocked(v4Lane),
+		V6: s.directionLocked(v6Lane),
+	}
+}
+
+// familyBlockLocked builds the IP family split of the four directional
+// quantities for a caller that already holds the lock.
+func (s *controlDirectionSampler) familyBlockLocked() *snapshotTrafficFamilies {
+	return &snapshotTrafficFamilies{
+		BillableRx: s.familySplitLocked(dirBillableRxV4, dirBillableRxV6),
+		BillableTx: s.familySplitLocked(dirBillableTxV4, dirBillableTxV6),
+		TotalRx:    s.familySplitLocked(dirTotalRxV4, dirTotalRxV6),
+		TotalTx:    s.familySplitLocked(dirTotalTxV4, dirTotalTxV6),
+	}
+}
+
 // ringValues returns the valid samples oldest first.
 func ringValues(ring []float64, next, count int) []float64 {
 	out := make([]float64, count)
@@ -470,6 +753,7 @@ func resetControlRuntimeForTest() {
 	controlRuntime.hadPriorRun = false
 	controlRuntime.lastStartedVersion = ""
 	controlRuntime.rate = controlRateSampler{}
+	controlRuntime.directions = controlDirectionSampler{}
 	// the cached snapshot describes the run state cleared above; a test that
 	// switches state directories must not read the previous one's snapshot
 	minerSnapshot.reset()
@@ -502,6 +786,7 @@ func (s *controlRuntimeState) runSamplerWith(ctx context.Context, interval time.
 			if billable, total, _, ok := s.counterTotals(); ok {
 				s.rate.sample(billable, total, now)
 			}
+			s.directions.sample(s.liveTrafficLanes(), now)
 			swapThrashWatchGlobal.sampleIfDue(now)
 		}
 	}

@@ -153,8 +153,18 @@ The record covers releases of silent clients, connect budget cuts, attempt caps,
 | `urnet_auth_backoff_recoveries_total` | counter | | Lifetime recoveries from a non-zero failure streak |
 | `urnet_extender_carrier_requests_total` | counter | `carrier`, `outcome` | Cumulative extender requests by carrier (`tcp-443`, `udp-443`, `udp-4053`, `udp-53`) and outcome (`served`, `refused`) |
 | `urnet_extender_carrier_refused_total` | counter | `carrier`, `stage` | Cumulative extender requests refused by carrier and refusal stage |
-| `urnet_extender_carrier_bytes_total` | counter | `carrier`, `direction` | Bytes this extender relayed by carrier (`tcp-443`, `udp-443`, `udp-4053`, `udp-53`), cumulative since the provider started. `direction="in"` is from clients, `out` is to clients. These are relayed bytes, not earnings: the network credits contracts. |
-| `urnet_extender_carrier_connections` | gauge | `carrier` | Connections this extender is relaying now, by carrier. |
+| `urnet_extender_carrier_bytes_total` | counter | `carrier`, `direction`, `family` | Bytes this extender relayed by carrier and address family (`v4`, `v6`) (`tcp-443`, `udp-443`, `udp-4053`, `udp-53`), cumulative since the provider started. `direction="in"` is from clients, `out` is to clients. These are relayed bytes, not earnings: the network credits contracts. |
+| `urnet_extender_carrier_connections` | gauge | `carrier`, `family` | Connections this extender is relaying now, by carrier and address family (`v4`, `v6`). |
+| `urnet_traffic_v6_bytes_total` | counter | `kind`, `direction` | The IPv6 share of the billable (`kind="billable"`) and total (`kind="total"`) traffic, `direction="in"` or `out`. It never decreases while the provider runs: a proxy that leaves keeps its IPv6 bytes in it. It starts at zero when the provider starts. |
+
+The two extender carrier metrics gained the `family` label. Their series without it stopped, so a graph or alert on the old series needs `sum by (carrier, direction)` or `sum by (carrier)`.
+
+`urnet_traffic_v6_bytes_total` pairs with the aggregate series `urnet_billable_bytes_total` (billable) and `urnet_bytes_total` (total), both with `direction="in"` and `out`. They come from the same reading as the IPv6 counter, include the direct slot, and keep a departed proxy's bytes, so they never drop while the miner runs. Work out IPv4 as the aggregate's `rate()` minus the matching IPv6 `rate()`, for example `clamp_min(rate(urnet_bytes_total{direction="in"}[5m]) - ignoring(kind) rate(urnet_traffic_v6_bytes_total{kind="total",direction="in"}[5m]), 0)`. The `ignoring(kind)` is needed because the aggregate series has no `kind` label, and without it the subtraction matches nothing. Do not use the per-proxy `urnet_proxy_bytes_total` for this: it has series only for running proxies and leaves out the direct slot.
+
+The family means different things for the two kinds:
+
+- **Billable** traffic is the users' packets. Its family is the IP version in each packet's header.
+- **Total** traffic is the provider's own sockets. Its family is the address family of the socket's far end. A TCP connection through a proxy counts the proxy's address family. A UDP socket counts the address of each packet. The direct slot's H3 traffic is not counted in total traffic.
 
 The `proxies` counts in `urnet-tools status` and `urnet-tools top` cover the running pool only. A proxy the trim cap holds back on purpose is `parked` in the snapshot JSON (`proxies.parked`), and the status `trim` row shows how many are held back. A parked proxy is not down, so a node whose running pool is healthy never reads `degraded` because of it.
 

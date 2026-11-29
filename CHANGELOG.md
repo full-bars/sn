@@ -14,6 +14,8 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Added
 
+- **The IPv4 / IPv6 traffic split** (`miner/`, `internal/urnettools/`, connect and sdk pins). The miner counts the IPv6 share of billable and total traffic and of the traffic the extender relays. `urnet-tools top` shows `ipv4` and `ipv6` rows with shares on its main view and in the Extender box, and `urnet-tools extender status` prints the split. `/metrics` adds `urnet_traffic_v6_bytes_total`, and `urnet_extender_carrier_bytes_total` and `urnet_extender_carrier_connections` gain a `family` label: their series without it stop, so a graph or alert on them needs `sum by (carrier, direction)` or `sum by (carrier)`.
+
 - **Peer-to-peer source metrics** (`miner/p2p_source_policy.go`, connect pin). `/metrics` carries `urnet_p2p_forged_source_drops_total{kind}` for frames dropped on a direct peer-to-peer lane that named the platform (`platform`) or this client (`self`), and `urnet_p2p_source_mismatch_total{mode,outcome}` for frames on a lane bound to one peer that named a different source, by the mode in force and what happened to the frame. `decoded` means the frame was accepted, `rejected` that it could not be used, and `dropped` that a policy discarded it. Forwarded frames have no outcome in these counters. Both are in-process counters and are not persisted across restarts. See `docs/Monitoring.md`. [redeploy]
 
 ## [v2026.11.20-1103642930-sn] - 2026-11-20

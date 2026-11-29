@@ -80,6 +80,7 @@ type proxyBillingSampler struct {
 	bw *bandwidth.ProxyBandwidth
 
 	relayIngress, relayEgress       uint64
+	relayIngressV6, relayEgressV6   uint64
 	contractIngress, contractEgress uint64
 	// contracts is the set of contract ids this sampler has counted as live
 	// client sessions. A contract that leaves the feeds is released exactly
@@ -95,8 +96,21 @@ func (s *proxyBillingSampler) sample(src slotBillingSource) {
 		return
 	}
 	if stats := src.GetProviderPacketStats(); stats != nil {
-		s.fold(&s.relayIngress, stats.RemoteIngressByteCount, &s.bw.BillableTx)
-		s.fold(&s.relayEgress, stats.RemoteEgressByteCount, &s.bw.BillableRx)
+		// Each direction's base and IPv6 readings share one provider
+		// generation, so they are folded as a pair: a base reading that went
+		// down moves the IPv6 mark with it. The IPv6 part is credited under
+		// the same lock as its base pair, so a reader of the slot never sees
+		// IPv6 bytes above the matching total.
+		ingress, ingressV6 := s.foldTrafficPair(&s.relayIngress, stats.RemoteIngressByteCount, &s.relayIngressV6, stats.RemoteIngressByteCountV6)
+		egress, egressV6 := s.foldTrafficPair(&s.relayEgress, stats.RemoteEgressByteCount, &s.relayEgressV6, stats.RemoteEgressByteCountV6)
+		if 0 < ingress || 0 < ingressV6 || 0 < egress || 0 < egressV6 {
+			s.bw.WithTrafficUpdate(func() {
+				s.bw.BillableTx.Add(ingress)
+				s.bw.BillableTxV6.Add(ingressV6)
+				s.bw.BillableRx.Add(egress)
+				s.bw.BillableRxV6.Add(egressV6)
+			})
+		}
 	}
 	if stats := src.GetProviderIngressContractStats(); stats != nil {
 		s.fold(&s.contractIngress, stats.ContractUsedByteCount, &s.bw.ContractUsedIngress)
@@ -203,14 +217,58 @@ func (s *proxyBillingSampler) releaseClients() {
 // so on a churning slot the next contracts' bytes would be undercounted instead
 // of bounded by one interval.
 func (s *proxyBillingSampler) fold(last *uint64, reading int64, counter *atomic.Uint64) {
+	if delta := s.foldDelta(last, reading); 0 < delta {
+		counter.Add(delta)
+	}
+}
+
+// foldDelta is fold without the counter: it re-baselines the mark the same way
+// and returns the bytes the reading grew by, for a caller that credits several
+// counters together.
+func (s *proxyBillingSampler) foldDelta(last *uint64, reading int64) uint64 {
 	if reading < 0 {
-		return
+		return 0
 	}
 	value := uint64(reading)
+	var delta uint64
 	if value > *last {
-		counter.Add(value - *last)
+		delta = value - *last
 	}
 	*last = value
+	return delta
+}
+
+// foldTrafficPair folds one direction's base and IPv6 readings, which the
+// provider writes together from one generation.
+//
+// A base reading that went DOWN is a provider rebuilt inside the slot: its
+// accounting starts over, so the IPv6 reading beside it belongs to the new
+// generation too. Both marks move to the new reading and neither delta is
+// counted, the same one-interval cost fold documents. Folding the IPv6 figure
+// on its own would count the new generation's bytes on top of the old one.
+//
+// A negative base reading is the SDK's "no data" sentinel, not a drop: it says
+// nothing about the generation, so the base mark stays and the IPv6 reading is
+// folded on its own.
+func (s *proxyBillingSampler) foldTrafficPair(base *uint64, baseReading int64, v6 *uint64, v6Reading int64) (baseDelta, v6Delta uint64) {
+	if baseReading < 0 {
+		return 0, s.foldDelta(v6, v6Reading)
+	}
+	value := uint64(baseReading)
+	if value < *base {
+		*base = value
+		if v6Reading < 0 {
+			// The new generation has counted no IPv6 yet, so there is no mark
+			// to keep from the old one.
+			*v6 = 0
+		} else {
+			*v6 = uint64(v6Reading)
+		}
+		return 0, 0
+	}
+	baseDelta = value - *base
+	*base = value
+	return baseDelta, s.foldDelta(v6, v6Reading)
 }
 
 // watchProxyBilling samples one slot's billing readings on a cadence and returns

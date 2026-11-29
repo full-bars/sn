@@ -2,6 +2,7 @@ package urnettools
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -49,6 +50,10 @@ const (
 	// of each, then the usual rows. 16 so the two interior rows needed to
 	// render the state reason fit inside the box.
 	topNowRowsTraffic = 16
+	// topFamilySplitRows is the row count added to the Now panel for one IPv4 /
+	// IPv6 split group: two rows under the current rates (billable and total),
+	// or two live-proxy rows under the session byte totals (billed and moved).
+	topFamilySplitRows = 4
 	// topTwoGraphsMinRows is how tall the throughput area must be to stack a
 	// billable graph and a total-traffic graph; shorter shows billable only.
 	topTwoGraphsMinRows = 14
@@ -121,14 +126,33 @@ func (m *topModel) drawFull(b *tui.Buffer) {
 	sideW := m.sideCols(rows[1].W)
 	cols := tui.SplitCols(rows[1], tui.Flex(1), tui.Fixed(sideW))
 	left := m.splitLeft(cols[0])
-	nowRows := topNowRows
-	if m.hasTraffic() {
-		nowRows = topNowRowsTraffic
-	}
 	// The side column is Now over Resources; when the provider reports runtime
 	// internals and the column is tall enough, Resources shrinks to its three
 	// rows and Internals takes the rest.
 	resRows := m.resourceRows() + 2
+	nowRows := topNowRows
+	m.showFamilyRates = false
+	m.showFamilyBytes = false
+	if m.hasTraffic() {
+		nowRows = topNowRowsTraffic
+		// Reserve whatever Extender height fits without the optional split rows,
+		// so adding v4 / v6 rows never pushes Resources or Extender off screen.
+		baseExt := 0
+		if m.hasExtender() {
+			baseExt = min(m.extenderRows(), max(0, cols[1].H-nowRows-resRows))
+			if baseExt < topMinBoxRows {
+				baseExt = 0
+			}
+		}
+		if _, _, _, _, haveFamilyRates := m.familyRates(); haveFamilyRates && cols[1].H >= nowRows+topFamilySplitRows+resRows+baseExt {
+			m.showFamilyRates = true
+			nowRows += topFamilySplitRows
+		}
+		if m.liveFamilyBytes.ok && cols[1].H >= nowRows+topFamilySplitRows+resRows+baseExt {
+			m.showFamilyBytes = true
+			nowRows += topFamilySplitRows
+		}
+	}
 	withExtender := m.hasExtender()
 	// The Extender box has priority over Internals: whether the extender is up and
 	// listening is what an operator opens top to check, so it never gives way. It
@@ -635,6 +659,93 @@ func (m *topModel) kvAt(b *tui.Buffer, col, y int, key, value string, valueStyle
 	b.Put(tui.TruncateMiddle(value, b.Width()-col, m.theme.ASCII), col, y, valueStyle)
 }
 
+// kvFamilyRow draws one indented IP family row ("  ipv4", "  ipv6" or the
+// "  live" pair under the session byte totals) with its value right-aligned in a
+// column of width valColW starting at topKeyColumn, and an optional
+// whole-number share right-aligned to the box's right edge. The percent is
+// omitted when it would not fit with at least one space after the value, and
+// the value is never truncated.
+func (m *topModel) kvFamilyRow(b *tui.Buffer, y int, key, value, pct string, valColW int, valueStyle tui.Style) {
+	b.Put(key, 0, y, m.theme.Dim)
+	avail := b.Width() - topKeyColumn
+	if avail <= 0 {
+		return
+	}
+	valW := tui.StringWidth(value)
+	effColW := min(valColW, avail)
+	valX := topKeyColumn + max(0, effColW-valW)
+	b.Put(value, valX, y, valueStyle)
+	if pct == "" {
+		return
+	}
+	pctW := tui.StringWidth(pct)
+	pctX := b.Width() - pctW
+	if pctX >= valX+valW+1 {
+		b.Put(pct, pctX, y, valueStyle)
+	}
+}
+
+// familyRowKeys names the two rows of a split. The byte split under the
+// session totals is labelled live, because its figures are the live proxies'
+// sums and its shares are of those sums, not of the session total above it.
+type familyRowKeys struct {
+	v4, v6 string
+}
+
+var (
+	familyRateRowKeys = familyRowKeys{v4: "  ipv4", v6: "  ipv6"}
+	familyLiveRowKeys = familyRowKeys{v4: "  live v4", v6: "  live v6"}
+)
+
+// kvFamilySplit draws the v4 and v6 rows under a parent figure, aligning both
+// values to the right edge of the widest figure in the group and showing each
+// family's share of their sum using the same rounding as familyShare.
+func (m *topModel) kvFamilySplit(b *tui.Buffer, y int, parentText string, v4, v6 float64, keys familyRowKeys, format func(float64) string, v4Style, v6Style tui.Style) int {
+	v4Text, v6Text := format(v4), format(v6)
+	valColW := max(tui.StringWidth(parentText), max(tui.StringWidth(v4Text), tui.StringWidth(v6Text)))
+	v4Pct, v6Pct := "", ""
+	if p4, p6, idle := familyShare(v4, v6); !idle {
+		v4Pct = fmt.Sprintf("%d%%", p4)
+		v6Pct = fmt.Sprintf("%d%%", p6)
+		maxPctW := max(tui.StringWidth(v4Pct), tui.StringWidth(v6Pct))
+		if b.Width()-maxPctW < topKeyColumn+valColW+1 {
+			v4Pct, v6Pct = "", ""
+		}
+	}
+	m.kvFamilyRow(b, y, keys.v4, v4Text, v4Pct, valColW, v4Style)
+	m.kvFamilyRow(b, y+1, keys.v6, v6Text, v6Pct, valColW, v6Style)
+	return y + 2
+}
+
+// familyShare is the whole-percentage split of two byte figures. idle reports
+// a window with no traffic at all, which has no share to state. The two
+// percentages always sum to 100: IPv6 takes the remainder, so rounding cannot
+// leave the pair at 99 or 101.
+func familyShare(v4, v6 float64) (v4pct, v6pct int, idle bool) {
+	total := v4 + v6
+	if !(total > 0) {
+		return 0, 0, true
+	}
+	pct := int(math.Round(v4 / total * 100))
+	pct = min(max(pct, 0), 100)
+	return pct, 100 - pct, false
+}
+
+// familyPalette is the pair of row colours: the light green the other panels
+// use for bytes for IPv4, and the URnetwork blue for IPv6. A theme with neither
+// colour nor attributes leaves both styles empty and the row labels tell the
+// pair apart. The colourblind theme uses its own two roles so the pair stays
+// distinguishable.
+func familyPalette(th tui.Theme) (v4, v6 tui.Style) {
+	if th.ASCII {
+		return tui.Style{}, tui.Style{}
+	}
+	if th.Name == "colorblind" {
+		return th.OK, th.Accent
+	}
+	return tui.Style{FG: tui.Xterm(120)}, tui.Style{FG: tui.RGB(0x00, 0x99, 0xFF)}
+}
+
 func (m *topModel) drawNow(b *tui.Buffer) {
 	th := m.theme
 	s := m.snap
@@ -681,6 +792,13 @@ func (m *topModel) drawNow(b *tui.Buffer) {
 		}
 		return th.OK
 	}
+	v4Base, v6Base := familyPalette(th)
+	familyStyle := func(v float64, base tui.Style) tui.Style {
+		if stale || v <= 0 {
+			return th.Dim
+		}
+		return base
+	}
 	y := 0
 	row := func(key, value string, style tui.Style) {
 		m.kv(b, y, key, value, style)
@@ -688,15 +806,39 @@ func (m *topModel) drawNow(b *tui.Buffer) {
 	}
 	if tr := s.Traffic; tr != nil {
 		// Billable is what earns; total is everything moved. Session bytes count
-		// from provider start.
-		row("billable", tui.Rate(rates.billable), rateStyle(rates.billable))
+		// from provider start. Family rate rows read from the same live window
+		// as rates() when live v6 counters are available, falling back to the
+		// snapshot's Families NowBps before two live readings exist or on
+		// providers without live v6 fields.
+		bV4, bV6, tV4, tV6, haveFamilyRates := m.familyRates()
+		billableText := tui.Rate(rates.billable)
+		row("billable", billableText, rateStyle(rates.billable))
+		if m.showFamilyRates && haveFamilyRates {
+			y = m.kvFamilySplit(b, y, billableText, bV4, bV6, familyRateRowKeys, tui.Rate, familyStyle(bV4, v4Base), familyStyle(bV6, v6Base))
+		}
 		row(" 1m avg", tui.Rate(s.Rate.Avg1mBps), tui.Style{})
 		row(" 5m avg", tui.Rate(s.Rate.Avg5mBps), tui.Style{})
-		row("total", tui.Rate(rates.total), rateStyle(rates.total))
+		totalText := tui.Rate(rates.total)
+		row("total", totalText, rateStyle(rates.total))
+		if m.showFamilyRates && haveFamilyRates {
+			y = m.kvFamilySplit(b, y, totalText, tV4, tV6, familyRateRowKeys, tui.Rate, familyStyle(tV4, v4Base), familyStyle(tV6, v6Base))
+		}
 		row(" 1m avg", tui.Rate(tr.TotalAvg1mBps), tui.Style{})
 		row(" 5m avg", tui.Rate(tr.TotalAvg5mBps), tui.Style{})
-		row("billed", tui.Bytes(float64(tr.BillableBytes)), tui.Style{})
-		row("moved", tui.Bytes(float64(tr.TotalBytes)), tui.Style{})
+		billedText := tui.Bytes(float64(tr.BillableBytes))
+		row("billed", billedText, tui.Style{})
+		if m.showFamilyBytes && m.liveFamilyBytes.ok {
+			fb := m.liveFamilyBytes
+			y = m.kvFamilySplit(b, y, billedText, float64(fb.billableV4), float64(fb.billableV6), familyLiveRowKeys, tui.Bytes,
+				familyStyle(float64(fb.billableV4), v4Base), familyStyle(float64(fb.billableV6), v6Base))
+		}
+		movedText := tui.Bytes(float64(tr.TotalBytes))
+		row("moved", movedText, tui.Style{})
+		if m.showFamilyBytes && m.liveFamilyBytes.ok {
+			fb := m.liveFamilyBytes
+			y = m.kvFamilySplit(b, y, movedText, float64(fb.totalV4), float64(fb.totalV6), familyLiveRowKeys, tui.Bytes,
+				familyStyle(float64(fb.totalV4), v4Base), familyStyle(float64(fb.totalV6), v6Base))
+		}
 	} else {
 		row("current", tui.Rate(rates.billable), rateStyle(rates.billable))
 		row("1m avg", tui.Rate(s.Rate.Avg1mBps), tui.Style{})
@@ -936,6 +1078,15 @@ type extenderLine struct {
 // reading, in priority order (addresses before counters), so the box height
 // and its content come from one place and cannot disagree.
 func (m *topModel) extenderLines() []extenderLine {
+	return m.extenderLinesFor(-1)
+}
+
+// extenderLinesFor is extenderLines for a box that can show maxRows rows; a
+// negative maxRows sizes the list to its content. The ipv4 and ipv6 rows under
+// a carrier are optional, and one row is kept for every carrier's total before
+// any pair is drawn: a clipped pair hides the split of a carrier that is still
+// named, while a clipped total hides a carrier.
+func (m *topModel) extenderLinesFor(maxRows int) []extenderLine {
 	th := m.theme
 	ex := m.extender
 	if ex.Source != SourceControlSocket {
@@ -1012,16 +1163,35 @@ func (m *topModel) extenderLines() []extenderLine {
 	}
 	// The traffic this extender relayed, one row per carrier, in human units: the
 	// bytes in from clients and the bytes out to them since the provider started.
+	// A carrier that counted any family figures gets the ipv4 and ipv6 rows
+	// under it, so an operator can see which family the extender is serving.
 	down, up := "↓", "↑"
 	if th.ASCII {
 		down, up = "v", "^"
 	}
+	carriers := make([]ExtenderCarrierBytes, 0, len(ex.CarrierBytes))
 	for _, c := range ex.CarrierBytes {
 		if c.IngressBytes == 0 && c.EgressBytes == 0 && c.LiveConns == 0 {
 			continue
 		}
+		carriers = append(carriers, c)
+	}
+	for i, c := range carriers {
 		lines = append(lines, extenderLine{topCarrierShort(c.Carrier),
 			down + tui.Bytes(float64(c.IngressBytes)) + " " + up + tui.Bytes(float64(c.EgressBytes)), th.Dim})
+		if c.IngressBytesV4 == 0 && c.EgressBytesV4 == 0 && c.LiveConnsV4 == 0 &&
+			c.IngressBytesV6 == 0 && c.EgressBytesV6 == 0 && c.LiveConnsV6 == 0 {
+			continue
+		}
+		// The pair is optional: it is drawn only while the rows left still
+		// hold one row for every carrier after this one.
+		if 0 <= maxRows && len(lines)+2+len(carriers)-i-1 > maxRows {
+			continue
+		}
+		lines = append(lines, extenderLine{"  ipv4",
+			down + tui.Bytes(float64(c.IngressBytesV4)) + " " + up + tui.Bytes(float64(c.EgressBytesV4)), th.Dim})
+		lines = append(lines, extenderLine{"  ipv6",
+			down + tui.Bytes(float64(c.IngressBytesV6)) + " " + up + tui.Bytes(float64(c.EgressBytesV6)), th.Dim})
 	}
 	return lines
 }
@@ -1033,7 +1203,7 @@ func topCarrierShort(carrier string) string {
 
 // drawExtender draws the extender role and activation status.
 func (m *topModel) drawExtender(b *tui.Buffer) {
-	for y, l := range m.extenderLines() {
+	for y, l := range m.extenderLinesFor(b.Height()) {
 		if y >= b.Height() {
 			break
 		}

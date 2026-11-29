@@ -188,6 +188,58 @@ func TestProxyBillingSamplerRebaselinesOnDrop(t *testing.T) {
 	}
 }
 
+// A provider rebuilt inside the slot restarts both readings of a direction
+// together. When the base reading goes down, the IPv6 mark belongs to the same
+// old generation and must be re-baselined with it, so the new generation's
+// IPv6 figure is not counted on top of the previous one.
+func TestProxyBillingSamplerRebaselinesBothFamiliesWhenTheBaseDrops(t *testing.T) {
+	bw := &bandwidth.ProxyBandwidth{}
+	src := &fakeBillingSource{}
+	sampler := &proxyBillingSampler{bw: bw}
+	step := func(ingress, ingressV6, egress, egressV6 int64) {
+		src.set(ingress, egress, 0, 0)
+		src.setV6(ingressV6, egressV6)
+		sampler.sample(src)
+	}
+
+	step(1_000, 0, 1_000, 0)
+	// The rebuilt provider's first reading: the ingress base is below its mark
+	// while the IPv6 figure is above its old one. Both ingress marks move to
+	// the new generation and neither delta is counted. The egress reading kept
+	// growing, so its pair is folded normally.
+	step(900, 900, 1_100, 500)
+	if got := bw.BillableTx.Load(); got != 1_000 {
+		t.Fatalf("billable tx after the rebuild = %d, want 1000", got)
+	}
+	if got := bw.BillableTxV6.Load(); got != 0 {
+		t.Fatalf("the rebuilt provider's IPv6 reading was counted on top of the previous generation: billable tx v6 = %d, want 0", got)
+	}
+	if got := bw.BillableRx.Load(); got != 1_100 {
+		t.Fatalf("billable rx after growth = %d, want 1100", got)
+	}
+	if got := bw.BillableRxV6.Load(); got != 500 {
+		t.Fatalf("billable rx v6 after growth = %d, want 500", got)
+	}
+
+	// Every sample after the rebuild is still below the old base mark, so the
+	// ingress pair keeps re-baselining and stays quiet; the egress pair keeps
+	// folding its growth.
+	step(800, 0, 1_300, 700)
+	step(700, 700, 1_400, 800)
+	if got := bw.BillableTx.Load(); got != 1_000 {
+		t.Fatalf("billable tx across the rebuilds = %d, want 1000", got)
+	}
+	if got := bw.BillableTxV6.Load(); got != 0 {
+		t.Fatalf("billable tx v6 across the rebuilds = %d, want 0", got)
+	}
+	if got := bw.BillableRx.Load(); got != 1_400 {
+		t.Fatalf("billable rx after the rebuilds = %d, want 1400", got)
+	}
+	if got := bw.BillableRxV6.Load(); got != 800 {
+		t.Fatalf("billable rx v6 after the rebuilds = %d, want 800", got)
+	}
+}
+
 // TestProxyBillingSamplerKeepsBaselineAcrossNoDataSentinel pins the SDK's
 // negative "no data" sentinel against the re-baseline rule. A negative is not a
 // drop: the last real reading is still the mark, so when the cumulative figure

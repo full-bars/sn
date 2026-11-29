@@ -51,6 +51,17 @@ type extenderCarrierBytesReading struct {
 	LiveConns    uint64   `json:"live_conns"`
 	ConnsTotal   uint64   `json:"conns_total"`
 	Minutes      []uint32 `json:"minutes,omitempty"`
+	// The IP family split of the same figures. Every relayed byte and
+	// connection is counted in exactly one family, so the IPv4 figure above
+	// is the sum of the two here. Omitted while both are zero.
+	IngressBytesV4 uint64 `json:"ingress_bytes_v4,omitempty"`
+	IngressBytesV6 uint64 `json:"ingress_bytes_v6,omitempty"`
+	EgressBytesV4  uint64 `json:"egress_bytes_v4,omitempty"`
+	EgressBytesV6  uint64 `json:"egress_bytes_v6,omitempty"`
+	LiveConnsV4    uint64 `json:"live_conns_v4,omitempty"`
+	LiveConnsV6    uint64 `json:"live_conns_v6,omitempty"`
+	ConnsTotalV4   uint64 `json:"conns_total_v4,omitempty"`
+	ConnsTotalV6   uint64 `json:"conns_total_v6,omitempty"`
 }
 
 type providerExtenderDetail struct {
@@ -269,7 +280,12 @@ func extenderCarrierBytesReadings(now time.Time) []extenderCarrierBytesReading {
 		extenderBytesSample.last = now
 	}
 	extenderBytesSample.Unlock()
-	stats := extender.ProcessCarrierByteStats(now)
+	return extenderCarrierBytesReadingsFrom(extender.ProcessCarrierByteStats(now))
+}
+
+// extenderCarrierBytesReadingsFrom lays one process-wide stats reading out in
+// the canonical carrier order.
+func extenderCarrierBytesReadingsFrom(stats map[string]extender.ExtenderCarrierByteStats) []extenderCarrierBytesReading {
 	carriers := extender.ExtenderCarrierPorts()
 	out := make([]extenderCarrierBytesReading, 0, len(carriers))
 	for _, carrier := range carriers {
@@ -278,6 +294,10 @@ func extenderCarrierBytesReadings(now time.Time) []extenderCarrierBytesReading {
 			Carrier: carrier, IngressBytes: s.IngressBytes, EgressBytes: s.EgressBytes,
 			RateInBps: s.RateInBps, RateOutBps: s.RateOutBps,
 			LiveConns: s.LiveConns, ConnsTotal: s.ConnsTotal, Minutes: s.Minutes,
+			IngressBytesV4: s.IngressBytesV4, IngressBytesV6: s.IngressBytesV6,
+			EgressBytesV4: s.EgressBytesV4, EgressBytesV6: s.EgressBytesV6,
+			LiveConnsV4: s.LiveConnsV4, LiveConnsV6: s.LiveConnsV6,
+			ConnsTotalV4: s.ConnsTotalV4, ConnsTotalV6: s.ConnsTotalV6,
 		})
 	}
 	return out
