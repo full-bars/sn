@@ -159,7 +159,7 @@ The record covers releases of silent clients, connect budget cuts, attempt caps,
 
 The two extender carrier metrics gained the `family` label. Their series without it stopped, so a graph or alert on the old series needs `sum by (carrier, direction)` or `sum by (carrier)`.
 
-`urnet_traffic_v6_bytes_total` pairs with a base series. For billable traffic it is `urnet_billable_bytes_total`, which keeps a departed proxy's bytes too. For total traffic it is `urnet_proxy_bytes_total` summed over `proxy`, whose per-proxy series end when a proxy leaves, so that sum can drop below the IPv6 counter. Work out IPv4 from rates over one window, the base rate minus the IPv6 rate, clamped at 0. Raw totals can give a negative IPv4 figure.
+`urnet_traffic_v6_bytes_total` pairs with a base series. For billable traffic it is `urnet_billable_bytes_total`, which keeps a departed proxy's bytes too. For total traffic it is `urnet_proxy_bytes_total` summed over `proxy`, whose per-proxy series end when a proxy leaves, so that sum can drop below the IPv6 counter. Work out IPv4 from rates over one window. `urnet_billable_bytes_total` never drops, so its rate can be used directly. For total traffic, take `rate()` of each proxy's series first and then sum, for example `sum(rate(urnet_proxy_bytes_total{direction="in"}[5m]))`, because summing first turns a departing proxy into a false spike. Subtract the matching IPv6 rate and clamp the result at 0. Raw totals can give a negative IPv4 figure.
 
 The family means different things for the two kinds:
 
