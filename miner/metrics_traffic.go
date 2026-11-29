@@ -104,6 +104,15 @@ func writeTrafficMetrics(b *strings.Builder) {
 		fmt.Fprintf(b, "# TYPE urnet_bytes_total counter\n")
 		fmt.Fprintf(b, "urnet_bytes_total{direction=\"in\"} %d\n", reading.TotalRx)
 		fmt.Fprintf(b, "urnet_bytes_total{direction=\"out\"} %d\n", reading.TotalTx)
+		// The IPv6 share of the same counters, so a dashboard can split the
+		// two families. The IPv4 figure is the matching series above minus
+		// this one; every remote byte is counted in exactly one family.
+		fmt.Fprintf(b, "# HELP urnet_traffic_v6_bytes_total IPv6 traffic bytes across the proxies this node counts, by kind and direction.\n")
+		fmt.Fprintf(b, "# TYPE urnet_traffic_v6_bytes_total counter\n")
+		fmt.Fprintf(b, "urnet_traffic_v6_bytes_total{kind=\"billable\",direction=\"in\"} %d\n", reading.BillableRxV6)
+		fmt.Fprintf(b, "urnet_traffic_v6_bytes_total{kind=\"billable\",direction=\"out\"} %d\n", reading.BillableTxV6)
+		fmt.Fprintf(b, "urnet_traffic_v6_bytes_total{kind=\"total\",direction=\"in\"} %d\n", reading.TotalRxV6)
+		fmt.Fprintf(b, "urnet_traffic_v6_bytes_total{kind=\"total\",direction=\"out\"} %d\n", reading.TotalTxV6)
 		fmt.Fprintf(b, "# HELP urnet_clients_active Aggregate active clients across all proxies.\n")
 		fmt.Fprintf(b, "# TYPE urnet_clients_active gauge\n")
 		fmt.Fprintf(b, "urnet_clients_active %d\n", reading.Clients)

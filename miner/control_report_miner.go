@@ -166,6 +166,7 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 		snap.ClientIDs = &snapshotClientIDs{Reused: reused, Minted: minted}
 	}
 	if haveCounters {
+		directions := controlRuntime.directions.block()
 		snap.Traffic = &snapshotTraffic{
 			BillableBytes:   billable,
 			TotalBytes:      total,
@@ -173,6 +174,7 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 			TotalAvg1mBps:   totalAvg1m,
 			TotalAvg5mBps:   totalAvg5m,
 			TotalHistoryBps: totalHistory,
+			Directions:      &directions,
 		}
 	}
 	if restartState.PreviousVersion == minerControlVersion() {
@@ -342,17 +344,26 @@ func collectMinerResources() snapshotResources {
 	return resources
 }
 
-// buildMinerTraffic is the light live-counter reply:
-// the bandwidth registry's cumulative sums, read now.
+// buildMinerTraffic is the light live-counter reply: the bandwidth registry's
+// cumulative sums, read now, with the directional and per-family figures from
+// the same read so a reader can split one reply without mixing baselines.
 func buildMinerTraffic() (*liveTraffic, error) {
-	billable, total, _, ok := controlRuntime.counterTotals()
-	if !ok {
+	reading := controlRuntime.trafficReading()
+	if !reading.OK {
 		return nil, fmt.Errorf("traffic counters are not available yet (the provide loop has not started)")
 	}
 	return &liveTraffic{
-		AtUnixNano:    time.Now().UnixNano(),
-		BillableBytes: billable,
-		TotalBytes:    total,
+		AtUnixNano:        time.Now().UnixNano(),
+		BillableBytes:     reading.BillableRx + reading.BillableTx,
+		TotalBytes:        reading.TotalRx + reading.TotalTx,
+		BillableRxBytes:   reading.BillableRx,
+		BillableTxBytes:   reading.BillableTx,
+		TotalRxBytes:      reading.TotalRx,
+		TotalTxBytes:      reading.TotalTx,
+		BillableRxBytesV6: reading.BillableRxV6,
+		BillableTxBytesV6: reading.BillableTxV6,
+		TotalRxBytesV6:    reading.TotalRxV6,
+		TotalTxBytesV6:    reading.TotalTxV6,
 	}, nil
 }
 

@@ -45,8 +45,8 @@ func TestExtenderControlReadingIncludesCarrierBytes(t *testing.T) {
 	}
 }
 
-// The scrape names the carrier and the direction, and both families are present
-// whenever the extender reading is known.
+// The scrape names the carrier, the direction and the address family; both
+// families are present whenever the extender reading is known.
 func TestExtenderMetricsCarrierBytes(t *testing.T) {
 	withExtenderSeam(t, func() *providerExtenderObservation {
 		return &providerExtenderObservation{Known: true, Enabled: true, Listening: true}
@@ -55,10 +55,13 @@ func TestExtenderMetricsCarrierBytes(t *testing.T) {
 	for _, want := range []string{
 		"# HELP urnet_extender_carrier_bytes_total",
 		"# TYPE urnet_extender_carrier_bytes_total counter",
-		`urnet_extender_carrier_bytes_total{carrier="tcp-443",direction="in"}`,
-		`urnet_extender_carrier_bytes_total{carrier="udp-4053",direction="out"}`,
+		`urnet_extender_carrier_bytes_total{carrier="tcp-443",direction="in",family="v4"}`,
+		`urnet_extender_carrier_bytes_total{carrier="tcp-443",direction="in",family="v6"}`,
+		`urnet_extender_carrier_bytes_total{carrier="udp-4053",direction="out",family="v4"}`,
+		`urnet_extender_carrier_bytes_total{carrier="udp-4053",direction="out",family="v6"}`,
 		"# TYPE urnet_extender_carrier_connections gauge",
-		`urnet_extender_carrier_connections{carrier="udp-53"}`,
+		`urnet_extender_carrier_connections{carrier="udp-53",family="v4"}`,
+		`urnet_extender_carrier_connections{carrier="udp-53",family="v6"}`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("scrape is missing %q:\n%s", want, out)

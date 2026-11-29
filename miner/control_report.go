@@ -78,13 +78,68 @@ type snapshotTraffic struct {
 	TotalAvg1mBps         float64   `json:"total_avg_1m_bps"`
 	TotalAvg5mBps         float64   `json:"total_avg_5m_bps"`
 	TotalHistoryBps       []float64 `json:"total_history_bps"`
+
+	// Directions is the same rate and history figures split by rx and tx,
+	// which is how the reader tells download from upload. Omitted by a
+	// provider that predates the directional counters.
+	Directions *snapshotTrafficDirections `json:"directions,omitempty"`
 }
 
-// liveTraffic is the light reply to the "traffic" command.
+// snapshotTrafficDirection is one direction's billable or total rate, sampled
+// with the same history as snapshotRate.
+type snapshotTrafficDirection struct {
+	NowBps     float64   `json:"now_bps"`
+	Avg1mBps   float64   `json:"avg_1m_bps"`
+	Avg5mBps   float64   `json:"avg_5m_bps"`
+	HistoryBps []float64 `json:"history_bps"`
+}
+
+// snapshotTrafficDirections is the billable versus total split by direction:
+// rx (download, toward the client) and tx (upload, away from the client), and
+// the per-family split of each when the provider counts IPv6.
+type snapshotTrafficDirections struct {
+	BillableRx snapshotTrafficDirection `json:"billable_rx"`
+	BillableTx snapshotTrafficDirection `json:"billable_tx"`
+	TotalRx    snapshotTrafficDirection `json:"total_rx"`
+	TotalTx    snapshotTrafficDirection `json:"total_tx"`
+	// Families is the per-family split, nil when the provider has no IPv6
+	// counters to split on.
+	Families *snapshotTrafficFamilies `json:"families,omitempty"`
+}
+
+// snapshotFamilySplit is one directional quantity split by IP family: V4
+// derived from the base counter, V6 counted directly.
+type snapshotFamilySplit struct {
+	V4 snapshotTrafficDirection `json:"v4"`
+	V6 snapshotTrafficDirection `json:"v6"`
+}
+
+// snapshotTrafficFamilies is the IP family split of the directional quantities.
+type snapshotTrafficFamilies struct {
+	BillableRx snapshotFamilySplit `json:"billable_rx"`
+	BillableTx snapshotFamilySplit `json:"billable_tx"`
+	TotalRx    snapshotFamilySplit `json:"total_rx"`
+	TotalTx    snapshotFamilySplit `json:"total_tx"`
+}
+
+// liveTraffic is the light reply to the "traffic" command. The directional
+// byte sums and their IPv6 shares are always sent, so a zero is a real zero; a
+// reader that does not find the fields at all is talking to a provider that
+// predates them and has no direction or family split to draw.
 type liveTraffic struct {
 	AtUnixNano    int64  `json:"at_unix_nano"`
 	BillableBytes uint64 `json:"billable_bytes"`
 	TotalBytes    uint64 `json:"total_bytes"`
+
+	BillableRxBytes uint64 `json:"billable_rx_bytes"`
+	BillableTxBytes uint64 `json:"billable_tx_bytes"`
+	TotalRxBytes    uint64 `json:"total_rx_bytes"`
+	TotalTxBytes    uint64 `json:"total_tx_bytes"`
+
+	BillableRxBytesV6 uint64 `json:"billable_rx_bytes_v6"`
+	BillableTxBytesV6 uint64 `json:"billable_tx_bytes_v6"`
+	TotalRxBytesV6    uint64 `json:"total_rx_bytes_v6"`
+	TotalTxBytesV6    uint64 `json:"total_tx_bytes_v6"`
 }
 
 // snapshotRate is billable throughput in bytes per second, with the per-second

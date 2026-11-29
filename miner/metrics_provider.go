@@ -744,16 +744,21 @@ func writeExtenderMetrics(b *strings.Builder, observation providerExtenderObserv
 	}
 
 	traffic := extenderCarrierBytesReadings(time.Now())
-	fmt.Fprintf(b, "# HELP urnet_extender_carrier_bytes_total Bytes this extender relayed by carrier and direction, cumulative. Direction in is from clients, out is to clients.\n")
+	fmt.Fprintf(b, "# HELP urnet_extender_carrier_bytes_total Bytes this extender relayed by carrier, direction and address family, cumulative. Direction in is from clients, out is to clients.\n")
 	fmt.Fprintf(b, "# TYPE urnet_extender_carrier_bytes_total counter\n")
 	for _, c := range traffic {
-		fmt.Fprintf(b, "urnet_extender_carrier_bytes_total{carrier=%s,direction=\"in\"} %d\n", prometheusLabelValue(c.Carrier), c.IngressBytes)
-		fmt.Fprintf(b, "urnet_extender_carrier_bytes_total{carrier=%s,direction=\"out\"} %d\n", prometheusLabelValue(c.Carrier), c.EgressBytes)
+		carrier := prometheusLabelValue(c.Carrier)
+		fmt.Fprintf(b, "urnet_extender_carrier_bytes_total{carrier=%s,direction=\"in\",family=\"v4\"} %d\n", carrier, c.IngressBytesV4)
+		fmt.Fprintf(b, "urnet_extender_carrier_bytes_total{carrier=%s,direction=\"in\",family=\"v6\"} %d\n", carrier, c.IngressBytesV6)
+		fmt.Fprintf(b, "urnet_extender_carrier_bytes_total{carrier=%s,direction=\"out\",family=\"v4\"} %d\n", carrier, c.EgressBytesV4)
+		fmt.Fprintf(b, "urnet_extender_carrier_bytes_total{carrier=%s,direction=\"out\",family=\"v6\"} %d\n", carrier, c.EgressBytesV6)
 	}
-	fmt.Fprintf(b, "# HELP urnet_extender_carrier_connections Relayed connections open now by carrier.\n")
+	fmt.Fprintf(b, "# HELP urnet_extender_carrier_connections Relayed connections open now by carrier and address family.\n")
 	fmt.Fprintf(b, "# TYPE urnet_extender_carrier_connections gauge\n")
 	for _, c := range traffic {
-		fmt.Fprintf(b, "urnet_extender_carrier_connections{carrier=%s} %d\n", prometheusLabelValue(c.Carrier), c.LiveConns)
+		carrier := prometheusLabelValue(c.Carrier)
+		fmt.Fprintf(b, "urnet_extender_carrier_connections{carrier=%s,family=\"v4\"} %d\n", carrier, c.LiveConnsV4)
+		fmt.Fprintf(b, "urnet_extender_carrier_connections{carrier=%s,family=\"v6\"} %d\n", carrier, c.LiveConnsV6)
 	}
 
 	fmt.Fprintf(b, "# HELP urnet_extender_dns53_state 1 for the current state of dns port 53.\n")
