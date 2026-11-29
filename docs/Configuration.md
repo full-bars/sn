@@ -283,7 +283,7 @@ The profile names and their effects are summarized above.
 
 ## 🔎 Proxy capability scan
 
-`urnet-tools proxy scan` refreshes UDP relay and IPv6 capability for every online proxy on one provider. It also checks the box's own native egress. Press `s` in `urnet-tools top`, or use the Capability scan row in the `m` menu, to start the same command on the selected provider.
+`urnet-tools proxy scan` refreshes UDP relay and IPv6 capability for every online proxy on one provider. It also checks the box's own native egress. Press `S` in `urnet-tools top`, or use the Capability scan row in the `m` menu, to start the same command on the selected provider.
 
 The scan forces due UDP checks without changing stored result times, using its own sixteen socket slots so normal checks and their limits stay as they are. IPv6 probes run through the miner's single v6 pin controller and write to its existing v6 ledger; the scan does not create a second verdict registry or change pinning. Under pressure the scan pauses for up to ten minutes before stopping with a deferred note, and its deadline never exceeds six hours.
 

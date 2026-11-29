@@ -8,7 +8,7 @@
 │       │ w                zoom the graphs to the last 15 seconds                         │        │
 │   0 B/│ u                switch units between GiB (binary) and GB (decimal)             │        │
 ╰───────│ m                menu: color theme and graph style                              │        │
-╭ Total │ s                start a UDP and IPv6 capability scan on the selected provider  │        │
+╭ Total │ S                start a UDP and IPv6 capability scan on the selected provider  │        │
 │60 MiB/│ M                mouse on/off (Shift+drag selects text in most terminals)       │12 cl   │
 │       │ t                cycle graph history: 10m, 1h, 24h                              │░░░ 0.21│
 │       │ o                show all providers                                             │        │

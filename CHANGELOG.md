@@ -6,7 +6,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Added
 
-- **Proxy capability scan.** `urnet-tools proxy scan` refreshes UDP relay and IPv6 capability for every online proxy on one provider. Press `s` in `urnet-tools top` or use the menu row. UDP results persist in the miner's bounded state file and a partial scan resumes; IPv6 uses the existing v6 pin controller and ledger, with no second verdict registry. Status and top show progress and the direct result. This fork's top has no Sonar style, so no render-only override is applied.
+- **Proxy capability scan.** `urnet-tools proxy scan` refreshes UDP relay and IPv6 capability for every online proxy on one provider. Press `S` in `urnet-tools top` or use the menu row. UDP results persist in the miner's bounded state file and a partial scan resumes; IPv6 uses the existing v6 pin controller and ledger, with no second verdict registry. Status and top show progress and the direct result. This fork's top has no Sonar style, so no render-only override is applied.
 
 ### CI
 
