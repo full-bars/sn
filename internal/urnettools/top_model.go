@@ -309,12 +309,23 @@ type topModel struct {
 	quit        bool
 	panel       string
 	scanPending *topScanPending
+	// menuSession counts the menus opened in this run. A scan reply names the
+	// session it was started from, so a reply that arrives after the menu was
+	// closed and reopened does not write a note into the later session.
+	menuSession int
+}
+
+// topScanMenu names the menu a scan was started from. The zero value means the
+// scan did not come from the menu.
+type topScanMenu struct {
+	session int
+	sel     int
 }
 
 type topScanPending struct {
 	gen      int
 	sockPath string
-	fromMenu bool
+	menu     topScanMenu
 }
 
 func newTopModel(providers []Provider, cur int, interval time.Duration, th tui.Theme, now func() time.Time) *topModel {
@@ -353,33 +364,53 @@ var sendTopScanRequest = func(sockPath string) (controlResponse, error) {
 func (m *topModel) triggerProxyScan() {
 	p := m.provider()
 	if p.StateDir == "" {
-		m.applyProxyScan(m.gen, controlResponse{}, errors.New("no provider selected"), m.menu)
+		m.applyProxyScan(m.gen, controlResponse{}, errors.New("no provider selected"), m.openScanMenu())
 		return
 	}
 	m.scanPending = &topScanPending{
 		gen:      m.gen,
 		sockPath: filepath.Join(p.StateDir, "provider.sock"),
-		fromMenu: m.menu,
+		menu:     m.openScanMenu(),
 	}
 }
 
-func (m *topModel) wantProxyScan() (gen int, sockPath string, fromMenu bool, ok bool) {
+// openMenu starts a menu session. The counter lets a scan reply tell the menu
+// it was asked from apart from one opened since.
+func (m *topModel) openMenu() {
+	m.menuSession++
+	m.menu, m.help, m.menuNote = true, false, ""
+}
+
+// openScanMenu names the menu session the scan starts in, or the zero value when
+// the menu is closed.
+func (m *topModel) openScanMenu() topScanMenu {
+	if !m.menu {
+		return topScanMenu{}
+	}
+	return topScanMenu{session: m.menuSession, sel: m.menuSel}
+}
+
+func (m *topModel) wantProxyScan() (gen int, sockPath string, menu topScanMenu, ok bool) {
 	if m.scanPending == nil {
-		return 0, "", false, false
+		return 0, "", topScanMenu{}, false
 	}
 	req := m.scanPending
 	m.scanPending = nil
-	return req.gen, req.sockPath, req.fromMenu, true
+	return req.gen, req.sockPath, req.menu, true
 }
 
-func (m *topModel) applyProxyScan(gen int, resp controlResponse, err error, fromMenu bool) {
+func (m *topModel) applyProxyScan(gen int, resp controlResponse, err error, menu topScanMenu) {
 	if gen != m.gen {
 		return
 	}
+	// The note belongs to the menu it was asked from: a reply that arrives
+	// after that menu was closed, reopened on another row, or replaced by a
+	// newer session stays in the event list and leaves the note alone.
+	noteMenu := menu.session != 0 && m.menu && m.menuSession == menu.session && m.menuSel == menu.sel
 	if err != nil {
 		msg := "proxy scan: " + err.Error()
 		m.addEvent(m.now(), msg, topBad)
-		if fromMenu && m.menu {
+		if noteMenu {
 			m.menuNote = msg
 		}
 		return
@@ -391,14 +422,14 @@ func (m *topModel) applyProxyScan(gen int, resp controlResponse, err error, from
 		}
 		msg := "proxy scan: " + reason
 		m.addEvent(m.now(), msg, topWarn)
-		if fromMenu && m.menu {
+		if noteMenu {
 			m.menuNote = msg
 		}
 		return
 	}
 	msg := "proxy scan " + resp.Value
 	m.addEvent(m.now(), msg, topInfo)
-	if fromMenu && m.menu {
+	if noteMenu {
 		m.menuNote = msg
 	}
 }
@@ -874,7 +905,7 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 				m.triggerProxyScan()
 			}
 		case 'm':
-			m.menu, m.help, m.menuNote = true, false, ""
+			m.openMenu()
 		case 'M':
 			m.mouse = !m.mouse
 		case 't':
