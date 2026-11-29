@@ -89,7 +89,7 @@ The offline `fleet manifest` command remains independent of network admission.
 
 `provider fleet storage` prepares, on the machine that will run the fleet writes,
 the two journal directories and the one declaration they take. It reads no key and
-sends nothing. It runs on Linux (ext4 or xfs) and macOS (a local APFS volume with
+sends nothing. It runs on Linux (ext4, xfs or btrfs) and macOS (a local APFS volume with
 ownership enforced); elsewhere it refuses, as mainnet fleet writes do.
 
 | Directory below the state directory | Opened by |
