@@ -70,19 +70,19 @@ func requireSiblingOrPin(t *testing.T, label, modulePath, sibling, pinPath, pinV
 // The registration and refresh API used by SN: the SDK sibling in a local
 // build, or the reviewed SDK pin in a pinned build.
 func TestClientauthSourceGraphSelectsSdkSiblingOrPin(t *testing.T) {
-	requireSiblingOrPin(t, "clientauth SDK", "github.com/urnetwork/sdk", "sdk", "github.com/full-bars/sdk", "v0.0.0-20261129063840-ab79b96cad8c")
+	requireSiblingOrPin(t, "clientauth SDK", "github.com/urnetwork/sdk", "sdk", "github.com/full-bars/sdk", "v0.0.0-20261129103049-254132f4aef3")
 }
 
 // Redirect ownership and exhaustion causes require the matching Connect
 // source: the Connect sibling, or the reviewed Connect pin.
 func TestClientauthSourceGraphSelectsConnectSiblingOrPin(t *testing.T) {
-	requireSiblingOrPin(t, "clientauth Connect", "github.com/urnetwork/connect", "connect", "github.com/full-bars/connect", "v0.0.0-20261129030125-c2aad5d822a1")
+	requireSiblingOrPin(t, "clientauth Connect", "github.com/urnetwork/connect", "connect", "github.com/full-bars/connect", "v0.0.0-20261129094116-76f6d63f8f92")
 }
 
 // A dependency's fork replacement is not inherited. The SCTP source is the fork
 // in the Connect sibling, or the fork at the reviewed Connect commit.
 func TestClientauthSourceGraphSelectsSctpForkSiblingOrPin(t *testing.T) {
-	requireSiblingOrPin(t, "clientauth SCTP", "github.com/pion/sctp", "connect/sctp", "github.com/full-bars/connect/sctp", "v0.0.0-20261129030125-c2aad5d822a1")
+	requireSiblingOrPin(t, "clientauth SCTP", "github.com/pion/sctp", "connect/sctp", "github.com/full-bars/connect/sctp", "v0.0.0-20261129094116-76f6d63f8f92")
 }
 
 // SN and the server share one gVisor fork: the gvisor sibling, or the
