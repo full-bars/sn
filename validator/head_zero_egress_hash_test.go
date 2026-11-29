@@ -82,9 +82,18 @@ func TestHeadZeroEgressHashShowsNoUnit(t *testing.T) {
 		}
 		census[key][hash] = true
 	}
-	for key, raw := range headscore.RawScores(census) {
-		if raw.RatString() != want[key] {
-			t.Errorf("live claims: fleet uid %d scores %s, want %s", key.UID, raw.RatString(), want[key])
+	scores := headscore.RawScores(census)
+	if len(scores) != len(want) {
+		t.Errorf("live claims: %d fleets scored, want %d", len(scores), len(want))
+	}
+	for key, expected := range want {
+		raw, found := scores[key]
+		if !found {
+			t.Errorf("live claims: fleet uid %d is missing", key.UID)
+			continue
+		}
+		if raw.RatString() != expected {
+			t.Errorf("live claims: fleet uid %d scores %s, want %s", key.UID, raw.RatString(), expected)
 		}
 	}
 
@@ -102,9 +111,18 @@ func TestHeadZeroEgressHashShowsNoUnit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for key, raw := range headscore.RawScores(projection.fleetsKVs) {
-		if raw.RatString() != want[key] {
-			t.Errorf("compact replay: fleet uid %d scores %s, want %s", key.UID, raw.RatString(), want[key])
+	scores = headscore.RawScores(projection.fleetsKVs)
+	if len(scores) != len(want) {
+		t.Errorf("compact replay: %d fleets scored, want %d", len(scores), len(want))
+	}
+	for key, expected := range want {
+		raw, found := scores[key]
+		if !found {
+			t.Errorf("compact replay: fleet uid %d is missing", key.UID)
+			continue
+		}
+		if raw.RatString() != expected {
+			t.Errorf("compact replay: fleet uid %d scores %s, want %s", key.UID, raw.RatString(), expected)
 		}
 		if projection.fleetsKVs[key][[32]byte{}] {
 			t.Errorf("compact replay: fleet uid %d holds the zero hash", key.UID)
