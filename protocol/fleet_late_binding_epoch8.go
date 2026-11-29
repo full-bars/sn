@@ -17,11 +17,13 @@ package protocol
 // when it lands (mainnet/notices/2026-11-27-epoch-8-late-binding.md).
 //
 // The window is block-exact: blocks 9,600,028 through 9,615,060. Block
-// 9,615,061 is the first block at or after 2026-11-29 20:40:00Z: block
-// 9,600,763 carries 2026-11-27 21:00:24Z, 14,298 blocks of 12 s earlier, and
-// Finney's 12-second slots never produce blocks faster than that. A binding
-// that lands in block 9,615,061 or later starts at its signed epoch, as do
-// bindings that landed before epoch 8 and the bindings of every other epoch.
+// 9,615,061 is the fixed deadline, and it lands no earlier than
+// 2026-11-29 20:40:00Z: block 9,600,763 carries 2026-11-27 21:00:24Z, 14,298
+// blocks of 12 s earlier, and Finney's 12-second slots never produce blocks
+// faster than that, so a skipped slot moves a later block later, never
+// earlier. A binding that lands in block 9,615,061 or later starts at its
+// signed epoch, as do bindings that landed before epoch 8 and the bindings of
+// every other epoch.
 //
 // Only a binding signed to start at epoch 9, the earliest epoch the
 // coordinator admits during epoch 8, is moved. It counts for epoch 8 only
@@ -38,7 +40,8 @@ const (
 	Epoch8LateBindingEpoch uint64 = 8
 	// Epoch 8's first block, the first block of the window.
 	Epoch8LateBindingFirstBlock uint64 = 9_600_028
-	// The first block after the window, at or after 2026-11-29 20:40:00Z.
+	// The fixed first block after the window: the deadline, no earlier than
+	// 2026-11-29 20:40:00Z.
 	Epoch8LateBindingEndBlock uint64 = 9_615_061
 )
 
