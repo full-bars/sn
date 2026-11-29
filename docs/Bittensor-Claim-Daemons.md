@@ -4,7 +4,7 @@
 > **Most operators can stop here.** Claims are optional. Under settlement v2 anyone can send a claim, credit never expires, and you can claim whenever the balance is worth the gas. Daemons are only for people who want this automated. See the [Quick Start](/full-bars/sn/wiki/Bittensor-Quick-Start).
 
 > [!NOTE]
-> Upstream has set settlement v2 to start at epoch 3 (block 9,348,028, about 2026-10-23 18:10 UTC), as of this fork's `main` (2026-10-21). It still depends on the release checks passing. Earlier epochs are settlement v1, and v1 claims stay open for 8 epochs plus 1 epoch of grace, so keep the v1 daemon (or `--v1-config`) running until those are claimed.
+> Settlement v2 pays from epoch 4 (about 2026-10-30) on, as of upstream sn `6ba0e1fc` (2026-11-28). Epoch 3's funds were moved to the v2 vault and are paid with epoch 5. Earlier epochs are settlement v1, and v1 claims stay open for 8 epochs plus 1 epoch of grace, so keep the v1 daemon (or `--v1-config`) running until those are claimed.
 
 
 > [!NOTE]

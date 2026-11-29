@@ -4,7 +4,7 @@
 > **Most operators can stop at the [Quick Start](/full-bars/sn/wiki/Bittensor-Quick-Start).** You sign one message from your own computer and your nodes keep running as they are. Everything below is background, or for people who want more.
 
 > [!NOTE]
-> Checked against upstream server `50851997d`, connect `f1837db6`, sdk `23b3c7dd` and sn `83e6f48c2` (2026-10-21). Upstream is still changing the Bittensor side quickly. If a command prints something different from this page, trust the command.
+> Checked against upstream sn `6ba0e1fc`, server `e25b2419`, connect `4493953f` and sdk `a3048a4e` (2026-11-28), and against upstream's notices in sn `mainnet/notices/`. Upstream is still changing the Bittensor side quickly. If a command prints something different from this page, trust the command.
 
 ## The short version
 
@@ -33,7 +33,7 @@ Your pool earnings are credited to your coldkey. A **claim** is a small blockcha
 
 - Anyone can send the claim. The money always goes to your coldkey.
 - **Optional.** You can wait until the balance is worth the gas fee.
-- **Settlement v2** starts at epoch 3 (block 9,348,028, about 2026-10-23 18:10 UTC). Upstream's launch notes call that epoch decided but the launch **not sealed**, because it depends on release gates passing. In v2, credit **never expires**.
+- **Settlement v2** pays from epoch 4 (about 2026-10-30) on, as upstream's timeline (sn `mainnet/TIMELINE-UPDATE.md`) set it. Epoch 3 committed no payout root. Upstream moved its funds and the earlier v1 carry to the v2 vault and pays them with the epoch 5 payout, to the providers who did that epoch's work (sn `mainnet/notices/2026-10-31-epoch-3-payout-recovery.md`). In v2, credit **never expires**.
 - Before v2 (settlement v1, the earliest epochs), a claim stays open for 8 epochs plus 1 epoch of grace, and an expired claim is carried for the same operator (`claim_ttl_epochs`, `claim_grace_epochs` and `expired_claim_action` in upstream's `deploy/mainnet/policy-v1.yml`). What carrying means for one operator's payout is not documented here.
 - The SDK the apps are built on can sync pool claims (sdk `23b3c7dd`, `SnPoolClaimSync`). Whether the app you have shows a claim button is **not confirmed**.
 - Command-line claims exist for people who want automation. They need an EVM key with TAO for gas. See [Claiming by hand](#claiming-by-hand-advanced). Claim daemons are in the same `provider` the release and the container image carry.
@@ -147,7 +147,7 @@ No. It lasts 65,536 epochs. Sign again only to change the wallet.
 Nothing already signed is lost: signed entries are saved and finished after a restart. Unsigned settlement-v1 claims are different, because they stay subject to claimability and expiry rules while the daemon is stopped, so claim them inside their window.
 
 ### Is the head tier worth it?
-For most operators, no. See [Head Tier](/full-bars/sn/wiki/Bittensor-Head-Tier) for what it takes and the current blockers. It needs `provider fleet ...`, which the sn release `provider` and the container image have, as do 3.23-fix and meso-miner builds.
+For most operators, no. See [Head Tier](/full-bars/sn/wiki/Bittensor-Head-Tier) for what it takes and its current status. It needs `provider fleet ...`, which the sn release `provider` and the container image have, as do 3.23-fix and meso-miner builds.
 
 ## Safety rules
 
