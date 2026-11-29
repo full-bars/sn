@@ -2,19 +2,6 @@ package urnettools
 
 import "github.com/urfoundation/sn/internal/tui"
 
-// neonProxyCellStyle maps a proxy state and UDP class onto Palette A at the
-// depth the neon theme was built for.
-func neonProxyCellStyle(th tui.Theme, state, bucket uint8) tui.Style {
-	depth := tui.DepthTrue
-	switch th.OK.FG.Kind {
-	case tui.Color256:
-		depth = tui.Depth256
-	case tui.Color16:
-		depth = tui.Depth16
-	}
-	return paletteAHealthStyle(depth, state, bucket, proxyUDPClassUnchecked)
-}
-
 // paletteAHealthStyle colors one health-layer cell with Palette A: dead proxies
 // recede into dark slate while live ones carry the bright accents, and the three
 // up shades say whether the proxy can carry UDP.
