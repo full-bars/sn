@@ -213,7 +213,7 @@ provider fleet storage apply --plan=<path> --plan-sha256=sha256:<digest>
 
 The command runs on Linux (ext4, xfs or btrfs) and on macOS with a local APFS volume. It needs 128 MiB and 16,384 inodes free for each journal, a private directory, and an empty one. It refuses a directory that holds anything its plan did not record, so a plan and its apply must run against the same state, in order. Plan refuses every input apply would refuse, for both journals, before either is enrolled, so a refusal leaves nothing prepared.
 
-The full procedure, including how to read the filesystem facts and what to keep afterwards, is [Preparing storage for mainnet writes](https://github.com/full-bars/sn/blob/main/miner/FLEET-MAINNET-RUNTIME.md#preparing-storage-for-mainnet-writes).
+The full procedure, including how to read the filesystem facts and what to keep afterwards, is [Preparing storage for mainnet writes](https://github.com/full-bars/sn/blob/main/miner/FLEET-MAINNET-RUNTIME.md#preparing-storage-for-mainnet-writes). [Fleet Storage](/full-bars/sn/wiki/Fleet-Storage) walks the three steps and gives the refusals each one can answer.
 
 > [!NOTE]
 > This is a different schema from the claim daemons' declaration (`urnetwork-durable-volumes-v2`, see [Claim Daemons](/full-bars/sn/wiki/Bittensor-Claim-Daemons#durable-volumes)). The daemons refuse an owner-local file, so you cannot reuse one declaration for both.
