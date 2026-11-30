@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"net"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -111,6 +112,29 @@ func TestDirectOnlyPanelShowsScanAndDirect(t *testing.T) {
 	m.drawProxiesCompact(buf)
 	if got := buf.String(); !strings.Contains(got, "scan complete") {
 		t.Fatalf("panel has no finished scan:\n%s", got)
+	}
+}
+
+// Every reason the miner can end a scan with is listed where an operator reads
+// the log line, including the two that write no completion line.
+func TestMonitoringListsEveryScanReason(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "Monitoring.md"))
+	if err != nil {
+		t.Fatalf("read Monitoring.md: %v", err)
+	}
+	text := string(data)
+	start := strings.Index(text, "## Proxy capability scan")
+	if start < 0 {
+		t.Fatal("Monitoring.md has no proxy capability scan section")
+	}
+	section := text[start:]
+	if end := strings.Index(section[1:], "\n## "); end >= 0 {
+		section = section[:end+1]
+	}
+	for _, reason := range []string{"complete", "deadline", "deferred", "partial", "cancelled", "error", "disabled"} {
+		if !strings.Contains(section, reason) {
+			t.Fatalf("the scan section does not name the %q reason:\n%s", reason, section)
+		}
 	}
 }
 
