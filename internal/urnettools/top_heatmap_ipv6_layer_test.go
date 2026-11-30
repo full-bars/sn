@@ -422,6 +422,64 @@ func TestHeatmapIPv6LayerPopupShowsUDPAndIPv6(t *testing.T) {
 	}
 }
 
+func TestHeatmapIPv6LayerDoesNotInventUDPFromTheIPv4Relay(t *testing.T) {
+	// The provider's UDP relay check sends STUN to an IPv4 destination, so a
+	// proxy that answers IPv6 TCP over a working relay still has no IPv6 UDP
+	// measurement. The layer must not count it as IPv6 UDP OK.
+	m := heatDetailModel(t, tui.DefaultTheme(), 1)
+	m.colorDepth = tui.DepthTrue
+	m.proxyHeatmapIPv6 = true
+	m.proxyCells = []proxyCell{{index: 1, state: ProxyCellUp}}
+	m.proxyDetail = map[int]ProxyCellDetail{
+		1: {Index: 1, UDP: "ok", TCPExit: "203.0.113.7", UDPExit: "203.0.113.7", IPv6: "yes"},
+	}
+
+	if got := m.proxyIPv6ClassFor(m.proxyCells[0]); got != proxyIPv6ClassYesUnchecked {
+		t.Fatalf("class = %d, want yes with UDP unchecked", got)
+	}
+	yes, _, _, _, udpYes, udpNo, udpUnknown := m.proxyIPv6Counts()
+	if yes != 1 || udpYes != 0 || udpNo != 0 || udpUnknown != 1 {
+		t.Fatalf("counts yes=%d udpYes=%d udpNo=%d udpUnknown=%d, want 1/0/0/1", yes, udpYes, udpNo, udpUnknown)
+	}
+
+	legend := tui.New(100, 1)
+	m.drawProxyIPv6Legend(legend, 0)
+	if text := legend.String(); strings.Contains(text, "(udp:") || !strings.Contains(text, "IPv6: 1 yes") {
+		t.Fatalf("legend with no IPv6 UDP measurement = %q, want the yes count and no UDP split", text)
+	}
+
+	footer := tui.New(100, 2)
+	m.drawIPv6LayerFooter(footer, 0)
+	text := footer.String()
+	if !strings.Contains(text, "IPv6 UDP: not probed") {
+		t.Fatalf("footer = %q, want IPv6 UDP not probed", text)
+	}
+	if strings.Contains(text, " ok") || strings.Contains(text, "0% of IPv6 yes") {
+		t.Fatalf("footer claims an IPv6 UDP result with no measurement: %q", text)
+	}
+}
+
+func TestHeatmapIPv6LayerCountsAMeasuredUDPVerdict(t *testing.T) {
+	// A provider that does measure IPv6 UDP still drives the split.
+	m := heatDetailModel(t, tui.DefaultTheme(), 2)
+	m.colorDepth = tui.DepthTrue
+	m.proxyHeatmapIPv6 = true
+	m.proxyCells = []proxyCell{{index: 1, state: ProxyCellUp}, {index: 2, state: ProxyCellUp}}
+	m.proxyDetail = map[int]ProxyCellDetail{
+		1: {Index: 1, IPv6: "yes", IPv6UDP: "yes"},
+		2: {Index: 2, IPv6: "yes"},
+	}
+	yes, _, _, _, udpYes, udpNo, udpUnknown := m.proxyIPv6Counts()
+	if yes != 2 || udpYes != 1 || udpNo != 0 || udpUnknown != 1 {
+		t.Fatalf("counts yes=%d udpYes=%d udpNo=%d udpUnknown=%d, want 2/1/0/1", yes, udpYes, udpNo, udpUnknown)
+	}
+	legend := tui.New(100, 1)
+	m.drawProxyIPv6Legend(legend, 0)
+	if text := legend.String(); !strings.Contains(text, "1 ok") || !strings.Contains(text, "1 unch") {
+		t.Fatalf("legend with a measurement = %q, want 1 ok and 1 unch", text)
+	}
+}
+
 func TestHeatmapIPv6LayerFooterFillsTwoRowsOnTallPanel(t *testing.T) {
 	m := topHeatGridModel(t, tui.DefaultTheme(), 40)
 	m.colorDepth = tui.DepthTrue

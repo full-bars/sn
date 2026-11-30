@@ -145,9 +145,9 @@ Press `h` to switch the Proxies heatmap from the health layer to the IPv6 layer,
 | unknown or not probed | `#16324D` | `17` | `6` |
 | dead | `#1C232B` | `235` | `8` |
 
-The legend under the grid switches to `yes`, `no`, `unknown` and `not probed` counts with the UDP split in the matching colors. On a panel 12 rows or taller, two rows under the grid carry the IPv6 UDP split and how much of the IPv6 pool answers UDP ok. Hit testing, the per-proxy popup and the `m` menu keep working in both layers.
+The legend under the grid switches to `yes`, `no`, `unknown` and `not probed` counts. The IPv6 UDP split is drawn only when a proxy carries an IPv6 UDP verdict, so a pool with no such measurement shows the counts alone. On a panel 12 rows or taller, two rows under the grid carry the IPv6 UDP row, which reads `not probed` when nothing was measured, beside the dead count. Hit testing, the per-proxy popup and the `m` menu keep working in both layers.
 
-The provider answers per proxy from state it already keeps: the IPv6 verdict is the pin ledger's trusted answer for that proxy, and the UDP row is the last completed relay check with its TCP and UDP exits. The provider starts no check and no probe to fill the panel. A proxy with no live verdict reads `unknown`, and its popup reads `IPv6 unknown`.
+The provider answers per proxy from state it already keeps: the IPv6 verdict is the pin ledger's trusted answer for the proxy's IPv6 TCP route, taken with a SOCKS5 CONNECT, and the UDP row is the last completed relay check with its TCP and UDP exits. That relay check sends STUN to an IPv4 address, so no field claims IPv6 UDP and an IPv6 proxy reads as `yes` with UDP unchecked. The provider starts no check and no probe to fill the panel. A proxy with no live verdict reads `unknown`, and its popup reads `IPv6 unknown`.
 
 ### Heatmap styles
 

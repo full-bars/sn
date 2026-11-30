@@ -729,20 +729,25 @@ func (m *topModel) drawProxyIPv6Legend(b *tui.Buffer, y int) {
 		}
 		var segs []seg
 		segs = append(segs, seg{parts: []piece{{fmt.Sprintf("%d yes", yes), yesStyle}}, keep: true})
-		udpParts := []piece{{"(udp: ", th.Dim}}
-		okSt := yesStyle
-		if udpYes == 0 {
-			okSt = th.Dim
+		// The UDP split only means something once a provider measured IPv6 UDP.
+		// Left out otherwise, so the legend never reads as zero IPv6 UDP OK
+		// when nothing was probed.
+		if udpYes+udpNo > 0 {
+			udpParts := []piece{{"(udp: ", th.Dim}}
+			okSt := yesStyle
+			if udpYes == 0 {
+				okSt = th.Dim
+			}
+			udpParts = append(udpParts, piece{fmt.Sprintf("%d ok", udpYes), okSt})
+			if udpUnknown > 0 {
+				udpParts = append(udpParts, piece{", ", th.Dim}, piece{fmt.Sprintf("%d unch", udpUnknown), unchStyle})
+			}
+			if udpNo > 0 {
+				udpParts = append(udpParts, piece{", ", th.Dim}, piece{fmt.Sprintf("%d no", udpNo), noUDPStyle})
+			}
+			udpParts = append(udpParts, piece{")", th.Dim})
+			segs = append(segs, seg{parts: udpParts, keep: true, optional: true})
 		}
-		udpParts = append(udpParts, piece{fmt.Sprintf("%d ok", udpYes), okSt})
-		if udpUnknown > 0 {
-			udpParts = append(udpParts, piece{", ", th.Dim}, piece{fmt.Sprintf("%d unch", udpUnknown), unchStyle})
-		}
-		if udpNo > 0 {
-			udpParts = append(udpParts, piece{", ", th.Dim}, piece{fmt.Sprintf("%d no", udpNo), noUDPStyle})
-		}
-		udpParts = append(udpParts, piece{")", th.Dim})
-		segs = append(segs, seg{parts: udpParts, keep: true, optional: true})
 		segs = append(segs, seg{parts: []piece{{fmt.Sprintf("%d no", no), noStyle}}})
 		segs = append(segs, seg{parts: []piece{{fmt.Sprintf("%d %s", unknown, unkLabel), th.Dim}}})
 		if notProbed > 0 {
@@ -823,11 +828,17 @@ func (m *topModel) drawIPv6LayerFooter(b *tui.Buffer, y int) {
 		noUDPSt = th.Dim
 	}
 	x := b.Put("IPv6 UDP: ", 0, y, th.Dim)
-	x = b.Put(fmt.Sprintf("%d ok", udpYes), x, y, okSt)
-	x = b.Put("  ", x, y, tui.Style{})
-	x = b.Put(fmt.Sprintf("%d unchecked", udpUnknown), x, y, unchSt)
-	x = b.Put("  ", x, y, tui.Style{})
-	b.Put(fmt.Sprintf("%d no UDP", udpNo), x, y, noUDPSt)
+	if udpYes+udpNo == 0 {
+		// No IPv6 UDP measurement exists, so the row says so instead of
+		// reading as a pool that answers nothing.
+		b.Put("not probed", x, y, th.Dim)
+	} else {
+		x = b.Put(fmt.Sprintf("%d ok", udpYes), x, y, okSt)
+		x = b.Put("  ", x, y, tui.Style{})
+		x = b.Put(fmt.Sprintf("%d unchecked", udpUnknown), x, y, unchSt)
+		x = b.Put("  ", x, y, tui.Style{})
+		b.Put(fmt.Sprintf("%d no UDP", udpNo), x, y, noUDPSt)
+	}
 	if y+1 < b.Height() {
 		dead := 0
 		for _, c := range m.proxyCells {
@@ -836,7 +847,7 @@ func (m *topModel) drawIPv6LayerFooter(b *tui.Buffer, y int) {
 			}
 		}
 		pct := "n/a of IPv6 yes"
-		if yes > 0 {
+		if yes > 0 && udpYes+udpNo > 0 {
 			pct = fmt.Sprintf("%d%% of IPv6 yes", udpYes*100/yes)
 		}
 		b.Put(fmt.Sprintf("%s  %d dead  h health layer", pct, dead), 0, y+1, th.Dim)
@@ -873,10 +884,13 @@ type ProxyCellDetail struct {
 	TCPExit string `json:"tcp_exit,omitempty"`
 	UDPExit string `json:"udp_exit,omitempty"`
 	// IPv6 is the provider's IPv6 verdict for the proxy: yes or no. Empty
-	// means it has no live verdict, which reads as not probed.
+	// means it has no live verdict, which reads as not probed. The provider
+	// dials with a SOCKS5 CONNECT, so this is the TCP route.
 	IPv6 string `json:"ipv6,omitempty"`
-	// IPv6UDP is the relay verdict for a proxy whose IPv6 verdict is yes:
-	// yes, no or mismatch.
+	// IPv6UDP is an IPv6 UDP verdict for a proxy whose IPv6 verdict is yes:
+	// yes, no or mismatch. A provider reports it only after measuring IPv6 UDP
+	// itself; one that has no such measurement leaves it out, and the layer
+	// then reads the proxy as IPv6 yes with UDP unchecked.
 	IPv6UDP string `json:"ipv6_udp,omitempty"`
 }
 
