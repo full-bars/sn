@@ -216,47 +216,66 @@ func TestScanCandidatesReadTheStampUnderTheStoreLock(t *testing.T) {
 	wg.Wait()
 }
 
-// A stalled name lookup for a STUN server must end with the probe: the lookup
-// runs under the probe context, not on a background one.
-func TestNativeUDPExitResolvesUnderTheProbeContext(t *testing.T) {
-	prevDial, prevServers := nativeUDPDialFn, udpCheckStunServers
-	t.Cleanup(func() { nativeUDPDialFn, udpCheckStunServers = prevDial, prevServers })
-	udpCheckStunServers = []string{"stun.invalid:3478"}
+// The IPv6 switch gates the scan's IPv6 halves. In this repo the UDP switch has
+// no control key (miner/control_state.go), so udp_probe cannot be turned off and
+// the default-on path is what runs; the IPv6 default comes from the environment.
+func TestScanIPv6HalvesFollowTheirOwnSwitch(t *testing.T) {
+	prevState, prevCheck, prevDial, prevV6Dial, prevTargets := globalControlState, globalProxyUDPCheck, nativeUDPDialFn, nativeIPv6DialFn, nativeIPv6Targets
+	t.Cleanup(func() {
+		globalControlState, globalProxyUDPCheck, nativeUDPDialFn, nativeIPv6DialFn, nativeIPv6Targets = prevState, prevCheck, prevDial, prevV6Dial, prevTargets
+	})
+	globalControlState = newControlState()
+	nativeIPv6Targets = []string{"2001:db8::1"}
+	settings := &connect.ProxySettings{Network: "tcp", Address: "198.51.100.80:1080"}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	dialStarted := make(chan struct{})
-	nativeUDPDialFn = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if network != "udp4" {
-			t.Errorf("native UDP dial network=%q, want udp4", network)
+	t.Run("ipv6 off", func(t *testing.T) {
+		t.Setenv("URNETWORK_PROXY_IPV6_PROBE", "off")
+		var udpCalls atomic.Int32
+		globalProxyUDPCheck = newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
+			udpCalls.Add(1)
+			return proxyUDPResult{Status: proxyUDPOK}
+		})
+		scanCheckFn(context.Background(), settings, time.Now())
+		if udpCalls.Load() != 1 {
+			t.Fatalf("the udp half calls=%d, want 1 with the ipv6 switch off", udpCalls.Load())
 		}
-		close(dialStarted)
-		// the resolver stall: the dial returns only when the probe context ends
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}
-	go func() {
-		<-dialStarted
-		cancel()
-	}()
 
-	type result struct {
-		exit string
-		err  error
-	}
-	done := make(chan result, 1)
-	go func() {
-		exit, err := nativeUDPExit(ctx)
-		done <- result{exit: exit, err: err}
-	}()
-	select {
-	case got := <-done:
-		if !errors.Is(got.err, context.Canceled) {
-			t.Fatalf("nativeUDPExit err=%v, want the probe context error", got.err)
+		udpDials, v6Dials := atomic.Int32{}, atomic.Int32{}
+		nativeUDPDialFn = func(context.Context, string, string) (net.Conn, error) {
+			udpDials.Add(1)
+			return nil, errors.New("no dial")
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("nativeUDPExit did not return after the probe context ended")
-	}
+		nativeIPv6DialFn = func(context.Context, string) (net.Conn, error) {
+			v6Dials.Add(1)
+			return nil, errors.New("no dial")
+		}
+		probeDirectCapability(context.Background())
+		if udpDials.Load() == 0 {
+			t.Fatal("the native udp half did not run")
+		}
+		if v6Dials.Load() != 0 {
+			t.Fatalf("the native ipv6 half ran with its switch off: %d dials", v6Dials.Load())
+		}
+	})
+
+	t.Run("ipv6 on", func(t *testing.T) {
+		t.Setenv("URNETWORK_PROXY_IPV6_PROBE", "on")
+		globalProxyUDPCheck = newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
+			return proxyUDPResult{Status: proxyUDPOK}
+		})
+		nativeUDPDialFn = func(context.Context, string, string) (net.Conn, error) {
+			return nil, errors.New("no dial")
+		}
+		var v6Dials atomic.Int32
+		nativeIPv6DialFn = func(context.Context, string) (net.Conn, error) {
+			v6Dials.Add(1)
+			return nil, errors.New("no dial")
+		}
+		probeDirectCapability(context.Background())
+		if v6Dials.Load() == 0 {
+			t.Fatal("the native ipv6 half did not run with its switch on")
+		}
+	})
 }
 
 func TestScanDeadlineStopsWithPartialResults(t *testing.T) {

@@ -326,7 +326,11 @@ var (
 	globalProxyScanRunner = &proxyScanRunner{}
 	scanOnlineSettingsFn  = scanOnlineSettings
 	scanCheckFn           = func(ctx context.Context, settings *connect.ProxySettings, now time.Time) proxyUDPResult {
-		result := globalProxyUDPCheck.Check(ctx, settings, now)
+		// Each switch gates its own half of the scan.
+		result := proxyUDPResult{Status: proxyUDPUnknown}
+		if udpProbeEnabled(globalControlState) {
+			result = globalProxyUDPCheck.Check(ctx, settings, now)
+		}
 		if proxyIPv6ProbeEnabled(globalControlState) {
 			// The pin controller owns the verdict, the schedule and the pin.
 			currentV6Pins().forceProbe(ctx, settings)
@@ -481,6 +485,7 @@ func startProxyScan(parent context.Context) (bool, string) {
 	if parent == nil {
 		parent = context.Background()
 	}
+	udpStage, v6Stage := udpProbeEnabled(globalControlState), proxyIPv6ProbeEnabled(globalControlState)
 	now := time.Now()
 	start, _ := globalProxyUDPCheck.scanGeneration(now)
 	settings, err := scanOnlineSettingsFn(now, start)
@@ -513,6 +518,18 @@ func startProxyScan(parent context.Context) (bool, string) {
 		directCtx, directCancel := context.WithTimeout(ctx, proxyDirectProbeLimit)
 		directUDP, directIPv6 := probeDirectFn(directCtx)
 		directCancel()
+		// A stage the switches left out was not measured, so the stored value
+		// for it stays in place instead of being replaced by a placeholder.
+		if !udpStage || !v6Stage {
+			if udpSaved, v6Saved, ok := globalProxyUDPCheck.directResult(); ok {
+				if !udpStage {
+					directUDP = proxyUDPResult{Status: udpSaved.Status, TCPExit: udpSaved.TCPExit, UDPExit: udpSaved.UDPExit}
+				}
+				if !v6Stage {
+					directIPv6 = v6Saved
+				}
+			}
+		}
 		globalProxyUDPCheck.recordDirect(directUDP, directIPv6, time.Now())
 		if status.Reason == "complete" {
 			globalProxyUDPCheck.markScanComplete()
@@ -630,11 +647,20 @@ func nativeIPv6Capability(ctx context.Context) v6Verdict {
 
 // probeDirectCapability checks the box's own egress with the same evidence as
 // a proxy check: a UDP STUN answer and a TCP exit address that must match.
-// Its IPv6 verdict is display-only and never enters a proxy's v6 ledger.
+// Its IPv6 verdict is display-only and never enters a proxy's v6 ledger. Each
+// switch gates its own half here too, so a stage that was switched off is not
+// measured.
 func probeDirectCapability(ctx context.Context) (proxyUDPResult, v6Verdict) {
+	v6 := v6Unknown
+	if proxyIPv6ProbeEnabled(globalControlState) {
+		v6 = nativeIPv6Capability(ctx)
+	}
+	if !udpProbeEnabled(globalControlState) {
+		return proxyUDPResult{Status: proxyUDPUnknown}, v6
+	}
 	udpExit, err := nativeUDPExit(ctx)
 	if err != nil {
-		return proxyUDPResult{Status: proxyUDPUnknown, Err: err}, nativeIPv6Capability(ctx)
+		return proxyUDPResult{Status: proxyUDPUnknown, Err: err}, v6
 	}
 	var tcpExit string
 	for _, server := range udpCheckTcpExitServers {
@@ -644,12 +670,12 @@ func probeDirectCapability(ctx context.Context) (proxyUDPResult, v6Verdict) {
 		}
 	}
 	if tcpExit == "" {
-		return proxyUDPResult{Status: proxyUDPUnknown, UDPExit: udpExit}, nativeIPv6Capability(ctx)
+		return proxyUDPResult{Status: proxyUDPUnknown, UDPExit: udpExit}, v6
 	}
 	status := proxyUDPOK
 	udpIP, tcpIP := net.ParseIP(udpExit), net.ParseIP(tcpExit)
 	if udpIP == nil || tcpIP == nil || !udpIP.Equal(tcpIP) {
 		status = proxyUDPExitMismatch
 	}
-	return proxyUDPResult{Status: status, TCPExit: tcpExit, UDPExit: udpExit}, nativeIPv6Capability(ctx)
+	return proxyUDPResult{Status: status, TCPExit: tcpExit, UDPExit: udpExit}, v6
 }
