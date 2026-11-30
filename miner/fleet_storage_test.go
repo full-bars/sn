@@ -1732,7 +1732,10 @@ func TestFleetStoragePlanRefusesAPlanOverItsWrittenLimit(t *testing.T) {
 		}
 		planned, err := durablepath.PlanOwnerLocalPreparation(f.ctx, durablevolume.Reference{Path: reference.Path, Sha256: fleetStorageDigest(raw)}, fleetStorageAdapter())
 		if err != nil {
-			t.Fatalf("planning with a %d byte limit: %v", limit, err)
+			if !strings.Contains(err.Error(), "reviewed byte capacity") {
+				t.Fatalf("planning with a %d byte limit: %v", limit, err)
+			}
+			break
 		}
 		encoded, err = json.Marshal(planned)
 		if err != nil {
@@ -1740,7 +1743,7 @@ func TestFleetStoragePlanRefusesAPlanOverItsWrittenLimit(t *testing.T) {
 		}
 		compact = len(encoded)
 		if uint64(compact) == limit {
-			break
+			t.Fatalf("planning admitted a plan whose written form is %d bytes against a %d byte limit", compact+1, limit)
 		}
 		limit = uint64(compact)
 	}
@@ -1756,7 +1759,7 @@ func TestFleetStoragePlanRefusesAPlanOverItsWrittenLimit(t *testing.T) {
 	if err == nil {
 		t.Fatalf("a plan one byte over its request's bound was reported as usable:\n%s", hint)
 	}
-	if !strings.Contains(err.Error(), "admits") {
+	if !strings.Contains(err.Error(), "reviewed byte capacity") {
 		t.Fatalf("refused for another reason: %v", err)
 	}
 	if strings.Contains(hint, "provider fleet storage apply") {
