@@ -7,7 +7,7 @@
 > [!NOTE]
 > In this fork the release `provider` is built from the miner and has the `fleet` group. The older `bind-head` and `unbind-head` commands belonged to the archived relay and are gone. Run fleet commands on your own computer, never on a mining node.
 
-`provider fleet` drives the head-tier lifecycle for one fleet node from a single canonical manifest: the burned registration of the fleet hotkey, commitment publication, the dual-signed client and hotkey binding, local submission signing, status and revocation. It is the group a Top 200 head-tier operator runs.
+`provider fleet` drives the head-tier lifecycle for one fleet node from a single canonical manifest: the burned registration of the fleet hotkey, commitment publication, the dual-signed client and hotkey binding, local submission signing, status and revocation. It also prepares the local storage a mainnet write needs. It is the group a Top 200 head-tier operator runs.
 
 Read commands are safe to run anywhere. The write commands (`register`, `publish`, `bind`, `revoke`) and every seed file they read belong on a workstation or a locked-down host where possible, never a mining host: the fleet coldkey seed pays the registration burn, and the client and hotkey seeds sign bindings the whole fleet depends on.
 
@@ -186,7 +186,7 @@ Fleet commands authenticate the native runtime before they sign or decode anythi
 - Testnet (chain 945): the release runtime artifact is the default. `--provisional-runtime-compatibility=<profile>` with `--runtime-observation-dir=<path>` selects the explicit consumed-runtime profile (`urnetwork-subtensor-consumed-interface-v1`), with an absolute observation directory that receives the observations. The flags are presence-paired: giving one without a valid value for the other is refused.
 
 > [!WARNING]
-> Mainnet writes are refused without both mainnet authority flags and matching bytes, and the provisional testnet flags cannot be combined with them. No production genesis, source or runtime pin is shipped: the operator supplies the reviewed document.
+> Mainnet writes are refused without both mainnet authority flags and matching bytes, and the provisional testnet flags cannot be combined with them. The reviewed documents for runtime 491 and runtime 497 are in `mainnet/fleet-runtime-authority/` with their SHA-256 values. A chain on a runtime with no published document refuses the write until a review approves one.
 
 ## Durable volumes for fleet writes
 
