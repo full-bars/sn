@@ -656,3 +656,137 @@ Both jobs now run from one per-slot sampler loop with a single five-second ticke
 **How to Identify in New Upstream**: Check `miner/control_report_miner.go` (`parked` snapshot accounting), `internal/urnettools/process_start_linux.go`, `urnetwork@*.service` matching in `internal/urnettools/discover.go`, `openbsdPrivilegePrefix` in `internal/urnettools/lifecycle_openbsd.go`, and `miner/gogc_startup.go`.
 
 **Status**: Shipped in v2026.11.15-1099306820-sn.
+
+---
+
+## 47. Mainnet Fleet Storage Preparation
+
+**Purpose**: Let an operator prepare the two journals and the durable declaration that a mainnet fleet write needs, on the machine that will sign the writes. The release does not ship `sn-mainnet`, whose `storage-owner-prepare` makes one declaration per root, and a fleet write takes one declaration, so no prepared declaration could admit `register`.
+
+**Files Added**: `miner/fleet_storage_unix.go`, `miner/fleet_storage_other.go`, `miner/fleet_storage_test.go`, `miner/fleet_storage_usage_test.go`.
+
+**Files Modified**: `miner/fleet.go`, `miner/run.go`, `miner/cli_front.go`, `miner/FLEET-MAINNET-RUNTIME.md`, `mainnet/OWNER-CUSTODY-PREPARATION.md`.
+
+**Changes**:
+- `provider fleet storage request`, `plan` and `apply` prepare `fleet-mainnet-recovery` and `fleet-native` below the state directory and publish one `urnetwork-owner-local-volumes-v2` declaration that names both. They read no key and send nothing.
+- `request` writes a former-writer fence per journal from what the operator states. `plan` checks the request against the filesystem and prints the apply command. `apply` prepares both journals through their control journals and publishes the declaration only once both are complete.
+- The floors are 128 MiB free and 16,384 free inodes per journal. A zero reserve, a reserve below a floor, a directory that is not private, a directory that holds anything the plan did not record, a former-writer fence over 64 KiB, a retained name that is not a regular file and a request that names the combined declaration are all refused.
+- Plan runs every check apply runs, for both journals, before either is enrolled, so a refused input leaves nothing prepared. An interrupted apply continues when the same command is run again.
+- Platforms other than Linux and macOS refuse the path, as the mainnet writes do.
+
+**How to Identify in New Upstream**: Check for `fleetStorage` in `miner/fleet_storage_unix.go` and the `provider fleet storage` usage block in `miner/run.go`.
+
+**Status**: On main after v2026.11.20-1103642930-sn, not yet in a release.
+
+---
+
+## 48. Fleet Command Output and Refusals
+
+**Purpose**: Make the `provider fleet` commands usable from a script, and make a refusal a message an operator can act on.
+
+**Files Modified**: `miner/run.go`, `miner/fleet.go`, `miner/fleet_init.go`, `miner/fleet_proxy_slot.go`, `miner/fleet_sign.go`, `miner/fleet_late_binding_epoch8.go`, `miner/cli_front.go`.
+
+**Changes**:
+- `provider fleet init` writes only the manifest to stdout. The commitment sha256 and the member count go to stderr, so `provider fleet init ... > fleet.json` saves a file that every `--manifest` command accepts. The usage text says to redirect stdout.
+- A fleet refusal prints its message on stderr and exits 1 whatever stderr is. Before, the run path turned every fleet error into a panic, and the panic path re-panicked when stderr was not a terminal, which is the case under a script, an agent or a remote shell.
+- The runtime authority loader names the input to fix, one refusal at a time, and every refusal links `mainnet/fleet-runtime-authority/README.md`.
+- `bind` and `sign` no longer warn when the client is one of this host's proxy slots. A proxy slot counts like any other device since the network withdrew its 2026-11-19 notice. The validator test that a zero head hash scores nothing stays.
+- `fleet status` compares the record with the manifest before it reads the binding's `FleetBound` block, so a foreign binding costs no read.
+
+**How to Identify in New Upstream**: Check `fleetCommand` and the `recoverCliPanic` path in `miner/run.go`, and the stdout and stderr split in `miner/fleet_init.go`.
+
+**Status**: On main after v2026.11.20-1103642930-sn, not yet in a release.
+
+---
+
+## 49. Proxied UDP Accounting and Exit-Path Gate
+
+**Purpose**: Count the UDP bytes a proxied slot carries, and run the proxied UDP refusals on the slot's real exit path.
+
+**Files Modified**: `miner/bandwidth/wrap.go`, `miner/proxy_udp_egress.go`, `miner/h3_packet_conn.go`.
+
+**Changes**:
+- The bandwidth wrap counts a datagram dial's connection the way it counts stream dials. Connect's `PacketDial` now carries a proxied slot's UDP flows, so their bytes reach the total counters. Billable stays with the relay's own accounting.
+- `providerSlotDialSettings` supplies `PacketDial`, which is `dialProxiedUdp` for a proxied slot. A newer connect sends a datagram dial of a proxied space to the owner's packet endpoint, so the gate's refusals (`no-relay`, `exit-mismatch`, `ipv6 destination`, the relay dial bound and the refusal counts) run on the exit path again.
+- The tests build the nat settings the way the sdk does and dial through connect's `DialContext`.
+
+**How to Identify in New Upstream**: Check `PacketDial` in `miner/bandwidth/wrap.go` and `dialProxiedUdp` in `miner/proxy_udp_egress.go`.
+
+**Status**: On main after v2026.11.20-1103642930-sn, not yet in a release.
+
+---
+
+## 50. IPv6 Pin of a Proxied Slot Without Host IPv6
+
+**Purpose**: A proxied slot whose proxy has IPv6 egress runs an IPv6-pinned transport, so the platform records it dual-stack. The pin dials through the proxy, so the host needs no IPv6 path of its own.
+
+**Files Modified**: `miner/proxy_v6_pin_controller.go`.
+
+**Changes**:
+- The controller no longer asks whether the host has an IPv6 path before it probes or pins a slot. The host recheck constant is gone.
+- The sdk pin marks the pinned transport as dialing through a proxy, and connect then does not hold it for lack of a local IPv6 path.
+
+**How to Identify in New Upstream**: Check `wantedWithLock` in `miner/proxy_v6_pin_controller.go` for the ledger verdict alone, with no host family check.
+
+**Status**: On main after v2026.11.20-1103642930-sn, not yet in a release.
+
+---
+
+## 51. IPv4 / IPv6 Traffic Split
+
+**Purpose**: Report how much of the traffic a miner carries is IPv6, in the totals, the extender relay and `urnet-tools`.
+
+**Files Added**: `miner/bandwidth/family_test.go`, `miner/family_split_test.go`, `miner/extender_traffic_test.go`, `miner/metrics_v6_retired_test.go`, `internal/urnettools/top_now_family_test.go`.
+
+**Files Modified**: `miner/bandwidth/tracker.go`, `miner/control_report.go`, `miner/control_report_miner.go`, `miner/control_runtime.go`, `miner/extender_detail.go`, `miner/metrics_provider.go`, `miner/metrics_traffic.go`, `miner/metrics_persist.go`, `miner/provider_billing.go`, `internal/urnettools/`.
+
+**Changes**:
+- A socket wrapper credits an IPv6 peer to a v6 lane beside its base counter. The sdk packet readings fold the billable v6 share, and a per-direction sampler derives IPv4 from the base counter, so the split never goes negative.
+- The node snapshot and the traffic reply carry the split, and `/metrics` adds `urnet_traffic_v6_bytes_total{kind,direction}`.
+- `urnet_extender_carrier_bytes_total` and `urnet_extender_carrier_connections` gain a `family` label. A series without it stops, so a graph or alert needs `sum by (carrier, direction)` or `sum by (carrier)`.
+- `urnet-tools top` shows `ipv4` and `ipv6` rows with shares on the main view and in the Extender box, and `urnet-tools extender status` prints the split.
+- The IPv6 totals survive a proxy that leaves the pool, and a retired record keeps its IPv6 bytes at one index.
+
+**How to Identify in New Upstream**: Check `urnet_traffic_v6_bytes_total` in `miner/metrics_traffic.go` and the `family` label in `miner/extender_detail.go`.
+
+**Status**: On main after v2026.11.20-1103642930-sn, not yet in a release.
+
+---
+
+## 52. Peer-to-Peer Source Control Keys
+
+**Purpose**: Let an operator set, live, what happens to a frame on a direct peer-to-peer lane that names a source it should not, and export what happened.
+
+**Files Added**: `miner/p2p_source_policy.go`, `miner/p2p_source_control_test.go`, `internal/urnettools/p2p_source_keys_test.go`.
+
+**Files Modified**: `miner/control_socket.go`, `miner/control_state.go`, `miner/metrics_provider.go`, `miner/run.go`, `internal/urnettools/control_client.go`, `internal/urnettools/restore_delegate.go`, `go.mod`, `go.sum`.
+
+**Changes**:
+- `urnet-tools set p2p-forged-source-drop on|off` drops a frame that names the platform id or this client's own id before decode. It is on by default.
+- `urnet-tools set p2p-source-binding off|count|drop` decides what happens to a frame on a lane bound to one peer that names a different source. `drop` is the default, `count` delivers the frame and counts it, and `off` stops both the count and the drop.
+- Both keys apply live with no restart, survive a restart, and queue while the provider is stopped. The binding default is read from connect, so the miner cannot drift from the pin.
+- `/metrics` carries `urnet_p2p_forged_source_drops_total{kind}` and `urnet_p2p_source_mismatch_total{mode,outcome}`. Both are in-process counters and are not persisted across restarts.
+
+**How to Identify in New Upstream**: Check `p2p-source-binding` in `miner/control_state.go` and `urnet_p2p_source_mismatch_total` in `miner/metrics_provider.go`.
+
+**Status**: On main after v2026.11.20-1103642930-sn, not yet in a release.
+
+---
+
+## 53. OpenBSD Verification in CI
+
+**Purpose**: Run the miner, `urnet-tools` and the OpenBSD-only tests on a real OpenBSD kernel.
+
+**Files Added**: `.github/workflows/openbsd.yml`.
+
+**Files Modified**: `.github/workflows/portable-core.yml`, `.github/workflows/freebsd.yml`, `internal/connectx/sysmem_test.go`, `internal/urnettools/lifecycle_cleanup_openbsd_test.go`.
+
+**Changes**:
+- The job cross-compiles the miner, `urnet-tools` and two test binaries on the runner, then runs them in a VM on OpenBSD 7.9 and 8.0. It installs the generated rc.d script, drives it through `rcctl`, checks that the runfile fields and the managed process match, and tests process discovery in both directions.
+- `portable-core.yml` builds and vets `openbsd/amd64` and `openbsd/arm64`.
+- The host memory test can require a readable total, which confirmed that `hw.physmem` reads as a 64-bit value on OpenBSD.
+- The job stops on a failed installer syntax check, compares whole pids, and keys its concurrency group on the pull request ref. The cron cleanup test no longer depends on an external `printf`.
+
+**How to Identify in New Upstream**: Check for `.github/workflows/openbsd.yml` and the `openbsd` entries in the `portable-core.yml` matrix.
+
+**Status**: On main after v2026.11.20-1103642930-sn, not yet in a release.
