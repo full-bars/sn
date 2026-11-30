@@ -10,6 +10,7 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 **Fork Based On**: urfoundation/sn (connect v2026: H3/QUIC transport + IPv6 dual-stack)
 **Repository**: github.com/full-bars/sn
 **Binary Versioning**: `v<YYYY.M.D>-<build>-sn` for current fork releases; earlier releases used `-meso`.
+**Latest published release**: v2026.11.20-1103642930-sn (see [releases/v2026.11.20-1103642930-sn.md](releases/v2026.11.20-1103642930-sn.md))
 
 ---
 
@@ -245,7 +246,6 @@ This fork is a fresh repo forked from `urfoundation/sn`, with the fork feature s
 
 ---
 
-**Last Updated**: 2026-10-05
 **Maintained By**: @full-bars
 
 ---
