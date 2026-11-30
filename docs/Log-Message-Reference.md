@@ -102,6 +102,98 @@ The extender role has its own small vocabulary, and the difference between "boun
 - `[extender] stats 1m: <carrier> served=<n> refused=<n> (<stage>=<n>, ...) | ...` is printed once a minute when any carrier served or refused a request in that minute.
 - The machine-readable form is the diagnostics event: `{"schema":"urnetwork-provider-diagnostics-v1","domain":"extender","event":"observed",...}` carrying `activated_v4`, `activated_v6`, `activation_refused` and `revoked`. It is the only place that records an acceptance as a value rather than as the absence of a refusal.
 
+## Fleet command output
+
+`provider fleet` writes its documents to stdout and its hints to stderr, so a document can be redirected on its own.
+
+- **`fleet init` stdout is the manifest alone.** `provider fleet init ... > fleet.json` saves a file that every `--manifest` command accepts. The two facts about the manifest go to stderr: `commitment_sha256: 0x<64 hex>` and `members: <n>`.
+- **`fleet status` counts line.** The last line states the settlement epoch the binding counts from, in one of five forms:
+  - `counts_from_epoch: none, the client has no binding`
+  - `counts_from_epoch: <epoch>`
+  - `counts_from_epoch: <epoch>, it did not land in the epoch 8 late-binding window (blocks 9600028 to 9615060)`
+  - `counts_from_epoch: <first epoch>, only if the client has no other binding in force for epoch 8 (it landed in block <block>, inside the epoch 8 late-binding window, blocks 9600028 to 9615060)`
+  - `counts_from_epoch: <epoch>, or 8 if it landed in blocks 9600028 to 9615060 (the epoch 8 late-binding window) and only if the client has no other binding in force for epoch 8; its FleetBound event was not read: <error>`
+  The fourth form is the late-binding answer: the binding landed inside the window, so epoch 8 counts only while no other binding was in force for that epoch. The window has closed.
+- **A refusal is one line.** Every `provider fleet` refusal prints `✗ <message>` to stderr and exits 1, whatever stderr is. A terminal shows the mark in red. Before this release a refusal from a script or a remote shell arrived as a Go panic with a stack trace and exit 2.
+
+## Fleet storage
+
+`provider fleet storage request`, `plan` and `apply` prepare the local journals a mainnet fleet write needs. They read no seed, open no network, and write nothing outside the state directory. Each step writes one JSON document to stdout and a hint block to stderr.
+
+The JSON from `request` and from `plan` is a reference to the file that step wrote, on one line:
+
+```json
+{"path":"/home/you/.urnetwork/fleet-custody/preparation-request.json","sha256":"sha256:<64 hex>"}
+```
+
+The JSON from `apply` is the result, on one line:
+
+```json
+{"schema":"urnetwork-fleet-storage-result-v1","plan":{"path":"<path>","sha256":"sha256:<64 hex>"},"declaration":{"path":"<path>","sha256":"sha256:<64 hex>"},"roots":["<recovery root>","<native root>"]}
+```
+
+The hint blocks name the next command with its exact path and digest:
+
+```text
+Wrote a request for <recovery root> and <native root>. Read it, then:
+  provider fleet storage plan --request=<request path> --request-sha256=<digest>
+
+Planned without changing the journal directories. Read <custody directory>, then:
+  provider fleet storage apply --plan=<plan path> --plan-sha256=<digest>
+
+Prepared. On every fleet register, publish, bind and revoke, pass:
+  --durable-volumes=<declaration path> --durable-volumes-sha256=<digest>
+and keep URNETWORK_STATE_DIR=<state directory>. Keep everything in <custody directory>, and never restore these directories from a backup.
+```
+
+A path prints unquoted when it holds only letters, digits and `_ . / ~ -`, and single quoted otherwise, so a pasted hint runs as printed.
+
+### What a fleet storage refusal means
+
+Every refusal prints `✗ <message>` to stderr and exits 1. The message names the file or fact to fix.
+
+**The request states something only you can state:**
+
+- `fleet storage request needs both --former-writers-stopped and --no-previous-owner-state: only you can state them` means one of the two flags is missing. Both are required, and no local check can stand in for them.
+- `--evidence must say what you checked, in at most 8192 bytes` means `--evidence` is missing, empty, or over 8 KiB.
+- `--mount_path "<value>" must be the absolute mount point` means the value is relative, or holds `.` or `..`.
+- `the state directory <directory> is not below --mount_path <mount point>. Run this with URNETWORK_STATE_DIR set to its physical path below that mount, and use the same value on every fleet write. On macOS the data volume is /System/Volumes/Data, so that is /System/Volumes/Data<state directory>` means the two values describe different filesystems. On macOS set the state directory to its path under the data volume.
+- `the state directory <directory> must already exist as a real directory: mkdir -m 700 it, or set URNETWORK_STATE_DIR` means the directory is absent, or a link, or not a directory.
+- `<directory> must be a private directory: chmod 700, or use another URNETWORK_STATE_DIR` means its mode is not 0700. The command never changes a mode.
+- `<directory> already holds files, so it can't be prepared as new. A mainnet journal must continue where it is, and testnet records can stay: for those, use another URNETWORK_STATE_DIR` means one of the two journal directories is in use. A journal that holds history can only continue in place, so prepare a new state directory of your own or point at the one holding it.
+- `a request already exists. To use it: provider fleet storage plan --request=<path> --request-sha256=<digest>. To start over, before any apply has run, remove <custody directory>` means step 1 already ran here. Use the request it wrote, or remove `fleet-custody` and start again.
+- `<path> already exists with other contents` means a published name holds different bytes. Nothing is replaced, so remove the whole custody directory before any apply and start again.
+- `fleet storage report was not fully delivered: <error>` means stdout could not take the whole document, as when it was closed early. Read the file the step wrote rather than the redirected output.
+
+**A pinned input is checked, and both journals are checked before either is prepared:**
+
+- `<path> is not a regular file`, `<path> is larger than 1048576 bytes`, `<path>: give the absolute path`, `<path>: bytes differ from the accepted sha256: digest`, `<path> is not a <schema> file`, `<path> has trailing input` all mean the file named on the command line is not the one the previous step printed. Pass the path and digest exactly as printed.
+- `this prepares <request root>, but fleet writes here open <root>: use the URNETWORK_STATE_DIR the request was made with` means a different state directory is in force. Set `URNETWORK_STATE_DIR` to the value used for the request and keep it on every fleet write.
+- `<root> holds only a <kind> journal, as its one owner` means the request names another journal format for that directory. Use the request this state directory produced.
+- `the request for <root> names <path>, where the request command writes <path>: use the request it wrote` means the request names a custody path outside the fixed set. A request that names the combined declaration or the other journal's file would plan cleanly and then fail after the first journal was prepared, so it is refused up front.
+- `<root> reserves <bytes> bytes and <inodes> inodes, below the fleet floors of 134217728 bytes and 16384 inodes` means the request asks for less room than a mainnet write admits. A zero reserve is refused by the same check. Use the request this command wrote, which carries the floors.
+- `former-writer fence for <root>: <path> is <n> bytes and the member apply reads at most 65536 of them, so that apply would refuse this fence after the other root is enrolled. The request command writes that fence` means the fence file grew past the library's 64 KiB read bound. Restore the fence the request wrote.
+- `former-writer fence for <root>: <path> must name this root and purpose, record that the former writers stopped, record no previous owner state and carry what was checked. The request command writes that fence` means the fence no longer matches the directory it fences, or lost its statement or evidence. Restore it from the request.
+- `<path> is not a fresh preparation plan`, `<path> was planned from another request`, `<path> does not carry the accepted request`, `<path> does not carry a complete plan identity`, `<path> plans <n> owners, and the request names <n>`, `<path> plans an owner scope the request does not name`, `<path> source paths are duplicated: <path> is named twice` all mean the plan is not the one the request produced. Run `plan` again with the request the command printed.
+- `<path> does not record <directory> as its root`, `<directory> does not record <path>, where <path> is written`, `<path> must name exactly its one prepared root`, `<path> names another filesystem than <path>` all mean a plan or a member declaration belongs to a different root or filesystem. Prepare both journals in one state directory on one filesystem.
+- `the plan for <root> is <n> bytes with its trailing newline, and its request admits <n>` means the plan outgrew the bound its request set. Nothing was retained for that journal, so run `plan` again.
+- `fleet storage plan for <root>: <error>`, `fleet storage apply for <root>: <error>`, `fleet storage for <root>: <error>` and `the declaration does not admit <root>: <error>` carry the shared planner's own refusal for that one journal. Read the cause it appends.
+
+**A directory changed since it was planned:**
+
+- `<path> is not empty and <control journal> records no progress from this plan, so this plan can't prepare it as new: a fresh journal directory holds only what a member apply of this plan writes into it` means a file appeared in a journal directory after the plan was made. Remove the file. A directory that holds a journal cannot be prepared as new at all.
+- `<path> already exists and <control journal> records no progress from this plan, so this plan can't prepare <root> as new: a member apply writes that file only after it enrolls` means a marker, a lease or a per-journal declaration appeared at its fixed name after the plan. Remove it.
+- `<path> changed since it was planned, so this plan can't be applied to it. If only its mode changed, chmod 700 it. Before any apply has run, you can also remove <custody directory> and start over` means a directory's identity differs from the one the plan recorded, which happens when it was replaced. If the mode is the only difference, `chmod 700` restores it.
+- `<path> changed since it was planned, so this plan can't be applied to it` and `<path> can't be opened as a directory: <error>` say the same for a directory inside a journal. A replaced directory cannot be put back, so prepare a new state directory.
+- `the control journal for <root>: <error>` means the plan's progress record could not be read. It is the file a resume continues from, so report it rather than removing it.
+- `<path> was planned and can't be observed now: <error>` means a planned directory is gone. Start again in a new state directory.
+- `<path> already exists, and <request root> holds no declaration from this plan's apply: a combined declaration is only written after both roots are prepared, and no apply has run yet. Remove <path> and run the same command again` means a file sits at the combined declaration path with nothing behind it. No apply has run, so remove only that file and repeat the command.
+- `<path> already exists, and <request root> holds no declaration from this plan's apply: a combined declaration is only written after both roots are prepared. An apply has already run, so don't start over. If you didn't remove a file from <custody directory>, remove only <path> and run the same command again` means the same, after an apply has started. Do not remove the journals.
+- `<path> names no request` means the plan file is not a plan this command produced. Pass the plan path and digest exactly as `plan` printed them.
+- `fleet storage preparation requires the qualified Linux or macOS physical-custody profile` means this build runs on another platform. Run the steps on Linux or macOS.
+
+The same messages, with the steps that avoid them, are on [Fleet Storage](/full-bars/sn/wiki/Fleet-Storage).
+
 ## Exit codes
 
 All nonzero exit codes write `FATAL [exit N]: ...` to stderr and the shm log.
