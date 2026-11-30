@@ -455,7 +455,9 @@ t "leading idle-update flags reach it after the operation" [ "$out" = "$(printf 
 out="$(run_dispatch --window=0 idle-update)"
 t "a leading --window=value reaches idle-update as two words" [ "$out" = "$(printf 'wrapper\n<idle-update>\n<--window>\n<0>')" ]
 out="$(run_dispatch --tag v2 update --tag v1)"
-t "trailing arguments come before a moved flag" [ "$out" = "$(printf 'wrapper\n<update>\n<--tag>\n<v1>\n<--tag>\n<v2>')" ]
+t "moved leading --tag keeps trailing --tag last" [ "$out" = "$(printf 'wrapper\n<update>\n<--tag>\n<v2>\n<--tag>\n<v1>')" ]
+out="$(run_dispatch --threshold 10 --window 20 idle-update --window 60)"
+t "moved leading idle-update flags keep trailing flags last" [ "$out" = "$(printf 'wrapper\n<idle-update>\n<--threshold>\n<10>\n<--window>\n<20>\n<--window>\n<60>')" ]
 
 # refuses <expected fragment> <args...>: one line on stderr naming the flag,
 # exit 2, nothing on stdout, and neither side is run.

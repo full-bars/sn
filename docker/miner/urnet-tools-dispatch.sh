@@ -186,15 +186,18 @@ if [ "$has_leading" -eq 1 ]; then
                 ;;
         esac
     done
-    if [ "$carry_tag_set" -eq 1 ]; then
-        set -- "$@" --tag "$carry_tag"
+    op="$1"
+    shift
+    if [ "$carry_window_set" -eq 1 ]; then
+        set -- --window "$carry_window" "$@"
     fi
     if [ "$carry_threshold_set" -eq 1 ]; then
-        set -- "$@" --threshold "$carry_threshold"
+        set -- --threshold "$carry_threshold" "$@"
     fi
-    if [ "$carry_window_set" -eq 1 ]; then
-        set -- "$@" --window "$carry_window"
+    if [ "$carry_tag_set" -eq 1 ]; then
+        set -- --tag "$carry_tag" "$@"
     fi
+    set -- "$op" "$@"
 fi
 
 exec "$wrapper" "$@"
