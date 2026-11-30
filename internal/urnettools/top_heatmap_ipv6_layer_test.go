@@ -713,3 +713,89 @@ func TestHeatmapIPv6TitleMatchesGridFallback(t *testing.T) {
 		t.Fatalf("large frame missing Proxies [IPv6] title when grid renders")
 	}
 }
+
+func TestHeatmapIPv6ColorblindGridUsesIPv6Symbols(t *testing.T) {
+	// The colorblind theme maps IPv6 no and unknown to the same dim style, so
+	// the symbol branch is what keeps those states apart.
+	cb, ok := tui.ThemeByName("colorblind")
+	if !ok {
+		t.Fatal("no colorblind theme")
+	}
+
+	// Sparse grid: the two states must be told apart by glyph, not both drawn
+	// as one dim dot.
+	mSparse := newTestModel(cb, topProviders(1), &fakeClock{t: topBase})
+	mSparse.proxyHeatmapIPv6 = true
+	mSparse.proxyCells = []proxyCell{
+		{index: 1, state: ProxyCellUp, bucket: 2},
+		{index: 2, state: ProxyCellUp, bucket: 2},
+		{index: 3, state: ProxyCellUp, bucket: 2},
+		{index: 4, state: ProxyCellDead, bucket: 0},
+	}
+	mSparse.proxyDetail = map[int]ProxyCellDetail{
+		1: {Index: 1, IPv6: "yes", IPv6UDP: "yes"},
+		2: {Index: 2, IPv6: "no"},
+		3: {Index: 3, IPv6: "unknown"},
+		4: {Index: 4, IPv6: "yes", IPv6UDP: "yes"},
+	}
+	bSparse := tui.New(20, 6)
+	mSparse.drawProxyGrid(bSparse)
+	gotSparse := proxyGridRunes(bSparse)
+	for _, want := range []rune{'6', '.', '?', 'x'} {
+		if !strings.ContainsRune(gotSparse, want) {
+			t.Fatalf("sparse colorblind IPv6 grid missing symbol %q in %q", want, gotSparse)
+		}
+	}
+	if strings.ContainsRune(gotSparse, '∙') {
+		t.Fatalf("sparse colorblind IPv6 grid used ambiguous dot in %q", gotSparse)
+	}
+
+	// Dense grid: symbols, never the solid or half blocks that separate states
+	// by color alone.
+	mDense := newTestModel(cb, topProviders(1), &fakeClock{t: topBase})
+	mDense.proxyHeatmapIPv6 = true
+	mDense.proxyCells = make([]proxyCell, 200)
+	mDense.proxyDetail = make(map[int]ProxyCellDetail, 200)
+	for i := 0; i < 200; i++ {
+		idx := i + 1
+		switch {
+		case i < 50:
+			mDense.proxyCells[i] = proxyCell{index: idx, state: ProxyCellUp, bucket: 2}
+			mDense.proxyDetail[idx] = ProxyCellDetail{Index: idx, IPv6: "yes", IPv6UDP: "yes"}
+		case i < 100:
+			mDense.proxyCells[i] = proxyCell{index: idx, state: ProxyCellUp, bucket: 2}
+			mDense.proxyDetail[idx] = ProxyCellDetail{Index: idx, IPv6: "no"}
+		case i < 150:
+			mDense.proxyCells[i] = proxyCell{index: idx, state: ProxyCellUp, bucket: 2}
+			mDense.proxyDetail[idx] = ProxyCellDetail{Index: idx, IPv6: "unknown"}
+		default:
+			mDense.proxyCells[i] = proxyCell{index: idx, state: ProxyCellDead, bucket: 0}
+			mDense.proxyDetail[idx] = ProxyCellDetail{Index: idx, IPv6: "yes", IPv6UDP: "yes"}
+		}
+	}
+	bDense := tui.New(20, 6)
+	mDense.drawProxyGrid(bDense)
+	gotDense := proxyGridRunes(bDense)
+	for _, want := range []rune{'6', '.', '?', 'x'} {
+		if !strings.ContainsRune(gotDense, want) {
+			t.Fatalf("dense colorblind IPv6 grid missing symbol %q in %q", want, gotDense)
+		}
+	}
+	for _, bad := range []rune{'█', '▀', '▄'} {
+		if strings.ContainsRune(gotDense, bad) {
+			t.Fatalf("dense colorblind IPv6 grid used block glyph %q in %q", bad, gotDense)
+		}
+	}
+}
+
+// proxyGridRunes reads the drawn grid area of a buffer, excluding the legend
+// row the layout keeps at the bottom.
+func proxyGridRunes(b *tui.Buffer) string {
+	var out strings.Builder
+	for y := 0; y < b.Height()-1; y++ {
+		for x := 0; x < b.Width(); x++ {
+			out.WriteRune(b.Cell(x, y).Rune)
+		}
+	}
+	return out.String()
+}
