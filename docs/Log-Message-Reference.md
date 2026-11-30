@@ -56,7 +56,7 @@ This page lists the log line prefixes the provider emits. Prefixes mirror the su
 
 ## Lines added or changed in this release
 
-- **IPv6 pin of a proxied slot.** `🌐 [ipv6] proxy:203.0.113.9:1081: IPv6 pin on (the proxy reaches the platform over IPv6)` is printed when a slot joins the pinned set, and `🌐 [ipv6] proxy:203.0.113.9:1081: IPv6 pin off` when it leaves. Both print at default verbosity. A pin that keeps failing in service prints `🌐 [ipv6] proxy:203.0.113.9:1081: 3 IPv6 dials failed through the proxy while it carried IPv4; recording no`. The probe detail is V(2): `[ipv6] proxy:203.0.113.9:1081: probe yes (v4 control yes, v6 yes)`. The pin dials through the slot's proxy, so it runs on a host that has no IPv6 of its own.
+- **IPv6 pin of a proxied slot.** `🌐 [ipv6] proxy:<host>:<port>: IPv6 pin on (the proxy reaches the platform over IPv6)` is printed when a slot joins the pinned set, and `🌐 [ipv6] proxy:<host>:<port>: IPv6 pin off` when it leaves. Both print at default verbosity. A pin that keeps failing in service prints `🌐 [ipv6] proxy:<host>:<port>: 3 IPv6 dials failed through the proxy while it carried IPv4; recording no`. The probe detail is V(2): `[ipv6] proxy:<host>:<port>: probe yes (v4 control yes, v6 yes)`. The pin dials through the slot's proxy, so it runs on a host that has no IPv6 of its own.
 - **Control-plane tally.** One line per wave replaces one warning per slot: `⚠️ [control] 465 of 465 identities authenticated but not control-connected after 1m; oldest 3m12s; sample: 203.0.113.9:1081, 198.51.100.4:1081`. It prints when the not-connected count changes and repeats an unchanged count at most every five minutes, so a single stuck slot cannot print for the life of the process. `oldest` is the longest wait of a slot that authenticated and has not dialed, not the process's uptime. The sample names each proxy address once: several slots can sit behind one address, and a per-identity sample spent its slots repeating that address and hid how broad the problem was.
 - **Identity outcomes are counted, not printed per slot.** The startup summary gains a clause only when an identity was decided in this start: `; identity: 12 minted new, 3 minted replacement, 4 adopted, 0 revoked`. A start that reused every saved identity prints exactly the line it printed before, so nothing new appears on a healthy host. When the platform rejects the identities the pool presented past `max(3, 5% of them)`, one warning follows: `⚠️ [identity] 37 of 500 saved identities were replaced or refused this start (threshold 25); check first that the state directory is the one holding the identities (wrong mount, a restore older than the identities, permissions), then whether the platform is refusing identities that used to work`. The decision is made when the last slot resolves, never at the first heartbeat: a rate over the slots that happened to come up first is not a rate over the pool. A start that finds no saved identity at all raises no warning, because a first start mints every identity by design; that case is visible as `0 reused, N new` in the same summary. Per-slot detail — which slot, which outcome, the reason, the time — is appended to the `identity_events` record in `provider_state.db` (bounded at 2000) rather than to the log. A host running with hot restart off mints every identity by contract on every start, so that path writes no per-slot event: there the tally's `0 reused, N new` is the count.
 - **Startup summary.** After the first heartbeat interval: `[startup] 500 slots: 465 auth ok, 31 pending, 4 failed (500 reused, 0 new); control-connected 232`.
@@ -107,14 +107,14 @@ The extender role has its own small vocabulary, and the difference between "boun
 `provider fleet` writes its documents to stdout and its hints to stderr, so a document can be redirected on its own.
 
 - **`fleet init` stdout is the manifest alone.** `provider fleet init ... > fleet.json` saves a file that every `--manifest` command accepts. The two facts about the manifest go to stderr: `commitment_sha256: 0x<64 hex>` and `members: <n>`.
-- **`fleet status` counts line.** The last line states the settlement epoch the binding counts from, in one of five forms:
-  - `counts_from_epoch: none, the client has no binding`
-  - `counts_from_epoch: <epoch>`
-  - `counts_from_epoch: <epoch>, it did not land in the epoch 8 late-binding window (blocks 9600028 to 9615060)`
-  - `counts_from_epoch: <first epoch>, only if the client has no other binding in force for epoch 8 (it landed in block <block>, inside the epoch 8 late-binding window, blocks 9600028 to 9615060)`
-  - `counts_from_epoch: <epoch>, or 8 if it landed in blocks 9600028 to 9615060 (the epoch 8 late-binding window) and only if the client has no other binding in force for epoch 8; its FleetBound event was not read: <error>`
+- **`fleet status` counts line.** The last line states the settlement epoch the binding counts from, in one of five forms. The line carries two leading spaces, which each example below shows:
+  - `  counts_from_epoch: none, the client has no binding`
+  - `  counts_from_epoch: <epoch>`
+  - `  counts_from_epoch: <epoch>, it did not land in the epoch 8 late-binding window (blocks 9600028 to 9615060)`
+  - `  counts_from_epoch: <first epoch>, only if the client has no other binding in force for epoch 8 (it landed in block <block>, inside the epoch 8 late-binding window, blocks 9600028 to 9615060)`
+  - `  counts_from_epoch: <epoch>, or 8 if it landed in blocks 9600028 to 9615060 (the epoch 8 late-binding window) and only if the client has no other binding in force for epoch 8; its FleetBound event was not read: <error>`
   The fourth form is the late-binding answer: the binding landed inside the window, so epoch 8 counts only while no other binding was in force for that epoch. The window has closed.
-- **A refusal is one line.** Every `provider fleet` refusal prints `✗ <message>` to stderr and exits 1, whatever stderr is. A terminal shows the mark in red. Before this release a refusal from a script or a remote shell arrived as a Go panic with a stack trace and exit 2.
+- **A refusal starts with the mark.** Every `provider fleet` refusal prints `✗ <message>` to stderr and exits 1, whatever stderr is. A refusal that joins several causes can print more lines after the first. A terminal shows the mark in red. Before this release a refusal from a script or a remote shell arrived as a Go panic with a stack trace and exit 2.
 
 ## Fleet storage
 
@@ -150,7 +150,9 @@ A path prints unquoted when it holds only letters, digits and `_ . / ~ -`, and s
 
 ### What a fleet storage refusal means
 
-Every refusal prints `✗ <message>` to stderr and exits 1. The message names the file or fact to fix.
+Every refusal starts with `✗ <message>` on stderr and exits 1. A refusal that joins several causes can add lines after the first. The message names the file or fact to fix.
+
+The input-check messages in the last two groups come from the shared check that `plan` and `apply` both run. When `plan` emits one, it appends its own recovery sentence: `. Apply the plan the request produced or, before any apply has run, remove <custody directory> and start over`. The examples show the message before that sentence.
 
 **The request states something only you can state:**
 
@@ -163,7 +165,7 @@ Every refusal prints `✗ <message>` to stderr and exits 1. The message names th
 - `<directory> already holds files, so it can't be prepared as new. A mainnet journal must continue where it is, and testnet records can stay: for those, use another URNETWORK_STATE_DIR` means one of the two journal directories is in use. A journal that holds history can only continue in place, so prepare a new state directory of your own or point at the one holding it.
 - `a request already exists. To use it: provider fleet storage plan --request=<path> --request-sha256=<digest>. To start over, before any apply has run, remove <custody directory>` means step 1 already ran here. Use the request it wrote, or remove `fleet-custody` and start again.
 - `<path> already exists with other contents` means a published name holds different bytes. Nothing is replaced, so remove the whole custody directory before any apply and start again.
-- `fleet storage report was not fully delivered: <error>` means stdout could not take the whole document, as when it was closed early. Read the file the step wrote rather than the redirected output.
+- `fleet storage report was not fully delivered: <error>` means stdout could not take the whole document, as when it was closed early. Run the same command again to recover the result. `request` answers with the retained request path and digest, `plan` prints the same reference it retained, and `apply` rebuilds its result from the same plan. None of the three steps keeps a copy of its own stdout.
 
 **A pinned input is checked, and both journals are checked before either is prepared:**
 

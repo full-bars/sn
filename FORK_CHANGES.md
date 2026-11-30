@@ -671,12 +671,12 @@ Both jobs now run from one per-slot sampler loop with a single five-second ticke
 - `provider fleet storage request`, `plan` and `apply` prepare `fleet-mainnet-recovery` and `fleet-native` below the state directory and publish one `urnetwork-owner-local-volumes-v2` declaration that names both. They read no key and send nothing.
 - `request` writes a former-writer fence per journal from what the operator states. `plan` checks the request against the filesystem and prints the apply command. `apply` prepares both journals through their control journals and publishes the declaration only once both are complete.
 - The floors are 128 MiB free and 16,384 free inodes per journal. A zero reserve, a reserve below a floor, a directory that is not private, a directory that holds anything the plan did not record, a former-writer fence over 64 KiB, a retained name that is not a regular file and a request that names the combined declaration are all refused.
-- Plan runs every check apply runs, for both journals, before either is enrolled, so a refused input leaves nothing prepared. An interrupted apply continues when the same command is run again.
+- Plan runs every read-only input check apply runs, for both journals, before either is enrolled, so a refused input leaves nothing prepared. A physical failure inside the shared apply can leave partial progress, and an interrupted or failed apply continues when the same command is run again.
 - Platforms other than Linux and macOS refuse the path, as the mainnet writes do.
 
 **How to Identify in New Upstream**: Check for `fleetStorage` in `miner/fleet_storage_unix.go` and the `provider fleet storage` usage block in `miner/run.go`.
 
-**Status**: On main after v2026.11.20-1103642930-sn, not yet in a release.
+**Status**: On main after v2026.11.20-1103642930-sn. No release carries it yet.
 
 ---
 
@@ -688,14 +688,14 @@ Both jobs now run from one per-slot sampler loop with a single five-second ticke
 
 **Changes**:
 - `provider fleet init` writes only the manifest to stdout. The commitment sha256 and the member count go to stderr, so `provider fleet init ... > fleet.json` saves a file that every `--manifest` command accepts. The usage text says to redirect stdout.
-- A fleet refusal prints its message on stderr and exits 1 whatever stderr is. Before, the run path turned every fleet error into a panic, and the panic path re-panicked when stderr was not a terminal, which is the case under a script, an agent or a remote shell.
+- A fleet refusal prints its message on stderr and exits 1 whatever stderr is. Before, the run path turned every fleet error into a panic, and the panic path re-panicked when stderr was not a terminal, which is the case under a script or a remote shell.
 - The runtime authority loader names the input to fix, one refusal at a time, and every refusal links `mainnet/fleet-runtime-authority/README.md`.
 - `bind` and `sign` no longer warn when the client is one of this host's proxy slots. A proxy slot counts like any other device since the network withdrew its 2026-11-19 notice. The validator test that a zero head hash scores nothing stays.
 - `fleet status` compares the record with the manifest before it reads the binding's `FleetBound` block, so a foreign binding costs no read.
 
 **How to Identify in New Upstream**: Check `fleetCommand` and the `recoverCliPanic` path in `miner/run.go`, and the stdout and stderr split in `miner/fleet_init.go`.
 
-**Status**: On main after v2026.11.20-1103642930-sn, not yet in a release.
+**Status**: On main after v2026.11.20-1103642930-sn. No release carries it yet.
 
 ---
 
@@ -712,7 +712,7 @@ Both jobs now run from one per-slot sampler loop with a single five-second ticke
 
 **How to Identify in New Upstream**: Check `PacketDial` in `miner/bandwidth/wrap.go` and `dialProxiedUdp` in `miner/proxy_udp_egress.go`.
 
-**Status**: On main after v2026.11.20-1103642930-sn, not yet in a release.
+**Status**: On main after v2026.11.20-1103642930-sn. No release carries it yet.
 
 ---
 
@@ -728,7 +728,7 @@ Both jobs now run from one per-slot sampler loop with a single five-second ticke
 
 **How to Identify in New Upstream**: Check `wantedWithLock` in `miner/proxy_v6_pin_controller.go` for the ledger verdict alone, with no host family check.
 
-**Status**: On main after v2026.11.20-1103642930-sn, not yet in a release.
+**Status**: On main after v2026.11.20-1103642930-sn. No release carries it yet.
 
 ---
 
@@ -749,7 +749,7 @@ Both jobs now run from one per-slot sampler loop with a single five-second ticke
 
 **How to Identify in New Upstream**: Check `urnet_traffic_v6_bytes_total` in `miner/metrics_traffic.go` and the `family` label in `miner/extender_detail.go`.
 
-**Status**: On main after v2026.11.20-1103642930-sn, not yet in a release.
+**Status**: On main after v2026.11.20-1103642930-sn. No release carries it yet.
 
 ---
 
@@ -769,7 +769,7 @@ Both jobs now run from one per-slot sampler loop with a single five-second ticke
 
 **How to Identify in New Upstream**: Check `p2p-source-binding` in `miner/control_state.go` and `urnet_p2p_source_mismatch_total` in `miner/metrics_provider.go`.
 
-**Status**: On main after v2026.11.20-1103642930-sn, not yet in a release.
+**Status**: On main after v2026.11.20-1103642930-sn. No release carries it yet.
 
 ---
 
@@ -789,4 +789,4 @@ Both jobs now run from one per-slot sampler loop with a single five-second ticke
 
 **How to Identify in New Upstream**: Check for `.github/workflows/openbsd.yml` and the `openbsd` entries in the `portable-core.yml` matrix.
 
-**Status**: On main after v2026.11.20-1103642930-sn, not yet in a release.
+**Status**: On main after v2026.11.20-1103642930-sn. No release carries it yet.

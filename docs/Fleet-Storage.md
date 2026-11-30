@@ -29,7 +29,7 @@ export URNETWORK_STATE_DIR="$HOME/.urnetwork"
 findmnt -no TARGET,UUID,FSTYPE -T "$URNETWORK_STATE_DIR"
 ```
 
-On macOS the state directory has to sit at its path below the data volume, `/System/Volumes/Data`, and the uuid comes from `diskutil info -plist /System/Volumes/Data`. The exact commands are in [Preparing storage for mainnet writes](https://github.com/full-bars/sn/blob/main/miner/FLEET-MAINNET-RUNTIME.md#preparing-storage-for-mainnet-writes).
+On macOS the data volume is `/System/Volumes/Data`. The state directory has to sit at its path below that volume, and the uuid comes from `diskutil info -plist /System/Volumes/Data`. The exact commands are in [Preparing storage for mainnet writes](https://github.com/full-bars/sn/blob/main/miner/FLEET-MAINNET-RUNTIME.md#preparing-storage-for-mainnet-writes).
 - Leave room for each journal: 128 MiB free and 16,384 free inodes. A reserve below either floor is refused.
 - Know that both statements below are true. A local check cannot establish either one, so the request only records what you state.
   - `--former-writers-stopped` says nothing else writes these journal directories, and no other machine signs with this fleet's keys.
@@ -60,7 +60,7 @@ provider fleet storage plan --request=<path> --request-sha256=sha256:<digest>
 
 The plan checks the request against the machine. It refuses facts that differ from the kernel's for that mount point, a directory that is not private, a directory that is not empty, leftover custody metadata, a filesystem that is full or read-only, and any owner or capacity other than each journal's fixed format. It changes nothing in the journal directories.
 
-Plan runs every check apply runs, for both journals, before either journal is enrolled. A plan that apply would refuse is refused here instead. Repeating the command returns the same retained plan.
+Plan runs every read-only input check apply runs, for both journals, before either journal is enrolled. An input that apply would refuse is refused here instead. The physical work of apply is not part of this check, so a failure inside the shared apply can leave one journal partly prepared. Running the same apply again continues from the same plan. Repeating the plan command returns the same retained plan.
 
 It prints a reference to the plan and the apply command.
 
@@ -82,7 +82,7 @@ If apply is interrupted, or its output is lost, run the same command again. It c
 
 ## Both journals are checked before either one is prepared
 
-A prepared journal cannot be prepared a second time. A refusal that arrived after the first journal was ready would leave the operator with one journal enrolled and no way back. The command is built to make that impossible, and the checks below are the reason a refusal leaves nothing prepared.
+A prepared journal cannot be prepared a second time. A refusal that arrived after the first journal was ready would leave the operator with one journal enrolled and no way back. The input checks below run for both journals before either one is enrolled, so a refused input leaves nothing prepared. A physical failure inside the shared apply can still stop after the first journal, and running the same apply again continues from the same plan.
 
 - Both former-writer fences are read and validated before either journal is written. Each fence must name its own root and purpose, record that the former writers stopped, record no previous owner state and carry what you checked.
 - A fence over 64 KiB is refused here. The shared apply reads the fence under that bound, so a larger one would be refused inside the second journal, after the first was enrolled.
@@ -94,7 +94,7 @@ A prepared journal cannot be prepared a second time. A refusal that arrived afte
 
 ## What each refusal means
 
-Every refusal prints one `✗` line on stderr and exits 1. The list below covers the ones an operator meets. The exact text of every message is in [Log Message Reference](/full-bars/sn/wiki/Log-Message-Reference#fleet-storage).
+Every refusal starts with a `✗` line on stderr and exits 1. A refusal that joins several causes can add lines after the first. The list below covers the ones an operator meets. The exact text of every message is in [Log Message Reference](/full-bars/sn/wiki/Log-Message-Reference#fleet-storage).
 
 | Message names | What it means | What to do |
 | --- | --- | --- |
