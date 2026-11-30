@@ -4,7 +4,7 @@ This page describes the automated checks and the release flow for the SN provide
 
 ## Workflows
 
-The repository ships 23 workflows in `.github/workflows/`.
+The repository ships 24 workflows in `.github/workflows/`.
 
 ### Push and pull request gates
 
@@ -14,6 +14,7 @@ The repository ships 23 workflows in `.github/workflows/`.
 | Dash/POSIX Compatibility (`dash-compat.yml`) | main push, pull requests | Validates the installers run under `dash`, not just bash |
 | Unix lifecycle verification (`unix-lifecycle.yml`) | main push, pull requests | start/stop/restart/status against a fake provider on systemd |
 | Windows lifecycle verification (`windows-lifecycle.yml`) | main push, pull requests | Same lifecycle set against a fake provider under schtasks |
+| OpenBSD verification (`openbsd.yml`) | main push, pull requests | Cross-compiles the miner, `urnet-tools` and two test binaries on the runner, then runs them in a VM on OpenBSD 7.9 and 8.0. It installs the generated rc.d script, drives it through `rcctl`, checks process discovery in both directions and runs the tests tagged `openbsd` in `internal/urnettools` and the host memory tests in `internal/connectx`. `portable-core.yml` also builds and vets `openbsd/amd64` and `openbsd/arm64` |
 | Tool functional smoke (`tool-functional-smoke.yml`) | main push, pull requests | Builds the real binaries and mints a JWT with the gauntlet account |
 | PR soak churn (`pr-soak-churn.yml`) | pull requests, manual | Adds and removes one proxy while the provider runs, and bounds the growth of goroutines, memory and file descriptors. See below |
 | docker-multi-container (`docker-multi-container.yml`) | main push | Targets and modes across three containers on one host, each with its own state volume |
