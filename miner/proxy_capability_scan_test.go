@@ -984,3 +984,128 @@ func TestNativeDirectDialsAreBoundedAndIPv4Pinned(t *testing.T) {
 		t.Fatalf("nativeTCPExit ignored earlier parent deadline: remaining=%v", time.Until(tcpDeadline))
 	}
 }
+
+func TestScanPublishesCompletionsDuringPressurePause(t *testing.T) {
+	settings := []*connect.ProxySettings{
+		{Network: "tcp", Address: "198.51.100.11:1080"},
+		{Network: "tcp", Address: "198.51.100.12:1080"},
+	}
+	candidates := scanCandidates(time.Now(), time.Time{}, settings, noScanEntryAt)
+
+	var highPressure atomic.Bool
+	checkStarted := make(chan struct{}, 1)
+	finishCheck := make(chan struct{})
+	waitEntered := make(chan struct{}, 1)
+	releaseWait := make(chan struct{})
+	progressCh := make(chan int, 4)
+
+	cfg := proxyScanConfig{
+		Workers: 1,
+		MaxWall: 2 * time.Second,
+		Pressure: func() float64 {
+			if highPressure.Load() {
+				return 1.0
+			}
+			return 0
+		},
+		PauseStep:  5 * time.Millisecond,
+		PauseLimit: 20 * time.Millisecond,
+		Wait: func(ctx context.Context, d time.Duration) error {
+			select {
+			case waitEntered <- struct{}{}:
+			default:
+			}
+			select {
+			case <-releaseWait:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+		Check: func(ctx context.Context, _ *connect.ProxySettings, _ time.Time) proxyUDPResult {
+			select {
+			case checkStarted <- struct{}{}:
+			default:
+			}
+			<-finishCheck
+			return proxyUDPResult{Status: proxyUDPOK}
+		},
+		OnProgress: func(checked int) {
+			progressCh <- checked
+		},
+	}
+
+	done := make(chan SnapshotProxyScan, 1)
+	go func() {
+		done <- runProxyScanWith(context.Background(), candidates, time.Now(), cfg)
+	}()
+
+	<-checkStarted
+	highPressure.Store(true)
+	// Wait until the loop has entered the pressure pause wait.
+	select {
+	case <-waitEntered:
+	case <-time.After(time.Second):
+		t.Fatal("scan did not enter pressure pause")
+	}
+	// Complete the in-flight check while dispatch is paused and Wait is still blocked.
+	close(finishCheck)
+	select {
+	case got := <-progressCh:
+		if got != 1 {
+			t.Fatalf("progress=%d, want 1", got)
+		}
+	case <-time.After(200 * time.Millisecond):
+		close(releaseWait)
+		<-done
+		t.Fatal("completion was not published while dispatch was paused under pressure")
+	}
+	close(releaseWait)
+	status := <-done
+	if status.Reason != "deferred" || status.Checked != 1 {
+		t.Fatalf("status=%+v, want reason=deferred checked=1", status)
+	}
+}
+
+func TestStartProxyScanIncludesNativeProbeInWallBudget(t *testing.T) {
+	prevState, prevRunner, prevSettings, prevCheck, prevDirect, prevStore, prevBudget, prevDirectLimit := globalControlState, globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn, globalProxyUDPCheck, proxyScanBudget, proxyDirectLimit
+	t.Cleanup(func() {
+		globalControlState, globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn, globalProxyUDPCheck, proxyScanBudget, proxyDirectLimit = prevState, prevRunner, prevSettings, prevCheck, prevDirect, prevStore, prevBudget, prevDirectLimit
+	})
+	globalControlState = newControlState()
+	globalProxyUDPCheck = newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
+		return proxyUDPResult{Status: proxyUDPUnknown}
+	})
+	runner := &proxyScanRunner{}
+	globalProxyScanRunner = runner
+	t.Cleanup(runner.stopAndWait)
+
+	proxyScanBudget = 60 * time.Millisecond
+	proxyDirectLimit = 20 * time.Millisecond
+	settings := []*connect.ProxySettings{{Network: "tcp", Address: "198.51.100.93:1080"}}
+	scanOnlineSettingsFn = func(time.Time, time.Time) ([]*connect.ProxySettings, error) { return settings, nil }
+	scanCheckFn = func(ctx context.Context, _ *connect.ProxySettings, _ time.Time) proxyUDPResult {
+		<-ctx.Done()
+		return proxyUDPResult{Status: proxyUDPUnknown, Err: ctx.Err()}
+	}
+	var directDeadline time.Time
+	var hasDeadline bool
+	probeDirectFn = func(ctx context.Context) (proxyUDPResult, v6Verdict) {
+		directDeadline, hasDeadline = ctx.Deadline()
+		return proxyUDPResult{Status: proxyUDPUnknown}, v6Unknown
+	}
+
+	startedAt := time.Now()
+	started, reason := startProxyScan(context.Background())
+	if !started || reason != "started" {
+		t.Fatalf("startProxyScan=(%v, %q)", started, reason)
+	}
+	runner.wait()
+	if !hasDeadline {
+		t.Fatal("direct probe context has no deadline")
+	}
+	// The native probe deadline must fall within the single scan wall-clock budget.
+	if over := directDeadline.Sub(startedAt.Add(proxyScanBudget)); over > 15*time.Millisecond {
+		t.Fatalf("direct probe deadline exceeded scan wall budget by %s", over)
+	}
+}
