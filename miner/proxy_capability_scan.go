@@ -518,19 +518,24 @@ func startProxyScan(parent context.Context) (bool, string) {
 		directCtx, directCancel := context.WithTimeout(ctx, proxyDirectProbeLimit)
 		directUDP, directIPv6 := probeDirectFn(directCtx)
 		directCancel()
-		// A stage the switches left out was not measured, so the stored value
-		// for it stays in place instead of being replaced by a placeholder.
-		if !udpStage || !v6Stage {
-			if udpSaved, v6Saved, ok := globalProxyUDPCheck.directResult(); ok {
-				if !udpStage {
-					directUDP = proxyUDPResult{Status: udpSaved.Status, TCPExit: udpSaved.TCPExit, UDPExit: udpSaved.UDPExit}
-				}
-				if !v6Stage {
-					directIPv6 = v6Saved
+		// A probe the scan's own deadline or shutdown cut short measured neither
+		// path, so the stored record stays in place instead of being replaced by
+		// an unknown result.
+		if ctx.Err() == nil || directProbeMeasured(directUDP, directIPv6) {
+			// A half the switches left out was not measured either, so the
+			// stored value for it stays too.
+			if !udpStage || !v6Stage {
+				if udpSaved, v6Saved, ok := globalProxyUDPCheck.directResult(); ok {
+					if !udpStage {
+						directUDP = proxyUDPResult{Status: udpSaved.Status, TCPExit: udpSaved.TCPExit, UDPExit: udpSaved.UDPExit}
+					}
+					if !v6Stage {
+						directIPv6 = v6Saved
+					}
 				}
 			}
+			globalProxyUDPCheck.recordDirect(directUDP, directIPv6, time.Now())
 		}
-		globalProxyUDPCheck.recordDirect(directUDP, directIPv6, time.Now())
 		if status.Reason == "complete" {
 			globalProxyUDPCheck.markScanComplete()
 		}
@@ -643,6 +648,16 @@ func nativeIPv6Capability(ctx context.Context) v6Verdict {
 		return v6Yes
 	}
 	return v6Unknown
+}
+
+// directProbeMeasured reports whether the direct probe established anything
+// about the box's own egress. A probe cut short by the scan's cancellation
+// returns an unknown UDP result and an unknown IPv6 verdict with no evidence.
+func directProbeMeasured(udp proxyUDPResult, v6 v6Verdict) bool {
+	if v6 == v6Yes || v6 == v6No {
+		return true
+	}
+	return udp.Status != proxyUDPUnknown || udp.UDPExit != "" || udp.TCPExit != ""
 }
 
 // probeDirectCapability checks the box's own egress with the same evidence as

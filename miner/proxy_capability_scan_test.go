@@ -464,6 +464,43 @@ func TestProxyScanCommandDispatch(t *testing.T) {
 	}
 }
 
+// A scan cancelled before the native phase probed nothing, so the measured
+// direct record from an earlier run must survive.
+func TestStartProxyScanKeepsTheDirectRecordWhenItIsCutShort(t *testing.T) {
+	withTempHome(t)
+	prevRunner, prevSettings, prevDirect, prevStore := globalProxyScanRunner, scanOnlineSettingsFn, probeDirectFn, globalProxyUDPCheck
+	t.Cleanup(func() {
+		globalProxyScanRunner, scanOnlineSettingsFn, probeDirectFn, globalProxyUDPCheck = prevRunner, prevSettings, prevDirect, prevStore
+	})
+	runner := &proxyScanRunner{}
+	globalProxyScanRunner = runner
+	t.Cleanup(runner.stopAndWait)
+	store := newProxyUDPCheckStore(nil)
+	now := time.Now().Round(0)
+	store.recordDirect(
+		proxyUDPResult{Status: proxyUDPOK, TCPExit: "198.51.100.9", UDPExit: "198.51.100.9"},
+		v6Yes,
+		now,
+	)
+	globalProxyUDPCheck = store
+	scanOnlineSettingsFn = func(time.Time, time.Time) ([]*connect.ProxySettings, error) { return nil, nil }
+	probeDirectFn = func(ctx context.Context) (proxyUDPResult, v6Verdict) {
+		// the shape a probe returns when its context ended before it measured
+		return proxyUDPResult{Status: proxyUDPUnknown, Err: ctx.Err()}, v6Unknown
+	}
+
+	parent, cancel := context.WithCancel(context.Background())
+	cancel()
+	if started, reason := startProxyScan(parent); !started || reason != "started" {
+		t.Fatalf("startProxyScan=(%v, %q)", started, reason)
+	}
+	runner.wait()
+	udp, v6, ok := store.directResult()
+	if !ok || udp.Status != proxyUDPOK || v6 != v6Yes {
+		t.Fatalf("direct result=(%+v, %v, %v), want the earlier measurement", udp, v6, ok)
+	}
+}
+
 func TestSnapshotCarriesScanAndDirect(t *testing.T) {
 	withTempHome(t)
 	prevRunner := globalProxyScanRunner
