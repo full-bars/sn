@@ -438,30 +438,96 @@ t "every other command keeps the Go client" [ "$out" = "$(printf 'go\n<status>\n
 out="$(run_dispatch)"
 t "a bare dispatcher call runs the Go client" [ "$out" = "go" ]
 
-# Leading Go persistent flags (booleans and value flags in both forms) must be
-# skipped before selecting the command, with all original arguments preserved.
-out="$(run_dispatch -f update)"
-t "the dispatcher routes -f update to the shell wrapper" [ "$out" = "$(printf 'wrapper\n<-f>\n<update>')" ]
-out="$(run_dispatch --force update --tag v1)"
-t "the dispatcher routes --force update to the shell wrapper" [ "$out" = "$(printf 'wrapper\n<--force>\n<update>\n<--tag>\n<v1>')" ]
-out="$(run_dispatch -n idle-update)"
-t "the dispatcher routes -n idle-update to the shell wrapper" [ "$out" = "$(printf 'wrapper\n<-n>\n<idle-update>')" ]
-out="$(run_dispatch --dry-run idle-update)"
-t "the dispatcher routes --dry-run idle-update to the shell wrapper" [ "$out" = "$(printf 'wrapper\n<--dry-run>\n<idle-update>')" ]
-out="$(run_dispatch --unit urnet update)"
-t "the dispatcher skips --unit value before update" [ "$out" = "$(printf 'wrapper\n<--unit>\n<urnet>\n<update>')" ]
-out="$(run_dispatch --user=urnet update)"
-t "the dispatcher skips --user=value before update" [ "$out" = "$(printf 'wrapper\n<--user=urnet>\n<update>')" ]
-out="$(run_dispatch --network main idle-update)"
-t "the dispatcher skips --network value before idle-update" [ "$out" = "$(printf 'wrapper\n<--network>\n<main>\n<idle-update>')" ]
-out="$(run_dispatch --network-id=net1 update)"
-t "the dispatcher skips --network-id=value before update" [ "$out" = "$(printf 'wrapper\n<--network-id=net1>\n<update>')" ]
-out="$(run_dispatch --state-dir /tmp/s idle-update)"
-t "the dispatcher skips --state-dir value before idle-update" [ "$out" = "$(printf 'wrapper\n<--state-dir>\n</tmp/s>\n<idle-update>')" ]
-out="$(run_dispatch --state-dir=x idle-update)"
-t "the dispatcher skips --state-dir=value before idle-update" [ "$out" = "$(printf 'wrapper\n<--state-dir=x>\n<idle-update>')" ]
-out="$(run_dispatch --unit u -f --state-dir=x update)"
-t "the dispatcher skips multiple leading flags before update" [ "$out" = "$(printf 'wrapper\n<--unit>\n<u>\n<-f>\n<--state-dir=x>\n<update>')" ]
+# The wrapper reads its first argument as the operation (/app/urnet-tools.sh:
+# operation="${1:-}"), so a leading flag must not reach it first. The
+# dispatcher gives the operation first, and moves a flag that operation parses
+# after it, splitting --flag=value into the two words the wrapper reads. A
+# leading flag the operation cannot take is refused in one line, exit 2, rather
+# than being dropped or reported as an operation.
+out="$(run_dispatch --tag v1 update)"
+t "a leading --tag reaches update after the operation" [ "$out" = "$(printf 'wrapper\n<update>\n<--tag>\n<v1>')" ]
+out="$(run_dispatch --tag=v1 update)"
+t "a leading --tag=value reaches update as two words" [ "$out" = "$(printf 'wrapper\n<update>\n<--tag>\n<v1>')" ]
+out="$(run_dispatch --tag "a b" update)"
+t "a leading flag value keeps its spaces" [ "$out" = "$(printf 'wrapper\n<update>\n<--tag>\n<a b>')" ]
+out="$(run_dispatch --threshold 0 --window 0 idle-update)"
+t "leading idle-update flags reach it after the operation" [ "$out" = "$(printf 'wrapper\n<idle-update>\n<--threshold>\n<0>\n<--window>\n<0>')" ]
+out="$(run_dispatch --window=0 idle-update)"
+t "a leading --window=value reaches idle-update as two words" [ "$out" = "$(printf 'wrapper\n<idle-update>\n<--window>\n<0>')" ]
+out="$(run_dispatch --tag v2 update --tag v1)"
+t "trailing arguments come before a moved flag" [ "$out" = "$(printf 'wrapper\n<update>\n<--tag>\n<v1>\n<--tag>\n<v2>')" ]
+
+# refuses <expected fragment> <args...>: one line on stderr naming the flag,
+# exit 2, nothing on stdout, and neither side is run.
+: > "$tmp/refuse.log"
+refuses() {
+  local want="$1"; shift
+  local rc=0 out err lines
+  out="$(run_dispatch "$@" 2>/dev/null)" || rc=$?
+  if [ "$rc" -ne 2 ] || [ -n "$out" ]; then
+    printf '  %s: rc=%s want 2, stdout=[%s]\n' "$*" "$rc" "$out" >> "$tmp/refuse.log"
+    return 1
+  fi
+  err="$(run_dispatch "$@" 2>&1 >/dev/null)"
+  lines="$(printf '%s\n' "$err" | wc -l | tr -d ' ')"
+  if [ "$lines" -ne 1 ]; then
+    printf '  %s: %s lines on stderr, want 1: [%s]\n' "$*" "$lines" "$err" >> "$tmp/refuse.log"
+    return 1
+  fi
+  case "$err" in
+    *"$want"*) return 0 ;;
+  esac
+  printf '  %s: message lacks [%s]: [%s]\n' "$*" "$want" "$err" >> "$tmp/refuse.log"
+  return 1
+}
+
+# A boolean flag the operation does not parse, a flag that names a host
+# provider, and an unknown flag are each refused.
+t "a leading -f before update is refused" refuses "-f is not an option of 'update'" -f update
+t "a leading --force before update is refused" refuses "--force is not an option of 'update'" --force update
+t "a leading -n before idle-update is refused" refuses "-n is not an option of 'idle-update'" -n idle-update
+t "a leading --dry-run before idle-update is refused" refuses "--dry-run is not an option of 'idle-update'" --dry-run idle-update
+t "a leading --tag before idle-update is refused" refuses "--tag is not an option of 'idle-update'" --tag v1 idle-update
+t "a leading --threshold before update is refused" refuses "--threshold is not an option of 'update'" --threshold 0 update
+t "a leading --unit before update is refused" refuses "--unit selects a provider on the host" --unit urnet update
+t "a leading --unit=value before idle-update is refused" refuses "--unit selects a provider on the host" --unit=x idle-update
+t "a leading --user=value before update is refused" refuses "--user selects a provider on the host" --user=urnet update
+t "a leading --network value before idle-update is refused" refuses "--network selects a provider on the host" --network main idle-update
+t "a leading --state-dir value before update is refused" refuses "--state-dir selects a provider on the host" --state-dir /tmp/s update
+t "a leading --state-dir=value before idle-update is refused" refuses "--state-dir selects a provider on the host" --state-dir=x idle-update
+t "an unknown leading flag before update is refused" refuses "--bogus is not an option of 'update'" --bogus update
+rc=0
+out="$(run_dispatch -f update 2>/dev/null)" || rc=$?
+t "a refused leading flag never runs either side" sh -c '[ "$1" -eq 2 ] && [ -z "$2" ]' _ "$rc" "$out"
+rc=0
+out="$(run_dispatch --unit u -f --state-dir=x update 2>&1)" || rc=$?
+t "a refused leading flag reports the first bad flag only" sh -c '[ "$1" -eq 2 ] && [ "$(printf "%s\n" "$2" | wc -l | tr -d " ")" -eq 1 ]' _ "$rc" "$out"
+
+# A Go-bound command keeps its arguments in the original order: the client
+# accepts its global flags before the command word.
+out="$(run_dispatch --unit x status)"
+t "a leading selector before a Go command keeps its order" [ "$out" = "$(printf 'go\n<--unit>\n<x>\n<status>')" ]
+out="$(run_dispatch --user=urnet --dry-run top)"
+t "a leading selector and boolean before a Go command keep their order" [ "$out" = "$(printf 'go\n<--user=urnet>\n<--dry-run>\n<top>')" ]
+out="$(run_dispatch --state-dir /tmp/s proxy summary)"
+t "a leading selector before a Go subcommand keeps its order" [ "$out" = "$(printf 'go\n<--state-dir>\n</tmp/s>\n<proxy>\n<summary>')" ]
+
+# The real wrapper, not a stub: it reads its first argument as the operation,
+# so these prove the operation really runs. Both stop before any network or
+# process work: update under Pelican, idle-update with a zero window.
+rd() {
+  env URNET_TOOLS_WRAPPER="$UTS" URNET_TOOLS_GO_BINARY="$tmp/dd-go" "$dispatch" "$@"
+}
+out="$(PELICAN=yes rd --tag v9 update 2>&1)"; rc=$?
+t "the real wrapper runs update when a flag leads" sh -c '[ "$1" -eq 1 ] && printf "%s" "$2" | grep -q "runtime updates are disabled under Pelican"' _ "$rc" "$out"
+out="$(PELICAN=yes rd --tag=v9 update 2>&1)"; rc=$?
+t "the real wrapper runs update when --tag=value leads" sh -c '[ "$1" -eq 1 ] && printf "%s" "$2" | grep -q "runtime updates are disabled under Pelican"' _ "$rc" "$out"
+out="$(PELICAN=yes rd --tag v9 update 2>&1)"
+t "the wrapper is never told the moved flag is the operation" sh -c '! printf "%s" "$1" | grep -q "Operation"' _ "$out"
+out="$(PELICAN=yes timeout 20 env URNET_TOOLS_WRAPPER="$UTS" URNET_TOOLS_GO_BINARY="$tmp/dd-go" "$dispatch" --threshold 0 --window 0 idle-update 2>&1)"; rc=$?
+t "the real wrapper runs idle-update with its leading values" sh -c 'printf "%s" "$2" | grep -q "Idle threshold met"' _ "$rc" "$out"
+out="$(PELICAN=yes rd -f update 2>&1)"
+t "the real wrapper never receives a refused flag" sh -c '! printf "%s" "$1" | grep -qE "Pelican|Operation"' _ "$out"
 
 # Host-only commands and their Cobra aliases are refused in the container with
 # one line naming urnet-docker.
@@ -557,5 +623,9 @@ t "the shared helper rejects an expired token" sh -c "! validate_jwt_file '$tmp/
 t "the shared helper does not treat an unparseable token as expired" sh -c "! jwt_expired '$tmp/n.jwt'"
 
 echo ""
+if [ -s "$tmp/refuse.log" ]; then
+  echo "refusal diagnostics:"
+  cat "$tmp/refuse.log"
+fi
 echo "Results: $pass passed, $fail failed"
 exit $((fail > 0))
