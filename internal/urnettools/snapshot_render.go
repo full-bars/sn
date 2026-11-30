@@ -222,6 +222,26 @@ func renderLiveBlock(s *NodeSnapshot, o liveOpts, pressureSummary string) string
 		fmt.Sprintf("%d dead", s.Proxies.Dead),
 	}})
 
+	// One-shot capability scan progress and the native direct identity. Both
+	// are omitted entirely by providers that do not report them.
+	if scan := s.Proxies.Scan; scan != nil {
+		segs := []string{fmt.Sprintf("%d/%d", scan.Checked, scan.Total)}
+		if scan.Reason != "" && !scan.Running {
+			segs = append(segs, scan.Reason)
+		}
+		emit(liveRow{label: "scan", sep: ", ", segs: segs})
+	}
+	if direct := s.Proxies.Direct; direct != nil {
+		segs := []string{}
+		if direct.UDP != "" {
+			segs = append(segs, "udp "+direct.UDP)
+		}
+		if direct.IPv6 != "" {
+			segs = append(segs, "ipv6 "+direct.IPv6)
+		}
+		emit(liveRow{label: "direct", sep: ", ", segs: segs})
+	}
+
 	// Identity provenance for this run, beside the pool counts: which slots
 	// kept the client id they had before the restart and which were minted
 	// now. Per run, so it is not a lifetime total and it drops as slots leave.

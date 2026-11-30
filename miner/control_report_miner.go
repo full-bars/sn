@@ -132,6 +132,19 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 	proxies, proxyNote := snapshotProxyCounts()
 	// An unreadable proxy state yields zero counts, which are not a reading.
 	proxiesKnown := proxyNote == ""
+	if scan := proxyScanState(); scan.Running || !scan.Started.IsZero() {
+		copyOf := scan
+		proxies.Scan = &copyOf
+	}
+	if udp, v6, ok := globalProxyUDPCheck.directResult(); ok {
+		proxies.Direct = &snapshotDirectCapability{
+			UDP:     udp.Status.String(),
+			IPv6:    v6.String(),
+			TCPExit: udp.TCPExit,
+			UDPExit: udp.UDPExit,
+			At:      udp.CheckedAt,
+		}
+	}
 	billable, total, clients, haveCounters := controlRuntime.counterTotals()
 	nowRate, avg1m, avg5m, seq, history := controlRuntime.rate.rates()
 	totalNow, totalAvg1m, totalAvg5m, totalHistory := controlRuntime.rate.totalHistory()

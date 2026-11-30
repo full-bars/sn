@@ -32,7 +32,8 @@ import (
 //     order;
 //   - the v33 command set: set, clear, get, status, history, version,
 //     snapshot, traffic, internals, goroutines, trim_preview, ledger,
-//     shutdown, audit (plus hotswap, whose trigger the daemon wires);
+//     shutdown, audit (plus hotswap, whose trigger the daemon wires, and
+//     proxy_scan, the one-shot capability scan);
 //   - socket mode 0600, platform ACL restriction and peer credential
 //     verification on every connection;
 //   - a 4 KiB cap on a "set" value and a 64 KiB cap on one request line.
@@ -61,7 +62,7 @@ func controlSocketPath() (string, error) {
 
 // controlRequest is one line of the socket protocol.
 type controlRequest struct {
-	Cmd     string `json:"cmd"` // "set", "clear", "get", "status", "history", "version", "snapshot", "traffic", "internals", "goroutines", "trim_preview", "ledger", "diag", "shutdown", "audit", "hotswap"
+	Cmd     string `json:"cmd"` // "set", "clear", "get", "status", "history", "version", "snapshot", "traffic", "internals", "goroutines", "trim_preview", "ledger", "diag", "shutdown", "audit", "hotswap", or "proxy_scan"
 	Key     string `json:"key"`
 	Value   string `json:"value,omitempty"`
 	Limit   int    `json:"limit,omitempty"`   // for "history" and "ledger"
@@ -1163,6 +1164,13 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			return controlResponse{OK: false, Error: fmt.Sprintf("diag: %v", err)}
 		}
 		return controlResponse{OK: true, Value: string(b)}
+
+	case "proxy_scan":
+		started, reason := startProxyScan(context.Background())
+		if !started {
+			return controlResponse{OK: false, Error: reason}
+		}
+		return controlResponse{OK: true, Value: reason}
 
 	case "shutdown":
 		// Record the operator's remote stop in the audit ring.

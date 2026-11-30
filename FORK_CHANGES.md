@@ -13,6 +13,18 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 
 ---
 
+## Proxy capability scan
+
+**Purpose**: Let an operator refresh UDP relay and IPv6 capability across the full proxy pool in one bounded command instead of waiting for the slow background path.
+
+**Files added**: `miner/proxy_capability_scan.go`, `miner/proxy_capability_scan_test.go`, `miner/proxy_udp_sweep.go`, `miner/proxy_udp_persist.go`, `internal/urnettools/proxy_scan_test.go`, `internal/urnettools/top_scan_test.go`.
+
+**Files changed**: `miner/proxy_udp_check.go`, `miner/proxy_v6_pin_controller.go`, `miner/control_socket.go`, `miner/control_report.go`, `miner/control_report_miner.go`, `internal/urnettools/proxy.go`, `internal/urnettools/cobra.go`, `internal/urnettools/snapshot.go`, `internal/urnettools/snapshot_render.go`, `internal/urnettools/top_model.go`, `internal/urnettools/top_menu.go`, `internal/urnettools/top_view.go`, four top goldens, `docs/Configuration.md`, `docs/Monitoring.md` and `CHANGELOG.md`.
+
+**Behavior**: A non-persisted `proxy_scan` control command starts a forced-due UDP pass with an isolated sixteen-slot pool, pressure pause, adaptive deadline and six-hour ceiling. IPv6 runs through `v6PinController.forceProbe`, which uses the existing ledger, verdict, apply and signal path. A partial UDP scan resumes from its persisted start stamp. Top's Sonar render-only override was not ported: this fork has no Sonar heatmap style.
+
+---
+
 ## Gossip stream memory refusals
 
 `third_party/go-yamux` contains a patched yamux v5.1.0 module. A refused incoming stream memory reservation resets that stream while the session stays open.

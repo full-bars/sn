@@ -176,6 +176,30 @@ type snapshotProxies struct {
 	Configured    int    `json:"configured,omitempty"`
 	TrimCap       int    `json:"trim_cap,omitempty"`
 	TrimCapSource string `json:"trim_cap_source,omitempty"`
+
+	// Scan is the one-shot capability scan's progress. Omitted until a scan
+	// has started; a finished scan stays visible for the next status read.
+	Scan *snapshotProxyScan `json:"scan,omitempty"`
+	// Direct is the box's native capability, display-only and never a proxy.
+	Direct *snapshotDirectCapability `json:"direct,omitempty"`
+}
+
+// snapshotProxyScan mirrors the miner's one-shot scan state.
+type snapshotProxyScan struct {
+	Running bool      `json:"running"`
+	Started time.Time `json:"started,omitempty"`
+	Checked int       `json:"checked"`
+	Total   int       `json:"total"`
+	Reason  string    `json:"reason,omitempty"`
+}
+
+// snapshotDirectCapability is the native identity's display-only result.
+type snapshotDirectCapability struct {
+	UDP     string    `json:"udp,omitempty"`
+	IPv6    string    `json:"ipv6,omitempty"`
+	TCPExit string    `json:"tcp_exit,omitempty"`
+	UDPExit string    `json:"udp_exit,omitempty"`
+	At      time.Time `json:"at,omitempty"`
 }
 
 // snapshotClientIDs is the running slots split by how this run's identity
