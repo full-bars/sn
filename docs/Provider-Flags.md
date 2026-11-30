@@ -206,8 +206,7 @@ of letting it retry forever.
 
 ## What you will not find
 
-There is no per-slot IPv4 or IPv6 switch. The slot decides from what the host and
-the proxy can actually reach, and `urnet-tools status` reports what it measured.
+There is no per-slot IPv4 or IPv6 switch. A proxied slot probes its proxy and runs the IPv6 pin only while the proxy reaches the platform over IPv6. The pin dials through the proxy, so the host needs no IPv6 path of its own. A direct slot follows what the host can reach. `urnet-tools status` reports what it measured.
 
 There is no flag to purge one slot's identity. Clear that slot's files in the
 state directory and the next start mints a fresh identity under the rules above.
