@@ -53,6 +53,11 @@ func (m *topModel) drawProxyAurora(b *tui.Buffer) {
 		sums[g].bucket = uint8(total / (end - start))
 		if dead*2 <= end-start && sums[g].state == ProxyCellDead {
 			sums[g].state = ProxyCellUp
+			// Nothing in the group reported a UDP verdict, so the promoted
+			// cell carries no evidence: leave it out of the UDP-ok shade.
+			if !sums[g].hasUp {
+				sums[g].udp = proxyUDPClassUnchecked
+			}
 		}
 	}
 	phase := float64(now.UnixNano()) / 1e9 * 0.8
