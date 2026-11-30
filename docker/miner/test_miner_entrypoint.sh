@@ -114,7 +114,7 @@ run_entry "$h" "-" "$VALID_JWT" "$tmp/l6" 0 \
   AUTH=authcode AUTHCODE="$FAKE_CODE" ALL_OPERATORS=Y AUTO_REGISTER=Y \
   HOTKEY_SEED_FILE="$tmp/seed.bin" ALLOW_CLIENT_REGISTRATION=Y MAX_MEMORY=1500mib \
   OPERATORS_URL=http://127.0.0.1:9/operators.yml PROVIDER_ARGS="--quarantine-rejected-sign-in"
-t "AUTHCODE is passed to network auth without operators URL" sh -c "rg -q '^argv: auth $FAKE_CODE -f$' '$tmp/l6'"
+t "AUTHCODE is passed to network auth without operators URL" sh -c "grep -Eq '^argv: auth $FAKE_CODE -f$' '$tmp/l6'"
 t "the operator flags are passed to provide" sh -c "grep -q 'argv: provide --all-operators --auto-register --hotkey_seed_file=$tmp/seed.bin --max-memory=1500mib --allow-client-registration --quarantine-rejected-sign-in --operators-url=http://127.0.0.1:9/operators.yml' '$tmp/l6'"
 t "the session file is created and reported" sh -c "[ -s '$h/.urnetwork/jwt' ] && grep -q 'Session written to' '$tmp/l6.out'"
 t "no auth code or password in the logs" sh -c "! grep -q '$FAKE_CODE' '$tmp/l6.out' && ! grep -q 'fake-password' '$tmp/l6.out'"
@@ -124,16 +124,16 @@ echo "--- ALLOW_CLIENT_REGISTRATION and validation ---"
 h="$tmp/h7"
 run_entry "$h" "-" "$VALID_JWT" "$tmp/l7" 0 AUTH=authcode AUTHCODE="$FAKE_CODE" ALL_OPERATORS=Y
 t "auto omits --allow-client-registration" sh -c "grep -q 'argv: provide --all-operators$' '$tmp/l7'"
-t "unset container registration mode reaches the miner as auto" sh -c "rg -q '^registration-env: auto$' '$tmp/l7'"
+t "unset container registration mode reaches the miner as auto" sh -c "grep -Eq '^registration-env: auto$' '$tmp/l7'"
 h="$tmp/h7empty"
 run_entry "$h" "-" "$VALID_JWT" "$tmp/l7empty" 0 AUTH=authcode AUTHCODE="$FAKE_CODE" ALLOW_CLIENT_REGISTRATION=
-t "empty container registration mode reaches the miner as auto" sh -c "rg -q '^registration-env: auto$' '$tmp/l7empty'"
+t "empty container registration mode reaches the miner as auto" sh -c "grep -Eq '^registration-env: auto$' '$tmp/l7empty'"
 
 # N passes through without permission, and adds no registration flag.
 h="$tmp/h7n"
 run_entry "$h" "-" "$VALID_JWT" "$tmp/l7n" 0 AUTH=authcode AUTHCODE="$FAKE_CODE" ALL_OPERATORS=Y ALLOW_CLIENT_REGISTRATION=N
 t "N adds no registration flag" sh -c "grep -q 'argv: provide --all-operators$' '$tmp/l7n'"
-t "N reaches the miner without being changed to auto" sh -c "rg -q '^registration-env: N$' '$tmp/l7n'"
+t "N reaches the miner without being changed to auto" sh -c "grep -Eq '^registration-env: N$' '$tmp/l7n'"
 
 h="$tmp/h8"; mkdir -p "$h/.urnetwork"
 run_entry "$h" "-" "" "$tmp/l8" 0 AUTH=authcode AUTHCODE="$FAKE_CODE" AUTO_REGISTER=Y; rc=$?
@@ -201,17 +201,17 @@ t "ALL_OPERATORS with no credential runs without a network sign-in" sh -c "grep 
 echo "--- operator argv and boolean spellings ---"
 h="$tmp/url-refused"
 run_entry "$h" - "$VALID_JWT" "$tmp/url-refused.log" 0 URNETWORK_AUTH_CODE="$FAKE_CODE" OPERATORS_URL=http://127.0.0.1:9/operators.yml; rc=$?
-t "URL without an operator mode is refused before auth and names both modes" sh -c '[ "$1" -ne 0 ] && rg -q "OPERATORS_URL requires operator-scoped auth.*all-operators provide.*non-operator auth cannot use it" "$2.out" && [ ! -s "$2" ]' _ "$rc" "$tmp/url-refused.log"
+t "URL without an operator mode is refused before auth and names both modes" sh -c '[ "$1" -ne 0 ] && grep -Eq "OPERATORS_URL requires operator-scoped auth.*all-operators provide.*non-operator auth cannot use it" "$2.out" && [ ! -s "$2" ]' _ "$rc" "$tmp/url-refused.log"
 
 h="$tmp/operator-refused"
 run_entry "$h" .urnetwork/operators/example.invalid/jwt "$VALID_JWT" "$tmp/operator-refused.log" 0 URNETWORK_AUTH_CODE="$FAKE_CODE" OPERATOR=example.invalid; rc=$?
-t "OPERATOR alone is refused before auth because single-operator provide is unsupported" sh -c '[ "$1" -ne 0 ] && rg -q "OPERATOR alone cannot provide:.*no single-operator provide mode" "$2.out" && [ ! -s "$2" ]' _ "$rc" "$tmp/operator-refused.log"
+t "OPERATOR alone is refused before auth because single-operator provide is unsupported" sh -c '[ "$1" -ne 0 ] && grep -Eq "OPERATOR alone cannot provide:.*no single-operator provide mode" "$2.out" && [ ! -s "$2" ]' _ "$rc" "$tmp/operator-refused.log"
 
-t "operator auth with URL starts all-operators provide with URL" sh -c 'rg -q "^argv: provide --all-operators --hotkey_seed_file=$2 --operators-url=http://127.0.0.1:9/operators.yml$" "$1"' _ "$tmp/l16" "$tmp/seed.bin"
+t "operator auth with URL starts all-operators provide with URL" sh -c 'grep -Eq "^argv: provide --all-operators --hotkey_seed_file=$2 --operators-url=http://127.0.0.1:9/operators.yml$" "$1"' _ "$tmp/l16" "$tmp/seed.bin"
 
 h="$tmp/on-code"; log="$tmp/on-code.log"
 run_entry "$h" - "$VALID_JWT" "$log" 0 ALL_OPERATORS=on URNETWORK_AUTH_CODE="$FAKE_CODE" OPERATORS_URL=http://127.0.0.1:9/operators.yml; rc=$?
-t "ALL_OPERATORS=on with network auth sends URL only to provide" sh -c '[ "$1" -eq 0 ] && rg -Fqx "argv: auth $3 -f" "$2" && rg -Fqx "argv: provide --all-operators --operators-url=http://127.0.0.1:9/operators.yml" "$2"' _ "$rc" "$log" "$FAKE_CODE"
+t "ALL_OPERATORS=on with network auth sends URL only to provide" sh -c '[ "$1" -eq 0 ] && grep -Fxq "argv: auth $3 -f" "$2" && grep -Fxq "argv: provide --all-operators --operators-url=http://127.0.0.1:9/operators.yml" "$2"' _ "$rc" "$log" "$FAKE_CODE"
 
 h="$tmp/refused-session"; mkdir -p "$h/.urnetwork/operators/example.invalid"
 printf '%s\n' "$EXPIRED_JWT" > "$h/.urnetwork/operators/example.invalid/jwt"
@@ -220,42 +220,42 @@ t "refusing single-operator provide preserves the existing expired session" sh -
 
 h="$tmp/direct-refused"; log="$tmp/direct-refused.log"
 env -i PATH="$PATH" HOME="$h" APP_DIR="$APP" STUB_LOG="$log" STUB_JWT="$h/.urnetwork/jwt" STUB_JWT_VALUE="$VALID_JWT" URNETWORK_AUTH_CODE="$FAKE_CODE" OPERATORS_URL=http://127.0.0.1:9/operators.yml sh "$APP/start_miner.sh" > "$log.out" 2>&1; rc=$?
-t "direct start refuses URL without an operator mode" sh -c '[ "$1" -ne 0 ] && rg -q "OPERATORS_URL requires operator-scoped auth" "$2.out" && [ ! -s "$2" ]' _ "$rc" "$log"
+t "direct start refuses URL without an operator mode" sh -c '[ "$1" -ne 0 ] && grep -Eq "OPERATORS_URL requires operator-scoped auth" "$2.out" && [ ! -s "$2" ]' _ "$rc" "$log"
 
 for spelling in true 1 yes y on TrUe ON; do
   h="$tmp/all-$spelling"; log="$tmp/all-$spelling.log"
   run_entry "$h" - "$VALID_JWT" "$log" 0 "ALL_OPERATORS=$spelling" OPERATORS_URL=http://127.0.0.1:9/operators.yml; rc=$?
-  t "ALL_OPERATORS=$spelling selects all operators without AUTH" sh -c '[ "$1" -eq 0 ] && rg -q "^argv: provide --all-operators --operators-url=http://127.0.0.1:9/operators.yml$" "$2" && ! rg -q "^argv: auth" "$2"' _ "$rc" "$log"
+  t "ALL_OPERATORS=$spelling selects all operators without AUTH" sh -c '[ "$1" -eq 0 ] && grep -Eq "^argv: provide --all-operators --operators-url=http://127.0.0.1:9/operators.yml$" "$2" && ! grep -Eq "^argv: auth" "$2"' _ "$rc" "$log"
 done
 for spelling in false 0 no n off FaLsE OFF; do
   h="$tmp/all-$spelling"; log="$tmp/all-$spelling.log"
   run_entry "$h" - "$VALID_JWT" "$log" 0 URNETWORK_AUTH_CODE="$FAKE_CODE" "ALL_OPERATORS=$spelling"; rc=$?
-  t "ALL_OPERATORS=$spelling starts plain provide" sh -c '[ "$1" -eq 0 ] && rg -q "^argv: provide$" "$2"' _ "$rc" "$log"
+  t "ALL_OPERATORS=$spelling starts plain provide" sh -c '[ "$1" -eq 0 ] && grep -Eq "^argv: provide$" "$2"' _ "$rc" "$log"
 done
 for spelling in true 1 yes y on TrUe ON; do
   h="$tmp/auto-$spelling"; log="$tmp/auto-$spelling.log"
   run_entry "$h" - "$VALID_JWT" "$log" 0 ALL_OPERATORS=on "AUTO_REGISTER=$spelling" HOTKEY_SEED_FILE="$tmp/seed.bin"; rc=$?
-  t "AUTO_REGISTER=$spelling reaches provide" sh -c '[ "$1" -eq 0 ] && rg -q "^argv: provide --all-operators --auto-register --hotkey_seed_file=" "$2"' _ "$rc" "$log"
+  t "AUTO_REGISTER=$spelling reaches provide" sh -c '[ "$1" -eq 0 ] && grep -Eq "^argv: provide --all-operators --auto-register --hotkey_seed_file=" "$2"' _ "$rc" "$log"
 done
 for spelling in false 0 no n off FaLsE OFF; do
   h="$tmp/auto-$spelling"; log="$tmp/auto-$spelling.log"
   run_entry "$h" - "$VALID_JWT" "$log" 0 ALL_OPERATORS=on "AUTO_REGISTER=$spelling"; rc=$?
-  t "AUTO_REGISTER=$spelling omits auto-registration" sh -c '[ "$1" -eq 0 ] && rg -q "^argv: provide --all-operators$" "$2"' _ "$rc" "$log"
+  t "AUTO_REGISTER=$spelling omits auto-registration" sh -c '[ "$1" -eq 0 ] && grep -Eq "^argv: provide --all-operators$" "$2"' _ "$rc" "$log"
 done
 for spelling in true 1 yes y on TrUe ON; do
   h="$tmp/allow-$spelling"; log="$tmp/allow-$spelling.log"
   run_entry "$h" - "$VALID_JWT" "$log" 0 URNETWORK_AUTH_CODE="$FAKE_CODE" "ALLOW_CLIENT_REGISTRATION=$spelling"; rc=$?
-  t "ALLOW_CLIENT_REGISTRATION=$spelling reaches provide" sh -c '[ "$1" -eq 0 ] && rg -q "^argv: provide --allow-client-registration$" "$2"' _ "$rc" "$log"
+  t "ALLOW_CLIENT_REGISTRATION=$spelling reaches provide" sh -c '[ "$1" -eq 0 ] && grep -Eq "^argv: provide --allow-client-registration$" "$2"' _ "$rc" "$log"
 done
 for spelling in false 0 no n off FaLsE OFF auto AuTo; do
   h="$tmp/allow-$spelling"; log="$tmp/allow-$spelling.log"
   run_entry "$h" - "$VALID_JWT" "$log" 0 URNETWORK_AUTH_CODE="$FAKE_CODE" "ALLOW_CLIENT_REGISTRATION=$spelling"; rc=$?
-  t "ALLOW_CLIENT_REGISTRATION=$spelling omits registration flag" sh -c '[ "$1" -eq 0 ] && rg -q "^argv: provide$" "$2"' _ "$rc" "$log"
+  t "ALLOW_CLIENT_REGISTRATION=$spelling omits registration flag" sh -c '[ "$1" -eq 0 ] && grep -Eq "^argv: provide$" "$2"' _ "$rc" "$log"
 done
 for var in ALL_OPERATORS AUTO_REGISTER ALLOW_CLIENT_REGISTRATION; do
   h="$tmp/invalid-$var"; log="$tmp/invalid-$var.log"
   run_entry "$h" - "$VALID_JWT" "$log" 0 "$var=maybe"; rc=$?
-  t "$var=maybe is rejected before auth and lists accepted values" sh -c '[ "$1" -ne 0 ] && rg -Fq "$3 must be true/1/yes/y/on or false/0/no/n/off" "$2.out" && [ ! -s "$2" ]' _ "$rc" "$log" "$var"
+  t "$var=maybe is rejected before auth and lists accepted values" sh -c '[ "$1" -ne 0 ] && grep -Fq "$3 must be true/1/yes/y/on or false/0/no/n/off" "$2.out" && [ ! -s "$2" ]' _ "$rc" "$log" "$var"
 done
 
 echo "--- BUILD deprecation and conflict resolution (AUTH wins) ---"
@@ -296,17 +296,17 @@ echo "--- state directory override ---"
 h="$tmp/state-home"
 run_entry "$h" "custom state/jwt" "$VALID_JWT" "$tmp/state-auth" 0 \
   AUTH=authcode AUTHCODE="$FAKE_CODE" URNETWORK_STATE_DIR="$h/custom state"; rc=$?
-t "missing override is created and exported to the stub binary" sh -c '[ "$1" -eq 0 ] && [ -s "$2/jwt" ] && rg -Fq "State directory: $2" "$3" && ! rg -q "JWT file not written" "$3"' _ "$rc" "$h/custom state" "$tmp/state-auth.out"
+t "missing override is created and exported to the stub binary" sh -c '[ "$1" -eq 0 ] && [ -s "$2/jwt" ] && grep -Fq -- "State directory: $2" "$3" && ! grep -Fq "JWT file not written" "$3"' _ "$rc" "$h/custom state" "$tmp/state-auth.out"
 run_entry "$h" "custom state/jwt" "$VALID_JWT" "$tmp/state-reuse" 0 \
   AUTH=authcode URNETWORK_STATE_DIR="$h/custom state"; rc=$?
-t "stored override session is reused without auth" sh -c '[ "$1" -eq 0 ] && ! rg -q "argv: auth" "$2" && rg -q "Existing session found" "$3"' _ "$rc" "$tmp/state-reuse" "$tmp/state-reuse.out"
+t "stored override session is reused without auth" sh -c '[ "$1" -eq 0 ] && ! grep -Fq "argv: auth" "$2" && grep -Fq "Existing session found" "$3"' _ "$rc" "$tmp/state-reuse" "$tmp/state-reuse.out"
 h="$tmp/default-state-home"
 run_entry "$h" "-" "$VALID_JWT" "$tmp/state-default" 0 AUTH=authcode AUTHCODE="$FAKE_CODE"; rc=$?
-t "unset override exports the default state dir" sh -c '[ "$1" -eq 0 ] && [ -s "$2/.urnetwork/jwt" ] && rg -Fq "State directory: $2/.urnetwork" "$3"' _ "$rc" "$h" "$tmp/state-default.out"
+t "unset override exports the default state dir" sh -c '[ "$1" -eq 0 ] && [ -s "$2/.urnetwork/jwt" ] && grep -Fq -- "State directory: $2/.urnetwork" "$3"' _ "$rc" "$h" "$tmp/state-default.out"
 printf 'not a directory\n' > "$tmp/state-blocker"
 run_entry "$tmp/state-fail-home" "-" "$VALID_JWT" "$tmp/state-fail" 0 \
   AUTH=authcode AUTHCODE="$FAKE_CODE" URNETWORK_STATE_DIR="$tmp/state-blocker/child"; rc=$?
-t "creation failure names the override and mkdir reason" sh -c '[ "$1" -ne 0 ] && rg -Fq "$2" "$3" && rg -q "mkdir:|Not a directory" "$3" && ! [ -e "$4" ]' _ "$rc" "$tmp/state-blocker/child" "$tmp/state-fail.out" "$tmp/state-fail"
+t "creation failure names the override and mkdir reason" sh -c '[ "$1" -ne 0 ] && grep -Fq -- "$2" "$3" && grep -Eq "mkdir:|Not a directory" "$3" && ! [ -e "$4" ]' _ "$rc" "$tmp/state-blocker/child" "$tmp/state-fail.out" "$tmp/state-fail"
 
 echo "--- volume warning ---"
 h="$tmp/h18"
@@ -367,15 +367,15 @@ cp "$REPO"/docker/miner/urnet-tools.sh "$REPO"/docker/scripts/update_verify.sh "
 chmod +x "$APP"/urnet-tools.sh "$APP"/update_verify.sh
 UTS="$APP/urnet-tools.sh"
 
-out="$(sh "$UTS" 2>&1)"; rc=$?
+out="$("$UTS" 2>&1)"; rc=$?
 printf '%s' "$out" > "$tmp/ut-usage.out"
 t "the wrapper prints usage without a command" sh -c "grep -q 'Usage: urnet-tools <command> \[args\]' '$tmp/ut-usage.out' && [ $rc -ne 0 ]"
 
-out="$(PELICAN=yes sh "$UTS" update 2>&1)"; rc=$?
+out="$(PELICAN=yes "$UTS" update 2>&1)"; rc=$?
 printf '%s' "$out" > "$tmp/ut-pelican.out"
 t "Pelican mode refuses runtime updates" sh -c "grep -q 'runtime updates are disabled under Pelican' '$tmp/ut-pelican.out' && [ $rc -ne 0 ]"
 
-out="$(sh "$UTS" proxy health 2>&1)"; rc=$?
+out="$("$UTS" proxy health 2>&1)"; rc=$?
 printf '%s' "$out" > "$tmp/ut-proxy.out"
 if [ -x /usr/local/bin/proxy-health ]; then
   # Inside the built image the helper exists on PATH: the wrapper must run it.
@@ -530,6 +530,10 @@ t "urnet-tools-sh points at the wrapper" grep -q 'ln -sf /app/urnet-tools.sh /us
 t "update_verify.sh is symlinked onto PATH" grep -q 'ln -sf /app/update_verify.sh /usr/local/bin/update_verify.sh' "$REPO/Dockerfile"
 t "jwt_verify.sh is symlinked onto PATH" grep -q 'ln -sf /app/jwt_verify.sh /usr/local/bin/jwt_verify.sh' "$REPO/Dockerfile"
 t "CI runs test_miner_entrypoint.sh" grep -q './docker/miner/test_miner_entrypoint.sh' "$REPO/.github/workflows/build.yml"
+# The suite runs on a bare ubuntu runner: use only tools an image is expected
+# to carry. ripgrep is not one of them.
+rg_invocation='(^|[^[:alnum:]_])rg[[:space:]]+[^[:space:]]'
+t "this test needs no ripgrep" bash -c '! grep -Eq "$2" "$1"' _ "$0" "$rg_invocation"
 
 echo "--- jwt helpers ---"
 # shellcheck source=docker/miner/jwt_verify.sh
