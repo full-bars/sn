@@ -281,6 +281,14 @@ next start, before any provider builds a transport. The counters are in
 
 The profile names and their effects are summarized above.
 
+## 🔎 Proxy capability scan
+
+`urnet-tools proxy scan` refreshes UDP relay and IPv6 capability for every online proxy on one provider. It also checks the box's own native egress. Press `S` in `urnet-tools top`, or use the Capability scan row in the `m` menu, to start the same command on the selected provider.
+
+The scan forces due UDP checks without changing stored result times, using its own sixteen socket slots so normal checks and their limits stay as they are. IPv6 probes run through the miner's single v6 pin controller and write to its existing v6 ledger; the scan does not create a second verdict registry or change pinning. Under pressure the scan pauses for up to ten minutes before stopping with a deferred note, and its deadline never exceeds six hours.
+
+A partial scan keeps its start stamp in the miner's `proxy_udp_state.json`; the next `proxy scan` continues with proxies that have no result newer than that stamp. Status and top show scan progress and the direct UDP and IPv6 result. The direct result is display only and never affects routing, grade, trim or admission. A restart cancels a running scan. The scan reports itself in the event list and the menu note and leaves the heatmap style alone.
+
 ## 🩺 Viewing proxy health
 
 You can view the full list of never-up and dropped proxies, as well as a live event log of proxy state transitions:

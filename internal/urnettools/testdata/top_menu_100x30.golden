@@ -7,12 +7,12 @@
 │        │  ⣠⣴⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣦⣄⡀   ⢀⣠⣶⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷⣤⣀    ⣀⣴⣾⣿⣿⣿⣿⣿⣿⣿││ 1m avg   82.0 MiB/s        │
 │        │⣶⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣶⣤⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣦⣶⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿││ 5m avg   71.3 MiB/s        │
 │   0 B/s┤⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿││billed    45.0 GiB          │
-╰────────────────────────────────────────────────────────────────────╯│moved     90.0 GiB          │
-╭ Total traffic, 10m ──────╭ Menu ──────────────────────────────────────╮ients   212               │
-│60 MiB/s┤                 │▸ Theme             ◂ default ▸             │ssions  200 pqe / 12 cl   │
-│        │                 │  Graph style       ◂ braille ▸             │essure  ██▊░░░░░░░░░░ 0.21│
-│        │         ⣠⣶⣿⣷⣄   │  Proxy afterglow   ◂ 5 s ▸                 │                          │
-│30 MiB/s┤      ⣀⣴⣿⣿⣿⣿⣿⣿⣿⣦⣄│  Heatmap style     ◂ Glow ▸                │                          │
+╰──────────────────────────╭ Menu ──────────────────────────────────────╮ved     90.0 GiB          │
+╭ Total traffic, 10m ──────│▸ Theme             ◂ default ▸             │ients   212               │
+│60 MiB/s┤                 │  Graph style       ◂ braille ▸             │ssions  200 pqe / 12 cl   │
+│        │                 │  Proxy afterglow   ◂ 5 s ▸                 │essure  ██▊░░░░░░░░░░ 0.21│
+│        │         ⣠⣶⣿⣷⣄   │  Heatmap style     ◂ Glow ▸                │                          │
+│30 MiB/s┤      ⣀⣴⣿⣿⣿⣿⣿⣿⣿⣦⣄│  Capability scan   ◂ press Enter ▸         │                          │
 │        │   ⢀⣴⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│                                            │                          │
 │        │⢀⣤⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│  ok warn bad accent graph dim              │──────────────────────────╯
 │        │⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│                                            │esources ─────────────────╮

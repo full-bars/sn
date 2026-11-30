@@ -16,6 +16,7 @@ const (
 	topMenuGraph
 	topMenuAfterglow
 	topMenuHeatmap
+	topMenuScan
 	topMenuRows
 )
 
@@ -133,6 +134,11 @@ func (m *topModel) menuCycle(d int) {
 			i = 0
 		}
 		m.proxyHeatmapStyle = heatmapStyles[((i+d)%n+n)%n]
+	case topMenuScan:
+		// An action row, not a setting: start the scan and leave saved top
+		// settings alone.
+		m.triggerProxyScan()
+		return
 	}
 	if err := saveTopSettings(m.settingsPath, m.settings()); err != nil {
 		m.menuNote = "could not save: " + err.Error()
@@ -152,6 +158,7 @@ func (m *topModel) drawMenu(b *tui.Buffer) {
 		topMenuGraph:     {"Graph style", m.graph.String()},
 		topMenuAfterglow: {"Proxy afterglow", strconv.Itoa(seconds) + " s"},
 		topMenuHeatmap:   {"Heatmap style", m.proxyHeatmapStyle.String()},
+		topMenuScan:      {"Capability scan", "press Enter"},
 	}
 	const w = 46
 	h := topMenuRows + 6

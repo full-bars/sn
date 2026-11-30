@@ -324,8 +324,16 @@ func (self *v6PinController) recordWithLock(slot *v6PinSlot, round v6ProbeRound)
 
 // probeOne runs one round for a slot on a transient worker.
 func (self *v6PinController) probeOne(slot *v6PinSlot) {
+	_ = self.probeOneWithContext(slot.ctx, slot)
+}
+
+// probeOneWithContext is probeOne with an explicit context, so a one-shot
+// capability scan can force a round that ends with the scan's deadline while
+// keeping the scheduler's ledger, apply and signal semantics unchanged.
+// The caller must have marked the slot probing and reserved a worker.
+func (self *v6PinController) probeOneWithContext(ctx context.Context, slot *v6PinSlot) v6ProbeRound {
 	defer self.workers.Done()
-	round := self.runProbe(slot.ctx, slot.probe)
+	round := self.runProbe(ctx, slot.probe)
 	self.mu.Lock()
 	self.running--
 	slot.probing = false
@@ -343,6 +351,46 @@ func (self *v6PinController) probeOne(slot *v6PinSlot) {
 	}
 	self.apply(slot)
 	self.signal()
+	return round
+}
+
+// forceProbe runs one IPv6 probe for a registered proxy on the caller's
+// context, using the pin controller's own ledger, verdict and apply path. It
+// never creates a second verdict registry. A slot already being probed is left
+// to the scheduler; the scan does not duplicate a measurement in flight.
+func (self *v6PinController) forceProbe(ctx context.Context, settings *connect.ProxySettings) v6ProbeRound {
+	if self == nil || settings == nil || ctx.Err() != nil {
+		return v6ProbeRound{}
+	}
+	key := settings.Key()
+	for {
+		self.mu.Lock()
+		var slot *v6PinSlot
+		for candidate := range self.slots {
+			if candidate.key == key && !candidate.removed {
+				slot = candidate
+				break
+			}
+		}
+		if slot == nil || slot.probing {
+			self.mu.Unlock()
+			return v6ProbeRound{}
+		}
+		if self.running >= v6ProbeConcurrency {
+			self.mu.Unlock()
+			select {
+			case <-self.wake:
+				continue
+			case <-ctx.Done():
+				return v6ProbeRound{}
+			}
+		}
+		slot.probing = true
+		self.running++
+		self.workers.Add(1)
+		self.mu.Unlock()
+		return self.probeOneWithContext(ctx, slot)
+	}
 }
 
 // run is the scheduler: it starts the due probes, at most v6ProbeConcurrency

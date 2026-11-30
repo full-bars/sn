@@ -9,7 +9,7 @@ This page lists the top-level folders, grouped by what they are for. The sibling
 | Path | What it is |
 |---|---|
 | `cli/miner/` | Entry point of the provider program (`main.go`). The Docker image and the release archives ship this binary as `provider`. |
-| `miner/` | The library behind `cli/miner/`: proxy handling, health checks, hot reload, hot swap, metrics and the control socket. It also holds the subnet miner code. |
+| `miner/` | The library behind `cli/miner/`: proxy handling, health checks, hot reload, hot swap, metrics and the control socket. It also holds the subnet miner code, the `provider fleet` commands and the mainnet fleet storage preparation (`miner/fleet_storage_unix.go`). |
 | `cmd/urnet-tools/` | Entry point of `urnet-tools`, the command line tool that starts, stops, updates and checks a provider. |
 | `cmd/urnet-docker/` | Entry point of `urnet-docker`, the same kind of tool for providers that run in Docker containers. |
 | `cmd/fake-provider/` | A stand-in provider used by the CI lifecycle tests. |
@@ -49,7 +49,7 @@ The subnet miner runs from the same code as the provider, so `miner/` and `cli/m
 | `operatorlist/`, `operators.yml` | The list of network operators and how it is refreshed. |
 | `nativefee/` | Checks fee data with an independently pinned verifier. |
 | `api/`, `price.yml` | The competition and price settings. |
-| `mainnet/` | Mainnet launch code and the launch records. |
+| `mainnet/` | Mainnet launch code and the launch records. `mainnet/fleet-runtime-authority/` holds the reviewed fleet runtime authority documents, their published SHA-256 values and the read-only `check.py`, and `mainnet/OWNER-CUSTODY-PREPARATION.md` covers owner custody. |
 | `sim-testnet/`, `rehearsal/` | The simulated test network and the rehearsal tests. |
 | `tools/`, `third_party/`, `testdata/` | Small tools, vendored code and test data. |
 | `seed/`, `iterations/` | Design notes: incentives and verifier ideas, and a proposal for top-level miners. |

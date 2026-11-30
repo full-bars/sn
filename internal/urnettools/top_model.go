@@ -6,6 +6,7 @@ import (
 	"math"
 	"net"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -318,9 +319,27 @@ type topModel struct {
 	gorScroll int
 	gorHeight int
 
-	help  bool
-	quit  bool
-	panel string
+	help        bool
+	quit        bool
+	panel       string
+	scanPending *topScanPending
+	// menuSession counts the menus opened in this run. A scan reply names the
+	// session it was started from, so a reply that arrives after the menu was
+	// closed and reopened does not write a note into the later session.
+	menuSession int
+}
+
+// topScanMenu names the menu a scan was started from. The zero value means the
+// scan did not come from the menu.
+type topScanMenu struct {
+	session int
+	sel     int
+}
+
+type topScanPending struct {
+	gen      int
+	sockPath string
+	menu     topScanMenu
 }
 
 func newTopModel(providers []Provider, cur int, interval time.Duration, th tui.Theme, now func() time.Time) *topModel {
@@ -346,6 +365,87 @@ func (m *topModel) provider() Provider {
 		return Provider{}
 	}
 	return m.providers[m.cur]
+}
+
+// sendTopScanRequest is a seam for tests. The command is non-persisted: a
+// restart cancels the scan and nothing is queued for the next start.
+var sendTopScanRequest = func(sockPath string) (controlResponse, error) {
+	return sendSocketRequest(sockPath, controlRequest{Cmd: "proxy_scan"})
+}
+
+// triggerProxyScan queues the one-shot capability scan command for the selected
+// provider. It is a render-side action only; no top settings are changed.
+func (m *topModel) triggerProxyScan() {
+	p := m.provider()
+	if p.StateDir == "" {
+		m.applyProxyScan(m.gen, controlResponse{}, errors.New("no provider selected"), m.openScanMenu())
+		return
+	}
+	m.scanPending = &topScanPending{
+		gen:      m.gen,
+		sockPath: filepath.Join(p.StateDir, "provider.sock"),
+		menu:     m.openScanMenu(),
+	}
+}
+
+// openMenu starts a menu session. The counter lets a scan reply tell the menu
+// it was asked from apart from one opened since.
+func (m *topModel) openMenu() {
+	m.menuSession++
+	m.menu, m.help, m.menuNote = true, false, ""
+}
+
+// openScanMenu names the menu session the scan starts in, or the zero value when
+// the menu is closed.
+func (m *topModel) openScanMenu() topScanMenu {
+	if !m.menu {
+		return topScanMenu{}
+	}
+	return topScanMenu{session: m.menuSession, sel: m.menuSel}
+}
+
+func (m *topModel) wantProxyScan() (gen int, sockPath string, menu topScanMenu, ok bool) {
+	if m.scanPending == nil {
+		return 0, "", topScanMenu{}, false
+	}
+	req := m.scanPending
+	m.scanPending = nil
+	return req.gen, req.sockPath, req.menu, true
+}
+
+func (m *topModel) applyProxyScan(gen int, resp controlResponse, err error, menu topScanMenu) {
+	if gen != m.gen {
+		return
+	}
+	// The note belongs to the menu it was asked from: a reply that arrives
+	// after that menu was closed, reopened on another row, or replaced by a
+	// newer session stays in the event list and leaves the note alone.
+	noteMenu := menu.session != 0 && m.menu && m.menuSession == menu.session && m.menuSel == menu.sel
+	if err != nil {
+		msg := "proxy scan: " + err.Error()
+		m.addEvent(m.now(), msg, topBad)
+		if noteMenu {
+			m.menuNote = msg
+		}
+		return
+	}
+	if !resp.OK {
+		reason := resp.Error
+		if reason == "" {
+			reason = "failed"
+		}
+		msg := "proxy scan: " + reason
+		m.addEvent(m.now(), msg, topWarn)
+		if noteMenu {
+			m.menuNote = msg
+		}
+		return
+	}
+	msg := "proxy scan " + resp.Value
+	m.addEvent(m.now(), msg, topInfo)
+	if noteMenu {
+		m.menuNote = msg
+	}
 }
 
 // hasExtender reports whether an extender reading is present for the current provider.
@@ -827,8 +927,12 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			return topQuit
 		case '?':
 			m.help = !m.help
+		case 's', 'S':
+			if !m.overview && !m.help && !m.menu && m.panel == "" && m.drag == nil {
+				m.triggerProxyScan()
+			}
 		case 'm':
-			m.menu, m.help, m.menuNote = true, false, ""
+			m.openMenu()
 		case 'M':
 			m.mouse = !m.mouse
 		case 't':
@@ -927,6 +1031,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.rt.reset()
 	m.rt.showing = showing // the view choice is the user's, not the provider's
 	m.eventScroll, m.gorScroll = 0, 0
+	m.scanPending = nil
 	return topRefetch
 }
 

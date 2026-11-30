@@ -7,24 +7,24 @@
 │       │ w                zoom the graphs to the last 15 seconds                         │        │
 │       │ u                switch units between GiB (binary) and GB (decimal)             │        │
 │   0 B/│ m                menu: color theme and graph style                              │        │
-╰───────│ M                mouse on/off (Shift+drag selects text in most terminals)       │        │
-╭ Total │ t                cycle graph history: 10m, 1h, 24h                              │        │
-│60 MiB/│ o                show all providers                                             │12 cl   │
-│       │ a / i / v        alerts / resource gauges / carriers                            │░░░ 0.21│
-│       │ g                list where goroutines are parked                               │        │
-│30 MiB/│ h                toggle Proxies heatmap between health and IPv6                 │        │
-│       │ billed, moved    billable and total bytes this session                          │        │
-│       │ ?                show or hide this help                                         │────────╯
-│       │ Grid state: up green (UDP ok bright, unch mid, no UDP lime), dead slate.        │────────╮
-│   0 B/│ Connecting/dropped blue, parked dim. Green brightness is throughput.            │/4.0 GiB│
-╰───────│ IPv6 layer (h): yes+UDP blue, unch mid blue, no UDP lime, no gray, unk navy.    │10/65536│
-╭ Proxie│ A bright dot fades after recent traffic. proxy.afterglow_seconds sets the time. │        │
-│up     │ One dot is one proxy. A cell has upper and lower dots.                          │        │
-│dropped│ Groups show the worst state. Hover or click for addresses.                      │────────╯
-│connect│ Mono uses blocks. Colorblind uses blocks and the worst state style.             │
-│dead   │ Colorblind uses bold and dim. Hover for each state.                             │
-╰───────│ ASCII uses symbols for state and activity.                                      │
-╭ Events╰─────────────────────────────────────────────────────────────────────────────────╯
-│3d ago • restart: update (v3.23.0-fix.32.0 to v3.23.0-fix.32.1)     │
+╰───────│ S                start a UDP and IPv6 capability scan on the selected provider  │        │
+╭ Total │ M                mouse on/off (Shift+drag selects text in most terminals)       │        │
+│60 MiB/│ t                cycle graph history: 10m, 1h, 24h                              │12 cl   │
+│       │ o                show all providers                                             │░░░ 0.21│
+│       │ a / i / v        alerts / resource gauges / carriers                            │        │
+│30 MiB/│ g                list where goroutines are parked                               │        │
+│       │ h                toggle Proxies heatmap between health and IPv6                 │        │
+│       │ billed, moved    billable and total bytes this session                          │────────╯
+│       │ ?                show or hide this help                                         │────────╮
+│   0 B/│ Grid state: up green (UDP ok bright, unch mid, no UDP lime), dead slate.        │/4.0 GiB│
+╰───────│ Connecting/dropped blue, parked dim. Green brightness is throughput.            │10/65536│
+╭ Proxie│ IPv6 layer (h): yes+UDP blue, unch mid blue, no UDP lime, no gray, unk navy.    │        │
+│up     │ A bright dot fades after recent traffic. proxy.afterglow_seconds sets the time. │        │
+│dropped│ One dot is one proxy. A cell has upper and lower dots.                          │────────╯
+│connect│ Groups show the worst state. Hover or click for addresses.                      │
+│dead   │ Mono uses blocks. Colorblind uses blocks and the worst state style.             │
+╰───────│ Colorblind uses bold and dim. Hover for each state.                             │
+╭ Events│ ASCII uses symbols for state and activity.                                      │
+│3d ago ╰─────────────────────────────────────────────────────────────────────────────────╯
 ╰────────────────────────────────────────────────────────────────────╯
  q quit   ? help   m menu   w zoom   - 1s +   M mouse on
