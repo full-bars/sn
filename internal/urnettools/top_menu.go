@@ -15,6 +15,7 @@ const (
 	topMenuTheme = iota
 	topMenuGraph
 	topMenuAfterglow
+	topMenuScan
 	topMenuRows
 )
 
@@ -124,6 +125,11 @@ func (m *topModel) menuCycle(d int) {
 			seconds = defaultProxyAfterglowSeconds
 		}
 		m.proxyAfterglowSeconds = (seconds-1+d+60)%60 + 1
+	case topMenuScan:
+		// An action row, not a setting: start the scan and leave saved top
+		// settings alone.
+		m.triggerProxyScan()
+		return
 	}
 	if err := saveTopSettings(m.settingsPath, m.settings()); err != nil {
 		m.menuNote = "could not save: " + err.Error()
@@ -142,6 +148,7 @@ func (m *topModel) drawMenu(b *tui.Buffer) {
 		topMenuTheme:     {"Theme", m.theme.Name},
 		topMenuGraph:     {"Graph style", m.graph.String()},
 		topMenuAfterglow: {"Proxy afterglow", strconv.Itoa(seconds) + " s"},
+		topMenuScan:      {"Capability scan", "press Enter"},
 	}
 	const w = 46
 	h := topMenuRows + 6

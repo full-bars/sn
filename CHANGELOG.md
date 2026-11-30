@@ -4,6 +4,10 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ## [Unreleased]
 
+### Added
+
+- **Proxy capability scan.** `urnet-tools proxy scan` refreshes UDP relay and IPv6 capability for every online proxy on one provider. Press `S` in `urnet-tools top` or use the menu row. UDP results persist in the miner's bounded state file and a partial scan resumes; IPv6 uses the existing v6 pin controller and ledger, with no second verdict registry. Status and top show progress and the direct result. This fork's top has no Sonar style, so no render-only override is applied.
+
 ### CI
 
 - **Pull requests run the miner on a real OpenBSD kernel.** The new `openbsd.yml` workflow cross-compiles the miner, `urnet-tools` and two test binaries, then runs them in VMs on OpenBSD 7.9 and 8.0. It installs the generated rc.d script, drives it through `rcctl`, checks process discovery and runs the tests tagged `openbsd` in `internal/urnettools` and the host memory tests in `internal/connectx`. `portable-core.yml` also builds and vets `openbsd/amd64` and `openbsd/arm64` on release tags and by hand. The host memory test can require a readable total, which confirmed that `hw.physmem` reads as a 64-bit value on OpenBSD.
@@ -14,6 +18,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Changed
 
+- **`provider fleet bind` and `sign` treat a proxy slot like any other device** (`miner/fleet.go`, `miner/fleet_sign.go`). The network counts a proxy slot again since it withdrew its 2026-11-19 notice, so the warning that a bound proxy slot shows no head-breadth unit is gone. Its stderr now matches a direct device's.
 - **Two control keys guard frames on a direct peer-to-peer lane** (`miner/control_socket.go`, `miner/p2p_source_policy.go`, connect pin). `urnet-tools set p2p-forged-source-drop on|off` drops a frame that names the platform id or this client's own id before decode, on by default. `urnet-tools set p2p-source-binding off|count|drop` decides what happens to a frame on a lane bound to one peer that names a different source. `drop` is the default here, because the lane carries only its adjacent peer's frames. `count` delivers those frames and counts them, and `off` stops both the count and the drop. Both keys apply live with no restart, survive a restart, and queue while the provider is stopped. [redeploy] The connect pin ports the forged-source drop rule from upstream commit `5a71282c6` and adjacent-peer lane binding from `e90fbf769`. It does not port the key-pin bypass fixes, constant-time extender HMAC comparison, or undecryptable-wrap session limit.
 
 ### Added
@@ -21,6 +26,20 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 - **The IPv4 / IPv6 traffic split** (`miner/`, `internal/urnettools/`, connect and sdk pins). The miner counts the IPv6 share of billable and total traffic and of the traffic the extender relays. `urnet-tools top` shows `ipv4` and `ipv6` rows with shares on its main view and in the Extender box, and `urnet-tools extender status` prints the split. `/metrics` adds `urnet_traffic_v6_bytes_total`, and `urnet_extender_carrier_bytes_total` and `urnet_extender_carrier_connections` gain a `family` label: their series without it stop, so a graph or alert on them needs `sum by (carrier, direction)` or `sum by (carrier)`.
 
 - **Peer-to-peer source metrics** (`miner/p2p_source_policy.go`, connect pin). `/metrics` carries `urnet_p2p_forged_source_drops_total{kind}` for frames dropped on a direct peer-to-peer lane that named the platform (`platform`) or this client (`self`), and `urnet_p2p_source_mismatch_total{mode,outcome}` for frames on a lane bound to one peer that named a different source, by the mode in force and what happened to the frame. `decoded` means the frame was accepted, `rejected` that it could not be used, and `dropped` that a policy discarded it. Forwarded frames have no outcome in these counters. Both are in-process counters and are not persisted across restarts. See `docs/Monitoring.md`. [redeploy]
+
+- **`provider fleet storage` prepares a mainnet fleet's journals and its durable declaration** (`miner/fleet_storage_unix.go`, `miner/run.go`). The three steps run on the machine that will sign the fleet writes, read no key and send nothing. `request` records your statement that the former writers stopped and writes a fence per journal. `plan` checks that request against the filesystem and prints the apply command. `apply` prepares `fleet-mainnet-recovery` and `fleet-native` and writes the one `urnetwork-owner-local-volumes-v2` declaration that every later write names with `--durable-volumes` and `--durable-volumes-sha256`. Each journal must be a private, empty directory with 128 MiB and 16,384 inodes free. Plan runs every read-only input check apply runs, for both journals, before either is enrolled, so a refused input leaves nothing prepared. A failure inside the shared apply can leave partial progress, and the same apply continues from the same plan. The procedure is in `miner/FLEET-MAINNET-RUNTIME.md`. [redeploy]
+
+- **The reviewed fleet runtime authority documents ship in the repository** (`mainnet/fleet-runtime-authority/`). Runtime 491 and runtime 497 each have a document, the SHA-256 to pass with it and a read-only check against the chain and upstream's release. A mainnet write refuses a runtime that has no published document. [no redeploy]
+
+- **Epoch 8 counts a late binding** (`protocol/fleet_late_binding_epoch8.go`, `stabi/`, `validator/`, `miner/fleet_late_binding_epoch8.go`). A binding signed from epoch 9 whose `FleetBound` event landed in blocks 9,600,028 to 9,615,060 counted for epoch 8 from that block. It never displaced a binding in force for epoch 8, and a revocation kept it through epoch 8. The validator attempt boundary, the head census, the settlement audit, the claim daemon's head oracle and `provider fleet bind` and `fleet status` all apply the window. The window has closed and applies to epoch 8 only.
+
+### Fixed
+
+- **A `provider fleet` refusal prints a message and exits 1** (`miner/run.go`). A refusal used to arrive as a Go panic with a stack trace and exit 2 whenever stderr was not a terminal, as under a script or a remote shell. The authority loader now names the input to fix, one refusal at a time.
+- **Fleet storage refuses a bad input before either journal is enrolled** (`miner/fleet_storage_unix.go`). Plan and apply run the same input checks for both journals first: both former-writer fences, both plans, both directories, both reserves. Plan refuses every input apply would refuse, so a bad input can no longer leave one journal prepared. The physical apply can still fail partway, and running it again continues from the same plan.
+- **The IPv6 pin of a proxied slot runs on a host without IPv6** (`miner/proxy_v6_pin_controller.go`). The pin dials through the slot's proxy, which supplies the exit, so the host needs no IPv6 path. The slot's `[ipv6]` lines now appear on such a host.
+- **A proxied provider's UDP flows are counted** (`miner/bandwidth/wrap.go`). A datagram dial now comes through connect's `PacketDial`, so the bytes of a proxied slot's UDP flows reach the total counters again. Billable stays with the relay's own accounting.
+- **The proxied UDP gate runs on the slot's exit path** (`miner/proxy_udp_egress.go`, `miner/h3_packet_conn.go`). A datagram dial of a proxied space now goes through the slot's own policy, so a flow it refuses (no relay, another exit, an IPv6 destination) is refused and never opens a socket on the host.
 
 ## [v2026.11.20-1103642930-sn] - 2026-11-20
 

@@ -266,6 +266,13 @@ Usage:
         [--mainnet-runtime-authority=<path> --mainnet-runtime-authority-sha256=<hex>]
         [--durable-volumes=<path> --durable-volumes-sha256=<hash>]
         [-v...]
+    provider fleet storage request --mount_path=<path> --filesystem_uuid=<uuid> --filesystem_type=<type>
+        --former-writers-stopped --no-previous-owner-state --evidence=<text>
+        [-v...]
+    provider fleet storage plan --request=<path> --request-sha256=<hash>
+        [-v...]
+    provider fleet storage apply --plan=<path> --plan-sha256=<hash>
+        [-v...]
     provider proxy auth add [<key>] <proxy_user> <proxy_password> [-f]
     provider proxy auth remove [<key>] [--all]
     provider proxy add [<key_address>...] [--proxy_file=<proxy_file>] [-f]
@@ -296,7 +303,8 @@ Options:
 	--original-contract-capture=<path>  Exact approved original request/admission source profile with prepared private custody.
 	--original-contract-capture-sha256=<hash>  Independently reviewed sha256: digest of the original contract source profile.
 	--require-original-contract-capture  Refuse startup without the complete original contract source profile and retained provider identity.
-    --durable-volumes=<path>          Exact external storage declaration; fleet writes require the owner-local schema.
+    --durable-volumes=<path>          Exact external storage declaration; fleet writes require the owner-local schema,
+                                      which provider fleet storage prepares.
     --durable-volumes-sha256=<hash>   Reviewed sha256: digest; claim daemons require the daemon-volume schema.
     --auth-code-file=<path>          With setup, read the auth code from this file instead of asking.
     --yes                            Take the default answer to every question: with setup, no prompts; with
@@ -409,8 +417,9 @@ Options:
 	--member=<client_id>:<client_key>  fleet init: one member, the client id as 16-byte hex or uuid and the
 	                                   client key as a 0x 32-byte Ed25519 public key; repeatable. Also
 	                                   with --client_seed_file and --client_id it adds this device.
-	                                   fleet init reads only local files, sends nothing and prints the
-	                                   manifest as fleet manifest does; save it as the --manifest file.
+	                                   fleet init reads only local files and sends nothing. Its stdout is the
+	                                   manifest alone, to save as the --manifest file (fleet init ... > fleet.json);
+	                                   the commitment_sha256 and members lines go to stderr.
 	--client_id=<hex>                  Stable 16-byte UR client identity from the fleet manifest. fleet sign:
 	                                   optional with --client_seed_file (the member holding that key).
 	--client_seed_file=<path>          Raw or hex 32-byte Ed25519 client key seed (a provider's is
@@ -442,6 +451,20 @@ Options:
 	--valid_to_epoch=<e>               Last settlement epoch in which a binding is active.
 	--effective_epoch=<e>              Future epoch at which a fleet revocation takes effect.
 	--relayer_key_file=<path>          EVM transaction relayer key; it receives no binding ownership.
+	--mount_path=<path>                fleet storage request: the exact mount point of the filesystem holding the
+	                                   state directory. On macOS the data volume is /System/Volumes/Data, so set
+	                                   URNETWORK_STATE_DIR to the physical path below it.
+	--filesystem_uuid=<uuid>           fleet storage request: that filesystem's uuid, in lowercase.
+	--filesystem_type=<type>           fleet storage request: ext4, xfs or btrfs on Linux, apfs on macOS.
+	--former-writers-stopped           fleet storage request: you state that nothing else writes these journal
+	                                   directories and no other machine signs with this fleet's keys.
+	--no-previous-owner-state          fleet storage request: you state that these signers have no earlier mainnet
+	                                   fleet journal anywhere. A retained journal can't be prepared as new.
+	--evidence=<text>                  fleet storage request: what you checked to say both; kept in the request files.
+	--request=<path>                   fleet storage plan: the request file fleet storage request printed.
+	--request-sha256=<hash>            fleet storage plan: its sha256: digest, as printed.
+	--plan=<path>                      fleet storage apply: the plan file fleet storage plan printed.
+	--plan-sha256=<hash>               fleet storage apply: its sha256: digest, as printed.
     --key_file=<key_file>            Path to a hex-encoded 32-byte secp256k1 EVM private key. When given,
                                      claim signs and submits the settlement-vault claim (via the
                                      sn/miner/onchain path) instead of only printing the calldata.
@@ -561,6 +584,16 @@ func Run(args []string) {
 		startStartupHostAudit()
 	}
 
+	// docopt sets one flag per word, so a longer command that reuses a word sets
+	// that word's flag too: service status, fleet status and wallet hotkey
+	// status all set "status". A command group named on the line keeps its own
+	// subcommand, and only the rest reach the front commands below.
+	group := false
+	for _, owner := range []string{"fleet", "wallet"} {
+		if chosen, _ := opts.Bool(owner); chosen {
+			group = true
+		}
+	}
 	for _, command := range []struct {
 		name string
 		run  func(docopt.Opts, io.Writer, io.Writer) int
@@ -572,7 +605,7 @@ func Run(args []string) {
 		{"doctor", func(opts docopt.Opts, stdout io.Writer, _ io.Writer) int { return doctorCmd(opts, stdout) }},
 		{"update", updateCmd},
 	} {
-		if chosen, _ := opts.Bool(command.name); chosen {
+		if chosen, _ := opts.Bool(command.name); chosen && !group {
 			os.Exit(command.run(opts, os.Stdout, os.Stderr))
 		}
 	}
@@ -637,8 +670,11 @@ func Run(args []string) {
 			panic(err)
 		}
 	} else if fleet_, _ := opts.Bool("fleet"); fleet_ {
+		// a refusal is an answer, not a crash: its message and exit 1, whatever
+		// stderr is. As a panic it became a stack trace off a terminal
 		if err := fleetCommand(opts); err != nil {
-			panic(err)
+			writeCliError(os.Stderr, err.Error())
+			os.Exit(1)
 		}
 	} else if auth_, _ := opts.Bool("auth"); auth_ {
 		if _, err := opts.String("--operator"); err == nil {
@@ -2818,11 +2854,17 @@ func providerStatePath(name string) (string, error) {
 // files, never one credential holding either identity; an address configured
 // once keeps its historical name byte-identical.
 func providerClientJwtPath(identities providerSlotIdentities, proxySettings *connect.ProxySettings) (string, error) {
+	return providerStatePath(providerClientJwtName(identities, proxySettings))
+}
+
+// providerClientJwtName is the file name of a slot's client credential in its
+// state directory.
+func providerClientJwtName(identities providerSlotIdentities, proxySettings *connect.ProxySettings) string {
 	if proxySettings == nil {
-		return providerStatePath(".provider.jwt")
+		return ".provider.jwt"
 	}
 	sum := identities.hash(proxySettings)
-	return providerStatePath(fmt.Sprintf(".provider-%x.jwt", sum[:8]))
+	return fmt.Sprintf(".provider-%x.jwt", sum[:8])
 }
 
 // providerExtenderKeyPath gives each provider slot its own extender identity.
@@ -3501,8 +3543,12 @@ func readProxySettings() []*connect.ProxySettings {
 // internal-config reader used by the dead-proxy removal and desired-set
 // queries.
 func readProxySettingsLegacy() []*connect.ProxySettings {
-	proxyConfig := readProxyConfig()
+	return proxySettingsOf(readProxyConfig())
+}
 
+// proxySettingsOf is one slot's settings for each proxy server of a proxy
+// configuration.
+func proxySettingsOf(proxyConfig *ProxyConfig) []*connect.ProxySettings {
 	if proxyConfig.Servers == nil {
 		return nil
 	}

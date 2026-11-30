@@ -7,7 +7,7 @@
 > [!NOTE]
 > In this fork the release `provider` is built from the miner and has the `fleet` group. The older `bind-head` and `unbind-head` commands belonged to the archived relay and are gone. Run fleet commands on your own computer, never on a mining node.
 
-`provider fleet` drives the head-tier lifecycle for one fleet node from a single canonical manifest: the burned registration of the fleet hotkey, commitment publication, the dual-signed client and hotkey binding, local submission signing, status and revocation. It is the group a Top 200 head-tier operator runs.
+`provider fleet` drives the head-tier lifecycle for one fleet node from a single canonical manifest: the burned registration of the fleet hotkey, commitment publication, the dual-signed client and hotkey binding, local submission signing, status and revocation. It also prepares the local storage a mainnet write needs. It is the group a Top 200 head-tier operator runs.
 
 Read commands are safe to run anywhere. The write commands (`register`, `publish`, `bind`, `revoke`) and every seed file they read belong on a workstation or a locked-down host where possible, never a mining host: the fleet coldkey seed pays the registration burn, and the client and hotkey seeds sign bindings the whole fleet depends on.
 
@@ -42,6 +42,15 @@ The commitment sha256 is the value the fleet hotkey writes to Subtensor's commit
 ## The command surface
 
 ```text
+    provider fleet init --chain_id=<n> --coordinator=<0xhex> --hotkey=<hotkey> [--netuid=<n>] [--fleet_id=<0xhex>] [--generation=<n>] [--client_seed_file=<path>] [--client_id=<hex>] [--member=<client_id>:<client_key>]...
+        [-v...]
+    provider fleet storage request --mount_path=<path> --filesystem_uuid=<uuid> --filesystem_type=<type>
+        --former-writers-stopped --no-previous-owner-state --evidence=<text>
+        [-v...]
+    provider fleet storage plan --request=<path> --request-sha256=<hash>
+        [-v...]
+    provider fleet storage apply --plan=<path> --plan-sha256=<hash>
+        [-v...]
     provider fleet manifest --manifest=<path>
         [-v...]
     provider fleet register --manifest=<path> --hotkey_seed_file=<path> --coldkey_seed_file=<path> --substrate=<ws_url>...
@@ -72,6 +81,8 @@ The commitment sha256 is the value the fleet hotkey writes to Subtensor's commit
         [-v...]
 ```
 
+- `provider fleet init` builds the manifest from a chain id, coordinator, hotkey and one or more member pairs. It writes the manifest alone to stdout, so `provider fleet init ... > fleet.json` saves a file that every `--manifest` command accepts. The commitment sha256 and the member count go to stderr. The command reads local files and writes to stdout and stderr.
+- `provider fleet storage request|plan|apply` prepares the two journals and the durable declaration that mainnet writes need. The steps read no key and send nothing. See [Preparing mainnet storage](#preparing-mainnet-storage).
 - `provider fleet manifest` prints the manifest's canonical form, its commitment sha256 and its member count. Reads only.
 - `provider fleet register` registers the manifest hotkey on the manifest netuid (the head-tier fleet's own burned registration), signed by the fleet coldkey through `--substrate` (repeatable, tried in order). It is a plan unless `--apply` is given: without it, the command reads the live burn economics and the coldkey balance, refuses a burn above the cap, builds and signs the `register_limit` extrinsic, quotes its fee and stops, and broadcasts nothing (`--dry-run` selects the same no-broadcast plan). With `--apply` it submits the write and waits for canonical finality. `--burn_limit_rao` caps the registration burn (default: the burn observed at the finalized read); `--fee_limit_rao` caps the native transaction fee (default 10,000,000 rao, sized above the observed registration fee). Every broadcast is journaled under the provider state, and a retained native write is replayed only with `--apply`. Writes.
 - `provider fleet publish` writes the fleet commitment (the manifest commitment hash) to the chain through `--substrate` and verifies the write is finalized. It has no plan flag: publish always writes.
@@ -155,6 +166,8 @@ provider fleet status --manifest=/path/to/fleet-manifest.json --client_id=<clien
 
 It prints the manifest commitment, the native commitment with its block and finality, the coordinator address, and the client's generation, epoch window, cleaned counter and UID. A mismatch exits 1 with `fleet status does not match the canonical manifest`, which is the fastest way to tell whether a publish or a binding landed as intended.
 
+The last line, `counts_from_epoch`, states the settlement epoch the binding counts from. For a binding whose valid-from epoch is 9 on the mainnet coordinator it also reports whether the binding landed inside the epoch 8 late-binding window, and says that the window only applies when the client has no other binding in force for epoch 8. When the `FleetBound` event cannot be read, the line says so and gives that condition in place of a result.
+
 ## revoke
 
 `revoke` ends one member's binding at a future epoch. The command reads the revocation digest from the coordinator, checks it against the locally built signing domain, signs with the member's `--client_seed_file`, and relays through `--relayer_key_file`:
@@ -173,7 +186,7 @@ Fleet commands authenticate the native runtime before they sign or decode anythi
 - Testnet (chain 945): the release runtime artifact is the default. `--provisional-runtime-compatibility=<profile>` with `--runtime-observation-dir=<path>` selects the explicit consumed-runtime profile (`urnetwork-subtensor-consumed-interface-v1`), with an absolute observation directory that receives the observations. The flags are presence-paired: giving one without a valid value for the other is refused.
 
 > [!WARNING]
-> Mainnet writes are refused without both mainnet authority flags and matching bytes, and the provisional testnet flags cannot be combined with them. No production genesis, source or runtime pin is shipped: the operator supplies the reviewed document.
+> Mainnet writes are refused without both mainnet authority flags and matching bytes, and the provisional testnet flags cannot be combined with them. The reviewed documents for runtime 491 and runtime 497 are in `mainnet/fleet-runtime-authority/` with their SHA-256 values. A chain on a runtime with no published document refuses the write until a review approves one.
 
 ## Durable volumes for fleet writes
 
@@ -183,7 +196,24 @@ Mainnet fleet writes open their journals through an owner-local storage declarat
 provider fleet register --manifest=/path/to/fleet-manifest.json --hotkey_seed_file=/path/to/hotkey.seed --coldkey_seed_file=/path/to/coldkey.seed --substrate=<ws_url> --durable-volumes=/path/to/owner-local-volumes.json --durable-volumes-sha256=sha256:<declaration_sha256>
 ```
 
-The declaration uses the owner-local schema `urnetwork-owner-local-volumes-v2` and lists the pre-provisioned state roots the journals may live under. The CLI never creates, enrolls or infers storage, and both flags must be given together. Without them a mainnet write fails early with `explicit durable-volume declaration and hash are required`.
+The declaration uses the owner-local schema `urnetwork-owner-local-volumes-v2` and lists the pre-provisioned state roots the journals may live under. Both flags must be given together. Without them a mainnet write fails early with `explicit durable-volume declaration and hash are required`.
+
+## Preparing mainnet storage
+
+`provider fleet storage` prepares the two journals and the declaration on the machine that will sign the fleet writes. It reads no seed and sends nothing. `request` records what you state about the former writers, `plan` checks that request against the filesystem and prints the apply command, and `apply` prepares the journals and writes the declaration. The `declaration.path` and `declaration.sha256` from the apply output are the values of `--durable-volumes` and `--durable-volumes-sha256` on every later write.
+
+```bash
+provider fleet storage request \
+  --mount_path=/home --filesystem_uuid=<uuid> --filesystem_type=ext4 \
+  --former-writers-stopped --no-previous-owner-state \
+  --evidence="checked that no other process or host writes this state directory"
+provider fleet storage plan --request=<path> --request-sha256=sha256:<digest>
+provider fleet storage apply --plan=<path> --plan-sha256=sha256:<digest>
+```
+
+The command runs on Linux (ext4, xfs or btrfs) and on macOS with a local APFS volume. It needs 128 MiB and 16,384 inodes free for each journal, a private directory, and an empty one. It refuses a directory that holds anything its plan did not record, so a plan and its apply must run against the same state, in order. Plan runs every read-only input check apply runs, for both journals, before either is enrolled, so a refused input leaves nothing prepared. A failure inside the shared apply can still leave partial progress, and running the same apply again continues from the same plan.
+
+The full procedure, including how to read the filesystem facts and what to keep afterwards, is [Preparing storage for mainnet writes](https://github.com/full-bars/sn/blob/main/miner/FLEET-MAINNET-RUNTIME.md#preparing-storage-for-mainnet-writes). [Fleet Storage](/full-bars/sn/wiki/Fleet-Storage) walks the three steps and gives the refusals each one can answer.
 
 > [!NOTE]
 > This is a different schema from the claim daemons' declaration (`urnetwork-durable-volumes-v2`, see [Claim Daemons](/full-bars/sn/wiki/Bittensor-Claim-Daemons#durable-volumes)). The daemons refuse an owner-local file, so you cannot reuse one declaration for both.

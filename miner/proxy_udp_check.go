@@ -69,6 +69,9 @@ type proxyUDPResult struct {
 	TCPExit string
 	UDPExit string
 	Err     error
+	// CheckedAt is display-only metadata for the persisted direct result. It
+	// is never set by the check itself.
+	CheckedAt time.Time
 }
 
 // proxyUDPAllowsH3 is the H3 consequence of a verdict. ok is a relay that works
@@ -371,6 +374,15 @@ func checkProxyUDP(ctx context.Context, settings *connect.ProxySettings) proxyUD
 type proxyUDPCheckEntry struct {
 	result proxyUDPResult
 	at     time.Time
+	// atWall is the wall-clock-only stamp used for persistence. A live time
+	// carries a monotonic reading that must not be written to disk.
+	atWall time.Time
+	// tcpExit is the raw TCP exit from the probe, kept for a future probe's
+	// reuse even when the published result does not include it.
+	tcpExit string
+	// v6 is the display-only IPv6 verdict recorded with this result. The v6
+	// ledger remains the authority for pinning.
+	v6 v6Verdict
 	// done is non-nil while a check for the identity is running
 	done chan struct{}
 }
@@ -389,6 +401,20 @@ type proxyUDPCheckStore struct {
 	// detachedRuns holds the one detached check in flight per identity
 	// (checkDetached)
 	detachedRuns map[string]*proxyUDPCheckRun
+
+	// Scan/persistence state (proxy_udp_persist.go). All fields below are
+	// guarded by mu; disk work runs on a background writer.
+	persistPath    string
+	persisted      map[string]udpPersistEntry
+	scanStart      time.Time
+	scanComplete   bool
+	direct         *udpPersistEntry
+	persistDirty   bool
+	persistWriting bool
+	persistDone    chan struct{}
+	persistKick    chan struct{}
+	persistNow     time.Time
+	persistFailed  bool
 }
 
 // proxyUDPCheckRun is one check whose result is ready once done is closed.
@@ -438,7 +464,7 @@ func proxyUDPTTL(status proxyUDPStatus) time.Duration {
 func (self *proxyUDPCheckStore) cached(key string) (proxyUDPResult, bool) {
 	self.mu.Lock()
 	defer self.mu.Unlock()
-	entry := self.entries[key]
+	entry := self.cachedEntryLocked(key)
 	if entry == nil || entry.done != nil {
 		return proxyUDPResult{}, false
 	}
@@ -455,9 +481,11 @@ func (self *proxyUDPCheckStore) inFlight(key string) bool {
 
 func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.ProxySettings, now time.Time) proxyUDPResult {
 	key := settings.Key()
+	slots := self.slotsForCheck(ctx)
+	force := forceCheckFromContext(ctx)
 	for {
 		self.mu.Lock()
-		entry := self.entries[key]
+		entry := self.cachedEntryLocked(key)
 		if entry != nil && entry.done != nil {
 			done := entry.done
 			self.mu.Unlock()
@@ -468,7 +496,9 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 				return proxyUDPResult{Status: proxyUDPUnknown, Err: ctx.Err()}
 			}
 		}
-		if entry != nil && now.Sub(entry.at) < proxyUDPTTL(entry.result.Status) {
+		// A forced capability scan ignores the stored freshness window; it
+		// does not change the stamp a later sweep reads.
+		if !force && entry != nil && now.Sub(entry.at) < proxyUDPTTL(entry.result.Status) {
 			result := entry.result
 			self.mu.Unlock()
 			return result
@@ -485,9 +515,9 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 
 		var result proxyUDPResult
 		select {
-		case self.slots <- struct{}{}:
+		case slots <- struct{}{}:
 			result = self.probe(ctx, settings)
-			<-self.slots
+			<-slots
 		case <-ctx.Done():
 			result = proxyUDPResult{Status: proxyUDPUnknown, Err: ctx.Err()}
 		}
@@ -507,6 +537,11 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 		noteProxyUDPVerdict(settings, previous, result)
 		running.result = result
 		running.at = now
+		running.atWall = now.Round(0)
+		if result.TCPExit != "" && net.ParseIP(result.TCPExit) != nil {
+			running.tcpExit = result.TCPExit
+		}
+		_ = self.persistLocked(key, running, now)
 		close(running.done)
 		running.done = nil
 		self.mu.Unlock()
@@ -532,7 +567,7 @@ func proxyUDPAdmitsH3(key string) bool {
 func (self *proxyUDPCheckStore) fresh(key string, now time.Time) bool {
 	self.mu.Lock()
 	defer self.mu.Unlock()
-	entry := self.entries[key]
+	entry := self.cachedEntryLocked(key)
 	return entry != nil && entry.done == nil && now.Sub(entry.at) < proxyUDPTTL(entry.result.Status)
 }
 
@@ -588,7 +623,7 @@ func (self *proxyUDPCheckStore) checkDetached(settings *connect.ProxySettings, n
 	key := settings.Key()
 	self.mu.Lock()
 	defer self.mu.Unlock()
-	if entry := self.entries[key]; entry != nil && entry.done == nil && now.Sub(entry.at) < proxyUDPTTL(entry.result.Status) {
+	if entry := self.cachedEntryLocked(key); entry != nil && entry.done == nil && now.Sub(entry.at) < proxyUDPTTL(entry.result.Status) {
 		run := &proxyUDPCheckRun{done: make(chan struct{}), result: entry.result}
 		close(run.done)
 		return run

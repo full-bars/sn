@@ -36,7 +36,7 @@ Operators with **many distinct, stable public IP ranges** that are not shared wi
 The live figures below are read from the chains by CI, so this page does not carry hand-maintained numbers. The bullets after the table explain what each figure means.
 
 <!-- BEGIN SN25 LIVE NUMBERS (generated) -->
-_Live values · last changed 2026-11-29 17:39 UTC · checked hourly_
+_Live values · last changed 2026-11-30 08:05 UTC · checked hourly_
 
 | | Value |
 |---|---|
@@ -48,7 +48,7 @@ _Live values · last changed 2026-11-29 17:39 UTC · checked hourly_
 | Tempo | 360 blocks (~72 minutes) |
 | Gas price, chain 964 | 5.0 gwei |
 | One node binding | 245,301 gas, about 0.001227 TAO (~$0.23) |
-| Commitment oracle address | matches the coordinator oracle(), balance 0.1411 TAO |
+| Commitment oracle address | matches the coordinator oracle(), balance 0.1406 TAO |
 | Coordinator | not paused |
 <!-- END SN25 LIVE NUMBERS (generated) -->
 
@@ -78,13 +78,22 @@ All `fleet` commands below are in the sn `provider` program, which the release d
 
 0. **Keep the network consent signed.** It covers every node you do not bind, except a node with its own per-provider consent, which wins for that node.
 
-1. **Write the manifest.** This is the fleet file. Create it with `provider fleet init`, or write it by hand. The fields are the schema `urnetwork-fleet-manifest-v1`, chain 964 (mainnet), subnet 25, the coordinator address, the fleet id, the hotkey, a nonzero generation, and the members (`client_id` plus `client_key`, each used once). Then check it:
+1. **Write the manifest.** This is the fleet file. Create it with `provider fleet init`, or write it by hand. The fields are the schema `urnetwork-fleet-manifest-v1`, chain 964 (mainnet), subnet 25, the coordinator address, the fleet id, the hotkey, a nonzero generation, and the members (`client_id` plus `client_key`, each used once). `provider fleet init` writes only the manifest to stdout, so `provider fleet init ... > fleet.json` saves a usable file, and the commitment hash and member count go to stderr. Then check it:
    ```bash
    provider fleet manifest --manifest=<path>
    ```
    It prints the canonical form, its commitment hash and the member count. Your file must match the canonical form byte for byte. Do not edit a manifest in place later: changing members means a new generation and a new publish.
 
-2. **Register the seat.** Run it first as a plan, then again with `--apply`:
+2. **Prepare the storage.** Mainnet writes need a durable-volume declaration, and `provider fleet storage` prepares the two journals and the declaration on this machine:
+   ```bash
+   provider fleet storage request --mount_path=<mount point> --filesystem_uuid=<uuid> --filesystem_type=<type> \
+     --former-writers-stopped --no-previous-owner-state --evidence="what you checked"
+   provider fleet storage plan --request=<path> --request-sha256=sha256:<digest>
+   provider fleet storage apply --plan=<path> --plan-sha256=sha256:<digest>
+   ```
+   The apply output gives the declaration path and its sha256. Those are the `--durable-volumes` and `--durable-volumes-sha256` values in every later command. Run this once, before the first write. The full procedure is in [Preparing storage for mainnet writes](https://github.com/full-bars/sn/blob/main/miner/FLEET-MAINNET-RUNTIME.md#preparing-storage-for-mainnet-writes).
+
+3. **Register the seat.** Run it first as a plan, then again with `--apply`:
    ```bash
    provider fleet register --manifest=<path> --hotkey_seed_file=<path> --coldkey_seed_file=<path> --substrate=<ws_url> \
      --burn_limit_rao=<n> [--fee_limit_rao=<n>] \
@@ -93,13 +102,13 @@ All `fleet` commands below are in the sn `provider` program, which the release d
    ```
    The plan prints the live burn, your balances, the enforced limit and the quoted fee, and broadcasts nothing. The runtime-authority pair (`--mainnet-runtime-authority`, `--mainnet-runtime-authority-sha256`) and the durable-volume pair are needed for every mainnet write (`register`, `publish`, `bind`, `revoke`) and for mainnet `status`. Without the durable-volume pair a mainnet write stops early with `explicit durable-volume declaration and hash are required`.
 
-3. **Publish the commitment.** This always writes. There is no plan mode:
+4. **Publish the commitment.** This always writes. There is no plan mode:
    ```bash
    provider fleet publish --manifest=<path> --substrate=<ws_url> --hotkey_seed_file=<path> [mainnet flags as above]
    ```
    Publish again whenever the manifest generation changes.
 
-4. **Bind each node.** Either send it yourself (`--dry-run` stops before sending):
+5. **Bind each node.** Either send it yourself (`--dry-run` stops before sending):
    ```bash
    provider fleet bind --manifest=<path> --client_id=<hex> --client_seed_file=<path> --hotkey_seed_file=<path> \
      --valid_from_epoch=<e> --valid_to_epoch=<e> --rpc=<rpc_url> --relayer_key_file=<path> [--dry-run] [mainnet flags]
@@ -111,12 +120,12 @@ All `fleet` commands below are in the sn `provider` program, which the release d
    ```
    The window from `valid_from_epoch` to `valid_to_epoch` can be at most 12 epochs.
 
-5. **Check it.** This only reads:
+6. **Check it.** This only reads:
    ```bash
    provider fleet status --manifest=<path> --client_id=<hex> --substrate=<ws_url> --rpc=<rpc_url> [mainnet flags]
    ```
 
-6. **Rebind before the recorded `valid_to_epoch`,** with a few days of margin. Put the date in your calendar when you bind. An expired binding returns the node to the pool.
+7. **Rebind before the recorded `valid_to_epoch`,** with a few days of margin. Put the date in your calendar when you bind. An expired binding returns the node to the pool.
 
 Full flag details are in the miner README (`miner/README.md`) and `provider --help`.
 
@@ -139,7 +148,7 @@ Or let the binding run out at its `valid_to_epoch`. Either way the node goes bac
 | `bind` reverts with `StaleCommitment()` | The commitment oracle has not copied your commitment to chain 964 yet. It does this by itself once the commitment is final. | Wait a few minutes and bind again. Do not try to mirror it by hand. |
 | `register`, `publish` or `bind` refuses to write under the current runtime | The chain moved to a runtime with no reviewed fleet runtime authority document in your build | Use a build that knows the chain's runtime. See [Current status](#current-status). |
 | A new device cannot bind to an old fleet | The commitment is older than 14 days (100,800 blocks) | Run `fleet publish` again. |
-| `fleet status` says the commitment is untagged | It was published before the `urfleet1` format (2026-10-15) | Run `fleet publish` again. Old mirrored fleets keep binding only until about block 9,360,673. |
+| `fleet status` says the commitment is untagged | It was published before the `urfleet1` format (2026-10-15) | Run `fleet publish` again. Old mirrored fleets stopped binding at about block 9,360,673. |
 | The manifest is refused | A client key or client id is used twice, or the file is not in canonical form | Give each member its own key, and copy the form `fleet manifest` prints. |
 | Your score is lower than your range count | Another fleet claims some of the same ranges, so they are split | Use ranges only you control. |
 | A node dropped out of the head | Its 12-epoch window lapsed | Bind it again. It earns in the pool until then. |
@@ -149,7 +158,7 @@ Or let the binding run out at its `valid_to_epoch`. Either way the node goes bac
 - **Register close to the epoch.** A seat with no emission can be taken by a new registration once its immunity ends, about 3 days after it registers. A binding starts no earlier than the next epoch. So register in the 3 days before the epoch your binding starts, and leave time to publish, wait for the mirror and bind before that epoch's first block. A binding that lands later waits for the next epoch.
 - **Publish again after 14 days.** A commitment older than 100,800 blocks (14 days) cannot bind new devices. Publish again for that, and whenever you add devices.
 - **Bind at most 7 devices.** The validator measures a fleet on its devices in the measured cohort, and at most 7 devices of each fleet get ahead into that cohort. A bound device the validator does not measure earns nothing at all.
-- **Epoch 8 only: a late window.** A binding signed with `--valid_from_epoch 9` that lands by block 9,615,060 (about November 29, 20:40 UTC) also counts for epoch 8, from the block it lands in. A device bound in that window earns no epoch 8 pool share. Upstream's notice is sn `mainnet/notices/2026-11-27-epoch-8-late-binding.md`.
+- **Epoch 8's late window has closed.** A binding signed with `--valid_from_epoch 9` that landed by block 9,615,060 (2026-11-29 20:40 UTC) counted for epoch 8 from the block it landed in. The window ran from epoch 8's first block, 9,600,028, and a device bound in it earned no epoch 8 pool share. `provider fleet status` reports the epoch a binding counts from.
 - **Capture the flag from epoch 8.** From epoch 8 the head's share of provider emission follows the capture the flag split. Rewards are paid in alpha, whose value changes and can fall. See sn `mainnet/notices/2026-11-11-capture-the-flag.md`.
 
 ## Current status
@@ -158,7 +167,7 @@ Or let the binding run out at its `valid_to_epoch`. Either way the node goes bac
 > As of upstream sn `6ba0e1fc` (2026-11-28):
 > - **Binding is open.** Upstream opened Top 200 binding on 2026-11-17 (sn `mainnet/notices/2026-11-17-top200-binding-open.md`). The commitment oracle now copies each final commitment to chain 964 by itself.
 > - **The chain runs runtime 497.** Mainnet writes need the reviewed fleet runtime authority document for the chain's runtime. Upstream publishes them in sn `mainnet/fleet-runtime-authority/`. The runtime 497 document has the SHA-256 `12ed60d088a9402ea5edfeeb023ffa8f916c4f9f0dd12d98366fa27fe5b2b9f1`. Check the hash before you use it. A new runtime needs a new document before writes work again.
-> - **This fork's miner image is not yet verified for Top 200 writes.** Its `provider fleet` commands predate upstream's November changes: it has no command yet that prepares the durable-volume declaration, and it has not been tested with the runtime 497 document. A port is in progress. Until a release notes it, use upstream's provider release for `register`, `publish`, `bind` and `revoke`. Reading with `fleet manifest` and `fleet status` is not affected.
+> - **This fork's provider carries the storage command and the runtime 497 document.** `provider fleet storage request|plan|apply` prepares the durable-volume declaration, and `mainnet/fleet-runtime-authority/runtime-497.json` is the reviewed document for runtime 497 with the SHA-256 above. Both arrived after `v2026.11.20-1103642930-sn`, so check that `provider --help` lists `provider fleet storage` before you rely on the build. Reading with `fleet manifest` and `fleet status` works on every build.
 > - **One client per provider install.** The provider keeps one `.provider.key` per state directory, and every proxy slot on it signs with that key, so one install can bind one member. A box that needs more members runs one install per member, each with its own `URNETWORK_STATE_DIR`. Per-slot keys are a design idea, not built.
 > - **Proxy slots count like any provider.** Upstream withdrew its 2026-11-19 notice on 2026-11-21 (sn `mainnet/notices/2026-11-21-proxy-slots-count-again.md`).
 
