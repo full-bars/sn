@@ -365,8 +365,12 @@ func (self *v6PinController) probeOneWithContext(ctx context.Context, slot *v6Pi
 	defer self.workers.Done()
 	var round v6ProbeRound
 	var probePanic any
+	var endedErr error
 	func() {
-		defer func() { probePanic = recover() }()
+		defer func() {
+			probePanic = recover()
+			endedErr = ctx.Err()
+		}()
 		round = self.runProbe(ctx, slot.probe)
 	}()
 	self.mu.Lock()
@@ -380,7 +384,7 @@ func (self *v6PinController) probeOneWithContext(ctx context.Context, slot *v6Pi
 	}
 	recorded := false
 	changed := false
-	if !slot.removed && slot.ctx.Err() == nil && (ctx.Err() == nil || round.verdict == v6Yes || round.verdict == v6No) {
+	if !slot.removed && slot.ctx.Err() == nil && (endedErr == nil || round.verdict == v6Yes || round.verdict == v6No) {
 		previous := self.ledger.Last(slot.key)
 		self.recordWithLock(slot, round)
 		changed = round.verdict != v6Unknown && round.verdict != previous

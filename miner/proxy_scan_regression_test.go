@@ -2,6 +2,7 @@ package miner
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -1087,4 +1088,302 @@ func TestScanNotMarkedCompleteWhenV6StageSkipped(t *testing.T) {
 			t.Fatal("scan generation was marked complete despite unavailable v6 slot")
 		}
 	})
+}
+
+func TestScanCandidatesIgnoresFutureStageStampsAfterClockRollback(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	future := now.Add(2 * time.Hour)
+	store := newProxyUDPCheckStore(nil)
+	store.mu.Lock()
+	store.scanStart = future
+	store.mu.Unlock()
+	start, complete := store.scanGeneration(now)
+	if complete || !start.Equal(now) {
+		t.Fatalf("scanGeneration after rollback=(%v, %v), want (%v, false)", start, complete, now)
+	}
+
+	udpFuture := testProxy("198.51.100.71:1080")
+	ipv6Future := testProxy("198.51.100.72:1080")
+	bothFuture := testProxy("198.51.100.73:1080")
+	validNow := testProxy("198.51.100.74:1080")
+
+	udpStamps := map[string]time.Time{
+		udpFuture.Key():  future,
+		ipv6Future.Key(): now,
+		bothFuture.Key(): future,
+		validNow.Key():   now,
+	}
+	v6Stamps := map[string]time.Time{
+		udpFuture.Key():  now,
+		ipv6Future.Key(): future,
+		bothFuture.Key(): future,
+		validNow.Key():   now,
+	}
+	lookup := scanStageStampLookup(
+		now,
+		proxyScanStages{UDP: true, IPv6: true},
+		func(k string) (time.Time, bool) { at, ok := udpStamps[k]; return at, ok },
+		func(k string) (time.Time, bool) { at, ok := v6Stamps[k]; return at, ok },
+	)
+
+	got := scanCandidates(now, start, []*connect.ProxySettings{udpFuture, ipv6Future, bothFuture, validNow}, lookup)
+	keys := make(map[string]bool, len(got))
+	for _, c := range got {
+		keys[c.key] = true
+	}
+	for _, want := range []*connect.ProxySettings{udpFuture, ipv6Future, bothFuture} {
+		if !keys[want.Key()] {
+			t.Fatalf("future-stamped proxy %s was skipped: got=%+v", want.Key(), keys)
+		}
+	}
+	if keys[validNow.Key()] {
+		t.Fatalf("validNow should have been skipped when both stamps equal start/now")
+	}
+
+	// Direct scanCandidates call also ignores a future timestamp.
+	directGot := scanCandidates(now, start, []*connect.ProxySettings{udpFuture}, func(string) (time.Time, bool) {
+		return future, true
+	})
+	if len(directGot) != 1 || directGot[0].key != udpFuture.Key() {
+		t.Fatalf("direct scanCandidates skipped future stamp: got=%+v", directGot)
+	}
+}
+
+func TestScanOnlineSettingsSnapshotsOnlineAfterBlockingReads(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	prevLive := liveProxyHealthByKey
+	t.Cleanup(func() { liveProxyHealthByKey = prevLive })
+
+	proxyFile := filepath.Join(t.TempDir(), "proxies.txt")
+	if err := os.WriteFile(proxyFile, []byte("198.51.100.81:1080:u1:p1\n198.51.100.82:1080:u2:p2\n"), 0600); err != nil {
+		t.Fatalf("write proxy file: %v", err)
+	}
+	parsed, _, err := readProxySettingsFromFile(proxyFile)
+	if err != nil || len(parsed) != 2 {
+		t.Fatalf("readProxySettingsFromFile=(%d, %v), want 2", len(parsed), err)
+	}
+	proxyA, proxyB := parsed[0], parsed[1]
+	state := &ProxyState{
+		Source: proxyFile,
+		Proxies: map[string]ProxyEntry{
+			proxyA.Key(): {ID: 1},
+			proxyB.Key(): {ID: 2},
+		},
+	}
+	if err := writeProxyState(state); err != nil {
+		t.Fatalf("writeProxyState: %v", err)
+	}
+
+	var liveMu sync.Mutex
+	liveMap := map[string]proxyHealthStatus{
+		proxyA.Key(): {Health: "up"},
+	}
+	liveProxyHealthByKey = func() map[string]proxyHealthStatus {
+		liveMu.Lock()
+		defer liveMu.Unlock()
+		cp := make(map[string]proxyHealthStatus, len(liveMap))
+		for k, v := range liveMap {
+			cp[k] = v
+		}
+		return cp
+	}
+
+	proxyStateMu.Lock()
+	type discoveryResult struct {
+		settings []*connect.ProxySettings
+		err      error
+	}
+	resCh := make(chan discoveryResult, 1)
+	go func() {
+		now := time.Now()
+		s, err := scanOnlineSettings(now, now)
+		resCh <- discoveryResult{settings: s, err: err}
+	}()
+
+	time.Sleep(20 * time.Millisecond)
+	liveMu.Lock()
+	liveMap = map[string]proxyHealthStatus{
+		proxyB.Key(): {Health: "up"},
+	}
+	liveMu.Unlock()
+	proxyStateMu.Unlock()
+
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("scanOnlineSettings err=%v", res.err)
+	}
+	if len(res.settings) != 1 || res.settings[0].Key() != proxyB.Key() {
+		t.Fatalf("scanOnlineSettings returned %+v, want only fresh online proxy %s", res.settings, proxyB.Key())
+	}
+}
+
+func TestDirectProbeStalledIPv6DoesNotStarveUDP(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	prevState, prevRunner, prevSettings, prevCheck, prevDirect, prevStore, prevDirectLimit, prevDialLimit, prevUDPDial, prevTCPDial, prevV6Dial, prevStun, prevTCPServers, prevV6Targets :=
+		globalControlState, globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn, globalProxyUDPCheck, proxyDirectLimit, directProbeDialLimit, nativeUDPDialFn, nativeTCPExitDialFn, nativeIPv6DialFn, udpCheckStunServers, udpCheckTcpExitServers, nativeIPv6Targets
+	t.Cleanup(func() {
+		globalControlState, globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn, globalProxyUDPCheck, proxyDirectLimit, directProbeDialLimit, nativeUDPDialFn, nativeTCPExitDialFn, nativeIPv6DialFn, udpCheckStunServers, udpCheckTcpExitServers, nativeIPv6Targets =
+			prevState, prevRunner, prevSettings, prevCheck, prevDirect, prevStore, prevDirectLimit, prevDialLimit, prevUDPDial, prevTCPDial, prevV6Dial, prevStun, prevTCPServers, prevV6Targets
+	})
+
+	state := newControlState()
+	state.mu.Lock()
+	state.values["udp_probe"] = "on"
+	state.values["proxy_ipv6_probe"] = "on"
+	state.mu.Unlock()
+	globalControlState = state
+
+	store := newProxyUDPCheckStore(nil)
+	savedUDP := proxyUDPResult{Status: proxyUDPUnknown}
+	store.recordDirect(savedUDP, v6Yes, time.Now().Add(-time.Hour))
+	globalProxyUDPCheck = store
+
+	runner := &proxyScanRunner{}
+	globalProxyScanRunner = runner
+	scanOnlineSettingsFn = func(time.Time, time.Time) ([]*connect.ProxySettings, error) { return nil, nil }
+	probeDirectFn = probeDirectCapability
+	proxyDirectLimit = 120 * time.Millisecond
+	directProbeDialLimit = 120 * time.Millisecond
+
+	// Local STUN server answering 127.0.0.1.
+	stun, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
+	if err != nil {
+		t.Fatalf("listen stun: %v", err)
+	}
+	t.Cleanup(func() { stun.Close() })
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, addr, err := stun.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			if n < 20 {
+				continue
+			}
+			req := append([]byte(nil), buf[:n]...)
+			resp := []byte{0x01, 0x01, 0x00, 0x0c, 0x21, 0x12, 0xa4, 0x42}
+			resp = append(resp, req[8:20]...)
+			resp = binary.BigEndian.AppendUint16(resp, stunAttrXorMapped)
+			resp = binary.BigEndian.AppendUint16(resp, 8)
+			resp = append(resp, 0, stunFamilyIpv4)
+			resp = binary.BigEndian.AppendUint16(resp, uint16(12345)^0x2112)
+			for i, b := range []byte{127, 0, 0, 1} {
+				resp = append(resp, b^[]byte{0x21, 0x12, 0xa4, 0x42}[i])
+			}
+			stun.WriteToUDP(resp, addr)
+		}
+	}()
+	udpCheckStunServers = []string{stun.LocalAddr().String()}
+	udpCheckTcpExitServers = []udpCheckTcpExitServer{{address: "127.0.0.1:80", host: "127.0.0.1"}}
+	nativeIPv6Targets = []string{"2001:db8::1"}
+
+	// IPv6 (first stage in SN) stalls until its child stage deadline expires.
+	nativeIPv6DialFn = func(ctx context.Context, addr string) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	// UDP (second stage in SN) succeeds quickly if it still receives a live context.
+	var udpSawLiveCtx atomic.Bool
+	nativeUDPDialFn = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if ctx.Err() == nil {
+			udpSawLiveCtx.Store(true)
+		}
+		var d net.Dialer
+		return d.DialContext(ctx, network, addr)
+	}
+	nativeTCPExitDialFn = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c1, c2 := net.Pipe()
+		go func() {
+			defer c2.Close()
+			buf := make([]byte, 256)
+			_, _ = c2.Read(buf)
+			_, _ = c2.Write([]byte("HTTP/1.0 200 OK\r\n\r\n127.0.0.1\n"))
+		}()
+		return c1, nil
+	}
+
+	ok, reason := startProxyScan(context.Background())
+	if !ok {
+		t.Fatalf("startProxyScan=(%v, %q)", ok, reason)
+	}
+	runner.wait()
+
+	if !udpSawLiveCtx.Load() {
+		t.Fatal("stalled IPv6 direct stage starved enabled UDP direct stage")
+	}
+	udpRes, v6Res, hasDirect := store.directResult()
+	if !hasDirect {
+		t.Fatal("directResult missing after partial direct probe")
+	}
+	if v6Res != v6Yes {
+		t.Fatalf("interrupted IPv6 overwrote saved verdict: got %v, want %v", v6Res, v6Yes)
+	}
+	if udpRes.Status != proxyUDPOK || udpRes.UDPExit != "127.0.0.1" {
+		t.Fatalf("completed UDP result not stored: got %+v, want ok/127.0.0.1", udpRes)
+	}
+	if st := proxyScanState(); st.Reason != "deadline" {
+		t.Fatalf("scan status=%+v, want reason=deadline when IPv6 direct stage timed out", st)
+	}
+
+	t.Run("lone enabled stage gets full remaining budget", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(withScanStages(context.Background(), proxyScanStages{UDP: true, IPv6: false}), 200*time.Millisecond)
+		defer cancel()
+		var udpRemaining time.Duration
+		nativeUDPDialFn = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if dl, ok := ctx.Deadline(); ok {
+				udpRemaining = time.Until(dl)
+			}
+			return nil, errors.New("fail")
+		}
+		probeDirectCapability(ctx)
+		if udpRemaining < 130*time.Millisecond {
+			t.Fatalf("lone UDP stage got reduced deadline=%v, want full ~200ms budget", udpRemaining)
+		}
+	})
+}
+
+func TestV6PinProbeOneCapturesContextBeforeLockWait(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v6_ledger.json")
+	ledger := loadV6Ledger(path, nil)
+	controller := newV6PinController(ledger, newV6LedgerPersister(path, ledger, false))
+	controller.log = func(string, ...any) {}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	controller.runProbe = func(ctx context.Context, _ v6ProbeSettings) v6ProbeRound {
+		close(started)
+		<-release
+		return v6ProbeRound{verdict: v6Unknown}
+	}
+
+	slotCtx, slotCancel := context.WithCancel(context.Background())
+	defer slotCancel()
+	slot := &v6PinSlot{key: "198.51.100.99:1080", label: "test", ctx: slotCtx, probing: true}
+	controller.mu.Lock()
+	controller.slots[slot] = struct{}{}
+	controller.running = 1
+	controller.workers.Add(1)
+	controller.mu.Unlock()
+
+	callCtx, callCancel := context.WithCancel(context.Background())
+	defer callCancel()
+	recordedCh := make(chan bool, 1)
+	go func() {
+		_, recorded := controller.probeOneWithContext(callCtx, slot)
+		recordedCh <- recorded
+	}()
+
+	<-started
+	// Hold controller.mu while the probe finishes with a live callCtx, then
+	// cancel callCtx before releasing controller.mu.
+	controller.mu.Lock()
+	close(release)
+	time.Sleep(20 * time.Millisecond)
+	callCancel()
+	controller.mu.Unlock()
+
+	if recorded := <-recordedCh; !recorded {
+		t.Fatal("completed v6Unknown probe was misclassified as cancelled while waiting for controller.mu")
+	}
 }
