@@ -618,6 +618,7 @@ t "bare help prints the container menu" sh -c 'case "$1" in "urnet-tools in this
 t "container help does not call the Go client" sh -c 'case "$1" in go*) exit 1 ;; esac; exit 0' _ "$out"
 t "container help advertises no command the container refuses" sh -c '! printf "%s\n" "$1" | grep -qE "reinstall|uninstall|self-update|auto-update|auto-start|install-service|self-heal|do-restart"' _ "$out"
 t "container help lists show-ip, history and metrics" sh -c 'for c in show-ip history metrics; do printf "%s\n" "$1" | grep -q "^  $c" || exit 1; done' _ "$out"
+t "container help lists proxy scan" sh -c 'printf "%s\n" "$1" | grep -q "proxy .*scan"' _ "$out"
 t "a leading option before bare help is refused" refuses "--bogus is not an option of 'help'" --bogus help
 out="$(run_dispatch --help)"
 t "root --help prints the container menu" sh -c 'case "$1" in "urnet-tools in this container"*) exit 0 ;; esac; exit 1' _ "$out"
