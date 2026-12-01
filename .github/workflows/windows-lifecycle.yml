@@ -339,7 +339,7 @@ jobs:
     # A pull request from a fork has neither GAUNTLET_USER nor GAUNTLET_PW, so
     # the mint below would fail for a reason that is not the change's: the round
     # is an integration check and is skipped there.
-    if: github.event.pull_request.head.repo.full_name == github.repository || github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')
     # No job-level concurrency group. A GitHub concurrency group keeps one
     # running job and at most one pending job, and a newly queued job cancels
     # that pending one; the group is not scoped by ref or by workflow. The
