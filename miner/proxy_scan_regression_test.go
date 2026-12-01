@@ -40,7 +40,11 @@ func TestScanShutdownDuringDiscovery(t *testing.T) {
 	}
 	result := make(chan bool, 1)
 	go func() { started, _ := startProxyScan(context.Background()); result <- started }()
-	<-entered
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("discovery did not start")
+	}
 	stopped := make(chan struct{})
 	go func() { runner.stopAndWait(); close(stopped) }()
 	select {
@@ -297,7 +301,11 @@ func TestScanClaimResetsPriorStatusDuringDiscovery(t *testing.T) {
 		started, _ := startProxyScan(context.Background())
 		startedCh <- started
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("discovery did not start")
+	}
 	during := proxyScanState()
 	if !during.Running || during.Checked != 0 || during.Total != 0 || during.Reason != "" || !during.Started.IsZero() {
 		t.Fatalf("status during discovery leaked prior scan: %+v", during)
@@ -495,6 +503,9 @@ func TestScanDirectResultPreservesInterruptedStageSeparately(t *testing.T) {
 		if udpRes.Status != savedUDP.Status || udpRes.TCPExit != savedUDP.TCPExit || udpRes.UDPExit != savedUDP.UDPExit {
 			t.Fatalf("interrupted partial UDP overwrote saved result: got %+v, want %+v", udpRes, savedUDP)
 		}
+		if !udpRes.CheckedAt.Equal(savedAt) {
+			t.Fatalf("interrupted UDP overwrote saved measurement time: got %v, want %v", udpRes.CheckedAt, savedAt)
+		}
 		if v6Res != v6Yes {
 			t.Fatalf("completed IPv6 result=%v, want yes", v6Res)
 		}
@@ -557,6 +568,9 @@ func TestScanDirectResultPreservesInterruptedStageSeparately(t *testing.T) {
 		if udpRes.Status != proxyUDPOK || udpRes.UDPExit != "198.51.100.52" {
 			t.Fatalf("direct UDP=%+v, want preserved ok", udpRes)
 		}
+		if !udpRes.CheckedAt.Equal(savedAt) {
+			t.Fatalf("direct UDP CheckedAt=%v, want preserved %v", udpRes.CheckedAt, savedAt)
+		}
 		if v6Res != v6Yes {
 			t.Fatalf("direct v6=%v, want newly measured yes", v6Res)
 		}
@@ -615,7 +629,11 @@ func TestScanDiscoveryTimeoutIsSingleFlight(t *testing.T) {
 			t.Fatalf("attempt %d err=%v, want timeout", i, err)
 		}
 	}
-	<-entered
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("discovery did not start")
+	}
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("discovery calls during repeated timeouts=%d, want 1 (single-flight)", got)
 	}
@@ -1464,5 +1482,156 @@ func TestV6PinProbeOneCapturesContextBeforeLockWait(t *testing.T) {
 
 	if recorded := <-recordedCh; !recorded {
 		t.Fatal("completed v6Unknown probe was misclassified as cancelled while waiting for controller.mu")
+	}
+}
+
+type immediateTimeoutConn struct {
+	net.Conn
+}
+
+func (c *immediateTimeoutConn) Read([]byte) (int, error) {
+	return 0, os.ErrDeadlineExceeded
+}
+
+func TestDirectProbeUDPSocketTimeoutBeforeStageContextDoesNotOverwriteSaved(t *testing.T) {
+	state, runner := setupProxyScanControlTest(t, nil, nil, nil)
+	_ = state.set("udp_probe", "on")
+	_ = state.set("proxy_ipv6_probe", "on")
+	prevDirectLimit, prevDialLimit := proxyDirectLimit, directProbeDialLimit
+	prevUDPDial, prevTCPDial, prevIPv6Dial := nativeUDPDialFn, nativeTCPExitDialFn, nativeIPv6DialFn
+	prevStun, prevTCPServers, prevIPv6Targets := udpCheckStunServers, udpCheckTcpExitServers, nativeIPv6Targets
+	t.Cleanup(func() {
+		proxyDirectLimit, directProbeDialLimit = prevDirectLimit, prevDialLimit
+		nativeUDPDialFn, nativeTCPExitDialFn, nativeIPv6DialFn = prevUDPDial, prevTCPDial, prevIPv6Dial
+		udpCheckStunServers, udpCheckTcpExitServers, nativeIPv6Targets = prevStun, prevTCPServers, prevIPv6Targets
+	})
+
+	proxyDirectLimit = 2 * time.Second
+	directProbeDialLimit = 10 * time.Second
+	stun, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
+	if err != nil {
+		t.Fatalf("listen stun: %v", err)
+	}
+	t.Cleanup(func() { _ = stun.Close() })
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, addr, readErr := stun.ReadFromUDP(buf)
+			if readErr != nil {
+				return
+			}
+			if n < 20 {
+				continue
+			}
+			response := fakeStunBindingSuccess(buf[4:8], buf[8:20], "127.0.0.1")
+			_, _ = stun.WriteToUDP(response, addr)
+		}
+	}()
+	udpCheckStunServers = []string{stun.LocalAddr().String()}
+	udpCheckTcpExitServers = []udpCheckTcpExitServer{{address: "198.51.100.58:80", host: "example.invalid"}}
+	nativeIPv6Targets = []string{"2001:db8::58"}
+	probeDirectFn = probeDirectCapability
+
+	nativeTCPExitDialFn = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		client, peer := net.Pipe()
+		go func() {
+			buf := make([]byte, 512)
+			_, _ = peer.Read(buf)
+			_ = peer.Close()
+		}()
+		return &immediateTimeoutConn{Conn: client}, nil
+	}
+	nativeIPv6DialFn = func(context.Context, string) (net.Conn, error) {
+		conn, other := net.Pipe()
+		other.Close()
+		return conn, nil
+	}
+
+	store := globalProxyUDPCheck
+	savedAt := time.Now().Add(-time.Hour).Round(0)
+	savedUDP := proxyUDPResult{Status: proxyUDPOK, TCPExit: "198.51.100.58", UDPExit: "198.51.100.58"}
+	store.recordDirect(savedUDP, v6Unknown, savedAt)
+
+	started, reason := startProxyScan(context.Background())
+	if !started || reason != "started" {
+		t.Fatalf("startProxyScan=(%v, %q)", started, reason)
+	}
+	runner.wait()
+
+	udpRes, v6Res, ok := store.directResult()
+	if !ok {
+		t.Fatal("directResult missing")
+	}
+	if udpRes.Status != savedUDP.Status || udpRes.TCPExit != savedUDP.TCPExit || udpRes.UDPExit != savedUDP.UDPExit {
+		t.Fatalf("socket timeout before stageCtx overwrote saved UDP: got %+v, want %+v", udpRes, savedUDP)
+	}
+	if !udpRes.CheckedAt.Equal(savedAt) {
+		t.Fatalf("saved UDP CheckedAt=%v, want preserved %v", udpRes.CheckedAt, savedAt)
+	}
+	if v6Res != v6Yes {
+		t.Fatalf("completed IPv6=%v, want yes", v6Res)
+	}
+	if st := proxyScanState(); st.Reason != "deadline" {
+		t.Fatalf("scan status=%+v, want reason=deadline", st)
+	}
+}
+
+func TestScanFinalProgressCountsCompletedBeforeCancel(t *testing.T) {
+	settings := []*connect.ProxySettings{
+		{Network: "tcp", Address: "198.51.100.95:1080"},
+		{Network: "tcp", Address: "198.51.100.96:1080"},
+	}
+	candidates := scanCandidates(time.Now(), time.Time{}, settings, func(string) (time.Time, bool) { return time.Time{}, false })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var progress atomic.Int32
+	firstDone := make(chan struct{})
+	secondEntered := make(chan struct{})
+	var callNum atomic.Int32
+
+	cfg := proxyScanConfig{
+		Workers: 1,
+		MaxWall: 5 * time.Second,
+		OnProgress: func(checked int) {
+			progress.Store(int32(checked))
+			if checked == 1 {
+				close(firstDone)
+			}
+		},
+		Check: func(ctx context.Context, _ *connect.ProxySettings, _ time.Time) proxyUDPResult {
+			if callNum.Add(1) == 1 {
+				return proxyUDPResult{Status: proxyUDPOK}
+			}
+			close(secondEntered)
+			<-ctx.Done()
+			return proxyUDPResult{Status: proxyUDPUnknown, Err: ctx.Err()}
+		},
+	}
+
+	done := make(chan SnapshotProxyScan, 1)
+	go func() { done <- runProxyScanWith(ctx, candidates, time.Now(), cfg) }()
+
+	select {
+	case <-firstDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first check did not finish")
+	}
+	select {
+	case <-secondEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("second check did not start")
+	}
+	cancel()
+
+	status := <-done
+	if status.Running || status.Reason != "cancelled" || status.Checked != 1 || progress.Load() != 1 {
+		t.Fatalf("status=%+v progress=%d, want Running=false Reason=cancelled Checked=1", status, progress.Load())
+	}
+
+	pre := runProxyScanWith(ctx, candidates, time.Now(), cfg)
+	if pre.Running || pre.Reason != "cancelled" || pre.Checked != 0 {
+		t.Fatalf("pre-cancelled status=%+v, want Running=false Reason=cancelled Checked=0", pre)
 	}
 }
