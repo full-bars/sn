@@ -333,10 +333,20 @@ func (self *v6PinController) probeOne(slot *v6PinSlot) {
 // The caller must have marked the slot probing and reserved a worker.
 func (self *v6PinController) probeOneWithContext(ctx context.Context, slot *v6PinSlot) v6ProbeRound {
 	defer self.workers.Done()
-	round := self.runProbe(ctx, slot.probe)
+	var round v6ProbeRound
+	var probePanic any
+	func() {
+		defer func() { probePanic = recover() }()
+		round = self.runProbe(ctx, slot.probe)
+	}()
 	self.mu.Lock()
 	self.running--
 	slot.probing = false
+	if probePanic != nil {
+		self.mu.Unlock()
+		self.signal()
+		panic(probePanic)
+	}
 	changed := false
 	if !slot.removed && slot.ctx.Err() == nil {
 		previous := self.ledger.Last(slot.key)

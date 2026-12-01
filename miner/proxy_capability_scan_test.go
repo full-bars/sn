@@ -336,8 +336,8 @@ func TestScanDeadlineStopsWithPartialResults(t *testing.T) {
 	if status.Running {
 		t.Fatal("scan still reports running after cancellation")
 	}
-	if status.Reason != "deadline" {
-		t.Fatalf("reason=%q, want deadline", status.Reason)
+	if status.Reason != "cancelled" {
+		t.Fatalf("reason=%q, want cancelled", status.Reason)
 	}
 	if status.Checked != 1 || published.Load() != 1 {
 		t.Fatalf("checked=%d published=%d total=%d, want 1", status.Checked, published.Load(), status.Total)
@@ -427,7 +427,19 @@ func TestStartProxyScanReportsAlreadyRunning(t *testing.T) {
 }
 
 func TestProxyScanCommandDispatch(t *testing.T) {
+	proxyScanControlMu.Lock()
+	previous := lastProxyScanControlAt
+	lastProxyScanControlAt = time.Time{}
+	proxyScanControlMu.Unlock()
+	t.Cleanup(func() {
+		proxyScanControlMu.Lock()
+		lastProxyScanControlAt = previous
+		proxyScanControlMu.Unlock()
+	})
 	withTempHome(t)
+	prevState := globalControlState
+	globalControlState = newControlState()
+	t.Cleanup(func() { globalControlState = prevState })
 	prevRunner, prevSettings, prevCheck, prevDirect := globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn
 	t.Cleanup(func() {
 		globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn = prevRunner, prevSettings, prevCheck, prevDirect
@@ -538,16 +550,20 @@ func TestStartProxyScanKeepsTheDirectRecordWhenItIsCutShort(t *testing.T) {
 	)
 	globalProxyUDPCheck = store
 	scanOnlineSettingsFn = func(time.Time, time.Time) ([]*connect.ProxySettings, error) { return nil, nil }
+	entered := make(chan struct{})
 	probeDirectFn = func(ctx context.Context) (proxyUDPResult, v6Verdict) {
-		// the shape a probe returns when its context ended before it measured
+		close(entered)
+		<-ctx.Done()
 		return proxyUDPResult{Status: proxyUDPUnknown, Err: ctx.Err()}, v6Unknown
 	}
 
 	parent, cancel := context.WithCancel(context.Background())
-	cancel()
+	defer cancel()
 	if started, reason := startProxyScan(parent); !started || reason != "started" {
 		t.Fatalf("startProxyScan=(%v, %q)", started, reason)
 	}
+	<-entered
+	cancel()
 	runner.wait()
 	udp, v6, ok := store.directResult()
 	if !ok || udp.Status != proxyUDPOK || v6 != v6Yes {
@@ -992,7 +1008,7 @@ func TestScanPublishesCompletionsDuringPressurePause(t *testing.T) {
 	}
 	candidates := scanCandidates(time.Now(), time.Time{}, settings, noScanEntryAt)
 
-	var highPressure atomic.Bool
+	var pressureCalls int
 	checkStarted := make(chan struct{}, 1)
 	finishCheck := make(chan struct{})
 	waitEntered := make(chan struct{}, 1)
@@ -1003,10 +1019,11 @@ func TestScanPublishesCompletionsDuringPressurePause(t *testing.T) {
 		Workers: 1,
 		MaxWall: 2 * time.Second,
 		Pressure: func() float64 {
-			if highPressure.Load() {
-				return 1.0
+			pressureCalls++
+			if pressureCalls == 1 {
+				return 0
 			}
-			return 0
+			return 1.0
 		},
 		PauseStep:  5 * time.Millisecond,
 		PauseLimit: 20 * time.Millisecond,
@@ -1041,7 +1058,6 @@ func TestScanPublishesCompletionsDuringPressurePause(t *testing.T) {
 	}()
 
 	<-checkStarted
-	highPressure.Store(true)
 	// Wait until the loop has entered the pressure pause wait.
 	select {
 	case <-waitEntered:

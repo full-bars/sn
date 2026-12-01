@@ -1337,6 +1337,10 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			return err
 		}
 	}
+	// A scan started over the control socket follows this context. Join it
+	// after the socket closes and before the final state flushes so its probe
+	// results are written while the process is still alive.
+	defer globalProxyScanRunner.stopAndWait()
 	defer controlSocket.finish()
 	// The handoff trigger: SIGUSR2 on Unix and the control socket's hotswap
 	// command both run the parent-side handoff. A spawned candidate starts its
