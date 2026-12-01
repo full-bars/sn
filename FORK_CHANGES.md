@@ -823,3 +823,8 @@ Both jobs now run from one per-slot sampler loop with a single five-second ticke
 **How to Identify in New Upstream**: Look for `HeatmapPaletteDepth` and `NeonThemeDepth` in `internal/tui/theme.go`, `heatmapStyles` and `drawProxyHeatmap` in `internal/urnettools`, `proxyHeatmapIPv6` in the top model, and `proxyCellCheckDetail` in `miner/proxy_cells.go`.
 
 **Status**: Shipped, pending next tagged release.
+
+## Proxy heatmap popup refresh and stale-hit cleanup
+
+- Popups request new proxy details when the proxy group under the pointer changes.
+- Clear rendered-cell hit mappings when proxy data is cleared or the selected provider changes.

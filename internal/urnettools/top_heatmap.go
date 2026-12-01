@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -141,9 +142,11 @@ func (m *topModel) applyProxyCells(gen int, cells []proxyCell, err error) {
 	}
 	if err != nil || cells == nil {
 		m.proxyCells = nil
+		m.proxyHeatmapHits = nil
 		m.proxyGlow = nil
 		return
 	}
+	m.proxyHeatmapHits = nil
 	now := m.now()
 	next := make(map[int]proxyGlowSample, len(cells))
 	for _, c := range cells {
@@ -1085,7 +1088,7 @@ func (m *topModel) proxyPopupAt(x, y int) bool {
 		m.proxyPopup = false
 		return false
 	}
-	if !m.proxyPopup || x != m.proxyPopupX || y != m.proxyPopupY {
+	if !m.proxyPopup || x != m.proxyPopupX || y != m.proxyPopupY || !slices.Equal(m.proxyPopupIndices, indices) {
 		m.proxyPopupFetch = true
 	}
 	m.proxyPopup, m.proxyPopupX, m.proxyPopupY, m.proxyPopupIndices = true, x, y, indices

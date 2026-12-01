@@ -24,6 +24,8 @@ The provider checks the relay the first time an identity tries HTTP/3 or client 
 
 For `ok` and `unknown`, the provider allows HTTP/3 and client UDP. For `no-relay` and `exit-mismatch`, it refuses both and uses TCP.
 
+Run `urnet-tools proxy scan` to refresh UDP and IPv6 capability for online proxies without waiting for the background sweep. The bounded scan shares the existing proxy state. Check progress and results with `urnet-tools status` or in `urnet-tools top`. A partial scan can resume from its saved progress.
+
 ### Choosing a proxy
 
 Choose a SOCKS5 proxy that relays UDP and uses the same exit address for UDP and TCP. If the logs show `no-relay` for a proxy, ask the proxy provider for UDP ASSOCIATE support, or replace the proxy. Proxied identities do not carry UDP to IPv6 destinations.

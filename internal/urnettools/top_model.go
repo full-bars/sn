@@ -1013,6 +1013,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.trafficHistory = topTrafficHistory{}
 	m.trafficOK, m.trafficBusy, m.lastTraffic = true, false, time.Time{}
 	m.proxyCells, m.proxyCellsAt = nil, time.Time{}
+	m.proxyHeatmapHits = nil
 	m.proxyTimeline, m.proxyTimelineGroups, m.proxyTimelineIndices = nil, 0, nil
 	m.proxyGlow = nil
 	m.proxyDetail = nil

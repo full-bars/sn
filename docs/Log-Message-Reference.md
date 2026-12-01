@@ -225,3 +225,7 @@ All nonzero exit codes write `FATAL [exit N]: ...` to stderr and the shm log.
 - Shm log: `/dev/shm/urnetwork.log` when `URNETWORK_RAMLOGS=1` is set. Read it with `urnet-tools logs`.
 - Important events mirror to `/dev/shm/urnetwork-important.log` when ramlogs are enabled.
 - The important buffer lives in the state directory on disk, or in `/dev/shm/urnetwork-important.log` when the provider has no state directory. A handoff or a rotation can replace or remove the file while the old process still writes to it. The provider follows the active path and prints `[ramlogs] log file at <path> was replaced or removed; reopened`, at most once every five minutes. It refuses a replacement that is a symlink, is not a regular file, belongs to another user or has permissions beyond `0600`. When it cannot reopen or trim a log file, it prints `[ramlogs] warning: cannot maintain <path>: <error>`, repeated at most every five minutes, and leaves the file as it is.
+
+## Proxy capability scan
+
+`[proxy][scan] started: N proxies, M workers` marks the start of a manual capability refresh. The completion line reports its reason, checked count and duration. Reasons include complete, deadline, deferred, partial, cancelled and panic. A deferred scan means resource pressure kept it paused through its wait window. A recovered-from-panic line identifies a check, pause or scan panic that the worker contained.

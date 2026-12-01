@@ -14,7 +14,7 @@ This page lists the top-level folders, grouped by what they are for. The sibling
 | `cmd/urnet-docker/` | Entry point of `urnet-docker`, the same kind of tool for providers that run in Docker containers. |
 | `cmd/fake-provider/` | A stand-in provider used by the CI lifecycle tests. |
 | `cmd/sp2/` | The SP-2 CRv4 conformance harness: commit-reveal v4 weight checks against a live subtensor chain, plus offline payload tooling. |
-| `internal/urnettools/` | The code behind `urnet-tools` and `urnet-docker`. |
+| `internal/urnettools/` | The code behind `urnet-tools` and `urnet-docker`, including the proxy heatmap renderers and grouped-cell popup hit testing. |
 | `internal/` (other folders) | Small shared helpers: terminal drawing (`tui`), memory size lookup (`connectx`), crash-safe file writing and paths (`durable*`), and the Windows service and custody code (`winservice`, `wincustody`). |
 | `diagnostics/` | Helpers that explain why something failed. |
 | `docker/` | Scripts for the container image. `docker/miner/` holds the entrypoint and start scripts that the `Dockerfile` copies in. `docker/scripts/` holds the update, proxy and log helpers, the stable, nightly and JWT start scripts, and their tests. |

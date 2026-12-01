@@ -6,6 +6,8 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Added
 
+- **Proxy heatmap group visibility and inspection.** Aurora keeps the worst surviving health visible when a group also contains dead proxies. Blocks distributes the proxy pool across its tiles, summarizes health and activity, and lets each tile inspect all proxies it represents. Popups refresh when a group changes and clear stale hits when proxy data or provider selection resets.
+
 - **Proxy capability scan.** `urnet-tools proxy scan` refreshes UDP relay and IPv6 capability for every online proxy on one provider. Press `S` in `urnet-tools top` or use the menu row. UDP results persist in the miner's bounded state file and a partial scan resumes; IPv6 uses the existing v6 pin controller and ledger, with no second verdict registry. Status and top show progress and the direct result.
 
 ### CI

@@ -18,7 +18,8 @@ Release tags look like `v2026.10.29-1084715100-sn`. Releases before the 2026.10.
 
 ### Provider install
 
-Linux:
+<details>
+<summary>Linux</summary>
 
 ```sh
 curl -fSsL https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/scripts/Provider_Install_Linux.sh | sh
@@ -26,13 +27,19 @@ curl -fSsL https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/script
 
 Alpine with OpenRC uses the Linux command from a root shell. See [OpenRC](docs/OpenRC.md).
 
-macOS:
+</details>
+
+<details>
+<summary>macOS</summary>
 
 ```sh
 curl -fSsL https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/scripts/Provider_Install_Mac.sh | sh -s -- install
 ```
 
-Windows (PowerShell):
+</details>
+
+<details>
+<summary>Windows (PowerShell)</summary>
 
 ```powershell
 irm https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/scripts/Provider_Install_Win32.ps1 | iex
@@ -40,12 +47,14 @@ irm https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/scripts/Provi
 
 Windows Defender sometimes flags the Windows one-liner and the unsigned binaries. The workaround is in [Installation](docs/Installation.md).
 
+</details>
 After installing, authenticate and load a proxy list:
 
 ```sh
 urnetwork auth
 urnet-tools proxy add ~/proxies.txt
 urnet-tools proxy refresh
+urnet-tools proxy scan
 urnet-tools status
 ```
 
