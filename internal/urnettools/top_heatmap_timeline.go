@@ -1,0 +1,120 @@
+package urnettools
+
+import (
+	"fmt"
+	"slices"
+	"sort"
+	"time"
+
+	"github.com/urfoundation/sn/internal/tui"
+)
+
+type proxyTimelineCell struct {
+	state  uint8
+	bucket uint8
+	udp    proxyUDPClass
+	ipv6   proxyIPv6Class
+}
+
+type proxyTimelineSample struct {
+	minute int64
+	cells  []proxyTimelineCell
+}
+
+// drawProxyTimeline records per-index-range activity once per minute while visible.
+func (m *topModel) drawProxyTimeline(b *tui.Buffer) {
+	w, h := b.Width(), b.Height()-1
+	if w < 1 || h < 1 || len(m.proxyCells) == 0 {
+		return
+	}
+	m.proxyHeatmapHits = make(map[proxyHeatmapPoint][]int)
+	m.proxyGridW, m.proxyGridH = 0, 0
+	groups := min(len(m.proxyCells), h)
+	cells := append([]proxyCell(nil), m.proxyCells...)
+	sort.Slice(cells, func(i, j int) bool { return cells[i].index < cells[j].index })
+	indices := make([]int, len(cells))
+	for i, c := range cells {
+		indices[i] = c.index
+	}
+	if groups != m.proxyTimelineGroups || !slices.Equal(indices, m.proxyTimelineIndices) {
+		m.proxyTimeline = nil
+		m.proxyTimelineGroups = groups
+		m.proxyTimelineIndices = slices.Clone(indices)
+	}
+	minute := m.now().Unix() / int64(time.Minute/time.Second)
+	if len(m.proxyTimeline) == 0 || m.proxyTimeline[len(m.proxyTimeline)-1].minute != minute {
+		s := proxyTimelineSample{minute: minute, cells: make([]proxyTimelineCell, groups)}
+		for g := 0; g < groups; g++ {
+			start, end := g*len(cells)/groups, (g+1)*len(cells)/groups
+			total := 0
+			hasUp, hasV6 := false, false
+			for _, c := range cells[start:end] {
+				total += int(c.bucket)
+				if c.state == ProxyCellUp {
+					u := m.proxyUDPClassFor(c.index)
+					if !hasUp || u > s.cells[g].udp {
+						s.cells[g].udp, hasUp = u, true
+					}
+				}
+				v6 := m.proxyIPv6ClassFor(c)
+				if !hasV6 || v6 > s.cells[g].ipv6 {
+					s.cells[g].ipv6, hasV6 = v6, true
+				}
+				if proxyCellSeverity(c.state) > proxyCellSeverity(s.cells[g].state) {
+					s.cells[g].state = c.state
+				}
+			}
+			s.cells[g].bucket = uint8(total / (end - start))
+		}
+		m.proxyTimeline = append(m.proxyTimeline, s)
+	}
+	labelW := min(w/2, 12)
+	capacity := max(1, w-labelW)
+	if len(m.proxyTimeline) > capacity {
+		m.proxyTimeline = append([]proxyTimelineSample(nil), m.proxyTimeline[len(m.proxyTimeline)-capacity:]...)
+	}
+	for g := 0; g < groups; g++ {
+		start, end := g*len(cells)/groups, (g+1)*len(cells)/groups
+		label := fmt.Sprintf("%d-%d", cells[start].index, cells[end-1].index)
+		groupIndices := make([]int, end-start)
+		for i, c := range cells[start:end] {
+			groupIndices[i] = c.index
+		}
+		for x, r := range label {
+			if x >= labelW {
+				break
+			}
+			b.Set(x, g, tui.Cell{Rune: r, Style: m.theme.Dim})
+		}
+		for x, s := range m.proxyTimeline {
+			c := s.cells[g]
+			glyph := []rune{'░', '▒', '▓', '█'}[min(3, int(c.bucket)/2)]
+			if m.theme.Name == "mono" || m.theme.Name == "colorblind" {
+				if m.proxyHeatmapIPv6 {
+					glyph = proxyIPv6ASCII(c.ipv6)
+				} else {
+					glyph = proxyCellASCII(c.state)
+				}
+			} else if m.theme.ASCII {
+				if m.proxyHeatmapIPv6 {
+					glyph = proxyIPv6ASCII(c.ipv6)
+				} else if c.state == ProxyCellUp {
+					glyph = []rune{'.', ':', '+', '#'}[min(3, int(c.bucket)/2)]
+				} else {
+					glyph = proxyCellASCII(c.state)
+				}
+			}
+			style := m.proxyCellStyleWithUDP(c.state, c.bucket, c.udp)
+			if m.proxyHeatmapIPv6 {
+				style = m.proxyIPv6Style(c.ipv6)
+			}
+			b.Set(labelW+x, g, tui.Cell{Rune: glyph, Style: style})
+			m.proxyHeatmapHits[proxyHeatmapPoint{x: labelW + x, y: g}] = groupIndices
+		}
+	}
+	if m.proxyHeatmapIPv6 {
+		m.drawProxyIPv6Legend(b, h)
+		return
+	}
+	b.Put("Timeline", 0, h, m.theme.Dim)
+}

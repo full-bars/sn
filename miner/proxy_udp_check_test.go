@@ -32,6 +32,24 @@ import (
 
 type fakeUDPRelayMode int
 
+func TestUDPDetailForRestoresPersistedResult(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	store := newProxyUDPCheckStore(nil)
+	store.persisted = map[string]udpPersistEntry{
+		udpPersistKey("proxy-key"): {
+			Status: proxyUDPOK, At: now,
+			TCPExit: "192.0.2.10", UDPExit: "2001:db8::10",
+		},
+	}
+	got := store.detailFor("proxy-key")
+	if got.Status != "ok" || got.TCPExit != "192.0.2.10" || got.UDPExit != "2001:db8::10" {
+		t.Fatalf("detailFor() = %+v, want restored successful result and exits", got)
+	}
+	if entry := store.entries["proxy-key"]; entry == nil || entry.done != nil {
+		t.Fatalf("restored cache entry = %+v, want completed in-memory entry", entry)
+	}
+}
+
 const (
 	fakeUDPRelayDead fakeUDPRelayMode = iota
 	fakeUDPRelaySilent

@@ -104,6 +104,7 @@ func cmdTop(args []string) error {
 		}
 	}
 	m := newTopModel(providers, cur, interval, tui.ThemeFromEnv(os.Getenv), time.Now)
+	m.colorDepth = tui.DepthFromEnv(os.Getenv)
 	m.copyOnQuit, m.copyPlain = copyOnQuit, plain
 	if !demo && systemdDiscoveryCutShort {
 		m.discoveryNote = discoveryCutShortWarning(len(providers))

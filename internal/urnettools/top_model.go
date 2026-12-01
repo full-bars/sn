@@ -153,10 +153,11 @@ type topEvent struct {
 }
 
 type topModel struct {
-	theme     tui.Theme
-	providers []Provider
-	cur       int
-	interval  time.Duration
+	theme      tui.Theme
+	colorDepth tui.Depth
+	providers  []Provider
+	cur        int
+	interval   time.Duration
 	// discoveryNote is the warning shown on the footer row when the provider
 	// list came from a pass that ran out of budget. Empty when it did not.
 	discoveryNote string
@@ -248,13 +249,30 @@ type topModel struct {
 	proxyCellsAt          time.Time
 	proxyGlow             map[int]proxyGlowSample
 	proxyAfterglowSeconds int
+	// proxyHeatmapStyle picks the Proxies heatmap renderer; the zero value is
+	// Glow, the grid with the state legend.
+	proxyHeatmapStyle heatmapStyle
+	// proxyTimeline is the Timeline renderer's history, one sample per minute
+	// while it is visible, and proxyTimelineGroups is the row count it was
+	// recorded at.
+	proxyTimeline        []proxyTimelineSample
+	proxyTimelineGroups  int
+	proxyTimelineIndices []int
+	// proxyHeatmapHits maps rendered text cells in non-Glow styles to the
+	// proxies represented by those cells. Glow keeps its grid-layout mapping.
+	proxyHeatmapHits map[proxyHeatmapPoint][]int
 	// proxyGridW and proxyGridH are the text-cell size of the drawn grid, used
 	// for hit testing. Set by drawProxyGrid each frame.
 	proxyGridW, proxyGridH int
 	// proxyDetail is the full per-proxy records from proxy_cell_detail, keyed
 	// by index, for the hover/click popup. Fetched on demand, not polled.
-	proxyDetail              map[int]ProxyCellDetail
-	proxyDetailAt            time.Time
+	proxyDetail   map[int]ProxyCellDetail
+	proxyDetailAt time.Time
+	// proxyHeatmapIPv6 draws the IPv6 layer instead of the health layer, and
+	// proxyLayerFetch asks the run loop for a detail fetch so the layer has
+	// per-proxy verdicts without waiting for a popup.
+	proxyHeatmapIPv6         bool
+	proxyLayerFetch          bool
 	proxyPopup               bool
 	proxyPopupFetch          bool
 	proxyPopupX, proxyPopupY int
@@ -476,6 +494,19 @@ func (m *topModel) applyExtender(gen int, reading ExtenderReading) {
 	if m.cur < len(m.providerExt) {
 		m.providerExt[m.cur] = reading
 	}
+}
+
+// wantProxyDetail reports whether the run loop should fetch proxy detail now.
+func (m *topModel) wantProxyDetail(now time.Time) bool {
+	if (m.proxyPopup && m.proxyPopupFetch) || m.proxyLayerFetch {
+		if m.proxyDetailAt.IsZero() || now.Sub(m.proxyDetailAt) >= 5*time.Second {
+			m.proxyPopupFetch = false
+			m.proxyLayerFetch = false
+			return true
+		}
+		return false
+	}
+	return len(m.proxyCells) > 0 && (m.proxyDetailAt.IsZero() || now.Sub(m.proxyDetailAt) >= 15*time.Second)
 }
 
 // wantFetch reports whether a snapshot should be requested now and, if so,
@@ -943,6 +974,14 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 				m.rt.showing = !m.rt.showing
 				m.rt.gLast = time.Time{}
 			}
+		case 'h', 'H':
+			// The Proxies panel toggles between the health layer and the IPv6
+			// layer. The IPv6 layer reads the per-proxy verdicts from the
+			// detail map, so turning it on asks for a fetch.
+			m.proxyHeatmapIPv6 = !m.proxyHeatmapIPv6
+			if m.proxyHeatmapIPv6 {
+				m.proxyLayerFetch = true
+			}
 		}
 	}
 	return topNone
@@ -974,6 +1013,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.trafficHistory = topTrafficHistory{}
 	m.trafficOK, m.trafficBusy, m.lastTraffic = true, false, time.Time{}
 	m.proxyCells, m.proxyCellsAt = nil, time.Time{}
+	m.proxyTimeline, m.proxyTimelineGroups, m.proxyTimelineIndices = nil, 0, nil
 	m.proxyGlow = nil
 	m.proxyDetail = nil
 	m.proxyDetailAt = time.Time{}

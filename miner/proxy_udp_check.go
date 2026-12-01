@@ -432,6 +432,52 @@ func newProxyUDPCheckStore(probe func(context.Context, *connect.ProxySettings) p
 	}
 }
 
+// proxyUDPDetail is one identity's udp row for the hover detail: the last
+// completed verdict and both exits.
+type proxyUDPDetail struct {
+	Status  string
+	TCPExit string
+	UDPExit string
+}
+
+// detailFor reads the whole udp row for one identity under one hold of the
+// lock, without starting a check. An identity with no completed check, or one
+// whose check is running, reads unchecked. The row describes the last verdict,
+// which keeps its force until a fresh check replaces it, the same rule cached
+// applies.
+func (self *proxyUDPCheckStore) detailFor(key string) proxyUDPDetail {
+	self.mu.Lock()
+	defer self.mu.Unlock()
+	entry := self.cachedEntryLocked(key)
+	if entry == nil || entry.done != nil {
+		return proxyUDPDetail{Status: "unchecked"}
+	}
+	safe := func(raw string) string {
+		if ip := net.ParseIP(raw); ip != nil {
+			return ip.String()
+		}
+		return ""
+	}
+	return proxyUDPDetail{
+		Status:  proxyUDPWireStatus(entry.result.Status),
+		TCPExit: safe(entry.result.TCPExit),
+		UDPExit: safe(entry.result.UDPExit),
+	}
+}
+
+// proxyUDPWireStatus is a check verdict as the control detail row spells it.
+func proxyUDPWireStatus(status proxyUDPStatus) string {
+	switch status {
+	case proxyUDPOK:
+		return "ok"
+	case proxyUDPNoRelay:
+		return "no_relay"
+	case proxyUDPExitMismatch:
+		return "mismatch"
+	}
+	return "unknown"
+}
+
 // prune drops identities nobody has asked about for two lifetimes of a result,
 // at most once per lifetime, so the store follows the proxy lists instead of
 // growing with every proxy ever seen. Called with the lock held.

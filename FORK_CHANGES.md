@@ -22,7 +22,7 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 
 **Files changed**: `miner/proxy_udp_check.go`, `miner/proxy_v6_pin_controller.go`, `miner/control_socket.go`, `miner/control_report.go`, `miner/control_report_miner.go`, `internal/urnettools/proxy.go`, `internal/urnettools/cobra.go`, `internal/urnettools/snapshot.go`, `internal/urnettools/snapshot_render.go`, `internal/urnettools/top_model.go`, `internal/urnettools/top_menu.go`, `internal/urnettools/top_view.go`, four top goldens, `docs/Configuration.md`, `docs/Monitoring.md` and `CHANGELOG.md`.
 
-**Behavior**: A non-persisted `proxy_scan` control command starts a forced-due UDP pass with an isolated sixteen-slot pool, pressure pause, adaptive deadline and six-hour ceiling. IPv6 runs through `v6PinController.forceProbe`, which uses the existing ledger, verdict, apply and signal path. A partial UDP scan resumes from its persisted start stamp. Top's Sonar render-only override was not ported: this fork has no Sonar heatmap style.
+**Behavior**: A non-persisted `proxy_scan` control command starts a forced-due UDP pass with an isolated sixteen-slot pool, pressure pause, adaptive deadline and six-hour ceiling. IPv6 runs through `v6PinController.forceProbe`, which uses the existing ledger, verdict, apply and signal path. A partial UDP scan resumes from its persisted start stamp. Top reports a scan through the event list and the menu note, and the pool's capability state through the Proxies panel.
 
 ---
 
@@ -802,3 +802,24 @@ Both jobs now run from one per-slot sampler loop with a single five-second ticke
 **How to Identify in New Upstream**: Check for `.github/workflows/openbsd.yml` and the `openbsd` entries in the `portable-core.yml` matrix.
 
 **Status**: On main after v2026.11.20-1103642930-sn. No release carries it yet.
+
+---
+
+## 54. Proxies Heatmap Palette A, Styles and IPv6 Layer on Key h
+
+**Purpose**: Make live proxies stand out from dead proxies by lightness as well as hue across every heatmap style, let the panel draw the pool in six styles, and add a session-only IPv6 capability layer on key `h`.
+
+**Files Modified**: `internal/tui/theme.go`, `internal/urnettools/top_cmd.go`, `internal/urnettools/top_model.go`, `internal/urnettools/top_run.go`, `internal/urnettools/top_view.go`, `internal/urnettools/top_menu.go`, `internal/urnettools/top_settings.go`, `internal/urnettools/top_heatmap.go`, `miner/proxy_cells.go`, `miner/proxy_udp_check.go`, `miner/proxy_v6_pin_controller.go`, `docs/urnet-tools-go.md`, `CHANGELOG.md`.
+
+**Files Added**: `internal/urnettools/top_heatmap_neon.go`, `internal/urnettools/top_heatmap_style.go`, `internal/urnettools/top_heatmap_dispatch.go`, `internal/urnettools/top_heatmap_aurora.go`, `internal/urnettools/top_heatmap_sonar.go`, `internal/urnettools/top_heatmap_locality.go`, `internal/urnettools/top_heatmap_blocks.go`, `internal/urnettools/top_heatmap_timeline.go`, `internal/tui/theme_heatmap_test.go`, `internal/tui/theme_neon_test.go`, `internal/urnettools/top_heatmap_ipv6_layer_test.go` (which also covers the palette A layer), `internal/urnettools/top_heatmap_style_test.go`, `internal/urnettools/top_heatmap_dispatch_test.go`, `internal/urnettools/top_heatmap_settings_test.go`, `miner/proxy_cells_ipv6_test.go`.
+
+**Changes**:
+- Added `tui.HeatmapPaletteDepth`, `tui.HeatmapPaletteFromEnv`, `tui.Depth`, `tui.DepthFromEnv` and the `neon` theme with its `Series*FG` curve colors. Palette A health layer: up UDP ok `#87FB67` (256 `119`, 16 `10`), up unchecked `#4C9A3A` (`71`, `2`), up no UDP `#EFF7BB` (`229`, `11`), connecting `#0099FF` (`33`, `12`), dropped `#007ACC` (`32`, `6`), parked `#4B5563` (`240`, dim on 16) and dead `#1C232B` (`235`, `8`). Mono, ASCII, colorblind and `NO_COLOR` keep their existing rendering.
+- Bound key `h` to switch the Proxies heatmap between the health layer and an IPv6 layer. The layer is session-only, names itself in the panel title, and replaces the legend with IPv6 `yes`/`no`/`unknown`/`not probed` counts plus the UDP split. IPv6 colors: yes UDP ok `#0099FF` (`33`, `12`), yes unchecked `#2F6F9F` (`25`, `4`), yes no UDP `#EFF7BB` (`229`, `11`), no `#5B6674` (`242`, `7`), unknown `#16324D` (`17`, `6`), dead `#1C232B` (`235`, `8`).
+- Added six selectable heatmap styles behind `drawProxyHeatmap`, chosen in the `m` menu and saved as `proxy.heatmap_style`: Glow (unchanged default grid), Aurora, Sonar, Locality, Blocks and Timeline.
+- Aurora retains the worst non-Dead survivor state when suppressing a minority Dead count. Blocks partitions dense groups across tiles and keeps every represented proxy available for details.
+- `proxy_cell_detail` now carries `udp`, `tcp_exit`, `udp_exit` and `ipv6` per proxy, read from the existing UDP check store and the IPv6 pin ledger. The reporting path starts no check and no probe, and no slot or extender behavior changed. The IPv6 exit address is absent because the pin ledger records a verdict, not an exit.
+
+**How to Identify in New Upstream**: Look for `HeatmapPaletteDepth` and `NeonThemeDepth` in `internal/tui/theme.go`, `heatmapStyles` and `drawProxyHeatmap` in `internal/urnettools`, `proxyHeatmapIPv6` in the top model, and `proxyCellCheckDetail` in `miner/proxy_cells.go`.
+
+**Status**: Shipped, pending next tagged release.
