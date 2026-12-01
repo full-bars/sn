@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,12 @@ import (
 
 func startScanTestSocket(t *testing.T, handler func(net.Conn, controlRequest)) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix-socket integration tests require a Unix host")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix-socket integration tests require a Unix host")
+	}
 	dir := shortSocketDir(t)
 	ln, err := net.Listen("unix", filepath.Join(dir, "provider.sock"))
 	if err != nil {
