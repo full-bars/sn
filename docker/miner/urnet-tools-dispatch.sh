@@ -82,6 +82,46 @@ host_selector() {
     return 1
 }
 
+leading_selectors_only() {
+    left=$1
+    shift
+    while [ "$left" -gt 0 ]; do
+        opt=$1
+        shift
+        left=$((left - 1))
+        case "$opt" in
+            --unit|--user|--network|--network-id|--state-dir|--pid)
+                [ "$left" -gt 0 ] || return 1
+                shift
+                left=$((left - 1))
+                ;;
+            --unit=*|--user=*|--network=*|--network-id=*|--state-dir=*|--pid=*) ;;
+            *) return 1 ;;
+        esac
+    done
+    return 0
+}
+
+go_proxy_with_leading_selectors() {
+    left=$1
+    shift
+    while [ "$left" -gt 0 ]; do
+        opt=$1
+        shift
+        left=$((left - 1))
+        case "$opt" in
+            --unit|--user|--network|--network-id|--state-dir|--pid)
+                value=$1
+                shift
+                left=$((left - 1))
+                set -- "$@" "$opt" "$value"
+                ;;
+            *) set -- "$@" "$opt" ;;
+        esac
+    done
+    exec "$go_binary" "$@"
+}
+
 # Options that only configure the Go live views.
 view_option() {
     case "$1" in
@@ -234,6 +274,9 @@ case "$command" in
         exit 1
         ;;
     *)
+        if [ "$command" = proxy ] && [ "$has_leading" -eq 1 ] && leading_selectors_only "$leading_count" "$@"; then
+            go_proxy_with_leading_selectors "$leading_count" "$@"
+        fi
         exec "$go_binary" "$@"
         ;;
 esac

@@ -547,7 +547,9 @@ t "a leading --interval value before top keeps top the command" [ "$out" = "$(pr
 out="$(run_dispatch --theme neon top)"
 t "a leading --theme value before top keeps top the command" [ "$out" = "$(printf 'go\n<--theme>\n<neon>\n<top>')" ]
 out="$(run_dispatch --state-dir /tmp/s proxy summary)"
-t "a leading selector before a Go subcommand keeps its order" [ "$out" = "$(printf 'go\n<--state-dir>\n</tmp/s>\n<proxy>\n<summary>')" ]
+t "a leading selector before a Go proxy command moves after its subcommand" [ "$out" = "$(printf 'go\n<proxy>\n<summary>\n<--state-dir>\n</tmp/s>')" ]
+out="$(run_dispatch --unit c proxy audit status)"
+t "a leading --unit before proxy audit moves after the subcommand" [ "$out" = "$(printf 'go\n<proxy>\n<audit>\n<status>\n<--unit>\n<c>')" ]
 
 # The real wrapper, not a stub: it reads its first argument as the operation,
 # so these prove the operation really runs. Both stop before any network or
