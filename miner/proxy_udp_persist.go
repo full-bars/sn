@@ -78,6 +78,10 @@ func (self *proxyUDPCheckStore) enablePersistence(path string, now time.Time) {
 	}
 	self.scanStart = state.ScanStart.Round(0)
 	self.scanComplete = state.ScanComplete
+	if self.scanStart.After(now) || (!self.scanStart.IsZero() && now.Sub(self.scanStart) >= proxyScanMaxWall) {
+		self.scanStart = time.Time{}
+		self.scanComplete = false
+	}
 	if d := state.Direct; d != nil && validUDPPersistEntry(d, now) {
 		copyOf := *d
 		copyOf.restored = true
@@ -191,12 +195,13 @@ func (self *proxyUDPCheckStore) markPersistenceDirtyLocked(now time.Time) {
 }
 
 // scanGeneration returns the current scan generation and whether it was
-// already complete. A partial generation keeps its marker so another
-// invocation resumes with unchecked identities; a completed one is replaced.
+// already complete. A recent partial generation keeps its marker so another
+// invocation resumes with unchecked identities; a completed or expired one is
+// replaced.
 func (self *proxyUDPCheckStore) scanGeneration(now time.Time) (time.Time, bool) {
 	self.mu.Lock()
 	defer self.mu.Unlock()
-	if self.scanStart.IsZero() || self.scanComplete {
+	if self.scanStart.IsZero() || self.scanComplete || self.scanStart.After(now) || now.Sub(self.scanStart) >= proxyScanMaxWall {
 		self.scanStart = now.Round(0)
 		self.scanComplete = false
 		self.markPersistenceDirtyLocked(now)

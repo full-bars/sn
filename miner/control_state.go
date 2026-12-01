@@ -1,6 +1,7 @@
 package miner
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -65,6 +66,27 @@ type controlState struct {
 	// shutdownFn triggers the same graceful shutdown path as SIGTERM: it is
 	// set by the provide run before the socket is opened.
 	shutdownFn func()
+	// lifetimeCtx is the provider run's context, set by startControlSocket.
+	// Commands that start background work derive from it so that work ends
+	// with the provider instead of outliving a clean shutdown.
+	lifetimeCtx context.Context
+}
+
+// setLifetimeContext records the run context a control command's background
+// work must follow. It is set once when the socket opens.
+func (s *controlState) setLifetimeContext(ctx context.Context) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lifetimeCtx = ctx
+}
+
+// lifetimeContext returns the run context for control commands. Callers that
+// have no socket (tests, direct entry points) get nil and fall back to their
+// own context.
+func (s *controlState) lifetimeContext() context.Context {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.lifetimeCtx
 }
 
 // controlKeys are the settings the socket accepts. This is the v33 key

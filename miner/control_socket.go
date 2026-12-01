@@ -134,6 +134,9 @@ type controlResponse struct {
 // on a background goroutine. The returned cleanup closes the listener and
 // removes the socket file; it is idempotent.
 func startControlSocket(ctx context.Context, state *controlState) (func(), error) {
+	// Background work this socket starts follows the provider's lifetime,
+	// so a clean shutdown cancels it instead of leaving it to process exit.
+	state.setLifetimeContext(ctx)
 	// The history command reads the audit ring; a process that reached this
 	// point without the startup wiring (tests, an embedded use) still gets a
 	// working ring.
@@ -1166,7 +1169,19 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		return controlResponse{OK: true, Value: string(b)}
 
 	case "proxy_scan":
-		started, reason := startProxyScan(context.Background())
+		started, reason := startProxyScanFromControl(state)
+		entry := CommandAudit{
+			Timestamp: time.Now(),
+			Cmd:       "proxy_scan",
+			Source:    "control-socket",
+			OK:        started,
+		}
+		if started {
+			entry.Value = reason
+		} else {
+			entry.Error = reason
+		}
+		recordControlAudit(entry)
 		if !started {
 			return controlResponse{OK: false, Error: reason}
 		}
@@ -1190,6 +1205,11 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		goSafe("control-socket-shutdown", func() {
 			time.Sleep(50 * time.Millisecond)
 			state.shutdownFn()
+			// Once the lifetime context is canceled, drain a scan started
+			// over this socket so its state writes land before exit.
+			if lifetime := state.lifetimeContext(); lifetime != nil && lifetime.Err() != nil {
+				globalProxyScanRunner.stopAndWait()
+			}
 		})
 		return controlResponse{OK: true, Value: "shutting down"}
 

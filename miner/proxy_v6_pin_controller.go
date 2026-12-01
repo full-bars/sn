@@ -97,10 +97,12 @@ type v6PinController struct {
 	runProbe func(ctx context.Context, settings v6ProbeSettings) v6ProbeRound
 	log      func(format string, args ...any)
 
-	mu      sync.Mutex
-	slots   map[*v6PinSlot]struct{}
-	running int
-	wake    chan struct{}
+	mu        sync.Mutex
+	slots     map[*v6PinSlot]struct{}
+	running   int
+	stopped   bool
+	wake      chan struct{}
+	forceWake chan struct{}
 	// joins the transient workers on stop
 	workers sync.WaitGroup
 }
@@ -122,6 +124,27 @@ func (self *v6PinController) signal() {
 	case self.wake <- struct{}{}:
 	default:
 	}
+}
+
+// notifyForceWaitersLocked wakes every forceProbe caller waiting for a worker
+// slot or controller stop. Must be called with mu.
+func (self *v6PinController) notifyForceWaitersLocked() {
+	if self.forceWake != nil {
+		close(self.forceWake)
+		self.forceWake = nil
+	}
+}
+
+// ledgerEntryAt returns when the proxy's v6 ledger entry was last checked.
+func (self *v6PinController) ledgerEntryAt(key string) (time.Time, bool) {
+	if self == nil || self.ledger == nil {
+		return time.Time{}, false
+	}
+	entry, ok := self.ledger.entry(key)
+	if !ok || entry.CheckedAt.IsZero() {
+		return time.Time{}, false
+	}
+	return entry.CheckedAt, true
 }
 
 // v6ProbeTargetFromUrl is the host and port a platform url names, as the
@@ -206,6 +229,7 @@ func (self *v6PinController) register(
 		self.mu.Lock()
 		slot.removed = true
 		delete(self.slots, slot)
+		self.notifyForceWaitersLocked()
 		self.mu.Unlock()
 		cancel()
 		// an apply in flight finishes before the device is closed
@@ -263,7 +287,13 @@ func (self *v6PinController) apply(slot *v6PinSlot) {
 
 // applyAsync applies on a transient goroutine, joined by stop.
 func (self *v6PinController) applyAsync(slot *v6PinSlot) {
+	self.mu.Lock()
+	if self.stopped {
+		self.mu.Unlock()
+		return
+	}
 	self.workers.Add(1)
+	self.mu.Unlock()
 	go func() {
 		defer self.workers.Done()
 		self.apply(slot)
@@ -324,24 +354,41 @@ func (self *v6PinController) recordWithLock(slot *v6PinSlot, round v6ProbeRound)
 
 // probeOne runs one round for a slot on a transient worker.
 func (self *v6PinController) probeOne(slot *v6PinSlot) {
-	_ = self.probeOneWithContext(slot.ctx, slot)
+	_, _ = self.probeOneWithContext(slot.ctx, slot)
 }
 
 // probeOneWithContext is probeOne with an explicit context, so a one-shot
 // capability scan can force a round that ends with the scan's deadline while
 // keeping the scheduler's ledger, apply and signal semantics unchanged.
 // The caller must have marked the slot probing and reserved a worker.
-func (self *v6PinController) probeOneWithContext(ctx context.Context, slot *v6PinSlot) v6ProbeRound {
+func (self *v6PinController) probeOneWithContext(ctx context.Context, slot *v6PinSlot) (v6ProbeRound, bool) {
 	defer self.workers.Done()
-	round := self.runProbe(ctx, slot.probe)
+	var round v6ProbeRound
+	var probePanic any
+	var endedErr error
+	func() {
+		defer func() {
+			probePanic = recover()
+			endedErr = ctx.Err()
+		}()
+		round = self.runProbe(ctx, slot.probe)
+	}()
 	self.mu.Lock()
 	self.running--
 	slot.probing = false
+	self.notifyForceWaitersLocked()
+	if probePanic != nil {
+		self.mu.Unlock()
+		self.signal()
+		panic(probePanic)
+	}
+	recorded := false
 	changed := false
-	if !slot.removed && slot.ctx.Err() == nil {
+	if !slot.removed && slot.ctx.Err() == nil && (endedErr == nil || round.verdict == v6Yes || round.verdict == v6No) {
 		previous := self.ledger.Last(slot.key)
 		self.recordWithLock(slot, round)
 		changed = round.verdict != v6Unknown && round.verdict != previous
+		recorded = true
 	}
 	self.mu.Unlock()
 	if changed {
@@ -351,20 +398,25 @@ func (self *v6PinController) probeOneWithContext(ctx context.Context, slot *v6Pi
 	}
 	self.apply(slot)
 	self.signal()
-	return round
+	return round, recorded
 }
 
 // forceProbe runs one IPv6 probe for a registered proxy on the caller's
 // context, using the pin controller's own ledger, verdict and apply path. It
 // never creates a second verdict registry. A slot already being probed is left
-// to the scheduler; the scan does not duplicate a measurement in flight.
-func (self *v6PinController) forceProbe(ctx context.Context, settings *connect.ProxySettings) v6ProbeRound {
+// to the scheduler; the scan does not duplicate a measurement in flight. The
+// bool reports whether a probe ran and recorded a result.
+func (self *v6PinController) forceProbe(ctx context.Context, settings *connect.ProxySettings) (v6ProbeRound, bool) {
 	if self == nil || settings == nil || ctx.Err() != nil {
-		return v6ProbeRound{}
+		return v6ProbeRound{}, false
 	}
 	key := settings.Key()
 	for {
 		self.mu.Lock()
+		if self.stopped {
+			self.mu.Unlock()
+			return v6ProbeRound{}, false
+		}
 		var slot *v6PinSlot
 		for candidate := range self.slots {
 			if candidate.key == key && !candidate.removed {
@@ -374,15 +426,19 @@ func (self *v6PinController) forceProbe(ctx context.Context, settings *connect.P
 		}
 		if slot == nil || slot.probing {
 			self.mu.Unlock()
-			return v6ProbeRound{}
+			return v6ProbeRound{}, false
 		}
 		if self.running >= v6ProbeConcurrency {
+			if self.forceWake == nil {
+				self.forceWake = make(chan struct{})
+			}
+			waitCh := self.forceWake
 			self.mu.Unlock()
 			select {
-			case <-self.wake:
+			case <-waitCh:
 				continue
 			case <-ctx.Done():
-				return v6ProbeRound{}
+				return v6ProbeRound{}, false
 			}
 		}
 		slot.probing = true
@@ -403,6 +459,9 @@ func (self *v6PinController) run(ctx context.Context) {
 		func() {
 			self.mu.Lock()
 			defer self.mu.Unlock()
+			if self.stopped {
+				return
+			}
 			now := self.now()
 			for slot := range self.slots {
 				if slot.probing {
@@ -457,6 +516,10 @@ func (self *v6PinController) start(ctx context.Context) (stop func()) {
 	}()
 	return func() {
 		cancel()
+		self.mu.Lock()
+		self.stopped = true
+		self.notifyForceWaitersLocked()
+		self.mu.Unlock()
 		<-done
 		self.workers.Wait()
 		self.persister.Stop()

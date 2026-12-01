@@ -18,9 +18,12 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/urnetwork/connect"
@@ -31,6 +34,29 @@ import (
 
 type proxyScanSlotsKey struct{}
 type proxyForceCheckKey struct{}
+type proxyScanStagesKey struct{}
+type proxyScanIncompleteKey struct{}
+
+// proxyScanStages names the halves of the scan an invocation runs.
+type proxyScanStages struct {
+	UDP  bool
+	IPv6 bool
+}
+
+func withScanStages(ctx context.Context, stages proxyScanStages) context.Context {
+	return context.WithValue(ctx, proxyScanStagesKey{}, stages)
+}
+
+func scanStagesFromContext(ctx context.Context) (proxyScanStages, bool) {
+	stages, ok := ctx.Value(proxyScanStagesKey{}).(proxyScanStages)
+	return stages, ok
+}
+
+func markScanIncomplete(ctx context.Context) {
+	if incomplete, ok := ctx.Value(proxyScanIncompleteKey{}).(*bool); ok {
+		*incomplete = true
+	}
+}
 
 func withScanSlots(ctx context.Context, slots chan struct{}) context.Context {
 	return context.WithValue(ctx, proxyScanSlotsKey{}, slots)
@@ -80,6 +106,11 @@ type proxyScanCandidate struct {
 	settings *connect.ProxySettings
 }
 
+type scanDeadlineTimer interface {
+	Stop() bool
+	Reset(time.Duration) bool
+}
+
 type proxyScanConfig struct {
 	Workers     int
 	InitialWall time.Duration
@@ -90,11 +121,14 @@ type proxyScanConfig struct {
 	Wait        func(context.Context, time.Duration) error
 	Check       func(context.Context, *connect.ProxySettings, time.Time) proxyUDPResult
 	OnProgress  func(checked int)
+	Now         func() time.Time
+	AfterFunc   func(time.Duration, func()) scanDeadlineTimer
 }
 
 // scanCandidates selects identities that have no result newer than the scan
 // generation marker. It never changes stored result times: a forced check
-// bypasses the freshness gate inside the store instead.
+// bypasses the freshness gate inside the store instead. Future-dated stamps
+// (for example after a clock rollback reset the generation marker) are ignored.
 func scanCandidates(now time.Time, start time.Time, online []*connect.ProxySettings, lookup func(string) (time.Time, bool)) []proxyScanCandidate {
 	seen := make(map[string]bool, len(online))
 	out := make([]proxyScanCandidate, 0, len(online))
@@ -109,13 +143,42 @@ func scanCandidates(now time.Time, start time.Time, online []*connect.ProxySetti
 		seen[key] = true
 		// the stamp is read through the store, so the scan never reads a field a
 		// completing check is writing
-		if at, ok := lookup(key); ok && !at.IsZero() && !at.Before(start) {
+		if at, ok := lookup(key); ok && !at.IsZero() && !at.Before(start) && (now.IsZero() || !at.After(now)) {
 			continue
 		}
 		out = append(out, proxyScanCandidate{udpProbeCandidate: udpProbeCandidate{key: key, online: true}, settings: settings})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].key < out[j].key })
 	return out
+}
+
+// scanStageStampLookup returns the oldest completion stamp across the enabled
+// stages for a key, ignoring zero or future-dated stamps on either stage so a
+// clock rollback never skips an unmeasured stage.
+func scanStageStampLookup(now time.Time, stages proxyScanStages, udpLookup, ipv6Lookup func(string) (time.Time, bool)) func(string) (time.Time, bool) {
+	return func(key string) (time.Time, bool) {
+		var oldest time.Time
+		if stages.UDP {
+			at, ok := udpLookup(key)
+			if !ok || at.IsZero() || (!now.IsZero() && at.After(now)) {
+				return time.Time{}, false
+			}
+			oldest = at
+		}
+		if stages.IPv6 {
+			at, ok := ipv6Lookup(key)
+			if !ok || at.IsZero() || (!now.IsZero() && at.After(now)) {
+				return time.Time{}, false
+			}
+			if oldest.IsZero() || at.Before(oldest) {
+				oldest = at
+			}
+		}
+		if oldest.IsZero() {
+			return time.Time{}, false
+		}
+		return oldest, true
+	}
 }
 
 func clampDuration(d, low, high time.Duration) time.Duration {
@@ -156,7 +219,8 @@ func scanRemainingDeadline(elapsed time.Duration, remaining, workers int, median
 }
 
 type proxyScanCompletion struct {
-	duration time.Duration
+	duration   time.Duration
+	incomplete bool
 }
 
 // runProxyScanWith is the scan engine. The injected hooks keep its deadline and
@@ -164,7 +228,12 @@ type proxyScanCompletion struct {
 func runProxyScanWith(ctx context.Context, candidates []proxyScanCandidate, now time.Time, cfg proxyScanConfig) SnapshotProxyScan {
 	status := SnapshotProxyScan{Running: true, Started: now.Round(0), Total: len(candidates)}
 	if ctx.Err() != nil {
-		status.Reason = "cancelled"
+		status.Running = false
+		if errors.Is(ctx.Err(), context.Canceled) {
+			status.Reason = "cancelled"
+		} else {
+			status.Reason = "deadline"
+		}
 		return status
 	}
 	workers := cfg.Workers
@@ -217,13 +286,35 @@ func runProxyScanWith(ctx context.Context, candidates []proxyScanCandidate, now 
 		}
 	}
 
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	afterFunc := cfg.AfterFunc
+	if afterFunc == nil {
+		afterFunc = func(d time.Duration, f func()) scanDeadlineTimer {
+			return time.AfterFunc(d, f)
+		}
+	}
+
 	jobs := make(chan proxyScanCandidate)
 	done := make(chan proxyScanCompletion, len(candidates))
 	var wg sync.WaitGroup
+	var panicked atomic.Bool
 	for range workers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			// A probe panic in a worker would otherwise bring down the
+			// whole provider. Cancel the scan and let the caller finish
+			// with the generation still incomplete.
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					panicked.Store(true)
+					tlog("🔍 [proxy][scan] recovered from check panic: %v\n", recovered)
+					cancel()
+				}
+			}()
 			for candidate := range jobs {
 				if scanCtx.Err() != nil {
 					return
@@ -231,53 +322,103 @@ func runProxyScanWith(ctx context.Context, candidates []proxyScanCandidate, now 
 				// The check stamps its result with the time it receives, and a
 				// candidate can wait a long time for a worker. Passing the scan
 				// start would backdate the result.
-				started := time.Now()
-				check(scanCtx, candidate.settings, started)
+				started := nowFn()
+				incomplete := false
+				checkCtx := context.WithValue(scanCtx, proxyScanIncompleteKey{}, &incomplete)
+				check(checkCtx, candidate.settings, started)
 				if scanCtx.Err() != nil {
 					return
 				}
-				done <- proxyScanCompletion{duration: time.Since(started)}
+				done <- proxyScanCompletion{duration: nowFn().Sub(started), incomplete: incomplete}
 			}
 		}()
 	}
 
+	var shutdownOnce sync.Once
+	shutdown := func() {
+		shutdownOnce.Do(func() { cancel(); close(jobs); wg.Wait() })
+	}
+	defer shutdown()
+
+	reasonForStop := func() string {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return "cancelled"
+		}
+		return "deadline"
+	}
 	next, checked := 0, 0
+	incomplete := false
 	durations := make([]time.Duration, 0, len(candidates))
-	runStart := time.Now()
-	timer := time.AfterFunc(wall, cancel)
+	runStart := nowFn()
+	timer := afterFunc(wall, cancel)
 	defer timer.Stop()
+	var pauseStarted time.Time
+	var pauseCh chan error
+	var pauseCancel context.CancelFunc
+	stopPause := func() {
+		if pauseCancel != nil {
+			pauseCancel()
+			pauseCancel = nil
+		}
+		pauseCh = nil
+	}
+	defer stopPause()
 loop:
 	for next < len(candidates) || checked < len(candidates) {
-		for next < len(candidates) && pressure() >= udpProbeSkipPressure {
-			pauseStarted := time.Now()
-			for pressure() >= udpProbeSkipPressure {
-				if time.Since(pauseStarted) >= pauseLimit {
-					status.Reason = "deferred"
-					break loop
-				}
-				if wait(scanCtx, pauseStep) != nil {
-					status.Reason = "deadline"
-					break loop
-				}
+		paused := next < len(candidates) && pressure() >= udpProbeSkipPressure
+		if paused {
+			if pauseStarted.IsZero() {
+				pauseStarted = nowFn()
 			}
+			if nowFn().Sub(pauseStarted) >= pauseLimit {
+				status.Reason = "deferred"
+				break loop
+			}
+			if pauseCh == nil {
+				waitCtx, cancelWait := context.WithCancel(scanCtx)
+				pauseCancel = cancelWait
+				ch := make(chan error, 1)
+				pauseCh = ch
+				go func() {
+					defer func() {
+						if recovered := recover(); recovered != nil {
+							panicked.Store(true)
+							tlog("🔍 [proxy][scan] recovered from pause panic: %v\n", recovered)
+							ch <- errors.New("scan pause panicked")
+							cancel()
+						}
+					}()
+					ch <- wait(waitCtx, pauseStep)
+				}()
+			}
+		} else {
+			pauseStarted = time.Time{}
+			stopPause()
 		}
 		var send chan proxyScanCandidate
 		var nextCandidate proxyScanCandidate
-		if next < len(candidates) {
+		if !paused && next < len(candidates) {
 			send = jobs
 			nextCandidate = candidates[next]
 		}
 		select {
 		case send <- nextCandidate:
 			next++
+		case err := <-pauseCh:
+			stopPause()
+			if err != nil {
+				status.Reason = reasonForStop()
+				break loop
+			}
 		case completion := <-done:
 			checked++
+			incomplete = incomplete || completion.incomplete
 			durations = append(durations, completion.duration)
 			if cfg.OnProgress != nil {
 				cfg.OnProgress(checked)
 			}
 			if checked%100 == 0 && checked < len(candidates) {
-				elapsed := time.Since(runStart)
+				elapsed := nowFn().Sub(runStart)
 				remaining := scanRemainingDeadline(elapsed, len(candidates)-checked, workers, scanMedianDuration(durations))
 				if maxWall > 0 && remaining > maxWall {
 					remaining = maxWall
@@ -290,22 +431,27 @@ loop:
 				}
 			}
 		case <-scanCtx.Done():
-			status.Reason = "deadline"
+			status.Reason = reasonForStop()
 			break loop
 		}
 	}
 
-	cancel()
-	close(jobs)
-	wg.Wait()
+	shutdown()
 	close(done)
-	for range done {
+	for completion := range done {
 		checked++
+		incomplete = incomplete || completion.incomplete
+		durations = append(durations, completion.duration)
+		if cfg.OnProgress != nil {
+			cfg.OnProgress(checked)
+		}
 	}
 	status.Checked = checked
 	status.Running = false
-	if status.Reason == "" {
-		if checked >= len(candidates) {
+	if panicked.Load() {
+		status.Reason = "panic"
+	} else if status.Reason == "" {
+		if checked >= len(candidates) && !incomplete {
 			status.Reason = "complete"
 		} else {
 			status.Reason = "partial"
@@ -326,19 +472,32 @@ var (
 	globalProxyScanRunner = &proxyScanRunner{}
 	scanOnlineSettingsFn  = scanOnlineSettings
 	scanCheckFn           = func(ctx context.Context, settings *connect.ProxySettings, now time.Time) proxyUDPResult {
+		stages, ok := scanStagesFromContext(ctx)
+		udpStage := stages.UDP
+		v6Stage := stages.IPv6
+		if !ok {
+			udpStage = udpProbeEnabled(globalControlState)
+			v6Stage = proxyIPv6ProbeEnabled(globalControlState)
+		}
 		// Each switch gates its own half of the scan.
 		result := proxyUDPResult{Status: proxyUDPUnknown}
-		if udpProbeEnabled(globalControlState) {
+		if udpStage {
 			result = globalProxyUDPCheck.Check(ctx, settings, now)
 		}
-		if proxyIPv6ProbeEnabled(globalControlState) {
+		if v6Stage {
 			// The pin controller owns the verdict, the schedule and the pin.
-			currentV6Pins().forceProbe(ctx, settings)
+			// If the probe could not run (slot already probing or unavailable),
+			// leave the scan generation incomplete instead of falsely complete.
+			if _, ran := currentV6Pins().forceProbe(ctx, settings); !ran {
+				markScanIncomplete(ctx)
+			}
 		}
 		return result
 	}
 	probeDirectFn        = probeDirectCapability
 	directProbeDialLimit = udpCheckOverallLimit
+	proxyScanBudget      = proxyScanMaxWall
+	proxyDirectLimit     = proxyDirectProbeLimit
 	// nativeUDPDialFn resolves and connects the STUN socket. It takes the probe
 	// context so a stalled name lookup ends with the probe.
 	nativeUDPDialFn = func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -355,13 +514,16 @@ var (
 	}
 )
 
-func (self *proxyScanRunner) claim() bool {
+func (self *proxyScanRunner) claim(cancel context.CancelFunc, done chan struct{}) bool {
 	self.mu.Lock()
 	defer self.mu.Unlock()
 	if self.running {
 		return false
 	}
 	self.running = true
+	self.status = SnapshotProxyScan{Running: true}
+	self.cancel = cancel
+	self.done = done
 	return true
 }
 
@@ -404,10 +566,10 @@ func (self *proxyScanRunner) stopAndWait() {
 	self.mu.Lock()
 	cancel := self.cancel
 	done := self.done
-	self.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
+	self.mu.Unlock()
 	if done != nil {
 		<-done
 	}
@@ -422,23 +584,84 @@ func proxyScanState() SnapshotProxyScan {
 	return status
 }
 
+// proxyScanControlCooldown keeps a local client from starting back-to-back
+// scans and holding the scan slots down. It applies only to control-socket
+// requests; callers of startProxyScan use their own scheduling. The clock is
+// a seam so tests can advance time without sleeping.
+var (
+	proxyScanControlCooldown = time.Minute
+	proxyScanControlNow      = time.Now
+	proxyScanControlMu       sync.Mutex
+	lastProxyScanControlAt   time.Time
+)
+
+// startProxyScanFromControl is the control-socket entry point: it enforces the
+// cooldown and runs the scan under the provider's lifetime context.
+func startProxyScanFromControl(state *controlState) (bool, string) {
+	if proxyScanState().Running {
+		return false, "running"
+	}
+	now := proxyScanControlNow()
+	proxyScanControlMu.Lock()
+	if !lastProxyScanControlAt.IsZero() {
+		remaining := proxyScanControlCooldown - now.Sub(lastProxyScanControlAt)
+		if remaining > 0 {
+			proxyScanControlMu.Unlock()
+			return false, fmt.Sprintf("proxy scan cooldown, retry in %s", max(time.Second, remaining.Round(time.Second)))
+		}
+	}
+	lastProxyScanControlAt = now
+	proxyScanControlMu.Unlock()
+
+	ctx := context.Background()
+	if state != nil {
+		if lifetime := state.lifetimeContext(); lifetime != nil {
+			ctx = lifetime
+		}
+	}
+	started, reason := startProxyScan(ctx)
+	if !started && (reason == "disabled" || reason == "running") {
+		// No discovery ran for these outcomes.
+		proxyScanControlMu.Lock()
+		if lastProxyScanControlAt.Equal(now) {
+			lastProxyScanControlAt = time.Time{}
+		}
+		proxyScanControlMu.Unlock()
+	}
+	return started, reason
+}
+
 // scanOnlineSettings collects the trusted paid/file and URL identities that
 // are online. Ownership, health and the trim cap follow the miner's own rules.
 // Discovery failures are returned separately so a failed read never marks the
 // scan generation complete.
 func scanOnlineSettings(now time.Time, start time.Time) ([]*connect.ProxySettings, error) {
-	online := onlineProxyKeys()
-	proxyStateMu.Lock()
-	state, err := readProxyState()
+	state, err := func() (*ProxyState, error) {
+		proxyStateMu.Lock()
+		defer proxyStateMu.Unlock()
+		return readProxyState()
+	}()
 	if err != nil {
-		proxyStateMu.Unlock()
 		return nil, err
 	}
 	paid, trusted := udpPaidDesiredSet(state)
-	proxyStateMu.Unlock()
 	if !trusted {
 		return nil, errors.New("proxy source unavailable")
 	}
+	url, urlErr := func() (*ProxyURLState, error) {
+		release, err := acquireProxyLock()
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		return readProxyURLState()
+	}()
+	if urlErr != nil {
+		return nil, urlErr
+	}
+	// Snapshot online identities after both potentially blocking reads succeed
+	// so a stalled single-flight discovery does not hand callers an outdated set.
+	online := onlineProxyKeys()
 	byKey := make(map[string]*connect.ProxySettings, len(online))
 	for _, key := range online {
 		settings := paid[key]
@@ -447,15 +670,6 @@ func scanOnlineSettings(now time.Time, start time.Time) ([]*connect.ProxySetting
 		}
 		copyOf := *settings
 		byKey[key] = &copyOf
-	}
-	release, err := acquireProxyLock()
-	if err != nil {
-		return nil, err
-	}
-	url, urlErr := readProxyURLState()
-	release()
-	if urlErr != nil {
-		return nil, urlErr
 	}
 	for _, settings := range urlUDPProbeSettings(online, paid, url) {
 		copyOf := *settings
@@ -477,103 +691,194 @@ func scanOnlineSettings(now time.Time, start time.Time) ([]*connect.ProxySetting
 // operator was told it failed.
 var proxyScanDiscoveryLimit = 3 * time.Second
 
+type scanDiscoveryCall struct {
+	done     chan struct{}
+	settings []*connect.ProxySettings
+	err      error
+}
+
+var (
+	scanDiscoveryMu     sync.Mutex
+	scanDiscoveryActive *scanDiscoveryCall
+)
+
 // scanOnlineSettingsWithin runs discovery and gives up after limit. A read that
-// outlives it leaves the request failed and starts no scan.
-func scanOnlineSettingsWithin(now time.Time, start time.Time, limit time.Duration) ([]*connect.ProxySettings, error) {
-	type discovery struct {
-		settings []*connect.ProxySettings
-		err      error
+// outlives it leaves the request failed and starts no scan. Repeated calls
+// while a read is still in flight share that single in-flight read instead of
+// queuing additional goroutines behind proxy state locks.
+func scanOnlineSettingsWithin(ctx context.Context, now time.Time, start time.Time, limit time.Duration) ([]*connect.ProxySettings, error) {
+	scanDiscoveryMu.Lock()
+	call := scanDiscoveryActive
+	if call == nil {
+		call = &scanDiscoveryCall{done: make(chan struct{})}
+		scanDiscoveryActive = call
+		// read the seam once: the goroutine may outlive the request, and a test that
+		// swaps the seam afterwards must not race with it
+		discover := scanOnlineSettingsFn
+		go func() {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					call.err = fmt.Errorf("proxy discovery panicked: %v", recovered)
+				}
+				scanDiscoveryMu.Lock()
+				if scanDiscoveryActive == call {
+					scanDiscoveryActive = nil
+				}
+				scanDiscoveryMu.Unlock()
+				close(call.done)
+			}()
+			call.settings, call.err = discover(now, start)
+		}()
 	}
-	// read the seam once: the goroutine may outlive the request, and a test that
-	// swaps the seam afterwards must not race with it
-	discover := scanOnlineSettingsFn
-	done := make(chan discovery, 1)
-	go func() {
-		settings, err := discover(now, start)
-		done <- discovery{settings: settings, err: err}
-	}()
+	scanDiscoveryMu.Unlock()
+
 	timer := time.NewTimer(limit)
 	defer timer.Stop()
 	select {
-	case got := <-done:
-		return got.settings, got.err
+	case <-call.done:
+		return call.settings, call.err
 	case <-timer.C:
 		return nil, errors.New("proxy discovery timed out")
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 }
 
-// startProxyScan is the control-socket entry point. It never persists a switch
+// startProxyScan starts discovery and the bounded scan. It never persists a switch
 // and returns immediately after launching the bounded scan goroutine.
 func startProxyScan(parent context.Context) (bool, string) {
 	runner := globalProxyScanRunner
-	if !runner.claim() {
-		return false, "running"
-	}
-	if !udpProbeEnabled(globalControlState) && !proxyIPv6ProbeEnabled(globalControlState) {
-		runner.finish(SnapshotProxyScan{Reason: "disabled"})
-		return false, "disabled"
-	}
 	if parent == nil {
 		parent = context.Background()
 	}
-	udpStage, v6Stage := udpProbeEnabled(globalControlState), proxyIPv6ProbeEnabled(globalControlState)
+	ctx, cancel := context.WithCancel(parent)
+	if !runner.claim(cancel, make(chan struct{})) {
+		cancel()
+		return false, "running"
+	}
+	stages := proxyScanStages{
+		UDP:  udpProbeEnabled(globalControlState),
+		IPv6: proxyIPv6ProbeEnabled(globalControlState),
+	}
+	if !stages.UDP && !stages.IPv6 {
+		cancel()
+		runner.finish(SnapshotProxyScan{Reason: "disabled"})
+		return false, "disabled"
+	}
 	now := time.Now()
 	start, _ := globalProxyUDPCheck.scanGeneration(now)
-	settings, err := scanOnlineSettingsWithin(now, start, proxyScanDiscoveryLimit)
+	settings, err := scanOnlineSettingsWithin(ctx, now, start, proxyScanDiscoveryLimit)
 	if err != nil {
+		cancel()
 		runner.finish(SnapshotProxyScan{Started: start, Reason: "error"})
 		return false, err.Error()
 	}
-	candidates := scanCandidates(now, start, settings, globalProxyUDPCheck.scanEntryAt)
+	if err := ctx.Err(); err != nil {
+		cancel()
+		runner.finish(SnapshotProxyScan{Started: start, Reason: "error"})
+		return false, err.Error()
+	}
+	lookup := scanStageStampLookup(now, stages, globalProxyUDPCheck.scanEntryAt, currentV6Pins().ledgerEntryAt)
+	candidates := scanCandidates(now, start, settings, lookup)
 
-	ctx, cancel := context.WithCancel(parent)
-	done := make(chan struct{})
 	runner.mu.Lock()
-	runner.cancel = cancel
-	runner.done = done
+	if err := ctx.Err(); err != nil {
+		runner.mu.Unlock()
+		cancel()
+		runner.finish(SnapshotProxyScan{Started: start, Reason: "error"})
+		return false, err.Error()
+	}
 	runner.status = SnapshotProxyScan{Running: true, Started: start, Total: len(candidates)}
-	runner.mu.Unlock()
 	tlog("🔍 [proxy][scan] started: %d proxies, %d workers\n", len(candidates), proxyScanWorkers)
 
 	go func() {
 		defer cancel()
+		// A panic in the direct probe or in the engine itself must not take
+		// down the provider. Finish the runner with a visible reason and
+		// leave the generation partial so the next scan can resume it.
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				tlog("🔍 [proxy][scan] recovered from scan panic: %v\n%s\n", recovered, debug.Stack())
+				runner.mu.Lock()
+				status := runner.status
+				runner.mu.Unlock()
+				status.Reason = "panic"
+				runner.finish(status)
+			}
+		}()
+		budget := proxyScanBudget
+		directLimit := proxyDirectLimit
+		budgetCtx, budgetCancel := context.WithDeadline(ctx, now.Add(budget))
+		defer budgetCancel()
+		proxyMaxWall := budget
+		if budget > directLimit {
+			proxyMaxWall = budget - directLimit
+		}
 		slots := make(chan struct{}, proxyScanWorkers)
-		scanCtx := withForceCheck(withScanSlots(ctx, slots))
+		scanCtx := withScanStages(withForceCheck(withScanSlots(budgetCtx, slots)), stages)
 		cfg := proxyScanConfig{
 			Workers:    proxyScanWorkers,
+			MaxWall:    proxyMaxWall,
 			Pressure:   currentPressure,
 			Check:      scanCheckFn,
 			OnProgress: runner.setChecked,
 		}
-		status := runProxyScanWith(scanCtx, candidates, now, cfg)
-		directCtx, directCancel := context.WithTimeout(ctx, proxyDirectProbeLimit)
+		status := runProxyScanWith(scanCtx, candidates, start, cfg)
+		var directOutcome directStageOutcome
+		directCtx, directCancel := context.WithTimeout(withDirectStageOutcome(withScanStages(budgetCtx, stages), &directOutcome), directLimit)
 		directUDP, directIPv6 := probeDirectFn(directCtx)
+		directErr := directCtx.Err()
 		directCancel()
-		// A probe the scan's own deadline or shutdown cut short measured neither
-		// path, so the stored record stays in place instead of being replaced by
-		// an unknown result.
-		if ctx.Err() == nil || directProbeMeasured(directUDP, directIPv6) {
-			// A half the switches left out was not measured either, so the
-			// stored value for it stays too.
-			if !udpStage || !v6Stage {
+		// A probe the scan's own deadline or shutdown cut short may have finished
+		// only one stage or neither. Keep the stored record for any stage that was
+		// disabled or interrupted (even with partial evidence), while still saving
+		// a completed stage that legitimately found no answer.
+		directParentInterrupted := budgetCtx.Err() != nil || directErr != nil
+		udpInterrupted := directParentInterrupted
+		ipv6Interrupted := directParentInterrupted
+		var saveUDP, saveIPv6 bool
+		if directOutcome.tracked {
+			udpInterrupted = directOutcome.udpInterrupted
+			ipv6Interrupted = directOutcome.ipv6Interrupted
+			saveUDP = stages.UDP && !udpInterrupted
+			saveIPv6 = stages.IPv6 && !ipv6Interrupted
+		} else {
+			saveUDP = stages.UDP && (!udpInterrupted || directUDPMeasured(directUDP))
+			saveIPv6 = stages.IPv6 && (!ipv6Interrupted || directIPv6Measured(directIPv6))
+		}
+		directInterrupted := directParentInterrupted || udpInterrupted || ipv6Interrupted
+		if saveUDP || saveIPv6 {
+			directAt := time.Now()
+			if !saveUDP || !saveIPv6 {
 				if udpSaved, v6Saved, ok := globalProxyUDPCheck.directResult(); ok {
-					if !udpStage {
+					if !saveUDP {
 						directUDP = proxyUDPResult{Status: udpSaved.Status, TCPExit: udpSaved.TCPExit, UDPExit: udpSaved.UDPExit}
+						if !udpSaved.CheckedAt.IsZero() {
+							directAt = udpSaved.CheckedAt
+						}
 					}
-					if !v6Stage {
+					if !saveIPv6 {
 						directIPv6 = v6Saved
 					}
 				}
 			}
-			globalProxyUDPCheck.recordDirect(directUDP, directIPv6, time.Now())
+			globalProxyUDPCheck.recordDirect(directUDP, directIPv6, directAt)
+		}
+		if status.Reason == "complete" && directInterrupted {
+			if errors.Is(ctx.Err(), context.Canceled) {
+				status.Reason = "cancelled"
+			} else {
+				status.Reason = "deadline"
+			}
 		}
 		if status.Reason == "complete" {
 			globalProxyUDPCheck.markScanComplete()
 		}
-		runner.finish(status)
 		tlog("🔍 [proxy][scan] %s: %d/%d checked in %s\n",
 			status.Reason, status.Checked, status.Total, fmtDuration(time.Since(now)))
+		runner.finish(status)
 	}()
+	runner.mu.Unlock()
 	return true, "started"
 }
 
@@ -581,9 +886,21 @@ func fmtDuration(d time.Duration) string {
 	return d.Round(time.Second).String()
 }
 
+func isTimeoutError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
 // nativeUDPExit asks the configured STUN servers where this box's own UDP
 // socket exits. It reuses the proxy check's request format and reply parser.
 func nativeUDPExit(ctx context.Context) (string, error) {
+	ctxDeadline, hasCtxDeadline := ctx.Deadline()
 	for _, server := range udpCheckStunServers {
 		// DialContext resolves the name under the probe deadline. A resolver that
 		// stalls cannot keep the scan running past its budget.
@@ -594,30 +911,52 @@ func nativeUDPExit(ctx context.Context) (string, error) {
 			}
 			continue
 		}
+		stopCancel := context.AfterFunc(ctx, func() {
+			_ = conn.Close()
+		})
+		cleanup := func() {
+			stopCancel()
+			_ = conn.Close()
+		}
 		for attempt := 0; attempt < udpCheckStunAttempts; attempt++ {
 			if ctx.Err() != nil {
-				conn.Close()
+				cleanup()
 				return "", ctx.Err()
 			}
 			request, transaction := newStunBindingRequest()
 			if _, err := conn.Write(request); err != nil {
+				if ctx.Err() != nil {
+					cleanup()
+					return "", ctx.Err()
+				}
 				break
 			}
 			readDeadline := time.Now().Add(udpCheckReplyTimeout)
-			if d, ok := ctx.Deadline(); ok && d.Before(readDeadline) {
-				readDeadline = d
+			stageBound := false
+			if hasCtxDeadline && !ctxDeadline.After(readDeadline) {
+				readDeadline = ctxDeadline
+				stageBound = true
 			}
 			conn.SetReadDeadline(readDeadline)
 			buffer := make([]byte, 2048)
 			n, err := conn.Read(buffer)
 			if err == nil {
 				if ip, ok := parseStunMappedAddress(buffer[:n], transaction); ok {
-					conn.Close()
+					cleanup()
 					return ip.String(), nil
 				}
+			} else if ctx.Err() != nil {
+				cleanup()
+				return "", ctx.Err()
+			} else if stageBound && isTimeoutError(err) {
+				cleanup()
+				return "", context.DeadlineExceeded
 			}
 		}
-		conn.Close()
+		cleanup()
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
 	}
 	return "", errors.New("no STUN server answered the native UDP check")
 }
@@ -630,20 +969,39 @@ func nativeTCPExit(ctx context.Context, network string, server udpCheckTcpExitSe
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, directProbeDialLimit)
 	defer cancel()
+	ctxDeadline, hasCtxDeadline := ctx.Deadline()
+	dialDeadline, hasDialDeadline := dialCtx.Deadline()
+	stageBound := hasCtxDeadline && (!hasDialDeadline || !dialDeadline.Before(ctxDeadline))
+	classifyErr := func(err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if stageBound && isTimeoutError(err) {
+			return context.DeadlineExceeded
+		}
+		if !stageBound && errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("native TCP exit timed out: %w", os.ErrDeadlineExceeded)
+		}
+		return err
+	}
 	conn, err := nativeTCPExitDialFn(dialCtx, network, server.address)
 	if err != nil {
-		return "", err
+		return "", classifyErr(err)
 	}
 	defer conn.Close()
-	if deadline, ok := dialCtx.Deadline(); ok {
-		conn.SetDeadline(deadline)
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = conn.Close()
+	})
+	defer stopCancel()
+	if hasDialDeadline {
+		conn.SetDeadline(dialDeadline)
 	}
 	if _, err := fmt.Fprintf(conn, "GET / HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n", server.host); err != nil {
-		return "", err
+		return "", classifyErr(err)
 	}
 	body, err := io.ReadAll(io.LimitReader(conn, tcpExitReplyMaxBytes+4096))
 	if err != nil {
-		return "", err
+		return "", classifyErr(err)
 	}
 	text := string(body)
 	if i := strings.Index(text, "\r\n\r\n"); i >= 0 {
@@ -663,6 +1021,9 @@ var nativeIPv6Targets = []string{"2606:4700:4700::1111", "2001:4860:4860::8888"}
 
 func nativeIPv6Capability(ctx context.Context) v6Verdict {
 	for _, target := range nativeIPv6Targets {
+		if ctx.Err() != nil {
+			break
+		}
 		ip := net.ParseIP(target)
 		if ip == nil || ip.To4() != nil {
 			continue
@@ -681,14 +1042,92 @@ func nativeIPv6Capability(ctx context.Context) v6Verdict {
 	return v6Unknown
 }
 
+func directUDPMeasured(udp proxyUDPResult) bool {
+	return udp.Status != proxyUDPUnknown || udp.UDPExit != "" || udp.TCPExit != ""
+}
+
+func directIPv6Measured(v6 v6Verdict) bool {
+	return v6 == v6Yes || v6 == v6No
+}
+
 // directProbeMeasured reports whether the direct probe established anything
 // about the box's own egress. A probe cut short by the scan's cancellation
 // returns an unknown UDP result and an unknown IPv6 verdict with no evidence.
 func directProbeMeasured(udp proxyUDPResult, v6 v6Verdict) bool {
-	if v6 == v6Yes || v6 == v6No {
-		return true
+	return directIPv6Measured(v6) || directUDPMeasured(udp)
+}
+
+type directStageOutcome struct {
+	tracked         bool
+	udpInterrupted  bool
+	ipv6Interrupted bool
+}
+
+type directStageOutcomeKey struct{}
+
+func withDirectStageOutcome(ctx context.Context, outcome *directStageOutcome) context.Context {
+	return context.WithValue(ctx, directStageOutcomeKey{}, outcome)
+}
+
+func directStageOutcomeFromContext(ctx context.Context) *directStageOutcome {
+	outcome, _ := ctx.Value(directStageOutcomeKey{}).(*directStageOutcome)
+	return outcome
+}
+
+// directStageContext gives the next direct stage an equal share of the
+// remaining overall direct budget when more than one stage is still to run, so
+// a stalled first stage cannot starve the second. A lone remaining stage gets
+// the full remaining budget.
+func directStageContext(ctx context.Context, remainingStages int) (context.Context, context.CancelFunc) {
+	if remainingStages <= 1 {
+		return ctx, func() {}
 	}
-	return udp.Status != proxyUDPUnknown || udp.UDPExit != "" || udp.TCPExit != ""
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return ctx, func() {}
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return ctx, func() {}
+	}
+	share := remaining / time.Duration(remainingStages)
+	if share <= 0 {
+		share = 1
+	}
+	return context.WithTimeout(ctx, share)
+}
+
+func probeDirectUDP(ctx context.Context) (proxyUDPResult, bool) {
+	udpExit, err := nativeUDPExit(ctx)
+	if err != nil {
+		interrupted := ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+		return proxyUDPResult{Status: proxyUDPUnknown, Err: err}, interrupted
+	}
+	var tcpExit string
+	var tcpErr error
+	for _, server := range udpCheckTcpExitServers {
+		if ctx.Err() != nil {
+			return proxyUDPResult{Status: proxyUDPUnknown, UDPExit: udpExit, Err: ctx.Err()}, true
+		}
+		found, exitErr := nativeTCPExit(ctx, "tcp4", server)
+		if exitErr == nil {
+			tcpExit = found
+			break
+		}
+		tcpErr = exitErr
+		if ctx.Err() != nil || errors.Is(exitErr, context.Canceled) || errors.Is(exitErr, context.DeadlineExceeded) {
+			return proxyUDPResult{Status: proxyUDPUnknown, UDPExit: udpExit, Err: exitErr}, true
+		}
+	}
+	if tcpExit == "" {
+		return proxyUDPResult{Status: proxyUDPUnknown, UDPExit: udpExit, Err: tcpErr}, false
+	}
+	status := proxyUDPOK
+	udpIP, tcpIP := net.ParseIP(udpExit), net.ParseIP(tcpExit)
+	if udpIP == nil || tcpIP == nil || !udpIP.Equal(tcpIP) {
+		status = proxyUDPExitMismatch
+	}
+	return proxyUDPResult{Status: status, TCPExit: tcpExit, UDPExit: udpExit}, false
 }
 
 // probeDirectCapability checks the box's own egress with the same evidence as
@@ -697,31 +1136,43 @@ func directProbeMeasured(udp proxyUDPResult, v6 v6Verdict) bool {
 // switch gates its own half here too, so a stage that was switched off is not
 // measured.
 func probeDirectCapability(ctx context.Context) (proxyUDPResult, v6Verdict) {
+	stages, ok := scanStagesFromContext(ctx)
+	udpStage := stages.UDP
+	v6Stage := stages.IPv6
+	if !ok {
+		udpStage = udpProbeEnabled(globalControlState)
+		v6Stage = proxyIPv6ProbeEnabled(globalControlState)
+	}
+	outcome := directStageOutcomeFromContext(ctx)
+	if outcome != nil {
+		outcome.tracked = true
+	}
+	remaining := 0
+	if v6Stage {
+		remaining++
+	}
+	if udpStage {
+		remaining++
+	}
 	v6 := v6Unknown
-	if proxyIPv6ProbeEnabled(globalControlState) {
-		v6 = nativeIPv6Capability(ctx)
-	}
-	if !udpProbeEnabled(globalControlState) {
-		return proxyUDPResult{Status: proxyUDPUnknown}, v6
-	}
-	udpExit, err := nativeUDPExit(ctx)
-	if err != nil {
-		return proxyUDPResult{Status: proxyUDPUnknown, Err: err}, v6
-	}
-	var tcpExit string
-	for _, server := range udpCheckTcpExitServers {
-		if found, exitErr := nativeTCPExit(ctx, "tcp4", server); exitErr == nil {
-			tcpExit = found
-			break
+	if v6Stage {
+		stageCtx, cancel := directStageContext(ctx, remaining)
+		v6 = nativeIPv6Capability(stageCtx)
+		if outcome != nil && stageCtx.Err() != nil {
+			outcome.ipv6Interrupted = true
 		}
+		cancel()
+		remaining--
 	}
-	if tcpExit == "" {
-		return proxyUDPResult{Status: proxyUDPUnknown, UDPExit: udpExit}, v6
+	udp := proxyUDPResult{Status: proxyUDPUnknown}
+	if udpStage {
+		stageCtx, cancel := directStageContext(ctx, remaining)
+		var udpInterrupted bool
+		udp, udpInterrupted = probeDirectUDP(stageCtx)
+		if outcome != nil && (stageCtx.Err() != nil || udpInterrupted) {
+			outcome.udpInterrupted = true
+		}
+		cancel()
 	}
-	status := proxyUDPOK
-	udpIP, tcpIP := net.ParseIP(udpExit), net.ParseIP(tcpExit)
-	if udpIP == nil || tcpIP == nil || !udpIP.Equal(tcpIP) {
-		status = proxyUDPExitMismatch
-	}
-	return proxyUDPResult{Status: status, TCPExit: tcpExit, UDPExit: udpExit}, v6
+	return udp, v6
 }

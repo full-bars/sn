@@ -560,16 +560,19 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 		self.mu.Unlock()
 
 		var result proxyUDPResult
+		var probePanic any
 		select {
 		case slots <- struct{}{}:
-			result = self.probe(ctx, settings)
-			<-slots
+			func() {
+				defer func() { <-slots; probePanic = recover() }()
+				result = self.probe(ctx, settings)
+			}()
 		case <-ctx.Done():
 			result = proxyUDPResult{Status: proxyUDPUnknown, Err: ctx.Err()}
 		}
 
 		self.mu.Lock()
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || probePanic != nil {
 			// an interrupted check says nothing: forget it
 			delete(self.entries, key)
 			if previous != nil {
@@ -577,6 +580,9 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 			}
 			close(running.done)
 			self.mu.Unlock()
+			if probePanic != nil {
+				panic(probePanic)
+			}
 			return proxyUDPResult{Status: proxyUDPUnknown, Err: ctx.Err()}
 		}
 		logProxyUDPResult(settings, previous, result)

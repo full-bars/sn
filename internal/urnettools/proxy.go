@@ -657,6 +657,9 @@ Targets and batch flags work as for other commands (--unit/--user/--network,
 		if all || len(include) > 0 || len(exclude) > 0 {
 			return fmt.Errorf("proxy scan operates on ONE provider — use --unit/--user/--network to target it")
 		}
+		if len(positionals) > 0 {
+			return fmt.Errorf("proxy scan takes no positional arguments, got %q. Name the provider with --unit, --user, --network, --network-id, --state-dir or --pid", strings.Join(positionals, " "))
+		}
 		p, err := selectTarget(providers, t)
 		if err != nil {
 			return err
@@ -786,11 +789,14 @@ var sendProxyScanRequest = func(sockPath string) (controlResponse, error) {
 
 // cmdProxyScanTarget starts one bounded capability scan on one provider.
 func cmdProxyScanTarget(p Provider, dryRun bool) error {
-	sockPath := filepath.Join(p.StateDir, "provider.sock")
 	if dryRun {
 		fmt.Printf("[dry-run] would proxy scan on %s\n", providerLabel(p))
 		return nil
 	}
+	if strings.TrimSpace(p.StateDir) == "" {
+		return fmt.Errorf("provider %s has no state directory", providerLabel(p))
+	}
+	sockPath := filepath.Join(p.StateDir, "provider.sock")
 	resp, err := sendProxyScanRequest(sockPath)
 	if err != nil {
 		return fmt.Errorf("connect to provider on %s: %w", sockPath, err)
