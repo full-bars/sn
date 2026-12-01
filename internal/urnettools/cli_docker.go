@@ -921,7 +921,7 @@ func cmdDockerUsage(args []string) error {
 
 // cmdDockerSelfHeal manages the proxy self-heal marker inside the container.
 func cmdDockerSelfHeal(args []string) error {
-	providers := DiscoverDocker()
+	providers := discoverDockerFn()
 	t, rest, err := dockerTargetFromArgs(args, providers)
 	if err != nil {
 		return err
@@ -930,7 +930,7 @@ func cmdDockerSelfHeal(args []string) error {
 	if err != nil {
 		return err
 	}
-	inner := append([]string{"urnet-tools", "self-heal"}, rest...)
+	inner := append([]string{"urnet-tools-go", "self-heal"}, rest...)
 	return containerExecByName(p.Unit, inner...)
 }
 

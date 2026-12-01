@@ -94,3 +94,37 @@ func TestDockerTopFakeCLI(t *testing.T) {
 		t.Fatalf("exec failure: %v", err)
 	}
 }
+
+func TestDockerSelfHealInvokesGoBinary(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fake")
+	}
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "docker")
+	log := filepath.Join(dir, "args")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$SELF_HEAL_TEST_LOG\"\nexit 0\n"
+	if err := os.WriteFile(fake, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	oldBin := testDockerBin
+	testDockerBin = fake
+	t.Cleanup(func() { testDockerBin = oldBin })
+	oldDiscover := discoverDockerFn
+	discoverDockerFn = func() []Provider {
+		return []Provider{{Unit: "alpha", Running: true}}
+	}
+	t.Cleanup(func() { discoverDockerFn = oldDiscover })
+	t.Setenv("SELF_HEAL_TEST_LOG", log)
+
+	if err := cmdDockerSelfHeal([]string{"status"}); err != nil {
+		t.Fatalf("cmdDockerSelfHeal: %v", err)
+	}
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "exec\nalpha\nurnet-tools-go\nself-heal\nstatus\n"
+	if string(b) != want {
+		t.Fatalf("docker exec args = %q, want %q", string(b), want)
+	}
+}

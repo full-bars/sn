@@ -320,8 +320,11 @@ func TestRunRegistersV6PinController(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The controller's stop runs from the deferred shutdown closure, so a
+	// dropped call site fails here rather than on a box.
 	for _, want := range []string{
-		"defer v6Pins.start(ctx)()",
+		"stopV6Pins := v6Pins.start(ctx)",
+		"stopV6Pins()",
 		"setProcessV6Pins(v6Pins)",
 		"newV6LedgerPersister(v6LedgerPath, v6Verdicts, !self.hotSwapCandidate)",
 		"defer v6Pins.register(proxyCtx, proxySettings, display, device, networkSpace.GetPlatformUrlV6(), v6ControlPlatformUrl(networkSpace))()",

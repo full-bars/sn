@@ -23,9 +23,9 @@ jobs:
     concurrency:
       group: gauntlet-auth
       cancel-in-progress: false
-    # Fork PRs cannot access the account secrets. Never use pull_request_target
-    # to run untrusted PR code with credentials.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # Fork and Dependabot PRs cannot access the account secrets. Never use
+    # pull_request_target to run untrusted PR code with credentials.
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
