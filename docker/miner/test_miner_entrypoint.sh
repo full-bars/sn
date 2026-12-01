@@ -484,19 +484,48 @@ refuses() {
 }
 
 # A boolean flag the operation does not parse, a flag that names a host
-# provider, and an unknown flag are each refused.
+# provider, a Go view option, a repeated or empty value option, and an unknown
+# flag are each refused.
 t "a leading -f before update is refused" refuses "-f is not an option of 'update'" -f update
 t "a leading --force before update is refused" refuses "--force is not an option of 'update'" --force update
+t "a leading --force=false before update is refused" refuses "--force is not an option of 'update'" --force=false update
+t "a leading -f=false before update is refused" refuses "-f is not an option of 'update'" -f=false update
+t "a leading --force= before update is refused" refuses "--force is not an option of 'update'" --force= update
+t "a leading -f= before update is refused" refuses "-f is not an option of 'update'" -f= update
+t "a leading --force=true before update is refused" refuses "--force is not an option of 'update'" --force=true update
+t "a leading --force= before idle-update is refused" refuses "--force is not an option of 'idle-update'" --force= idle-update
+t "a leading -f= before idle-update is refused" refuses "-f is not an option of 'idle-update'" -f= idle-update
 t "a leading -n before idle-update is refused" refuses "-n is not an option of 'idle-update'" -n idle-update
 t "a leading --dry-run before idle-update is refused" refuses "--dry-run is not an option of 'idle-update'" --dry-run idle-update
 t "a leading --tag before idle-update is refused" refuses "--tag is not an option of 'idle-update'" --tag v1 idle-update
+t "a leading --tag= before update is refused" refuses "--tag is not an option of 'update'" --tag= update
 t "a leading --threshold before update is refused" refuses "--threshold is not an option of 'update'" --threshold 0 update
+t "a leading --threshold= before idle-update is refused" refuses "--threshold is not an option of 'idle-update'" --threshold= idle-update
+t "a leading --window= before idle-update is refused" refuses "--window is not an option of 'idle-update'" --window= idle-update
+t "repeated leading --tag before update is refused" refuses "--tag is repeated" --tag first --tag second update
+t "repeated leading --threshold before idle-update is refused" refuses "--threshold is repeated" --threshold 1 --threshold 2 idle-update
+t "repeated leading --window before idle-update is refused" refuses "--window is repeated" --window 10 --window 20 idle-update
 t "a leading --unit before update is refused" refuses "--unit selects a provider on the host" --unit urnet update
 t "a leading --unit=value before idle-update is refused" refuses "--unit selects a provider on the host" --unit=x idle-update
 t "a leading --user=value before update is refused" refuses "--user selects a provider on the host" --user=urnet update
 t "a leading --network value before idle-update is refused" refuses "--network selects a provider on the host" --network main idle-update
 t "a leading --state-dir value before update is refused" refuses "--state-dir selects a provider on the host" --state-dir /tmp/s update
 t "a leading --state-dir=value before idle-update is refused" refuses "--state-dir selects a provider on the host" --state-dir=x idle-update
+t "a leading --pid value before update is refused" refuses "--pid selects a provider on the host" --pid 123 update
+t "a leading --pid=value before idle-update is refused" refuses "--pid selects a provider on the host" --pid=123 idle-update
+t "a leading --theme value before update is refused" refuses "--theme is not an option of 'update'" --theme neon update
+t "a leading --interval value before update is refused as a view option" refuses "--interval refreshes the Go top view" --interval 5s update
+t "a trailing --unit value after update is refused" refuses "--unit selects a provider on the host" update --unit mynet
+t "a trailing --unit=value after update is refused" refuses "--unit selects a provider on the host" update --unit=mynet
+t "a trailing --state-dir value after update --tag is refused" refuses "--state-dir selects a provider on the host" update --tag v1 --state-dir /tmp
+t "a trailing --state-dir refusal names the command alone" refuses "urnet-tools update' without it" update --tag v1 --state-dir /tmp
+t "a trailing --user value after idle-update is refused" refuses "--user selects a provider on the host" idle-update --user urnet
+t "a trailing --pid value after update is refused" refuses "--pid selects a provider on the host" update --pid 123
+t "a trailing --pid=value after idle-update is refused" refuses "--pid selects a provider on the host" idle-update --pid=123
+t "a trailing --interval value after update is refused as a view option" refuses "--interval refreshes the Go top view" update --interval 5s
+t "a trailing --interval=value after update is refused as a view option" refuses "--interval refreshes the Go top view" update --interval=5s
+t "a trailing --interval refusal names the command alone" refuses "urnet-tools update' without it" update --interval 5s
+t "a trailing --interval value after idle-update is refused as a view option" refuses "--interval refreshes the Go top view" idle-update --interval 5s
 t "an unknown leading flag before update is refused" refuses "--bogus is not an option of 'update'" --bogus update
 rc=0
 out="$(run_dispatch -f update 2>/dev/null)" || rc=$?
@@ -511,6 +540,12 @@ out="$(run_dispatch --unit x status)"
 t "a leading selector before a Go command keeps its order" [ "$out" = "$(printf 'go\n<--unit>\n<x>\n<status>')" ]
 out="$(run_dispatch --user=urnet --dry-run top)"
 t "a leading selector and boolean before a Go command keep their order" [ "$out" = "$(printf 'go\n<--user=urnet>\n<--dry-run>\n<top>')" ]
+out="$(run_dispatch --pid 123 top)"
+t "a leading --pid value before top keeps top the command" [ "$out" = "$(printf 'go\n<--pid>\n<123>\n<top>')" ]
+out="$(run_dispatch --interval 500ms top)"
+t "a leading --interval value before top keeps top the command" [ "$out" = "$(printf 'go\n<--interval>\n<500ms>\n<top>')" ]
+out="$(run_dispatch --theme neon top)"
+t "a leading --theme value before top keeps top the command" [ "$out" = "$(printf 'go\n<--theme>\n<neon>\n<top>')" ]
 out="$(run_dispatch --state-dir /tmp/s proxy summary)"
 t "a leading selector before a Go subcommand keeps its order" [ "$out" = "$(printf 'go\n<--state-dir>\n</tmp/s>\n<proxy>\n<summary>')" ]
 
@@ -530,6 +565,18 @@ out="$(PELICAN=yes timeout 20 env URNET_TOOLS_WRAPPER="$UTS" URNET_TOOLS_GO_BINA
 t "the real wrapper runs idle-update with its leading values" sh -c 'printf "%s" "$2" | grep -q "Idle threshold met"' _ "$rc" "$out"
 out="$(PELICAN=yes rd -f update 2>&1)"
 t "the real wrapper never receives a refused flag" sh -c '! printf "%s" "$1" | grep -qE "Pelican|Operation"' _ "$out"
+rc=0
+out="$(PELICAN=yes rd --force= update 2>&1)" || rc=$?
+t "the real wrapper never receives an empty force value" sh -c '[ "$1" -eq 2 ] && printf "%s" "$2" | grep -q -- "--force is not an option of '\''update'\''" && ! printf "%s" "$2" | grep -qE "Pelican|Operation"' _ "$rc" "$out"
+rc=0
+out="$(PELICAN=yes rd update --unit mynet 2>&1)" || rc=$?
+t "trailing --unit is refused before reaching the real wrapper" sh -c '[ "$1" -eq 2 ] && printf "%s" "$2" | grep -q -- "--unit selects a provider on the host" && ! printf "%s" "$2" | grep -qE "Pelican|Operation"' _ "$rc" "$out"
+rc=0
+out="$(PELICAN=yes rd update --pid 123 2>&1)" || rc=$?
+t "trailing --pid is refused before reaching the real wrapper" sh -c '[ "$1" -eq 2 ] && printf "%s" "$2" | grep -q -- "--pid selects a provider on the host" && ! printf "%s" "$2" | grep -qE "Pelican|Operation"' _ "$rc" "$out"
+rc=0
+out="$(PELICAN=yes rd update --interval 5s 2>&1)" || rc=$?
+t "trailing --interval is refused before reaching the real wrapper" sh -c '[ "$1" -eq 2 ] && printf "%s" "$2" | grep -q -- "--interval refreshes the Go top view" && ! printf "%s" "$2" | grep -qE "Pelican|Operation"' _ "$rc" "$out"
 
 # Host-only commands and their Cobra aliases are refused in the container with
 # one line naming urnet-docker.
@@ -538,6 +585,15 @@ for cmd in uninstall reinstall self-update selfupdate auto-update autoupdate aut
   out="$(run_dispatch "$cmd" 2>&1)" || rc=$?
   lines="$(printf '%s\n' "$out" | wc -l | tr -d ' ')"
   t "the dispatcher refuses host-only command $cmd" sh -c '[ "$1" -ne 0 ] && [ "$2" -eq 1 ] && printf "%s" "$3" | grep -q "urnet-docker"' _ "$rc" "$lines" "$out"
+done
+# Verify the same host-only refusals with the real wrapper wired in, ensuring
+# neither the real wrapper nor the Go client runs.
+for cmd in reinstall "uninstall -f" self-update; do
+  rc=0
+  # shellcheck disable=SC2086
+  out="$(rd $cmd 2>&1)" || rc=$?
+  lines="$(printf '%s\n' "$out" | wc -l | tr -d ' ')"
+  t "host-only command ($cmd) is refused with the real wrapper wired" sh -c '[ "$1" -eq 1 ] && [ "$2" -eq 1 ] && printf "%s" "$3" | grep -q "urnet-docker" && ! printf "%s\n" "$3" | grep -qx "go"' _ "$rc" "$lines" "$out"
 done
 rc=0
 out="$(run_dispatch -f uninstall 2>&1)" || rc=$?
@@ -555,11 +611,27 @@ for cmd in updates uninstaller reinstaller; do
   t "the dispatcher passes near-miss $cmd to Go" [ "$out" = "$(printf 'go\n<%s>' "$cmd")" ]
 done
 
-# Help forms always reach the Go client.
+# Root help answers from the container menu; idle-update --help prints the
+# container's seconds-based options; per-command help routes to Go.
+out="$(run_dispatch help)"
+t "bare help prints the container menu" sh -c 'case "$1" in "urnet-tools in this container"*) exit 0 ;; esac; exit 1' _ "$out"
+t "container help does not call the Go client" sh -c 'case "$1" in go*) exit 1 ;; esac; exit 0' _ "$out"
+t "container help advertises no command the container refuses" sh -c '! printf "%s\n" "$1" | grep -qE "reinstall|uninstall|self-update|auto-update|auto-start|install-service|self-heal|do-restart"' _ "$out"
+t "container help lists show-ip, history and metrics" sh -c 'for c in show-ip history metrics; do printf "%s\n" "$1" | grep -q "^  $c" || exit 1; done' _ "$out"
+t "a leading option before bare help is refused" refuses "--bogus is not an option of 'help'" --bogus help
 out="$(run_dispatch --help)"
-t "the dispatcher routes --help to Go" [ "$out" = "$(printf 'go\n<--help>')" ]
+t "root --help prints the container menu" sh -c 'case "$1" in "urnet-tools in this container"*) exit 0 ;; esac; exit 1' _ "$out"
 out="$(run_dispatch -h)"
-t "the dispatcher routes -h to Go" [ "$out" = "$(printf 'go\n<-h>')" ]
+t "root -h prints the container menu" sh -c 'case "$1" in "urnet-tools in this container"*) exit 0 ;; esac; exit 1' _ "$out"
+want_idle_help="$(printf 'Usage: urnet-tools idle-update [--threshold BYTES_PER_SECOND] [--window SECONDS]\nDefaults: --threshold 5120, --window 300\nBoth options require non-negative integer values; --window is seconds.')"
+out="$(run_dispatch idle-update --help)"
+t "idle-update --help matches the container's seconds-based options" [ "$out" = "$want_idle_help" ]
+out="$(run_dispatch idle-update -h)"
+t "idle-update -h matches the container's seconds-based options" [ "$out" = "$want_idle_help" ]
+out="$(run_dispatch --tag help update)"
+t "help as option value keeps update on wrapper" [ "$out" = "$(printf 'wrapper\n<update>\n<--tag>\n<help>')" ]
+out="$(run_dispatch help top)"
+t "the dispatcher routes help top to Go" [ "$out" = "$(printf 'go\n<help>\n<top>')" ]
 out="$(run_dispatch help uninstall)"
 t "the dispatcher routes help uninstall to Go" [ "$out" = "$(printf 'go\n<help>\n<uninstall>')" ]
 out="$(run_dispatch help update)"
@@ -570,6 +642,8 @@ out="$(run_dispatch uninstall -h)"
 t "the dispatcher routes uninstall -h to Go" [ "$out" = "$(printf 'go\n<uninstall>\n<-h>')" ]
 out="$(run_dispatch update --help)"
 t "the dispatcher routes update --help to Go" [ "$out" = "$(printf 'go\n<update>\n<--help>')" ]
+out="$(run_dispatch top --help)"
+t "the dispatcher routes top --help to Go" [ "$out" = "$(printf 'go\n<top>\n<--help>')" ]
 out="$(run_dispatch -f reinstall --help)"
 t "the dispatcher routes -f reinstall --help to Go" [ "$out" = "$(printf 'go\n<-f>\n<reinstall>\n<--help>')" ]
 

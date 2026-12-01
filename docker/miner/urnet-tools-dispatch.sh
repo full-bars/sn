@@ -13,11 +13,13 @@
 #     in the container and point the operator to `urnet-docker` on the host.
 #
 # Global persistent flags (`--unit`, `--user`, `--network`, `--network-id`,
-# `--state-dir` with values, plus boolean flags such as `-f`/`--force` and
-# `-n`/`--dry-run`) are skipped before choosing the command so a leading flag
-# cannot bypass the wrapper or the container refusal. Help forms (`-h`,
-# `--help`, `help <cmd>`, `<cmd> --help`, `<cmd> -h`) always route to the Go
-# client.
+# `--state-dir`, `--pid`, `--interval`, `--theme` with values, plus boolean
+# flags such as `-f`/`--force` and `-n`/`--dry-run`) are skipped before
+# choosing the command so a leading flag cannot bypass the wrapper or the
+# container refusal. A bare `help` or root `-h`/`--help` prints a menu of the
+# commands this container serves; `idle-update --help`/`-h` prints the
+# container's seconds-based options; `help <cmd>` and other `<cmd> --help`/`-h`
+# forms route to the Go client.
 #
 # The wrapper reads its first argument as the operation
 # (docker/miner/urnet-tools.sh: operation="${1:-}"), so a command that stays on
@@ -25,11 +27,15 @@
 # handled here before the wrapper is called:
 #   - a flag the target operation parses (--tag for update, --threshold and
 #     --window for idle-update) is moved after the operation, with the
-#     --flag=value form split into the two words the wrapper reads;
+#     --flag=value form split into the two words the wrapper reads; a repeated
+#     or empty value option is refused;
 #   - a Go-client provider selector (--unit, --user, --network, --network-id,
 #     --state-dir, --pid) names a provider on the host, which the
-#     single-provider container does not have, so it is refused;
-#   - any other leading flag is refused.
+#     single-provider container does not have, so it is refused both before
+#     and after the wrapper command;
+#   - the Go view option --interval has no effect on a wrapper command, so it
+#     is refused under its own name both before and after the wrapper command;
+#   - any other leading flag (including bare or assigned -f/--force) is refused.
 # A refused flag is never dropped silently: it prints one line to stderr and
 # exits 2, and neither side is run. A Go-bound command keeps its arguments in
 # the original order, because the Go client accepts its global flags before
@@ -49,11 +55,17 @@ refuse() {
     exit 2
 }
 
+# --interval refreshes the Go top view. The wrapper operations do not parse
+# it, so it is refused under its own name rather than as a provider selector.
+refuse_view_option() {
+    refuse "$1 refreshes the Go top view and is not an option of '$2' in the container; run 'urnet-tools $2' without it"
+}
+
 # Flags that take the next word as their value.
 takes_value() {
     case "$1" in
         --unit|--user|--network|--network-id|--state-dir|--pid|--interval|\
-        --tag|--threshold|--window)
+        --theme|--tag|--threshold|--window)
             return 0
             ;;
     esac
@@ -70,7 +82,73 @@ host_selector() {
     return 1
 }
 
+# Options that only configure the Go live views.
+view_option() {
+    case "$1" in
+        --interval)
+            return 0
+            ;;
+    esac
+    return 1
+}
+
+# The commands this container serves. The Go client's menu also lists install,
+# lifecycle and host commands that the container refuses, so a bare help
+# request answers from this list instead. `help <command>` still reaches the
+# Go client, which owns the per-command pages.
+container_help() {
+    cat <<'EOF'
+urnet-tools in this container
+
+Provider:
+  status                    service status and provider version
+  auth <code>               authenticate the provider
+  choose-network <api> <connect>
+                            set the API and connect endpoints
+  rename <name>             set the dashboard display name
+  usage [graphs]            billable and control traffic
+  sn-status [--json]        Subnet 25 status
+  top                       live full-screen view
+  direct [on|off|status]    direct IP providing
+  show-ip [on|off|status]   public IP on the dashboard label
+  metrics [status|on|off|listen <ip:port|auto>]
+                            Prometheus endpoint
+  history [limit]           provider command audit trail
+  logs [N]                  recent provider logs
+  version                   provider version
+
+Proxies, sessions and settings:
+  proxy <subcommand>        add, paste, clear, remove, remove-dead,
+                            refresh, health, traffic, trim, audit,
+                            exclude, summary, add-source, remove-source
+  session save|load <file>  move the identity to another host
+  set <key> [<value>|off]   runtime setting
+  fast-auth [on|off|status] auth rate limiter bypass
+  optimize                  kernel and container hints
+
+Updates:
+  update [--tag TAG]        update the provider binary
+  idle-update [--window S]  update in a quiet traffic window
+
+Lifecycle and host commands run on the host (urnet-docker, docker start,
+docker stop, docker restart). `update` changes the provider binary in this
+container; replacing the image is a separate operation. help <command>
+prints the Go client page for that command.
+EOF
+    exit 0
+}
+
+container_idle_update_help() {
+    cat <<'EOF'
+Usage: urnet-tools idle-update [--threshold BYTES_PER_SECOND] [--window SECONDS]
+Defaults: --threshold 5120, --window 300
+Both options require non-negative integer values; --window is seconds.
+EOF
+    exit 0
+}
+
 command=""
+subcommand=""
 leading=1        # still before the command word
 leading_count=0  # argv words consumed before the command word
 has_leading=0
@@ -78,22 +156,28 @@ skip_value=0
 for arg in "$@"; do
     if [ "$skip_value" -eq 1 ]; then
         skip_value=0
-        leading_count=$((leading_count + 1))
+        if [ "$leading" -eq 1 ]; then
+            leading_count=$((leading_count + 1))
+        fi
         continue
     fi
-    if [ -n "$command" ]; then
-        case "$arg" in
-            -h|--help)
-                exec "$go_binary" "$@"
-                ;;
-        esac
-        continue
-    fi
+    case "$arg" in
+        -h|--help)
+            # Help before the command word is the root help, which answers
+            # from the container menu. After it the flag belongs to the
+            # command, and the Go client owns that page (except idle-update,
+            # which runs on the shell wrapper with seconds-based options).
+            if [ "$leading" -eq 1 ]; then
+                container_help
+            fi
+            if [ "$command" = idle-update ]; then
+                container_idle_update_help
+            fi
+            exec "$go_binary" "$@"
+            ;;
+    esac
     if [ "$leading" -eq 1 ]; then
         case "$arg" in
-            -h|--help)
-                exec "$go_binary" "$@"
-                ;;
             -?*)
                 has_leading=1
                 leading_count=$((leading_count + 1))
@@ -110,11 +194,40 @@ for arg in "$@"; do
         esac
         leading=0
     fi
-    command="$arg"
+    if [ -z "$command" ]; then
+        command="$arg"
+    elif [ -z "$subcommand" ]; then
+        # A flag after the command word is not the subcommand, and neither is
+        # the value of such a flag.
+        case "$arg" in
+            -?*)
+                case "$arg" in
+                    *=*) ;;
+                    *)
+                        if takes_value "$arg"; then
+                            skip_value=1
+                        fi
+                        ;;
+                esac
+                ;;
+            *) subcommand="$arg" ;;
+        esac
+    fi
 done
 
 case "$command" in
     update|idle-update)
+        ;;
+    help)
+        # A bare `help` prints the container menu; `help <command>` keeps the
+        # Go client, which owns the per-command pages.
+        if [ -z "$subcommand" ]; then
+            if [ "$has_leading" -eq 1 ]; then
+                refuse "$1 is not an option of 'help' in the container; run 'urnet-tools help' without it"
+            fi
+            container_help
+        fi
+        exec "$go_binary" "$@"
         ;;
     uninstall|reinstall|self-update|selfupdate|auto-update|autoupdate|auto-start|autostart|install-service|self-heal|selfheal|do-restart|__do-restart)
         printf "urnet-tools: '%s' is not supported in Docker; run urnet-docker on the host instead.\n" "$command" >&2
@@ -155,28 +268,31 @@ if [ "$has_leading" -eq 1 ]; then
         esac
         case "$name" in
             --tag)
-                if [ -n "$value" ] && [ "$command" = update ]; then
-                    carry_tag="$value"
-                    carry_tag_set=1
-                else
+                [ "$command" = update ] && [ -n "$value" ] || \
                     refuse "$name is not an option of '$label' in the container; run 'urnet-tools $label' without it"
-                fi
+                [ "$carry_tag_set" -eq 0 ] || \
+                    refuse "$name is repeated; run 'urnet-tools $label' with one $name"
+                carry_tag="$value"
+                carry_tag_set=1
                 ;;
             --threshold)
-                if [ -n "$value" ] && [ "$command" = idle-update ]; then
-                    carry_threshold="$value"
-                    carry_threshold_set=1
-                else
+                [ "$command" = idle-update ] && [ -n "$value" ] || \
                     refuse "$name is not an option of '$label' in the container; run 'urnet-tools $label' without it"
-                fi
+                [ "$carry_threshold_set" -eq 0 ] || \
+                    refuse "$name is repeated; run 'urnet-tools $label' with one $name"
+                carry_threshold="$value"
+                carry_threshold_set=1
                 ;;
             --window)
-                if [ -n "$value" ] && [ "$command" = idle-update ]; then
-                    carry_window="$value"
-                    carry_window_set=1
-                else
+                [ "$command" = idle-update ] && [ -n "$value" ] || \
                     refuse "$name is not an option of '$label' in the container; run 'urnet-tools $label' without it"
-                fi
+                [ "$carry_window_set" -eq 0 ] || \
+                    refuse "$name is repeated; run 'urnet-tools $label' with one $name"
+                carry_window="$value"
+                carry_window_set=1
+                ;;
+            --interval)
+                refuse_view_option "$name" "$label"
                 ;;
             *)
                 if host_selector "$name"; then
@@ -199,5 +315,38 @@ if [ "$has_leading" -eq 1 ]; then
     fi
     set -- "$op" "$@"
 fi
+
+# Host provider selectors and Go view options have no meaning on wrapper
+# commands inside the single-provider container, whether placed before or
+# after the command word.
+skip_next=0
+for arg in "$@"; do
+    if [ "$skip_next" -eq 1 ]; then
+        skip_next=0
+        continue
+    fi
+    case "$arg" in
+        --)
+            break
+            ;;
+        -?*)
+            name="$arg"
+            case "$arg" in
+                *=*) name="${arg%%=*}" ;;
+                *)
+                    if takes_value "$arg" && ! host_selector "$arg"; then
+                        skip_next=1
+                    fi
+                    ;;
+            esac
+            if host_selector "$name"; then
+                refuse "$name selects a provider on the host and has no meaning in the container; run 'urnet-tools $label' without it"
+            fi
+            if view_option "$name"; then
+                refuse_view_option "$name" "$label"
+            fi
+            ;;
+    esac
+done
 
 exec "$wrapper" "$@"
