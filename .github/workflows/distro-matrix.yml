@@ -454,6 +454,7 @@ jobs:
   # --------------------------------------------------------------------------
   distro-smoke:
     name: smoke (${{ matrix.slug }})
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')
     needs: build-binaries
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -568,6 +569,7 @@ jobs:
   # --------------------------------------------------------------------------
   distro-features:
     name: features (${{ matrix.slug }})
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')
     needs: build-binaries
     runs-on: ubuntu-latest
     timeout-minutes: 75
@@ -713,6 +715,7 @@ jobs:
   # --------------------------------------------------------------------------
   acceptance-matrix:
     name: acceptance matrix (debian:stable-slim)
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')
     needs: build-binaries
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -818,6 +821,7 @@ jobs:
   # --------------------------------------------------------------------------
   systemd:
     name: systemd (${{ matrix.slug }})
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')
     needs: build-binaries
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -1009,6 +1013,7 @@ jobs:
   # --------------------------------------------------------------------------
   windows:
     name: windows-latest (control-socket parity)
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -1162,6 +1167,7 @@ jobs:
   # --------------------------------------------------------------------------
   macos:
     name: macos (${{ matrix.os }})
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -1331,6 +1337,7 @@ jobs:
   # --------------------------------------------------------------------------
   freebsd:
     name: freebsd 14.5 (miner on a real kernel)
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

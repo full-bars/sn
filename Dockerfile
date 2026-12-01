@@ -71,8 +71,9 @@ RUN apk update && apk add --no-cache \
 # update path and the platform archives use.
 COPY --from=builder /app/miner_bin /app/urnetwork_${TARGETARCH}_stable
 # Go client kept as urnet-tools-go; /usr/local/bin/urnet-tools is the
-# dispatcher below, which routes update/idle-update to the verified shell
-# update wrapper (/app/urnet-tools.sh) and everything else here.
+# dispatcher below, which routes update/idle-update (even after leading flags)
+# to the verified shell update wrapper (/app/urnet-tools.sh), refuses
+# host-only commands in the container, and sends everything else here.
 COPY --from=builder /app/urnet_tools_bin /usr/local/bin/urnet-tools-go
 # The previous default image shipped urnet-docker; kept so
 # `docker exec <c> urnet-docker ...` and `--entrypoint urnet-docker` still work.

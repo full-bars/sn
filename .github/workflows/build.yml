@@ -386,6 +386,11 @@ jobs:
           chmod +x docker/scripts/test_exit75_restart.sh
           ./docker/scripts/test_exit75_restart.sh
 
+      - name: Miner entrypoint and urnet-tools dispatcher contract tests
+        run: |
+          chmod +x docker/miner/test_miner_entrypoint.sh
+          ./docker/miner/test_miner_entrypoint.sh
+
       - name: Miner stop SIGTERM forwarding tests
         run: |
           chmod +x docker/miner/test_miner_stop.sh
