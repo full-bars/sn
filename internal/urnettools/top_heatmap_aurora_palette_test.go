@@ -81,3 +81,18 @@ func TestHeatmapAuroraMonoUsesHealthSymbols(t *testing.T) {
 		t.Fatalf("same-bucket dead and up cells render identically as %q", dead)
 	}
 }
+
+func TestHeatmapAuroraMinorityDeadKeepsWorstSurvivorState(t *testing.T) {
+	m := newTestModel(tui.MonoTheme(), topProviders(1), &fakeClock{t: topBase})
+	m.proxyHeatmapStyle = heatmapAurora
+	m.proxyCells = []proxyCell{
+		{index: 1, state: ProxyCellDead},
+		{index: 2, state: ProxyCellDegraded},
+		{index: 3, state: ProxyCellDegraded},
+	}
+	b := tui.New(4, 3)
+	m.drawProxyAurora(b)
+	if got, want := b.Cell(0, 0).Rune, proxyCellASCII(ProxyCellDegraded); got != want {
+		t.Fatalf("minority-dead Aurora glyph = %q, want degraded %q", got, want)
+	}
+}

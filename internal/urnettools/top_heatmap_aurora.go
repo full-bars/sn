@@ -32,9 +32,12 @@ func (m *topModel) drawProxyAurora(b *tui.Buffer) {
 	for g := range sums {
 		start, end := g*len(cells)/groups, (g+1)*len(cells)/groups
 		dead, total := 0, 0
+		nonDeadState := ProxyCellUp
 		for _, c := range cells[start:end] {
 			if c.state == ProxyCellDead {
 				dead++
+			} else if c.state != ProxyCellParked && proxyCellSeverity(c.state) > proxyCellSeverity(nonDeadState) {
+				nonDeadState = c.state
 			}
 			if c.state == ProxyCellUp {
 				u := m.proxyUDPClassFor(c.index)
@@ -53,7 +56,7 @@ func (m *topModel) drawProxyAurora(b *tui.Buffer) {
 		}
 		sums[g].bucket = uint8(total / (end - start))
 		if dead*2 <= end-start && sums[g].state == ProxyCellDead {
-			sums[g].state = ProxyCellUp
+			sums[g].state = nonDeadState
 			// Nothing in the group reported a UDP verdict, so the promoted
 			// cell carries no evidence: leave it out of the UDP-ok shade.
 			if !sums[g].hasUp {

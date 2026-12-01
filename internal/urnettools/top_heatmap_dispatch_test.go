@@ -65,6 +65,31 @@ func TestHeatmapLocalityAggregatesCollidingCells(t *testing.T) {
 	}
 }
 
+func TestHeatmapBlocksPartitionsEveryProxyAcrossTiles(t *testing.T) {
+	m := topHeatGridModel(t, tui.MonoTheme(), 80)
+	m.proxyHeatmapStyle = heatmapBlocks
+	m.proxyCells[0].state = ProxyCellDead
+	b := tui.New(32, 8)
+	m.drawProxyHeatmap(b)
+
+	seen := make(map[int]bool, len(m.proxyCells))
+	deadPointFound := false
+	for point, indices := range m.proxyHeatmapHits {
+		for _, index := range indices {
+			seen[index] = true
+			if index == 0 && b.Cell(point.x, point.y).Rune == proxyCellASCII(ProxyCellDead) {
+				deadPointFound = true
+			}
+		}
+	}
+	if len(seen) != len(m.proxyCells) {
+		t.Fatalf("Blocks rendered %d of %d proxies", len(seen), len(m.proxyCells))
+	}
+	if !deadPointFound {
+		t.Fatal("Blocks did not preserve or expose the dead proxy in its aggregate tile")
+	}
+}
+
 func TestNonGlowGroupedPopupListsWorstFirst(t *testing.T) {
 	m := topHeatGridModel(t, tui.DefaultTheme(), 4)
 	m.proxyHeatmapStyle = heatmapAurora
