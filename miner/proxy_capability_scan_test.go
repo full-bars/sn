@@ -494,6 +494,7 @@ func TestStartProxyScanBoundsDiscovery(t *testing.T) {
 	releaseDiscovery := func() { releaseOnce.Do(func() { close(release) }) }
 	t.Cleanup(func() {
 		releaseDiscovery()
+		waitScanDiscoveryIdle()
 		runner.stopAndWait()
 	})
 	scanOnlineSettingsFn = func(time.Time, time.Time) ([]*connect.ProxySettings, error) {
