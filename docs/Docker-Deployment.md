@@ -22,7 +22,7 @@ With Docker RAM logs, the log follower may replay retained lines after a trim.
 > [!IMPORTANT]
 > **Host-Side vs. In-Container Tooling:**
 > - **`urnet-docker`** runs **on the Docker host** (outside the containers). It discovers provider containers, reads their in-container JWTs, and dispatches management tasks directly.
-> - **`urnet-tools`** runs **inside the container** (accessible via `docker exec -it <container> urnet-tools <command>`). `update` and `idle-update` route to the container update wrapper even after leading flags; host-only commands (`uninstall`, `reinstall`, `self-update`, `auto-update`, `auto-start`, `install-service`, `self-heal`, `do-restart`) are refused inside the container — use `urnet-docker` on the host instead.
+> - **`urnet-tools`** runs **inside the container** (accessible via `docker exec -it <container> urnet-tools <command>`). `update` and `idle-update` route to the container update wrapper even after leading flags (with unsupported options, repeated/empty value options, host selectors such as `--unit`/`--pid`, and `--interval` refused in one line with exit 2). A bare `help`, `-h`, or `--help` prints the container menu; `idle-update --help` prints the container's seconds-based options; `help <command>` and other per-command `--help` pages route to `urnet-tools-go`. Host-only commands (`uninstall`, `reinstall`, `self-update`, `auto-update`, `auto-start`, `install-service`, `self-heal`, `do-restart`) are refused inside the container — use `urnet-docker` on the host instead.
 
 Install `urnet-docker` once on the host (SHA-256 verified against the release API):
 

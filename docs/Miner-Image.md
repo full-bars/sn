@@ -115,7 +115,7 @@ and `AUTH` wins.
 |---|---|
 | `/app/urnetwork_<arch>_stable`, `provider` | the miner (the program whose usage is `provider ...`) |
 | `/app/urnet-tools.sh`, `urnet-tools-sh` | the verified shell update wrapper (`do_update`: release digest check, `update-pending` marker, respawn verification, Pelican refusal) |
-| `urnet-tools` | dispatcher: `update`/`idle-update` go to the shell wrapper (even after leading global flags), host-only commands (`uninstall`, `reinstall`, `self-update`, `auto-update`, `auto-start`, `install-service`, `self-heal`, `do-restart`) are refused in favor of `urnet-docker` on the host, and every other command (plus help forms) goes to the Go client |
+| `urnet-tools` | dispatcher: `update`/`idle-update` go to the shell wrapper (moving supported leading flags after the operation and refusing host selectors, `--interval`, repeated/empty values, or unsupported flags with exit 2), bare `help`/`-h`/`--help` prints the container menu, `idle-update --help` prints the container's seconds-based options, host-only commands (`uninstall`, `reinstall`, `self-update`, `auto-update`, `auto-start`, `install-service`, `self-heal`, `do-restart`) are refused in favor of `urnet-docker` on the host, and every other command (plus `help <command>` / per-command `--help`) goes to the Go client |
 | `urnet-tools-go` | the Go client |
 | `proxy-health`, `proxy-traffic`, `logs` | state-file helpers on PATH |
 | `/app/{entrypoint,start_miner,provider_env,jwt_verify,update_verify}.sh` | startup scripts and their helpers |
