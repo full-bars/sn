@@ -421,6 +421,85 @@ func TestScanResumedGenerationPreservesStartedTimestamp(t *testing.T) {
 }
 
 func TestScanDirectResultPreservesInterruptedStageSeparately(t *testing.T) {
+	t.Run("production partial UDP timeout preserves saved result after IPv6 completes", func(t *testing.T) {
+		state, runner := setupProxyScanControlTest(t, nil, nil, nil)
+		_ = state.set("udp_probe", "on")
+		_ = state.set("proxy_ipv6_probe", "on")
+		prevDirectLimit, prevDialLimit := proxyDirectLimit, directProbeDialLimit
+		prevUDPDial, prevTCPDial, prevIPv6Dial := nativeUDPDialFn, nativeTCPExitDialFn, nativeIPv6DialFn
+		prevStun, prevTCPServers, prevIPv6Targets := udpCheckStunServers, udpCheckTcpExitServers, nativeIPv6Targets
+		t.Cleanup(func() {
+			proxyDirectLimit, directProbeDialLimit = prevDirectLimit, prevDialLimit
+			nativeUDPDialFn, nativeTCPExitDialFn, nativeIPv6DialFn = prevUDPDial, prevTCPDial, prevIPv6Dial
+			udpCheckStunServers, udpCheckTcpExitServers, nativeIPv6Targets = prevStun, prevTCPServers, prevIPv6Targets
+		})
+		proxyDirectLimit = 600 * time.Millisecond
+		directProbeDialLimit = time.Second
+		stun, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
+		if err != nil {
+			t.Fatalf("listen stun: %v", err)
+		}
+		t.Cleanup(func() { _ = stun.Close() })
+		go func() {
+			buf := make([]byte, 1500)
+			for {
+				n, addr, readErr := stun.ReadFromUDP(buf)
+				if readErr != nil {
+					return
+				}
+				if n < 20 {
+					continue
+				}
+				response := fakeStunBindingSuccess(buf[4:8], buf[8:20], "127.0.0.1")
+				_, _ = stun.WriteToUDP(response, addr)
+			}
+		}()
+		udpCheckStunServers = []string{stun.LocalAddr().String()}
+		udpCheckTcpExitServers = []udpCheckTcpExitServer{{address: "198.51.100.54:80", host: "example.invalid"}}
+		nativeIPv6Targets = []string{"2001:db8::54"}
+		probeDirectFn = probeDirectCapability
+
+		client, peer := net.Pipe()
+		t.Cleanup(func() { _ = peer.Close() })
+		nativeTCPExitDialFn = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			if network == "tcp6" {
+				return nil, errors.New("IPv6 exit lookup unavailable")
+			}
+			go func() {
+				buf := make([]byte, 512)
+				_, _ = peer.Read(buf)
+				<-ctx.Done()
+			}()
+			return client, nil
+		}
+		nativeIPv6DialFn = func(context.Context, string) (net.Conn, error) {
+			conn, other := net.Pipe()
+			_ = other.Close()
+			return conn, nil
+		}
+
+		store := globalProxyUDPCheck
+		savedAt := time.Now().Add(-time.Hour).Round(0)
+		savedUDP := proxyUDPResult{Status: proxyUDPOK, TCPExit: "198.51.100.54", UDPExit: "198.51.100.54"}
+		store.recordDirect(savedUDP, v6Unknown, savedAt)
+
+		started, reason := startProxyScan(context.Background())
+		if !started || reason != "started" {
+			t.Fatalf("startProxyScan=(%v, %q)", started, reason)
+		}
+		runner.wait()
+		udpRes, v6Res, ok := store.directResult()
+		if !ok {
+			t.Fatal("directResult missing")
+		}
+		if udpRes.Status != savedUDP.Status || udpRes.TCPExit != savedUDP.TCPExit || udpRes.UDPExit != savedUDP.UDPExit {
+			t.Fatalf("interrupted partial UDP overwrote saved result: got %+v, want %+v", udpRes, savedUDP)
+		}
+		if v6Res != v6Yes {
+			t.Fatalf("completed IPv6 result=%v, want yes", v6Res)
+		}
+	})
+
 	t.Run("udp completed and ipv6 interrupted preserves saved ipv6", func(t *testing.T) {
 		prevDirectLimit := proxyDirectLimit
 		t.Cleanup(func() { proxyDirectLimit = prevDirectLimit })
