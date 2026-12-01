@@ -95,7 +95,7 @@ leading_selectors_only() {
                 shift
                 left=$((left - 1))
                 ;;
-            --unit=*|--user=*|--network=*|--network-id=*|--state-dir=*|--pid=*) ;;
+            --unit=*|--user=*|--network=*|--network-id=*|--state-dir=*|--pid=*|--no-logo) ;;
             *) return 1 ;;
         esac
     done
@@ -105,20 +105,39 @@ leading_selectors_only() {
 go_proxy_with_leading_selectors() {
     left=$1
     shift
-    while [ "$left" -gt 0 ]; do
-        opt=$1
+    tail_count=$(($# - left))
+    i=$left
+    while [ "$i" -gt 0 ]; do
+        set -- "$@" "$1"
         shift
-        left=$((left - 1))
-        case "$opt" in
-            --unit|--user|--network|--network-id|--state-dir|--pid)
-                value=$1
-                shift
-                left=$((left - 1))
-                set -- "$@" "$opt" "$value"
-                ;;
-            *) set -- "$@" "$opt" ;;
-        esac
+        i=$((i - 1))
     done
+    if [ "$tail_count" -ge 2 ]; then
+        cmd=$1
+        shift
+        case "$1" in
+            -?*)
+                rest_count=$((tail_count - 1))
+                while [ "$rest_count" -gt 0 ]; do
+                    set -- "$@" "$1"
+                    shift
+                    rest_count=$((rest_count - 1))
+                done
+                set -- "$cmd" "$@"
+                ;;
+            *)
+                sub=$1
+                shift
+                rest_count=$((tail_count - 2))
+                while [ "$rest_count" -gt 0 ]; do
+                    set -- "$@" "$1"
+                    shift
+                    rest_count=$((rest_count - 1))
+                done
+                set -- "$cmd" "$sub" "$@"
+                ;;
+        esac
+    fi
     exec "$go_binary" "$@"
 }
 
@@ -311,24 +330,30 @@ if [ "$has_leading" -eq 1 ]; then
         esac
         case "$name" in
             --tag)
-                [ "$command" = update ] && [ -n "$value" ] || \
+                [ "$command" = update ] || \
                     refuse "$name is not an option of '$label' in the container; run 'urnet-tools $label' without it"
+                [ -n "$value" ] || \
+                    refuse "$name requires a value; run 'urnet-tools $label' with $name <value>"
                 [ "$carry_tag_set" -eq 0 ] || \
                     refuse "$name is repeated; run 'urnet-tools $label' with one $name"
                 carry_tag="$value"
                 carry_tag_set=1
                 ;;
             --threshold)
-                [ "$command" = idle-update ] && [ -n "$value" ] || \
+                [ "$command" = idle-update ] || \
                     refuse "$name is not an option of '$label' in the container; run 'urnet-tools $label' without it"
+                [ -n "$value" ] || \
+                    refuse "$name requires a value; run 'urnet-tools $label' with $name <value>"
                 [ "$carry_threshold_set" -eq 0 ] || \
                     refuse "$name is repeated; run 'urnet-tools $label' with one $name"
                 carry_threshold="$value"
                 carry_threshold_set=1
                 ;;
             --window)
-                [ "$command" = idle-update ] && [ -n "$value" ] || \
+                [ "$command" = idle-update ] || \
                     refuse "$name is not an option of '$label' in the container; run 'urnet-tools $label' without it"
+                [ -n "$value" ] || \
+                    refuse "$name requires a value; run 'urnet-tools $label' with $name <value>"
                 [ "$carry_window_set" -eq 0 ] || \
                     refuse "$name is repeated; run 'urnet-tools $label' with one $name"
                 carry_window="$value"
@@ -361,11 +386,21 @@ fi
 
 # Host provider selectors and Go view options have no meaning on wrapper
 # commands inside the single-provider container, whether placed before or
-# after the command word.
+# after the command word. Repeated or empty value options for update /
+# idle-update are also refused across both positions.
 skip_next=0
+need_value_opt=""
+seen_tag=0
+seen_threshold=0
+seen_window=0
 for arg in "$@"; do
     if [ "$skip_next" -eq 1 ]; then
         skip_next=0
+        if [ -n "$need_value_opt" ]; then
+            [ -n "$arg" ] || \
+                refuse "$need_value_opt requires a value; run 'urnet-tools $label' with $need_value_opt <value>"
+            need_value_opt=""
+        fi
         continue
     fi
     case "$arg" in
@@ -374,8 +409,14 @@ for arg in "$@"; do
             ;;
         -?*)
             name="$arg"
+            has_eq=0
+            val=""
             case "$arg" in
-                *=*) name="${arg%%=*}" ;;
+                *=*)
+                    name="${arg%%=*}"
+                    val="${arg#*=}"
+                    has_eq=1
+                    ;;
                 *)
                     if takes_value "$arg" && ! host_selector "$arg"; then
                         skip_next=1
@@ -388,8 +429,46 @@ for arg in "$@"; do
             if view_option "$name"; then
                 refuse_view_option "$name" "$label"
             fi
+            case "$name" in
+                --tag)
+                    if [ "$command" = update ]; then
+                        if [ "$has_eq" -eq 1 ]; then
+                            [ -n "$val" ] || refuse "$name requires a value; run 'urnet-tools $label' with $name <value>"
+                        else
+                            need_value_opt="$name"
+                        fi
+                        [ "$seen_tag" -eq 0 ] || refuse "$name is repeated; run 'urnet-tools $label' with one $name"
+                        seen_tag=1
+                    fi
+                    ;;
+                --threshold)
+                    if [ "$command" = idle-update ]; then
+                        if [ "$has_eq" -eq 1 ]; then
+                            [ -n "$val" ] || refuse "$name requires a value; run 'urnet-tools $label' with $name <value>"
+                        else
+                            need_value_opt="$name"
+                        fi
+                        [ "$seen_threshold" -eq 0 ] || refuse "$name is repeated; run 'urnet-tools $label' with one $name"
+                        seen_threshold=1
+                    fi
+                    ;;
+                --window)
+                    if [ "$command" = idle-update ]; then
+                        if [ "$has_eq" -eq 1 ]; then
+                            [ -n "$val" ] || refuse "$name requires a value; run 'urnet-tools $label' with $name <value>"
+                        else
+                            need_value_opt="$name"
+                        fi
+                        [ "$seen_window" -eq 0 ] || refuse "$name is repeated; run 'urnet-tools $label' with one $name"
+                        seen_window=1
+                    fi
+                    ;;
+            esac
             ;;
     esac
 done
+if [ -n "$need_value_opt" ]; then
+    refuse "$need_value_opt requires a value; run 'urnet-tools $label' with $need_value_opt <value>"
+fi
 
 exec "$wrapper" "$@"

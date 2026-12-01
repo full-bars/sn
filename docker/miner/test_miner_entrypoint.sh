@@ -454,34 +454,38 @@ out="$(run_dispatch --threshold 0 --window 0 idle-update)"
 t "leading idle-update flags reach it after the operation" [ "$out" = "$(printf 'wrapper\n<idle-update>\n<--threshold>\n<0>\n<--window>\n<0>')" ]
 out="$(run_dispatch --window=0 idle-update)"
 t "a leading --window=value reaches idle-update as two words" [ "$out" = "$(printf 'wrapper\n<idle-update>\n<--window>\n<0>')" ]
-out="$(run_dispatch --tag v2 update --tag v1)"
-t "moved leading --tag keeps trailing --tag last" [ "$out" = "$(printf 'wrapper\n<update>\n<--tag>\n<v2>\n<--tag>\n<v1>')" ]
-out="$(run_dispatch --threshold 10 --window 20 idle-update --window 60)"
-t "moved leading idle-update flags keep trailing flags last" [ "$out" = "$(printf 'wrapper\n<idle-update>\n<--threshold>\n<10>\n<--window>\n<20>\n<--window>\n<60>')" ]
 
 # refuses <expected fragment> <args...>: one line on stderr naming the flag,
 # exit 2, nothing on stdout, and neither side is run.
 : > "$tmp/refuse.log"
 refuses() {
   local want="$1"; shift
-  local rc=0 out err lines
-  out="$(run_dispatch "$@" 2>/dev/null)" || rc=$?
-  if [ "$rc" -ne 2 ] || [ -n "$out" ]; then
-    printf '  %s: rc=%s want 2, stdout=[%s]\n' "$*" "$rc" "$out" >> "$tmp/refuse.log"
+  local rc=0 out_file="$tmp/refuse.out" err_file="$tmp/refuse.err" lines err
+  run_dispatch "$@" >"$out_file" 2>"$err_file" || rc=$?
+  if [ "$rc" -ne 2 ] || [ -s "$out_file" ]; then
+    printf '  %s: rc=%s want 2, stdout=[%s]\n' "$*" "$rc" "$(cat "$out_file")" >> "$tmp/refuse.log"
     return 1
   fi
-  err="$(run_dispatch "$@" 2>&1 >/dev/null)"
-  lines="$(printf '%s\n' "$err" | wc -l | tr -d ' ')"
+  if [ ! -s "$err_file" ]; then
+    printf '  %s: stderr is empty, want 1 line\n' "$*" >> "$tmp/refuse.log"
+    return 1
+  fi
+  lines="$(wc -l < "$err_file" | tr -d ' ')"
   if [ "$lines" -ne 1 ]; then
-    printf '  %s: %s lines on stderr, want 1: [%s]\n' "$*" "$lines" "$err" >> "$tmp/refuse.log"
+    printf '  %s: %s lines on stderr, want 1: [%s]\n' "$*" "$lines" "$(cat "$err_file")" >> "$tmp/refuse.log"
     return 1
   fi
+  err="$(cat "$err_file")"
   case "$err" in
     *"$want"*) return 0 ;;
   esac
   printf '  %s: message lacks [%s]: [%s]\n' "$*" "$want" "$err" >> "$tmp/refuse.log"
   return 1
 }
+
+t "repeated --tag across update is refused" refuses "--tag is repeated" --tag v2 update --tag v1
+t "repeated --window across idle-update is refused" refuses "--window is repeated" --threshold 10 --window 20 idle-update --window 60
+t "repeated trailing --tag after update is refused" refuses "--tag is repeated" update --tag v1 --tag v2
 
 # A boolean flag the operation does not parse, a flag that names a host
 # provider, a Go view option, a repeated or empty value option, and an unknown
@@ -498,10 +502,10 @@ t "a leading -f= before idle-update is refused" refuses "-f is not an option of 
 t "a leading -n before idle-update is refused" refuses "-n is not an option of 'idle-update'" -n idle-update
 t "a leading --dry-run before idle-update is refused" refuses "--dry-run is not an option of 'idle-update'" --dry-run idle-update
 t "a leading --tag before idle-update is refused" refuses "--tag is not an option of 'idle-update'" --tag v1 idle-update
-t "a leading --tag= before update is refused" refuses "--tag is not an option of 'update'" --tag= update
+t "a leading --tag= before update reports missing value" refuses "--tag requires a value" --tag= update
 t "a leading --threshold before update is refused" refuses "--threshold is not an option of 'update'" --threshold 0 update
-t "a leading --threshold= before idle-update is refused" refuses "--threshold is not an option of 'idle-update'" --threshold= idle-update
-t "a leading --window= before idle-update is refused" refuses "--window is not an option of 'idle-update'" --window= idle-update
+t "a leading --threshold= before idle-update reports missing value" refuses "--threshold requires a value" --threshold= idle-update
+t "a leading --window= before idle-update reports missing value" refuses "--window requires a value" --window= idle-update
 t "repeated leading --tag before update is refused" refuses "--tag is repeated" --tag first --tag second update
 t "repeated leading --threshold before idle-update is refused" refuses "--threshold is repeated" --threshold 1 --threshold 2 idle-update
 t "repeated leading --window before idle-update is refused" refuses "--window is repeated" --window 10 --window 20 idle-update
@@ -530,9 +534,7 @@ t "an unknown leading flag before update is refused" refuses "--bogus is not an 
 rc=0
 out="$(run_dispatch -f update 2>/dev/null)" || rc=$?
 t "a refused leading flag never runs either side" sh -c '[ "$1" -eq 2 ] && [ -z "$2" ]' _ "$rc" "$out"
-rc=0
-out="$(run_dispatch --unit u -f --state-dir=x update 2>&1)" || rc=$?
-t "a refused leading flag reports the first bad flag only" sh -c '[ "$1" -eq 2 ] && [ "$(printf "%s\n" "$2" | wc -l | tr -d " ")" -eq 1 ]' _ "$rc" "$out"
+t "a refused leading flag reports the first bad flag only" refuses "--unit selects a provider on the host" --unit u -f --state-dir=x update
 
 # A Go-bound command keeps its arguments in the original order: the client
 # accepts its global flags before the command word.
@@ -549,7 +551,13 @@ t "a leading --theme value before top keeps top the command" [ "$out" = "$(print
 out="$(run_dispatch --state-dir /tmp/s proxy summary)"
 t "a leading selector before a Go proxy command moves after its subcommand" [ "$out" = "$(printf 'go\n<proxy>\n<summary>\n<--state-dir>\n</tmp/s>')" ]
 out="$(run_dispatch --unit c proxy audit status)"
-t "a leading --unit before proxy audit moves after the subcommand" [ "$out" = "$(printf 'go\n<proxy>\n<audit>\n<status>\n<--unit>\n<c>')" ]
+t "a leading --unit before proxy audit moves after the subcommand" [ "$out" = "$(printf 'go\n<proxy>\n<audit>\n<--unit>\n<c>\n<status>')" ]
+out="$(run_dispatch --unit stale proxy audit status --unit current)"
+t "a leading --unit before proxy audit keeps trailing --unit last" [ "$out" = "$(printf 'go\n<proxy>\n<audit>\n<--unit>\n<stale>\n<status>\n<--unit>\n<current>')" ]
+out="$(run_dispatch --no-logo --unit c proxy audit status)"
+t "a leading --no-logo with selector before proxy audit normalizes after the subcommand" [ "$out" = "$(printf 'go\n<proxy>\n<audit>\n<--no-logo>\n<--unit>\n<c>\n<status>')" ]
+out="$(run_dispatch --unit stale proxy paste --file=x --unit current)"
+t "a leading --unit before proxy paste keeps trailing --unit last" [ "$out" = "$(printf 'go\n<proxy>\n<paste>\n<--unit>\n<stale>\n<--file=x>\n<--unit>\n<current>')" ]
 
 # The real wrapper, not a stub: it reads its first argument as the operation,
 # so these prove the operation really runs. Both stop before any network or
@@ -564,7 +572,7 @@ t "the real wrapper runs update when --tag=value leads" sh -c '[ "$1" -eq 1 ] &&
 out="$(PELICAN=yes rd --tag v9 update 2>&1)"
 t "the wrapper is never told the moved flag is the operation" sh -c '! printf "%s" "$1" | grep -q "Operation"' _ "$out"
 out="$(PELICAN=yes timeout 20 env URNET_TOOLS_WRAPPER="$UTS" URNET_TOOLS_GO_BINARY="$tmp/dd-go" "$dispatch" --threshold 0 --window 0 idle-update 2>&1)"; rc=$?
-t "the real wrapper runs idle-update with its leading values" sh -c 'printf "%s" "$2" | grep -q "Idle threshold met"' _ "$rc" "$out"
+t "the real wrapper runs idle-update with its leading values" sh -c '[ "$1" -eq 1 ] && printf "%s" "$2" | grep -q "Idle threshold met" && printf "%s" "$2" | grep -q "runtime updates are disabled under Pelican"' _ "$rc" "$out"
 out="$(PELICAN=yes rd -f update 2>&1)"
 t "the real wrapper never receives a refused flag" sh -c '! printf "%s" "$1" | grep -qE "Pelican|Operation"' _ "$out"
 rc=0
