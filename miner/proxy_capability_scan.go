@@ -431,6 +431,7 @@ func (self *proxyScanRunner) claim(cancel context.CancelFunc, done chan struct{}
 		return false
 	}
 	self.running = true
+	self.status = SnapshotProxyScan{Running: true}
 	self.cancel = cancel
 	self.done = done
 	return true
@@ -546,14 +547,15 @@ func startProxyScanFromControl(state *controlState) (bool, string) {
 // scan generation complete.
 func scanOnlineSettings(now time.Time, start time.Time) ([]*connect.ProxySettings, error) {
 	online := onlineProxyKeys()
-	proxyStateMu.Lock()
-	state, err := readProxyState()
+	state, err := func() (*ProxyState, error) {
+		proxyStateMu.Lock()
+		defer proxyStateMu.Unlock()
+		return readProxyState()
+	}()
 	if err != nil {
-		proxyStateMu.Unlock()
 		return nil, err
 	}
 	paid, trusted := udpPaidDesiredSet(state)
-	proxyStateMu.Unlock()
 	if !trusted {
 		return nil, errors.New("proxy source unavailable")
 	}
@@ -566,12 +568,14 @@ func scanOnlineSettings(now time.Time, start time.Time) ([]*connect.ProxySetting
 		copyOf := *settings
 		byKey[key] = &copyOf
 	}
-	release, err := acquireProxyLock()
-	if err != nil {
-		return nil, err
-	}
-	url, urlErr := readProxyURLState()
-	release()
+	url, urlErr := func() (*ProxyURLState, error) {
+		release, err := acquireProxyLock()
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		return readProxyURLState()
+	}()
 	if urlErr != nil {
 		return nil, urlErr
 	}
@@ -705,6 +709,7 @@ func startProxyScan(parent context.Context) (bool, string) {
 		status := runProxyScanWith(scanCtx, candidates, now, cfg)
 		directCtx, directCancel := context.WithTimeout(budgetCtx, directLimit)
 		directUDP, directIPv6 := probeDirectFn(directCtx)
+		directErr := directCtx.Err()
 		directCancel()
 		// A probe the scan's own deadline or shutdown cut short measured neither
 		// path, so the stored record stays in place instead of being replaced by
@@ -723,6 +728,13 @@ func startProxyScan(parent context.Context) (bool, string) {
 				}
 			}
 			globalProxyUDPCheck.recordDirect(directUDP, directIPv6, time.Now())
+		}
+		if status.Reason == "complete" && len(candidates) == 0 && (budgetCtx.Err() != nil || directErr != nil) {
+			if errors.Is(ctx.Err(), context.Canceled) {
+				status.Reason = "cancelled"
+			} else {
+				status.Reason = "deadline"
+			}
 		}
 		if status.Reason == "complete" {
 			globalProxyUDPCheck.markScanComplete()
@@ -752,13 +764,24 @@ func nativeUDPExit(ctx context.Context) (string, error) {
 			}
 			continue
 		}
+		stopCancel := context.AfterFunc(ctx, func() {
+			_ = conn.Close()
+		})
+		cleanup := func() {
+			stopCancel()
+			_ = conn.Close()
+		}
 		for attempt := 0; attempt < udpCheckStunAttempts; attempt++ {
 			if ctx.Err() != nil {
-				conn.Close()
+				cleanup()
 				return "", ctx.Err()
 			}
 			request, transaction := newStunBindingRequest()
 			if _, err := conn.Write(request); err != nil {
+				if ctx.Err() != nil {
+					cleanup()
+					return "", ctx.Err()
+				}
 				break
 			}
 			readDeadline := time.Now().Add(udpCheckReplyTimeout)
@@ -770,12 +793,18 @@ func nativeUDPExit(ctx context.Context) (string, error) {
 			n, err := conn.Read(buffer)
 			if err == nil {
 				if ip, ok := parseStunMappedAddress(buffer[:n], transaction); ok {
-					conn.Close()
+					cleanup()
 					return ip.String(), nil
 				}
+			} else if ctx.Err() != nil {
+				cleanup()
+				return "", ctx.Err()
 			}
 		}
-		conn.Close()
+		cleanup()
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
 	}
 	return "", errors.New("no STUN server answered the native UDP check")
 }
@@ -793,14 +822,24 @@ func nativeTCPExit(ctx context.Context, network string, server udpCheckTcpExitSe
 		return "", err
 	}
 	defer conn.Close()
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = conn.Close()
+	})
+	defer stopCancel()
 	if deadline, ok := dialCtx.Deadline(); ok {
 		conn.SetDeadline(deadline)
 	}
 	if _, err := fmt.Fprintf(conn, "GET / HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n", server.host); err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		return "", err
 	}
 	body, err := io.ReadAll(io.LimitReader(conn, tcpExitReplyMaxBytes+4096))
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		return "", err
 	}
 	text := string(body)
@@ -821,6 +860,9 @@ var nativeIPv6Targets = []string{"2606:4700:4700::1111", "2001:4860:4860::8888"}
 
 func nativeIPv6Capability(ctx context.Context) v6Verdict {
 	for _, target := range nativeIPv6Targets {
+		if ctx.Err() != nil {
+			break
+		}
 		ip := net.ParseIP(target)
 		if ip == nil || ip.To4() != nil {
 			continue
@@ -868,6 +910,9 @@ func probeDirectCapability(ctx context.Context) (proxyUDPResult, v6Verdict) {
 	}
 	var tcpExit string
 	for _, server := range udpCheckTcpExitServers {
+		if ctx.Err() != nil {
+			break
+		}
 		if found, exitErr := nativeTCPExit(ctx, "tcp4", server); exitErr == nil {
 			tcpExit = found
 			break
