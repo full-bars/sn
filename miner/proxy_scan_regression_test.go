@@ -3,11 +3,13 @@ package miner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -335,4 +337,538 @@ func TestScanCancelledDirectOnlyNotMarkedComplete(t *testing.T) {
 	if complete {
 		t.Fatal("cancelled direct-only scan was marked complete")
 	}
+}
+
+func TestV6PinControllerForceProbeStoppedNoAddWaitRace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v6_ledger.json")
+	ledger := loadV6Ledger(path, nil)
+	controller := newV6PinController(ledger, newV6LedgerPersister(path, ledger, false))
+	controller.log = func(string, ...any) {}
+
+	var probeCalls atomic.Int32
+	controller.runProbe = func(context.Context, v6ProbeSettings) v6ProbeRound {
+		probeCalls.Add(1)
+		return v6ProbeRound{verdict: v6Yes}
+	}
+
+	settings := testProxy("198.51.100.70:1080")
+	stopSlot := controller.register(context.Background(), settings, "stop-race", &fakePinDevice{},
+		"wss://connect-v6.test.invalid", "wss://connect-v4.test.invalid")
+	t.Cleanup(stopSlot)
+
+	stopCtrl := controller.start(context.Background())
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				controller.forceProbe(context.Background(), settings)
+			}
+		}()
+	}
+	stopCtrl()
+	wg.Wait()
+
+	before := probeCalls.Load()
+	if _, ran := controller.forceProbe(context.Background(), settings); ran {
+		t.Fatal("forceProbe ran after controller stopped")
+	}
+	if probeCalls.Load() != before {
+		t.Fatal("runProbe was invoked after controller stopped")
+	}
+}
+
+func TestV6PinControllerForceProbeWaiterWakesOnStop(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v6_ledger.json")
+	ledger := loadV6Ledger(path, nil)
+	controller := newV6PinController(ledger, newV6LedgerPersister(path, ledger, false))
+	controller.log = func(string, ...any) {}
+
+	entered := make(chan struct{}, v6ProbeConcurrency)
+	release := make(chan struct{})
+	controller.runProbe = func(ctx context.Context, _ v6ProbeSettings) v6ProbeRound {
+		entered <- struct{}{}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return v6ProbeRound{verdict: v6Yes}
+	}
+
+	// Fill all worker slots with active probes.
+	var busyWg sync.WaitGroup
+	for i := range v6ProbeConcurrency {
+		s := testProxy(fmt.Sprintf("198.51.100.%d:1080", 80+i))
+		stopSlot := controller.register(context.Background(), s, "busy", &fakePinDevice{},
+			"wss://connect-v6.test.invalid", "wss://connect-v4.test.invalid")
+		t.Cleanup(stopSlot)
+		busyWg.Add(1)
+		go func(ps *connect.ProxySettings) {
+			defer busyWg.Done()
+			controller.forceProbe(context.Background(), ps)
+		}(s)
+		<-entered
+	}
+
+	waiterSettings := testProxy("198.51.100.99:1080")
+	stopWaiter := controller.register(context.Background(), waiterSettings, "waiter", &fakePinDevice{},
+		"wss://connect-v6.test.invalid", "wss://connect-v4.test.invalid")
+	t.Cleanup(stopWaiter)
+
+	stopCtrl := controller.start(context.Background())
+
+	waiterDone := make(chan bool, 1)
+	go func() {
+		_, ran := controller.forceProbe(context.Background(), waiterSettings)
+		waiterDone <- ran
+	}()
+
+	// Wait until the waiter has parked on forceWake.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		controller.mu.Lock()
+		parked := controller.forceWake != nil
+		controller.mu.Unlock()
+		if parked {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("forceProbe waiter never parked")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// Unblock busy workers and stop controller; waiter must exit without running.
+	close(release)
+	stopCtrl()
+	busyWg.Wait()
+
+	select {
+	case ran := <-waiterDone:
+		if ran {
+			t.Fatal("waiter ran after controller stop")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("forceProbe waiter remained blocked after controller stop")
+	}
+}
+
+func TestV6PinControllerForceProbeCancelledDoesNotPoisonLedger(t *testing.T) {
+	t.Run("cancelled unknown", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "v6_ledger.json")
+		now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+		ledger := newV6Ledger(func() time.Time { return now })
+		controller := newV6PinController(ledger, newV6LedgerPersister(path, ledger, false))
+		controller.now = func() time.Time { return now }
+		controller.log = func(string, ...any) {}
+
+		entered := make(chan struct{})
+		controller.runProbe = func(ctx context.Context, _ v6ProbeSettings) v6ProbeRound {
+			close(entered)
+			<-ctx.Done()
+			return v6ProbeRound{verdict: v6Unknown}
+		}
+
+		settings := testProxy("198.51.100.110:1080")
+		stopSlot := controller.register(context.Background(), settings, "cancel-unknown", &fakePinDevice{},
+			"wss://connect-v6.test.invalid", "wss://connect-v4.test.invalid")
+		t.Cleanup(stopSlot)
+
+		var slot *v6PinSlot
+		controller.mu.Lock()
+		for s := range controller.slots {
+			slot = s
+		}
+		initialNext := slot.nextProbe
+		controller.mu.Unlock()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan bool, 1)
+		go func() {
+			_, ran := controller.forceProbe(ctx, settings)
+			done <- ran
+		}()
+		<-entered
+		cancel()
+
+		if ran := <-done; ran {
+			t.Fatal("cancelled unknown probe reported ran=true")
+		}
+		if _, ok := ledger.entry(settings.Key()); ok {
+			t.Fatal("cancelled probe poisoned ledger with synthetic v6Unknown")
+		}
+		controller.mu.Lock()
+		gotRetry := slot.unknownRetry
+		gotNext := slot.nextProbe
+		controller.mu.Unlock()
+		if gotRetry != 0 || !gotNext.Equal(initialNext) {
+			t.Fatalf("cancelled probe modified backoff: retry=%v next=%v, want 0 and %v", gotRetry, gotNext, initialNext)
+		}
+	})
+
+	t.Run("cancelled after completed verdict", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "v6_ledger.json")
+		ledger := loadV6Ledger(path, nil)
+		controller := newV6PinController(ledger, newV6LedgerPersister(path, ledger, false))
+		controller.log = func(string, ...any) {}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		controller.runProbe = func(context.Context, v6ProbeSettings) v6ProbeRound {
+			cancel()
+			return v6ProbeRound{verdict: v6Yes}
+		}
+
+		settings := testProxy("198.51.100.111:1080")
+		stopSlot := controller.register(context.Background(), settings, "cancel-completed", &fakePinDevice{},
+			"wss://connect-v6.test.invalid", "wss://connect-v4.test.invalid")
+		t.Cleanup(stopSlot)
+
+		round, ran := controller.forceProbe(ctx, settings)
+		if !ran || round.verdict != v6Yes {
+			t.Fatalf("completed verdict on cancelled ctx = (%v, %v), want (yes, true)", round.verdict, ran)
+		}
+		if got := ledger.Verdict(settings.Key()); got != v6Yes {
+			t.Fatalf("ledger verdict = %v, want yes", got)
+		}
+	})
+}
+
+func TestV6PinControllerForceProbeWakesIndependentOfSchedulerWake(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v6_ledger.json")
+	ledger := loadV6Ledger(path, nil)
+	controller := newV6PinController(ledger, newV6LedgerPersister(path, ledger, false))
+	controller.log = func(string, ...any) {}
+
+	entered := make(chan struct{}, v6ProbeConcurrency+2)
+	release := make(chan struct{})
+	controller.runProbe = func(ctx context.Context, settings v6ProbeSettings) v6ProbeRound {
+		entered <- struct{}{}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return v6ProbeRound{verdict: v6Yes}
+	}
+
+	var busyWg sync.WaitGroup
+	for i := range v6ProbeConcurrency {
+		s := testProxy(fmt.Sprintf("198.51.100.%d:1080", 120+i))
+		stopSlot := controller.register(context.Background(), s, "busy", &fakePinDevice{},
+			"wss://connect-v6.test.invalid", "wss://connect-v4.test.invalid")
+		t.Cleanup(stopSlot)
+		busyWg.Add(1)
+		go func(ps *connect.ProxySettings) {
+			defer busyWg.Done()
+			controller.forceProbe(context.Background(), ps)
+		}(s)
+		<-entered
+	}
+
+	// Simulate the scheduler aggressively consuming controller.wake.
+	drainDone := make(chan struct{})
+	stopDrain := make(chan struct{})
+	go func() {
+		defer close(drainDone)
+		for {
+			select {
+			case <-controller.wake:
+			case <-stopDrain:
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		close(stopDrain)
+		<-drainDone
+	})
+
+	waiter1 := testProxy("198.51.100.130:1080")
+	waiter2 := testProxy("198.51.100.131:1080")
+	for _, s := range []*connect.ProxySettings{waiter1, waiter2} {
+		stopSlot := controller.register(context.Background(), s, "waiter", &fakePinDevice{},
+			"wss://connect-v6.test.invalid", "wss://connect-v4.test.invalid")
+		t.Cleanup(stopSlot)
+	}
+
+	results := make(chan bool, 2)
+	for _, s := range []*connect.ProxySettings{waiter1, waiter2} {
+		go func(ps *connect.ProxySettings) {
+			_, ran := controller.forceProbe(context.Background(), ps)
+			results <- ran
+		}(s)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		controller.mu.Lock()
+		parked := controller.forceWake != nil
+		controller.mu.Unlock()
+		if parked {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("forceProbe waiters never parked")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	close(release)
+	busyWg.Wait()
+
+	for i := range 2 {
+		select {
+		case ran := <-results:
+			if !ran {
+				t.Fatalf("waiter %d returned ran=false", i)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("waiter %d was stranded after scheduler consumed wake", i)
+		}
+	}
+}
+
+func TestScanDirectProbeUsesStageSnapshotWhenSwitchFlipsMidScan(t *testing.T) {
+	prevState, prevRunner, prevSettings, prevCheck, prevDirect, prevStore, prevUDPDial, prevV6Dial, prevTargets, prevPins :=
+		globalControlState, globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn, globalProxyUDPCheck, nativeUDPDialFn, nativeIPv6DialFn, nativeIPv6Targets, currentV6Pins()
+	t.Cleanup(func() {
+		globalControlState, globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn, globalProxyUDPCheck, nativeUDPDialFn, nativeIPv6DialFn, nativeIPv6Targets =
+			prevState, prevRunner, prevSettings, prevCheck, prevDirect, prevStore, prevUDPDial, prevV6Dial, prevTargets
+		setProcessV6Pins(prevPins)
+	})
+	// The v6 controller's independent schedule can legitimately react to a
+	// live switch change. Keep this test focused on the direct probe's scan
+	// snapshot by removing any process-wide scheduler from the test fixture.
+	setProcessV6Pins(nil)
+
+	nativeIPv6Targets = []string{"2001:db8::1"}
+	nativeUDPDialFn = func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("no udp dial")
+	}
+
+	setSwitch := func(state *controlState, key, value string) {
+		state.mu.Lock()
+		state.values[key] = value
+		state.mu.Unlock()
+	}
+
+	t.Run("ipv6 turned off mid-scan still measures snapshotted stage", func(t *testing.T) {
+		state := newControlState()
+		setSwitch(state, "proxy_udp_probe", "on")
+		setSwitch(state, "proxy_ipv6_probe", "on")
+		globalControlState = state
+		globalProxyScanRunner = &proxyScanRunner{}
+		store := newProxyUDPCheckStore(nil)
+		store.recordDirect(proxyUDPResult{Status: proxyUDPOK, TCPExit: "198.51.100.1", UDPExit: "198.51.100.1"}, v6Yes, time.Now().Add(-time.Hour))
+		globalProxyUDPCheck = store
+		probeDirectFn = probeDirectCapability
+
+		var v6Dials atomic.Int32
+		nativeIPv6DialFn = func(context.Context, string) (net.Conn, error) {
+			v6Dials.Add(1)
+			c1, c2 := net.Pipe()
+			_ = c2.Close()
+			return c1, nil
+		}
+		scanOnlineSettingsFn = func(time.Time, time.Time) ([]*connect.ProxySettings, error) {
+			return []*connect.ProxySettings{{Network: "tcp", Address: "198.51.100.140:1080"}}, nil
+		}
+		scanCheckFn = func(context.Context, *connect.ProxySettings, time.Time) proxyUDPResult {
+			// Flip IPv6 switch off mid-scan.
+			setSwitch(state, "proxy_ipv6_probe", "off")
+			return proxyUDPResult{Status: proxyUDPOK}
+		}
+
+		started, reason := startProxyScan(context.Background())
+		if !started || reason != "started" {
+			t.Fatalf("startProxyScan=(%v, %q)", started, reason)
+		}
+		globalProxyScanRunner.wait()
+
+		if v6Dials.Load() == 0 {
+			t.Fatal("probeDirectCapability skipped snapshotted ipv6 stage after live switch turned off")
+		}
+		_, gotV6, ok := store.directResult()
+		if !ok || gotV6 != v6Yes {
+			t.Fatalf("direct v6=(%v, %v), want (yes, true)", gotV6, ok)
+		}
+	})
+
+	t.Run("ipv6 turned on mid-scan preserves saved direct v6", func(t *testing.T) {
+		state := newControlState()
+		setSwitch(state, "proxy_udp_probe", "on")
+		setSwitch(state, "proxy_ipv6_probe", "off")
+		globalControlState = state
+		globalProxyScanRunner = &proxyScanRunner{}
+		store := newProxyUDPCheckStore(nil)
+		store.recordDirect(proxyUDPResult{Status: proxyUDPOK, TCPExit: "198.51.100.1", UDPExit: "198.51.100.1"}, v6Yes, time.Now().Add(-time.Hour))
+		globalProxyUDPCheck = store
+		probeDirectFn = probeDirectCapability
+
+		var v6Dials atomic.Int32
+		nativeIPv6DialFn = func(context.Context, string) (net.Conn, error) {
+			v6Dials.Add(1)
+			return nil, errors.New("no v6")
+		}
+		scanOnlineSettingsFn = func(time.Time, time.Time) ([]*connect.ProxySettings, error) {
+			return []*connect.ProxySettings{{Network: "tcp", Address: "198.51.100.141:1080"}}, nil
+		}
+		scanCheckFn = func(context.Context, *connect.ProxySettings, time.Time) proxyUDPResult {
+			setSwitch(state, "proxy_ipv6_probe", "on")
+			return proxyUDPResult{Status: proxyUDPOK}
+		}
+
+		started, reason := startProxyScan(context.Background())
+		if !started || reason != "started" {
+			t.Fatalf("startProxyScan=(%v, %q)", started, reason)
+		}
+		globalProxyScanRunner.wait()
+
+		if v6Dials.Load() != 0 {
+			t.Fatalf("probeDirectCapability ran ipv6 stage (%d dials) despite snapshotted ipv6=off", v6Dials.Load())
+		}
+		_, gotV6, ok := store.directResult()
+		if !ok || gotV6 != v6Yes {
+			t.Fatalf("direct v6=(%v, %v), want preserved (yes, true)", gotV6, ok)
+		}
+	})
+}
+
+func TestScanNotMarkedCompleteWhenV6StageSkipped(t *testing.T) {
+	prevState, prevRunner, prevSettings, prevCheck, prevDirect, prevStore, prevPins :=
+		globalControlState, globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn, globalProxyUDPCheck, currentV6Pins()
+	t.Cleanup(func() {
+		globalControlState, globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn, globalProxyUDPCheck =
+			prevState, prevRunner, prevSettings, prevCheck, prevDirect, prevStore
+		setProcessV6Pins(prevPins)
+	})
+
+	t.Run("slot already probing", func(t *testing.T) {
+		state := newControlState()
+		state.mu.Lock()
+		state.values["proxy_udp_probe"] = "on"
+		state.values["proxy_ipv6_probe"] = "on"
+		state.mu.Unlock()
+		globalControlState = state
+		globalProxyScanRunner = &proxyScanRunner{}
+		store := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
+			return proxyUDPResult{Status: proxyUDPOK}
+		})
+		globalProxyUDPCheck = store
+		probeDirectFn = func(context.Context) (proxyUDPResult, v6Verdict) {
+			return proxyUDPResult{Status: proxyUDPOK}, v6Yes
+		}
+
+		path := filepath.Join(t.TempDir(), "v6_ledger.json")
+		ledger := loadV6Ledger(path, nil)
+		controller := newV6PinController(ledger, newV6LedgerPersister(path, ledger, false))
+		controller.log = func(string, ...any) {}
+		controller.runProbe = func(context.Context, v6ProbeSettings) v6ProbeRound {
+			return v6ProbeRound{verdict: v6Yes}
+		}
+		setProcessV6Pins(controller)
+
+		settings := testProxy("198.51.100.150:1080")
+		stopSlot := controller.register(context.Background(), settings, "busy-slot", &fakePinDevice{},
+			"wss://connect-v6.test.invalid", "wss://connect-v4.test.invalid")
+		t.Cleanup(stopSlot)
+
+		// Hold the slot as already probing so forceProbe returns early.
+		controller.mu.Lock()
+		for slot := range controller.slots {
+			slot.probing = true
+		}
+		controller.mu.Unlock()
+
+		scanOnlineSettingsFn = func(time.Time, time.Time) ([]*connect.ProxySettings, error) {
+			return []*connect.ProxySettings{settings}, nil
+		}
+
+		started, reason := startProxyScan(context.Background())
+		if !started || reason != "started" {
+			t.Fatalf("startProxyScan=(%v, %q)", started, reason)
+		}
+		globalProxyScanRunner.wait()
+
+		status := proxyScanState()
+		if status.Reason != "partial" {
+			t.Fatalf("reason=%q, want partial when v6 stage was skipped", status.Reason)
+		}
+		store.mu.Lock()
+		complete := store.scanComplete
+		store.mu.Unlock()
+		if complete {
+			t.Fatal("scan generation was marked complete despite skipped v6 stage")
+		}
+
+		// Once the slot is free, resuming the generation must re-select it and complete.
+		controller.mu.Lock()
+		for slot := range controller.slots {
+			slot.probing = false
+		}
+		controller.mu.Unlock()
+
+		started, reason = startProxyScan(context.Background())
+		if !started || reason != "started" {
+			t.Fatalf("resumed startProxyScan=(%v, %q)", started, reason)
+		}
+		globalProxyScanRunner.wait()
+
+		status = proxyScanState()
+		if status.Reason != "complete" || status.Checked != 1 {
+			t.Fatalf("resumed status=%+v, want complete with checked=1", status)
+		}
+		store.mu.Lock()
+		complete = store.scanComplete
+		store.mu.Unlock()
+		if !complete {
+			t.Fatal("resumed scan generation was not marked complete")
+		}
+	})
+
+	t.Run("slot unavailable", func(t *testing.T) {
+		state := newControlState()
+		state.mu.Lock()
+		state.values["proxy_udp_probe"] = "on"
+		state.values["proxy_ipv6_probe"] = "on"
+		state.mu.Unlock()
+		globalControlState = state
+		globalProxyScanRunner = &proxyScanRunner{}
+		store := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
+			return proxyUDPResult{Status: proxyUDPOK}
+		})
+		globalProxyUDPCheck = store
+		probeDirectFn = func(context.Context) (proxyUDPResult, v6Verdict) {
+			return proxyUDPResult{Status: proxyUDPOK}, v6Yes
+		}
+
+		path := filepath.Join(t.TempDir(), "v6_ledger.json")
+		ledger := loadV6Ledger(path, nil)
+		controller := newV6PinController(ledger, newV6LedgerPersister(path, ledger, false))
+		controller.log = func(string, ...any) {}
+		setProcessV6Pins(controller)
+
+		settings := testProxy("198.51.100.151:1080")
+		scanOnlineSettingsFn = func(time.Time, time.Time) ([]*connect.ProxySettings, error) {
+			return []*connect.ProxySettings{settings}, nil
+		}
+
+		started, reason := startProxyScan(context.Background())
+		if !started || reason != "started" {
+			t.Fatalf("startProxyScan=(%v, %q)", started, reason)
+		}
+		globalProxyScanRunner.wait()
+
+		status := proxyScanState()
+		if status.Reason != "partial" {
+			t.Fatalf("reason=%q, want partial when v6 slot unavailable", status.Reason)
+		}
+		store.mu.Lock()
+		complete := store.scanComplete
+		store.mu.Unlock()
+		if complete {
+			t.Fatal("scan generation was marked complete despite unavailable v6 slot")
+		}
+	})
 }

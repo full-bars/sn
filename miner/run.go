@@ -1337,11 +1337,17 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			return err
 		}
 	}
-	// A scan started over the control socket follows this context. Join it
-	// after the socket closes and before the final state flushes so its probe
-	// results are written while the process is still alive.
-	defer globalProxyScanRunner.stopAndWait()
-	defer controlSocket.finish()
+	// A scan started over the control socket follows this context. Close the
+	// socket and join any running scan before the v6 pin controller stops and
+	// before final state flushes, while keeping safe cleanup on early returns.
+	var stopControlAndScanOnce sync.Once
+	stopControlAndScan := func() {
+		stopControlAndScanOnce.Do(func() {
+			controlSocket.finish()
+			globalProxyScanRunner.stopAndWait()
+		})
+	}
+	defer stopControlAndScan()
 	// The handoff trigger: SIGUSR2 on Unix and the control socket's hotswap
 	// command both run the parent-side handoff. A spawned candidate starts its
 	// own listener and trigger in the takeover continuation, once the parent
@@ -1527,7 +1533,11 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	v6Pins := newV6PinController(v6Verdicts, newV6LedgerPersister(v6LedgerPath, v6Verdicts, !self.hotSwapCandidate))
 	setProcessV6Pins(v6Pins)
 	defer setProcessV6Pins(nil)
-	defer v6Pins.start(ctx)()
+	stopV6Pins := v6Pins.start(ctx)
+	defer func() {
+		stopControlAndScan()
+		stopV6Pins()
+	}()
 
 	// events.log records the start of this run - version, pid, host - once
 	// its identity is staged and before any provider child starts, the same

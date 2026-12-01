@@ -625,7 +625,10 @@ func TestScanUsesExistingV6Ledger(t *testing.T) {
 	if got := ledger.Verdict(settings.Key()); got != v6Unknown {
 		t.Fatalf("verdict before scan = %v, want unknown", got)
 	}
-	round := controller.forceProbe(context.Background(), settings)
+	round, ran := controller.forceProbe(context.Background(), settings)
+	if !ran {
+		t.Fatal("forceProbe reported not run")
+	}
 	if round.verdict != v6Yes {
 		t.Fatalf("forced round verdict = %v, want yes", round.verdict)
 	}
