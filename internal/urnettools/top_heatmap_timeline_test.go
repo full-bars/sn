@@ -60,3 +60,36 @@ func TestSelectProviderIndexClearsTimeline(t *testing.T) {
 		t.Fatalf("switch back kept %d samples", len(m.proxyTimeline))
 	}
 }
+
+func TestHeatmapTimelineResetsWhenProxyIndexSetChanges(t *testing.T) {
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	m.proxyHeatmapStyle = heatmapTimeline
+	m.proxyCells = []proxyCell{
+		{index: 1, state: ProxyCellUp, bucket: 6},
+		{index: 2, state: ProxyCellUp, bucket: 6},
+		{index: 3, state: ProxyCellUp, bucket: 6},
+		{index: 4, state: ProxyCellUp, bucket: 6},
+	}
+	b := tui.New(80, 20)
+	m.drawProxyTimeline(b)
+	if len(m.proxyTimeline) != 1 {
+		t.Fatalf("initial sample count = %d, want 1", len(m.proxyTimeline))
+	}
+
+	// Keep the row count and time fixed while replacing every proxy index.
+	m.proxyCells = []proxyCell{
+		{index: 21, state: ProxyCellDead},
+		{index: 22, state: ProxyCellDead},
+		{index: 23, state: ProxyCellDead},
+		{index: 24, state: ProxyCellDead},
+	}
+	m.drawProxyTimeline(b)
+	if len(m.proxyTimeline) != 1 {
+		t.Fatalf("changed index set kept %d samples, want a fresh sample", len(m.proxyTimeline))
+	}
+	for g, cell := range m.proxyTimeline[0].cells {
+		if cell.state != ProxyCellDead {
+			t.Fatalf("row %d kept old proxy history: %+v", g, cell)
+		}
+	}
+}

@@ -13,6 +13,7 @@ func (m *topModel) drawProxyAurora(b *tui.Buffer) {
 	if w == 0 || h < 2 || len(m.proxyCells) == 0 {
 		return
 	}
+	m.proxyHeatmapHits = make(map[proxyHeatmapPoint][]int)
 	// The classic grid hit test does not describe these index ranges.
 	m.proxyGridW, m.proxyGridH = 0, 0
 	cells := append([]proxyCell(nil), m.proxyCells...)
@@ -61,28 +62,36 @@ func (m *topModel) drawProxyAurora(b *tui.Buffer) {
 		}
 	}
 	phase := float64(now.UnixNano()) / 1e9 * 0.8
+	hitGroups := make([][]int, groups)
+	for g := range hitGroups {
+		start, end := g*len(cells)/groups, (g+1)*len(cells)/groups
+		hitGroups[g] = make([]int, end-start)
+		for i, c := range cells[start:end] {
+			hitGroups[g][i] = c.index
+		}
+	}
 	for y := 0; y < h-1; y++ {
 		for x := 0; x < w; x++ {
-			s := sums[x*groups/w]
+			g := x * groups / w
+			s := sums[g]
+			m.proxyHeatmapHits[proxyHeatmapPoint{x: x, y: y}] = hitGroups[g]
 			wave := (math.Sin(float64(x)*0.17+float64(y)*0.42-phase) + 1) / 2
 			level := min(3, int(wave*1.5+float64(s.bucket)/3))
 			var glyph rune
 			var style tui.Style
 			if m.proxyHeatmapIPv6 {
 				style = m.proxyIPv6Style(s.ipv6)
-				if m.theme.Name == "mono" || m.theme.Name == "colorblind" {
+				if m.theme.Name == "mono" || m.theme.Name == "colorblind" || m.theme.ASCII {
 					glyph = proxyIPv6ASCII(s.ipv6)
-				} else if m.theme.ASCII {
-					glyph = []rune{'.', ':', '+', '#'}[level]
 				} else {
 					glyph = []rune{'░', '▒', '▓', '█'}[level]
 				}
 			} else {
 				style = m.proxyCellStyleWithUDP(s.state, uint8(level*2), s.udp)
-				if m.theme.ASCII {
-					glyph = []rune{'.', ':', '+', '#'}[level]
-				} else if m.theme.Name == "mono" || m.theme.Name == "colorblind" {
+				if m.theme.Name == "mono" || m.theme.Name == "colorblind" || (m.theme.ASCII && s.state != ProxyCellUp) {
 					glyph = proxyCellASCII(s.state)
+				} else if m.theme.ASCII {
+					glyph = []rune{'.', ':', '+', '#'}[level]
 				} else {
 					glyph = []rune{'░', '▒', '▓', '█'}[level]
 				}

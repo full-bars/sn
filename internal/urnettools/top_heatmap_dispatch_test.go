@@ -1,6 +1,7 @@
 package urnettools
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/urfoundation/sn/internal/tui"
@@ -16,6 +17,132 @@ func TestHeatmapTimelineDraws(t *testing.T) {
 		if got.String() == glow.String() {
 			t.Fatalf("n=%d: Timeline must differ from Glow", n)
 		}
+	}
+}
+
+func TestNonGlowHeatmapCellsSupportProxyDetails(t *testing.T) {
+	styles := []heatmapStyle{heatmapAurora, heatmapSonar, heatmapLocality, heatmapBlocks, heatmapTimeline}
+	for _, style := range styles {
+		t.Run(style.String(), func(t *testing.T) {
+			m := topHeatGridModel(t, tui.DefaultTheme(), 12)
+			m.proxyHeatmapStyle = style
+			m.proxyPopupRect = tui.Rect{X: 0, Y: 0, W: 80, H: 20}
+			m.drawProxyHeatmap(tui.New(80, 20))
+			if len(m.proxyHeatmapHits) == 0 {
+				t.Fatal("renderer did not provide hit-test cells")
+			}
+			var point proxyHeatmapPoint
+			var expected []int
+			for p, indices := range m.proxyHeatmapHits {
+				point, expected = p, indices
+				break
+			}
+			if !slices.Equal(m.proxyCellAt(point.x, point.y), expected) {
+				t.Fatalf("proxyCellAt(%d,%d) = %v, want %v", point.x, point.y, m.proxyCellAt(point.x, point.y), expected)
+			}
+			if !m.proxyPopupAt(point.x, point.y) || !slices.Equal(m.proxyPopupIndices, expected) {
+				t.Fatalf("popup indices = %v, want %v", m.proxyPopupIndices, expected)
+			}
+		})
+	}
+}
+
+func TestHeatmapLocalityAggregatesCollidingCells(t *testing.T) {
+	m := topHeatGridModel(t, tui.MonoTheme(), 2)
+	m.proxyHeatmapStyle = heatmapLocality
+	m.proxyCells = []proxyCell{
+		{index: 1, state: ProxyCellDead, bucket: 1},
+		{index: 2, state: ProxyCellUp, bucket: 1},
+	}
+	b := tui.New(1, 2)
+	m.drawProxyHeatmap(b)
+	got := m.proxyCellAt(0, 0)
+	if !slices.Equal(got, []int{1, 2}) {
+		t.Fatalf("colliding proxies = %v, want [1 2]", got)
+	}
+	if gotStyle, wantStyle := b.Cell(0, 0).Style, m.proxyCellStyle(ProxyCellDead, 1); gotStyle != wantStyle {
+		t.Fatalf("collision style = %+v, want worst-state style %+v", gotStyle, wantStyle)
+	}
+}
+
+func TestNonGlowGroupedPopupListsWorstFirst(t *testing.T) {
+	m := topHeatGridModel(t, tui.DefaultTheme(), 4)
+	m.proxyHeatmapStyle = heatmapAurora
+	m.proxyCells = []proxyCell{
+		{index: 1, state: ProxyCellUp},
+		{index: 2, state: ProxyCellUp},
+		{index: 3, state: ProxyCellUp},
+		{index: 4, state: ProxyCellDead},
+	}
+	m.drawProxyHeatmap(tui.New(4, 3))
+	got := m.proxyCellAt(0, 0)
+	want := []int{4, 1, 2, 3}
+	if !slices.Equal(got, want) {
+		t.Fatalf("grouped popup order = %v, want worst first %v", got, want)
+	}
+}
+
+func TestNonGlowGroupedPopupListsWorstFirstInIPv6Layer(t *testing.T) {
+	m := topHeatGridModel(t, tui.DefaultTheme(), 4)
+	m.proxyHeatmapStyle = heatmapAurora
+	m.proxyHeatmapIPv6 = true
+	m.proxyHeatmapHits = map[proxyHeatmapPoint][]int{{x: 0, y: 0}: {1, 2, 3, 4}}
+	m.proxyCells = []proxyCell{
+		{index: 1, state: ProxyCellUp},
+		{index: 2, state: ProxyCellUp},
+		{index: 3, state: ProxyCellDead},
+		{index: 4, state: ProxyCellDegraded},
+	}
+	m.proxyDetail = map[int]ProxyCellDetail{
+		1: {Index: 1, IPv6: "yes", IPv6UDP: "yes"},
+		2: {Index: 2, IPv6: "no"},
+		3: {Index: 3, IPv6: "yes", IPv6UDP: "yes"},
+		4: {Index: 4, IPv6: "no"},
+	}
+
+	got := m.proxyCellAt(0, 0)
+	want := []int{3, 4, 1, 2}
+	if !slices.Equal(got, want) {
+		t.Fatalf("IPv6 grouped popup order = %v, want worst state first with IPv6 class as tie-breaker %v", got, want)
+	}
+}
+
+func TestSonarCollisionKeepsWorstStateVisible(t *testing.T) {
+	m := topHeatGridModel(t, tui.MonoTheme(), 2)
+	m.proxyHeatmapStyle = heatmapSonar
+	m.proxyCells = []proxyCell{
+		{index: 1, state: ProxyCellDead, bucket: 1},
+		{index: 2, state: ProxyCellUp, bucket: 1},
+	}
+	b := tui.New(1, 2)
+	m.drawProxyHeatmap(b)
+	if got := b.Cell(0, 0).Rune; got != proxyCellASCII(ProxyCellDead) {
+		t.Fatalf("colliding Sonar glyph = %q, want dead-state %q", got, proxyCellASCII(ProxyCellDead))
+	}
+	if got := m.proxyCellAt(0, 0); !slices.Equal(got, []int{1, 2}) {
+		t.Fatalf("colliding Sonar hit = %v, want both proxies", got)
+	}
+}
+
+func TestASCIINonGlowStylesKeepNonUpStateSymbols(t *testing.T) {
+	styles := []heatmapStyle{heatmapAurora, heatmapSonar, heatmapLocality, heatmapBlocks, heatmapTimeline}
+	for _, style := range styles {
+		t.Run(style.String(), func(t *testing.T) {
+			theme := tui.DefaultTheme()
+			theme.ASCII = true
+			m := topHeatGridModel(t, theme, 1)
+			m.proxyHeatmapStyle = style
+			m.proxyCells = []proxyCell{{index: 1, state: ProxyCellDead, bucket: 7}}
+			b := tui.New(80, 20)
+			m.drawProxyHeatmap(b)
+			for point := range m.proxyHeatmapHits {
+				if got := b.Cell(point.x, point.y).Rune; got != proxyCellASCII(ProxyCellDead) {
+					t.Fatalf("ASCII dead glyph = %q at (%d,%d), want %q", got, point.x, point.y, proxyCellASCII(ProxyCellDead))
+				}
+				return
+			}
+			t.Fatal("renderer did not report its proxy cell")
+		})
 	}
 }
 

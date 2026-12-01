@@ -2,6 +2,7 @@ package urnettools
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -26,13 +27,20 @@ func (m *topModel) drawProxyTimeline(b *tui.Buffer) {
 	if w < 1 || h < 1 || len(m.proxyCells) == 0 {
 		return
 	}
+	m.proxyHeatmapHits = make(map[proxyHeatmapPoint][]int)
 	m.proxyGridW, m.proxyGridH = 0, 0
 	groups := min(len(m.proxyCells), h)
-	if groups != m.proxyTimelineGroups {
-		m.proxyTimeline, m.proxyTimelineGroups = nil, groups
-	}
 	cells := append([]proxyCell(nil), m.proxyCells...)
 	sort.Slice(cells, func(i, j int) bool { return cells[i].index < cells[j].index })
+	indices := make([]int, len(cells))
+	for i, c := range cells {
+		indices[i] = c.index
+	}
+	if groups != m.proxyTimelineGroups || !slices.Equal(indices, m.proxyTimelineIndices) {
+		m.proxyTimeline = nil
+		m.proxyTimelineGroups = groups
+		m.proxyTimelineIndices = slices.Clone(indices)
+	}
 	minute := m.now().Unix() / int64(time.Minute/time.Second)
 	if len(m.proxyTimeline) == 0 || m.proxyTimeline[len(m.proxyTimeline)-1].minute != minute {
 		s := proxyTimelineSample{minute: minute, cells: make([]proxyTimelineCell, groups)}
@@ -68,6 +76,10 @@ func (m *topModel) drawProxyTimeline(b *tui.Buffer) {
 	for g := 0; g < groups; g++ {
 		start, end := g*len(cells)/groups, (g+1)*len(cells)/groups
 		label := fmt.Sprintf("%d-%d", cells[start].index, cells[end-1].index)
+		groupIndices := make([]int, end-start)
+		for i, c := range cells[start:end] {
+			groupIndices[i] = c.index
+		}
 		for x, r := range label {
 			if x >= labelW {
 				break
@@ -77,12 +89,17 @@ func (m *topModel) drawProxyTimeline(b *tui.Buffer) {
 		for x, s := range m.proxyTimeline {
 			c := s.cells[g]
 			glyph := []rune{'░', '▒', '▓', '█'}[min(3, int(c.bucket)/2)]
-			if m.theme.ASCII {
-				glyph = []rune{'.', ':', '+', '#'}[min(3, int(c.bucket)/2)]
-			}
 			if m.theme.Name == "mono" || m.theme.Name == "colorblind" {
 				if m.proxyHeatmapIPv6 {
 					glyph = proxyIPv6ASCII(c.ipv6)
+				} else {
+					glyph = proxyCellASCII(c.state)
+				}
+			} else if m.theme.ASCII {
+				if m.proxyHeatmapIPv6 {
+					glyph = proxyIPv6ASCII(c.ipv6)
+				} else if c.state == ProxyCellUp {
+					glyph = []rune{'.', ':', '+', '#'}[min(3, int(c.bucket)/2)]
 				} else {
 					glyph = proxyCellASCII(c.state)
 				}
@@ -92,6 +109,7 @@ func (m *topModel) drawProxyTimeline(b *tui.Buffer) {
 				style = m.proxyIPv6Style(c.ipv6)
 			}
 			b.Set(labelW+x, g, tui.Cell{Rune: glyph, Style: style})
+			m.proxyHeatmapHits[proxyHeatmapPoint{x: labelW + x, y: g}] = groupIndices
 		}
 	}
 	if m.proxyHeatmapIPv6 {

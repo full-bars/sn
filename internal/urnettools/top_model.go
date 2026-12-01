@@ -255,8 +255,12 @@ type topModel struct {
 	// proxyTimeline is the Timeline renderer's history, one sample per minute
 	// while it is visible, and proxyTimelineGroups is the row count it was
 	// recorded at.
-	proxyTimeline       []proxyTimelineSample
-	proxyTimelineGroups int
+	proxyTimeline        []proxyTimelineSample
+	proxyTimelineGroups  int
+	proxyTimelineIndices []int
+	// proxyHeatmapHits maps rendered text cells in non-Glow styles to the
+	// proxies represented by those cells. Glow keeps its grid-layout mapping.
+	proxyHeatmapHits map[proxyHeatmapPoint][]int
 	// proxyGridW and proxyGridH are the text-cell size of the drawn grid, used
 	// for hit testing. Set by drawProxyGrid each frame.
 	proxyGridW, proxyGridH int
@@ -1009,7 +1013,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.trafficHistory = topTrafficHistory{}
 	m.trafficOK, m.trafficBusy, m.lastTraffic = true, false, time.Time{}
 	m.proxyCells, m.proxyCellsAt = nil, time.Time{}
-	m.proxyTimeline, m.proxyTimelineGroups = nil, 0
+	m.proxyTimeline, m.proxyTimelineGroups, m.proxyTimelineIndices = nil, 0, nil
 	m.proxyGlow = nil
 	m.proxyDetail = nil
 	m.proxyDetailAt = time.Time{}

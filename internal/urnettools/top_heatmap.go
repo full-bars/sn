@@ -39,6 +39,8 @@ type proxyCell struct {
 	clients uint8 // capped at 255
 }
 
+type proxyHeatmapPoint struct{ x, y int }
+
 // proxyCellStateName maps a state code to its legend label.
 func proxyCellStateName(state uint8) string {
 	switch state {
@@ -1024,6 +1026,27 @@ func proxyUDPDisplay(state string) string {
 
 // proxyCellIndices returns all proxies represented by a text cell.
 func (m *topModel) proxyCellAt(x, y int) []int {
+	if m.proxyHeatmapHits != nil {
+		indices := append([]int(nil), m.proxyHeatmapHits[proxyHeatmapPoint{x: x, y: y}]...)
+		if len(indices) > 2 {
+			cellsByIndex := make(map[int]proxyCell, len(m.proxyCells))
+			for _, cell := range m.proxyCells {
+				cellsByIndex[cell.index] = cell
+			}
+			sort.SliceStable(indices, func(i, j int) bool {
+				left, right := cellsByIndex[indices[i]], cellsByIndex[indices[j]]
+				leftSeverity, rightSeverity := proxyCellSeverity(left.state), proxyCellSeverity(right.state)
+				if leftSeverity != rightSeverity {
+					return leftSeverity > rightSeverity
+				}
+				if m.proxyHeatmapIPv6 {
+					return m.proxyIPv6ClassFor(left) > m.proxyIPv6ClassFor(right)
+				}
+				return false
+			})
+		}
+		return indices
+	}
 	if m.proxyGridW <= 0 || m.proxyGridH <= 0 || len(m.proxyCells) == 0 {
 		return nil
 	}

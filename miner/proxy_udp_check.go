@@ -448,7 +448,7 @@ type proxyUDPDetail struct {
 func (self *proxyUDPCheckStore) detailFor(key string) proxyUDPDetail {
 	self.mu.Lock()
 	defer self.mu.Unlock()
-	entry := self.entries[key]
+	entry := self.cachedEntryLocked(key)
 	if entry == nil || entry.done != nil {
 		return proxyUDPDetail{Status: "unchecked"}
 	}

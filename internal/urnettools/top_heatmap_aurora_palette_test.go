@@ -67,3 +67,17 @@ func TestHeatmapAuroraPromotedGroupWithoutUpProxyUsesUncheckedUDP(t *testing.T) 
 		}
 	}
 }
+
+func TestHeatmapAuroraMonoUsesHealthSymbols(t *testing.T) {
+	m := newTestModel(tui.MonoTheme(), topProviders(1), &fakeClock{t: topBase})
+	m.proxyHeatmapStyle = heatmapAurora
+	m.proxyCells = []proxyCell{
+		{index: 1, state: ProxyCellDead, bucket: 4},
+		{index: 2, state: ProxyCellUp, bucket: 4},
+	}
+	b := tui.New(8, 3)
+	m.drawProxyAurora(b)
+	if dead, up := b.Cell(0, 0).Rune, b.Cell(4, 0).Rune; dead == up {
+		t.Fatalf("same-bucket dead and up cells render identically as %q", dead)
+	}
+}

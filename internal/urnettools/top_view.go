@@ -73,6 +73,7 @@ const (
 func (m *topModel) render(b *tui.Buffer) {
 	m.regions = m.regions[:0]
 	m.proxyGridW, m.proxyGridH = 0, 0
+	m.proxyHeatmapHits = nil
 	if m.overview {
 		m.drawOverview(b)
 		return

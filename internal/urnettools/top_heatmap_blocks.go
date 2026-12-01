@@ -14,6 +14,7 @@ func (m *topModel) drawProxyBlocks(b *tui.Buffer) {
 	if w < 1 || h < 1 || len(m.proxyCells) == 0 {
 		return
 	}
+	m.proxyHeatmapHits = make(map[proxyHeatmapPoint][]int)
 	m.proxyGridW, m.proxyGridH = 0, 0
 	cells := append([]proxyCell(nil), m.proxyCells...)
 	sort.Slice(cells, func(i, j int) bool { return cells[i].index < cells[j].index })
@@ -44,20 +45,28 @@ func (m *topModel) drawProxyBlocks(b *tui.Buffer) {
 		}
 		area := (x1 - x0) * (y1 - y0 - 1)
 		for p := 0; p < area; p++ {
-			c := cells[start+p*(end-start)/area]
+			cellIndex := start + p*(end-start)/area
+			c := cells[cellIndex]
 			bucket := m.proxyGlowBucket(c, now)
 			glyph := []rune{'░', '▒', '▓', '█'}[min(3, int(bucket)/2)]
-			if m.theme.ASCII {
-				glyph = []rune{'.', ':', '+', '#'}[min(3, int(bucket)/2)]
-			}
 			if m.theme.Name == "mono" || m.theme.Name == "colorblind" {
 				if m.proxyHeatmapIPv6 {
 					glyph = proxyIPv6ASCII(m.proxyIPv6ClassFor(c))
 				} else {
 					glyph = proxyCellASCII(c.state)
 				}
+			} else if m.theme.ASCII {
+				if m.proxyHeatmapIPv6 {
+					glyph = proxyIPv6ASCII(m.proxyIPv6ClassFor(c))
+				} else if c.state == ProxyCellUp {
+					glyph = []rune{'.', ':', '+', '#'}[min(3, int(bucket)/2)]
+				} else {
+					glyph = proxyCellASCII(c.state)
+				}
 			}
-			b.Set(x0+p%(x1-x0), y0+1+p/(x1-x0), tui.Cell{Rune: glyph, Style: m.proxyCellStyleFor(c, bucket)})
+			x, y := x0+p%(x1-x0), y0+1+p/(x1-x0)
+			b.Set(x, y, tui.Cell{Rune: glyph, Style: m.proxyCellStyleFor(c, bucket)})
+			m.proxyHeatmapHits[proxyHeatmapPoint{x: x, y: y}] = []int{c.index}
 		}
 	}
 	if m.proxyHeatmapIPv6 {
