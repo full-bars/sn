@@ -657,6 +657,9 @@ Targets and batch flags work as for other commands (--unit/--user/--network,
 		if all || len(include) > 0 || len(exclude) > 0 {
 			return fmt.Errorf("proxy scan operates on ONE provider — use --unit/--user/--network to target it")
 		}
+		if len(positionals) > 0 {
+			return fmt.Errorf("proxy scan takes no positional arguments, got %q. Name the provider with --unit, --user, --network, --network-id, --state-dir or --pid", strings.Join(positionals, " "))
+		}
 		p, err := selectTarget(providers, t)
 		if err != nil {
 			return err
