@@ -13,8 +13,8 @@ import (
 func newExtenderCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "extender",
-		Short:   "extender role status and configuration",
-		Long:    "Inspect the live extender role or configure host privileges once.",
+		Short:   "show or configure the extender role",
+		Long:    "Show the live extender role or configure host privileges once.",
 		Example: "  urnet-tools extender status\n  urnet-tools extender setup",
 	}
 	cmd.AddCommand(newExtenderStatusCmd(), newExtenderSetupCmd(), newExtenderAboutCmd(), newExtenderSwitchCmd("on"), newExtenderSwitchCmd("off"))
@@ -240,8 +240,8 @@ func cmdExtenderSetup(args []string) error {
 func newExtenderSetupCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:                "setup [-y|--yes] [-f|--force] [-n|--dry-run] [--route=sysctl|capability|skip] [--udp53] [target]",
-		Short:              "one-time privileged configuration for extender role",
-		Long:               "Perform one-time privileged host configuration for the extender role. Inspects port 443 occupancy, the route that lets an unprivileged provider bind it (a sysctl drop-in or a file capability on the binary; --route picks one, and a terminal is asked when it is missing) and host firewall rules, prints the exact commands needed, and asks for confirmation before changing anything (use -y/--yes for non-interactive runs). UDP 53 is optional. On Linux --udp53 with the sysctl route permits all local users to bind ports 53 to 1023. Manage firewall access separately. FreeBSD extender setup is untested and prints manual instructions only.",
+		Short:              "configure extender host privileges once",
+		Long:               "Configure host privileges for the extender role once. Check port 443 occupancy, the route that lets an unprivileged provider bind it, and host firewall rules. The route is a sysctl drop-in or a file capability on the binary. Use --route to select one, or answer the terminal prompt when it is missing. The command prints the exact commands needed and asks for confirmation before making changes. Use -y/--yes for non-interactive runs. UDP 53 is optional. On Linux, --udp53 with the sysctl route lets all local users bind ports 53 to 1023. Manage firewall access separately. FreeBSD extender setup is untested and prints manual instructions only.",
 		Example:            "  urnet-tools extender setup\n  urnet-tools extender setup --yes\n  urnet-tools extender setup --dry-run\n  urnet-tools extender setup --route=sysctl --yes",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
