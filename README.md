@@ -45,7 +45,7 @@ curl -fSsL https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/script
 irm https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/scripts/Provider_Install_Win32.ps1 | iex
 ```
 
-Download the installer to disk, review it, and check the release checksums and scan report before running it. See the [Installation guide](docs/Installation.md).
+Windows Defender sometimes flags the Windows one-liner and the unsigned binaries. The workaround is in [Installation](docs/Installation.md).
 
 </details>
 
