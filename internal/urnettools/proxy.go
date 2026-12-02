@@ -298,8 +298,10 @@ Subcommands:
   remove-dead            remove dead or degraded proxies (single target)
   trim [<N>|off]         show the trim cap, hold running proxies at N, or clear it with off (-n previews)
   audit [action]         manage automated proxy audit (status|on|off|release)
+  summary                show the proxy summary (single target)
+  activity               show the proxy activity snapshot (single target)
   scan                   refresh UDP and IPv6 capability for every online proxy (single target)
-  exclude [args]         pass exclusion arguments to one provider
+  exclude [pattern]      list, add, or remove (--remove) a URL-fetch exclude pattern (single target)
 
 Examples:
   urnet-tools proxy add ~/proxies.txt                 # Linux / macOS

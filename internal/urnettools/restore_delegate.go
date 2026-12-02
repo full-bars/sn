@@ -53,8 +53,8 @@ func cmdAuth(args []string) error {
 Usage: urnet-tools auth [<auth-code>] [target]
 
 Authenticate the targeted provider against the URnetwork API. Omit the auth
-code to hash the provider's stored identity and authenticate with it. Pass -f
-to overwrite existing credentials without a confirmation prompt.
+code to type it at a hidden prompt. Pass -f to overwrite existing credentials
+without a confirmation prompt.
 
 Provider flags pass through (for example --api_url=...). Run 'providers' to
 see each provider's --unit, --user, and --network.
