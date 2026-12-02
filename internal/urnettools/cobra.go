@@ -19,7 +19,7 @@ import (
 // relaying every command the Go/Cobra build exposes. Per-command help is
 // unaffected (each subcommand keeps its own Cobra help page on -h/--help).
 // The support footer matches the legacy tool the user liked.
-const rootHelpMenu = `urnet-tools — provider-aware URnetwork manager
+const rootHelpMenu = `urnet-tools: provider-aware URnetwork manager
 
 Usage:
   urnet-tools [command]
@@ -27,14 +27,14 @@ Usage:
 Core Commands:
   start                   Start the provider
   stop                    Stop the provider
-  restart [-y|-f]         Restart the provider (-y/-f to skip confirmation)
+  restart [-y|-f]         Restart the provider (-y or -f skips confirmation)
   update                  Upgrade to the latest version
-  hotswap                 Swap provider process with no gap; proxies rebuild ~30s
-  self-update             Update this tool binary itself
+  hotswap                 Swap provider process with no gap (proxies rebuild ~30s)
+  self-update             Update this tool binary
   status                  Show provider service status
-  top [--interval D]      Live full-screen view of a provider (also: urtop)
+  top [--interval D]      Open a live full-screen provider view (also: urtop)
   diag                    Capture heap, goroutine and CPU profiles from the running provider
-  logs [target] [N]       Show recent logs, then follow (N lines, default 250)
+  logs [target] [N]       Show recent logs and follow (N lines, default 250)
   dashboard               Status panel: state, settings, sources, warnings
   history [limit]         Show the provider's command audit trail
   autopilot log [limit]   Show the capacity decisions the provider made (OOM-aware cap, trim)
@@ -43,43 +43,43 @@ Core Commands:
   extender <status|setup|about|on|off> Extender role status and one-time privileged setup
 
 Performance & Tuning:
-  turbo <v4|v8|off>       RAISE throughput limits for RAM-rich boxes
-  auto <on|off>           AUTO-TUNE detect hardware and pick best profile
-  eco <on|off>            ECO MODE GC-tuned for low-RAM systems
-  lowmode <on|off>        LOW-MEMORY reduced buffers for max RAM savings
-  ramlogs <on|off>        RAM LOGS zero disk I/O logging
+  turbo <v4|v8|off>       Raise throughput limits for RAM-rich hosts
+  auto <on|off>           Detect hardware and pick the best tuning profile
+  eco <on|off>            Tune garbage collection for low-RAM systems
+  lowmode <on|off>        Reduce buffers for maximum RAM savings
+  ramlogs <on|off>        Log to RAM with zero disk I/O
   optimize                Apply Golden Fleet OS/kernel limits
   set [<k> [<v>|off]]     Show or change runtime tuning overrides
   get [key] [target]      Show the current value of a runtime override (alias: show)
   fast-auth [on|off]      Bypass auth rate limiter without restart
   config [--json]         Show all provider settings with source and age
-  profile [<name>]        Show or set the memory/GC tuning profile
+  profile [<name>]        Show or set the memory and GC tuning profile
   metrics [on|off|listen] Prometheus /metrics: status, toggle, listen address
   smart-dialer [on|off]   Adapt transport choice to the network: skip DPI-circumvention cost when it is not needed
 
 Session & Identity:
-  session save <file>     Export identity + proxy state (encrypted)
-  session load <file>     Import identity + proxy state, then restart
+  session save <file>     Export identity and proxy state (encrypted)
+  session load <file>     Import identity and proxy state, then restart
   auth [<code>]           Authenticate (omit for interactive paste)
   sn-status [--json]      Subnet 25 node rank, coldkey & miner status
-  choose-network          Set API/connect endpoints
-  default                 Persist a default provider target for this box
+  choose-network          Set API and connect endpoints
+  default                 Save a default provider target for this box
   rename <name>           Set dashboard display name (alias: set node-name)
 
 Proxy Management:
-  proxy add <file>        Bulk add proxies from a text file
+  proxy add <file>        Add proxies from a text file
   proxy paste             Paste raw proxies from stdin, file, or URL
   proxy clear             Remove all configured proxies
   proxy remove            Remove proxies (by addr/match, or all)
-  proxy add-source <url>  Add a URL proxy source (fetched + cached)
+  proxy add-source <url>  Add a URL proxy source (fetched and cached)
   proxy remove-source <url> Remove a URL proxy source
   proxy refresh [--force] Re-read configs and hot-reload proxies
   proxy trim <N>|off      Hold running proxies at N, off clears it, -n previews
-  proxy health            Show dead/degraded proxies + live event log
-  proxy traffic           Real-time bandwidth & client session load
+  proxy health            Show dead or degraded proxies and live event log
+  proxy traffic           Show real-time bandwidth and client session load
   proxy ids               Client IDs for each proxy (from JWT store)
   summary                 Fleet-style proxy summary (sources, health, counts)
-  proxy remove-dead       Prune dead/degraded/failing proxies interactively
+  proxy remove-dead       Prune dead, degraded, or failing proxies interactively
   proxy scan              Refresh UDP and IPv6 capability on one provider
   self-heal [on|off]      Auto-regulate proxies (load gate + cleanup)
   show-ip [on|off|status] Show public IP on the dashboard label (was: ip-detect)
@@ -100,7 +100,7 @@ Maintenance:
   providers                     List all providers on this box
 
 Info:
-  version                       Print this tool's version
+  version                       Print this tool's version and provider versions
   help <command>                Show help for a command
 
 Targeting (used when the box runs more than one provider):
@@ -123,7 +123,7 @@ func buildRootCmd() *cobra.Command {
 	rootCmd := &cobra.Command{
 		Use:           "urnet-tools",
 		Short:         "provider-aware URnetwork manager",
-		Long:          "urnet-tools — provider-aware URnetwork manager",
+		Long:          "urnet-tools: provider-aware URnetwork manager",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -419,7 +419,7 @@ func newSessionCmd() *cobra.Command {
 }
 
 func newTurboCmd() *cobra.Command {
-	return withHelp(newCobraCmd("turbo", "RAISE throughput limits for RAM-rich boxes", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("turbo", "Raise throughput limits for RAM-rich hosts", nil, func(cmd *cobra.Command, args []string) error {
 		return parseGlobal(args, func(force, dryRun bool, rest []string) error {
 			return cmdTune("turbo", rest, force, dryRun)
 		})
@@ -427,7 +427,7 @@ func newTurboCmd() *cobra.Command {
 }
 
 func newAutoCmd() *cobra.Command {
-	return withHelp(newCobraCmd("auto", "AUTO-TUNE detect hardware and pick best profile", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("auto", "Detect hardware and pick the best tuning profile", nil, func(cmd *cobra.Command, args []string) error {
 		return parseGlobal(args, func(force, dryRun bool, rest []string) error {
 			return cmdTune("auto", rest, force, dryRun)
 		})
@@ -435,7 +435,7 @@ func newAutoCmd() *cobra.Command {
 }
 
 func newEcoCmd() *cobra.Command {
-	return withHelp(newCobraCmd("eco", "ECO MODE GC-tuned for low-RAM systems", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("eco", "Tune garbage collection for low-RAM systems", nil, func(cmd *cobra.Command, args []string) error {
 		return parseGlobal(args, func(force, dryRun bool, rest []string) error {
 			return cmdTune("eco", rest, force, dryRun)
 		})
@@ -443,7 +443,7 @@ func newEcoCmd() *cobra.Command {
 }
 
 func newLowmodeCmd() *cobra.Command {
-	return withHelp(newCobraCmd("lowmode", "LOW-MEMORY reduced buffers for max RAM savings", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("lowmode", "Reduce buffers for maximum RAM savings", nil, func(cmd *cobra.Command, args []string) error {
 		return parseGlobal(args, func(force, dryRun bool, rest []string) error {
 			return cmdTune("lowmode", rest, force, dryRun)
 		})
@@ -451,7 +451,7 @@ func newLowmodeCmd() *cobra.Command {
 }
 
 func newRamlogsCmd() *cobra.Command {
-	return withHelp(newCobraCmd("ramlogs", "RAM LOGS zero disk I/O logging", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("ramlogs", "Log to RAM with zero disk I/O", nil, func(cmd *cobra.Command, args []string) error {
 		return parseGlobal(args, func(force, dryRun bool, rest []string) error {
 			return cmdTune("ramlogs", rest, force, dryRun)
 		})
@@ -578,7 +578,7 @@ func newAuthCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:                "auth",
 		Short:              "authenticate",
-		Long:               "Authenticate the targeted provider against the URnetwork API by delegating to the provider binary's own auth subcommand. Pass an auth code, or omit it to use the provider's stored identity. Existing credentials are only overwritten with the provider's own -f flag, which passes through untouched.",
+		Long:               "Authenticate the targeted provider against the URnetwork API by delegating to the provider binary's own auth subcommand. Pass an auth code, or omit it to hash the provider's stored identity. Existing credentials are only overwritten with the provider's own -f flag, which passes through untouched.",
 		Example:            "  urnet-tools auth\n  urnet-tools auth ABCD1234 --unit urnetwork-native.service",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
