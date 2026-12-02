@@ -14,6 +14,21 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 
 ---
 
+## urnet-docker exec target and help corrections
+
+**Purpose**: Make `urnet-docker exec` honor a container name and correct help statements that the code did not match.
+
+**Files changed**: `internal/urnettools/autopilot.go`, `internal/urnettools/baseline.go`, `internal/urnettools/cli_docker.go`, `internal/urnettools/cmd_direct.go`, `internal/urnettools/cobra.go`, `internal/urnettools/cobra_docker.go`, `internal/urnettools/config.go`, `internal/urnettools/enforcement.go`, `internal/urnettools/extender_cmd.go`, `internal/urnettools/proxy.go`, `internal/urnettools/restore_delegate.go`, `internal/urnettools/session_cmds.go`, `internal/urnettools/usage_cmd.go`, `internal/urnettools/wallet.go`.
+
+**Tests changed**: `internal/urnettools/docker_top_test.go`, `internal/urnettools/help_menu_sync_test.go`, `internal/urnettools/help_menu_test.go`.
+
+**Behavior**:
+- **Exec target**: a bare container name selects that container. A name that matches no container is an error. A name combined with `--pid` is an error. Everything after `--` goes to the container unchanged.
+- **Help corrections**: `auth` prompts for the code when it is omitted. `set <key> off` can also clear a key. `baseline compare` takes marks or timestamp prefixes and ignores them when there is no upgrade in the record. A saved `direct on` or `direct off` takes precedence over `DISABLE_DIRECT_IP`. `completion` is in the root menu. `get --help` shows its own help.
+- **Miner commands in the help**: the proxy help and the root menu list `proxy summary`, `proxy activity` and `proxy exclude` as the miner implements them, and the root menu lists `install-service`.
+
+---
+
 ## Security hardening in the connect pin
 
 **Purpose**: Bound per-peer resource usage, tighten DNS carrier parsing, reject forged legacy contract MACs after the cutover date, and exclude eight additional reserved IPv6 ranges in the pinned `connect` library.
