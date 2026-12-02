@@ -159,7 +159,7 @@ Or let the binding run out at its `valid_to_epoch`. Either way the node goes bac
 - **Publish again after 14 days.** A commitment older than 100,800 blocks (14 days) cannot bind new devices. Publish again for that, and whenever you add devices.
 - **Bind at most 7 devices.** The validator measures a fleet on its devices in the measured cohort, and at most 7 devices of each fleet get ahead into that cohort. A bound device the validator does not measure earns nothing at all.
 - **Epoch 8's late window has closed.** A binding signed with `--valid_from_epoch 9` that landed by block 9,615,060 (2026-11-29 20:40 UTC) counted for epoch 8 from the block it landed in. The window ran from epoch 8's first block, 9,600,028, and a device bound in it earned no epoch 8 pool share. `provider fleet status` reports the epoch a binding counts from.
-- **Capture the flag from epoch 8.** From epoch 8 the head's share of provider emission follows the capture the flag split. Rewards are paid in alpha, whose value changes and can fall. See sn `mainnet/notices/2026-11-11-capture-the-flag.md`.
+- **Capture the flag (first epoch not set yet).** From the first capture the flag epoch, the head's share of provider emission follows the capture the flag split. The 2026-12-01 notice says that epoch will be announced once its pool is registered on chain. Earlier notices said epoch 8. Rewards are paid in alpha, whose value changes and can fall. See sn `mainnet/notices/2026-11-11-capture-the-flag.md`.
 
 ## Current status
 
