@@ -288,6 +288,8 @@ Control sources never count toward `MaxPeerSequenceCount` and are never
 refused. A live peer that retries is not refused at the limit, retiring workers
 count until they exit, and refused peers release their queue budget.
 
+The limits apply to each client, because every client owns its own receive buffer and session manager. A process that runs several clients applies them to each client separately, so the memory rule bounds one client and not the whole process.
+
 ## 🎛️ Profile Selection
 
 | Profile | Docker Value | Best For | RAM |
