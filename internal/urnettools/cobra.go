@@ -29,42 +29,43 @@ Core Commands:
   stop                    Stop the provider
   restart [-y|-f]         Restart the provider (-y or -f skips confirmation)
   update                  Upgrade to the latest version
+  idle-update             Wait for a traffic lull, then update in place
   hotswap                 Swap provider process with no gap (proxies rebuild ~30s)
   self-update             Update this tool binary
-  status                  Show provider service status
+  status                  Show provider service status and live metrics
   top [--interval D]      Open a live full-screen provider view (also: urtop)
-  diag                    Capture heap, goroutine and CPU profiles from the running provider
-  logs [target] [N]       Show recent logs and follow (N lines, default 250)
-  dashboard               Status panel: state, settings, sources, warnings
-  history [limit]         Show the provider's command audit trail
-  autopilot log [limit]   Show the capacity decisions the provider made (OOM-aware cap, trim)
-  enforcement [history N] Show what the governors enforced (counts per day; or the newest N events)
-  baseline [show|mark|compare]  Show this box's recorded behaviour, and compare an upgrade
-  extender <status|setup|about|on|off> Extender role status and one-time privileged setup
+  diag                    Capture heap, goroutine, and CPU profiles
+  logs [target] [N]       Show recent logs and follow (default 250 lines)
+  dashboard               Print provider state, settings, proxy sources, and warnings
+  history [limit]         Show the provider command audit trail
+  autopilot log [limit]   Show recorded capacity decisions (OOM cap and trim)
+  enforcement [history N] Show governor enforcement counts or recent events
+  baseline [show|mark|compare]  Show recorded behavior and compare upgrades
+  extender <status|setup|about|on|off>  Manage the extender role (helps censored clients)
 
 Performance & Tuning:
-  turbo <v4|v8|off>       Raise throughput limits for RAM-rich hosts
-  auto <on|off>           Detect hardware and pick the best tuning profile
-  eco <on|off>            Tune garbage collection for low-RAM systems
+  turbo <v4|v8|off>       Raise throughput limits for high-RAM hosts
+  auto <on|off>           Detect hardware and pick a tuning profile
+  eco <on|off>            Tune garbage collection for low-RAM hosts
   lowmode <on|off>        Reduce buffers for maximum RAM savings
-  ramlogs <on|off>        Log to RAM with zero disk I/O
-  optimize                Apply Golden Fleet OS/kernel limits
+  ramlogs <on|off>        Log to a RAM buffer with zero disk I/O
+  optimize                Apply host OS and kernel network limits
   set [<k> [<v>|off]]     Show or change runtime tuning overrides
-  get [key] [target]      Show the current value of a runtime override (alias: show)
-  fast-auth [on|off]      Bypass auth rate limiter without restart
+  get [key]               Show the value of a runtime override (alias: show)
+  fast-auth [on|off]      Bypass the auth rate limiter without restart
   config [--json]         Show all provider settings with source and age
   profile [<name>]        Show or set the memory and GC tuning profile
-  metrics [on|off|listen] Prometheus /metrics: status, toggle, listen address
-  smart-dialer [on|off]   Adapt transport choice to the network: skip DPI-circumvention cost when it is not needed
+  metrics [on|off|listen] Manage the Prometheus /metrics endpoint
+  smart-dialer [on|off]   Prefer faster transports when DPI bypass is unneeded
 
 Session & Identity:
   session save <file>     Export identity and proxy state (encrypted)
   session load <file>     Import identity and proxy state, then restart
-  auth [<code>]           Authenticate (omit for interactive paste)
-  sn-status [--json]      Subnet 25 node rank, coldkey & miner status
+  auth [<code>]           Authenticate against the URnetwork API (omit for interactive paste)
+  sn-status [--json]      Show Subnet 25 rank, coldkey, and miner status
   choose-network          Set API and connect endpoints
-  default                 Save a default provider target for this box
-  rename <name>           Set dashboard display name (alias: set node-name)
+  default                 Save, show, or clear a default provider target
+  rename <name>           Set dashboard display name (alias: set-node-name)
 
 Proxy Management:
   proxy add <file>        Add proxies from a text file
@@ -72,48 +73,50 @@ Proxy Management:
   proxy clear             Remove all configured proxies
   proxy remove            Remove proxies by address, match, or all
   proxy add-source <url>  Add a URL proxy source (fetched and cached)
-  proxy remove-source <url> Remove a URL proxy source
-  proxy refresh [--force] Re-read configs and hot-reload proxies
-  proxy trim <N>|off      Hold running proxies at N, off clears it, -n previews
-  proxy health            Show dead or degraded proxies and live event log
+  proxy remove-source <url>  Remove a URL proxy source
+  proxy refresh [--force] Re-read sources and hot-reload proxies
+  proxy trim <N>|off      Hold running proxies at N, shedding worst first (off clears, -n previews)
+  proxy health            Show dead or degraded proxies and live events
   proxy traffic           Show live bandwidth and client session load
-  proxy ids               Client IDs for each proxy (from JWT store)
-  summary                 Fleet-style proxy summary (sources, health, counts)
+  proxy ids               Show client IDs for each proxy (from JWT store)
+  proxy scan              Refresh UDP and IPv6 capability for online proxies
+  proxy audit [action]    Manage the automated proxy quality audit
+  summary                 Show proxy summary (sources, health, counts)
   proxy remove-dead       Prune dead, degraded, or failing proxies interactively
-  proxy scan              Refresh UDP and IPv6 capability on one provider
-  self-heal [on|off]      Toggle automatic proxy load gate and cleanup
-  show-ip [on|off|status] Show public IP on the dashboard label (was: ip-detect)
-  direct [on|off]         Toggle providing on the machine's direct/local IP
-  usage [graph[s] <view>] Show billable and control traffic and time-series
+  self-heal [on|off]      Toggle proxy load gate and dead-proxy cleanup
+  show-ip [on|off|status] Show public IP on dashboard label (alias: ip-detect)
+  direct [on|off]         Toggle providing on the host direct IP
+  usage [graph[s] <view>] Show billable vs control traffic and time-series graphs
 
 Wallet Consent:
   wallet status           Show the network wallet consent (read-only)
   wallet challenge <ck>   Fetch the consent statement to sign (signs nothing)
   wallet set <ck>         Submit a signed consent (--coldkey_seed_file: own workstation only)
-  wallet sign <ck>        Sign in the browser (Talisman); the seed never leaves the extension
+  wallet sign <ck>        Sign in the browser (Talisman). Seed never leaves the extension
 
 Maintenance:
-  reinstall                     Reinstall the provider
-  uninstall                     Uninstall the provider
-  auto-update                   Manage auto-update (--interval daily|weekly|monthly)
-  auto-start                    Toggle auto-start on login
+  reinstall                     Reinstall the provider binary and unit
+  uninstall                     Remove the provider binary, state, and unit
+  auto-update <daily|weekly|monthly|off>  Manage the auto-update schedule
+  auto-start <on|off>           Toggle auto-start on login
   providers                     List all providers on this box
 
 Info:
-  version                       Print this tool's version and provider versions
+  version                       Print this tool version and provider versions
   help <command>                Show help for a command
 
-Targeting (used when the box runs more than one provider):
+Targeting (used when multiple providers exist and no saved default or sole current-user provider resolves it):
   --unit <unit>             systemd unit, e.g. urnetwork-native.service
   --user <user>             OS user, e.g. urnet
   --network <name>          JWT network name (account identity)
-  --network-id <id>         JWT network id (true unique identity)
-  --state-dir <dir>         state dir
+  --network-id <id>         JWT network id (unique identity)
+  --state-dir <dir>         provider state directory
+  --pid <id>                provider process ID
 
 Batch / safety flags:
-  -f, --force                 skip confirmation prompts ONLY (never picks providers)
-  -n, --dry-run               print the plan, change nothing
-  -h, --help                  show help (never executes)
+  -f, --force                 skip confirmation prompts only, never picks providers (also -y, --yes)
+  -n, --dry-run               print the plan and change nothing
+  -h, --help                  show help and exit
 
 Need help? Email support@fullbars.xyz, join https://discord.gg/urnetwork, or visit https://github.com/full-bars/sn
 `
@@ -272,17 +275,21 @@ func newTopCmd() *cobra.Command {
 }
 
 func newDiagCmd() *cobra.Command {
-	return withHelp(newCobraCmd("diag", "capture memory and CPU evidence from the running provider", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("diag", "capture memory and CPU profiles from a provider", nil, func(cmd *cobra.Command, args []string) error {
 		return cmdDiag(args)
-	}), "Ask the running provider to write a diagnostic bundle: a heap profile, every goroutine's stack, a 30 second CPU profile, and a plain-language summary.txt with the memory, goroutine and garbage-collector numbers. Use it when a provider is using a lot of memory or CPU and you want to know why, without restarting it (a restart resets the provider and destroys the state you wanted to see). The provider keeps serving traffic throughout and nothing is restarted. It takes no flags or arguments and opens no network port; the request goes over the owner-only control socket, so run it as the user the provider runs as, or with sudo. The files are written to <state dir>/diag/<UTC timestamp>/ with owner-only permissions; the five newest bundles are kept. It refuses to start when the disk holding the state directory has less than 512 MiB of free space, and only one capture runs at a time. The bundle can contain session tokens, so do not post it publicly.", "  urnet-tools diag")
+	}),
+		"Capture a diagnostic bundle from the running provider: a heap profile, all\ngoroutine stacks, a 30-second CPU profile, and a plain-language summary.txt\nwith memory, goroutine, and garbage-collector numbers. Use this when memory or\nCPU usage climbs and you want to inspect the live process without restarting\nit. The provider keeps serving traffic throughout.\n\nThis command takes no flags or arguments and opens no network port. The request\ngoes over the owner-only control socket, so run it as the provider user or with\nsudo. It writes files with owner-only permissions under\n<state dir>/diag/<UTC timestamp>/ and keeps the five newest bundles. It refuses\nto start if the filesystem holding <state dir>/diag has less than 512 MiB free,\nand only one capture runs at a time. Do not post bundles publicly because they\ncan contain session tokens.",
+		"  urnet-tools diag")
 }
 
 func newSnStatusCmd() *cobra.Command {
-	return withHelp(newCobraCmd("sn-status [target]", "Subnet 25 node rank, coldkey & miner status", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("sn-status", "show Subnet 25 rank, coldkey, and miner status", nil, func(cmd *cobra.Command, args []string) error {
 		return parseGlobal(args, func(force, dryRun bool, rest []string) error {
 			return cmdSnStatus(rest)
 		})
-	}), "Show real-time Subnet 25 metrics: global network rank, billable bandwidth, registered Bittensor coldkey, Top 200 cutoff eligibility, contract clock, and payout share. Supports --json for machine-readable automation. Target a specific provider with --unit, --user, --network, --network-id, or --state-dir.", "  urnet-tools sn-status\n  urnet-tools sn-status --json\n  urnet-tools sn-status --unit urnetwork-native.service")
+	}),
+		"Show Subnet 25 metrics for a provider: global rank, billable bandwidth,\nregistered Bittensor coldkey, Top 200 cutoff eligibility, contract clock, and\npayout share. Pass --json (or -j) for machine-readable output. Use target flags\n(--unit, --user, --network, --network-id, or --state-dir) on multi-provider\nboxes.",
+		"  urnet-tools sn-status\n  urnet-tools sn-status --json\n  urnet-tools sn-status --unit urnetwork-native.service")
 }
 
 func newStartCmd() *cobra.Command {
@@ -318,38 +325,29 @@ func newUpdateCmd() *cobra.Command {
 }
 
 func newIdleUpdateCmd() *cobra.Command {
-	long := `Wait for billable traffic to drop below a threshold before applying a provider update.
+	long := `Wait for billable traffic to drop below a threshold before updating a provider.
 
-Instead of updating immediately and severing active client connections mid-flight,
-idle-update continuously polls the provider's billable relay traffic rate. When traffic
-remains below --threshold for a sustained --window, it performs a 5-second verification
-pass and then downloads, verifies, and installs the update.
+This command polls the provider's billable relay rate. When traffic stays below
+--threshold for the full --window, it runs a 5-second check and then downloads,
+verifies, and installs the update.
 
-A fallback --timeout ceiling ensures maintenance runs and automated scripts do not wait
-indefinitely if low-volume background traffic never fully ceases. When the timeout is
-reached, it logs a notice and proceeds with the update.
+Set --timeout to cap the wait when background traffic never stops. When the
+timeout expires, the command logs a notice and runs the update.
 
 Flags:
-  --threshold <bytes/s>   Max billable throughput to be considered idle (default: 5120 = 5 KiB/s)
-  --window <duration>     Duration traffic must stay quiet (default: 5m; e.g. 300, 5m, 10m; 0 = immediate)
-  --timeout <duration>    Maximum wait time before forcing the update (default: 30m; e.g. 1800, 30m, 1h; 0 = infinite)
-  --tag <version>         Pin to a specific release tag (e.g. v3.23.0-fix.30.9)
-  -f, --force             Skip interactive confirmation prompts
-  -n, --dry-run           Print the traffic wait plan and release target without modifying anything`
+  --threshold <bytes/s>  Max billable rate for idle (default 5120 = 5 KiB/s)
+  --window <duration>    Quiet duration required (default 5m, e.g. 300, 5m, 10m, 0 = immediate)
+  --timeout <duration>   Max wait before updating (default 30m, e.g. 1800, 30m, 1h, 0 = infinite)
+  --tag <version>        Pin a specific release tag (e.g. v3.23.0-fix.30.9)
+  -f, --force            Skip confirmation prompts
+  -n, --dry-run          Print the wait plan and target release only`
 
-	examples := `  # Wait for up to 30m for a 5-minute quiet window below 5 KiB/s:
-  urnet-tools idle-update
-
-  # Target a specific systemd unit with custom 10 KiB/s threshold and 1-hour timeout:
+	examples := `  urnet-tools idle-update
   urnet-tools idle-update --unit urnetwork-native.service --threshold 10240 --window 10m --timeout 1h
-
-  # Immediate update bypass (equivalent to 'update' but through idle-update interface):
   urnet-tools idle-update --window 0
-
-  # Preview the wait parameters and target release without acting:
   urnet-tools idle-update --dry-run`
 
-	return withHelp(newCobraCmd("idle-update [target]", "wait for traffic lull before updating provider(s)", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("idle-update", "wait for a traffic lull before updating", nil, func(cmd *cobra.Command, args []string) error {
 		return parseGlobal(args, func(force, dryRun bool, rest []string) error {
 			return cmdIdleUpdate(rest, force, dryRun)
 		})
@@ -357,11 +355,13 @@ Flags:
 }
 
 func newSelfUpdateCmd() *cobra.Command {
-	return withHelp(newCobraCmd("self-update", "update this tool binary itself", []string{"selfupdate"}, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("self-update", "update this tool binary", []string{"selfupdate"}, func(cmd *cobra.Command, args []string) error {
 		return parseGlobal(args, func(force, dryRun bool, rest []string) error {
 			return cmdSelfUpdate(rest, force, dryRun)
 		})
-	}), "Update only the urnet-tools binary itself to the latest release, verifying its sha256 digest before swapping it in. No provider is touched or restarted. Pin a version with --tag, or point at an exact asset with --digest and --url.", "  urnet-tools self-update\n  urnet-tools self-update --tag v3.23.0-fix.30.5\n  urnet-tools self-update --force")
+	}),
+		"Update only the urnet-tools binary itself to the latest release and verify its\nsha256 digest before replacing it. No provider process is touched or restarted.\nUse --tag to pin a version, or pass --digest and --url for an exact asset.",
+		"  urnet-tools self-update\n  urnet-tools self-update --tag v3.23.0-fix.30.5\n  urnet-tools self-update --force")
 }
 
 func newLogsCmd() *cobra.Command {
@@ -369,11 +369,13 @@ func newLogsCmd() *cobra.Command {
 		return parseGlobal(args, func(force, dryRun bool, rest []string) error {
 			return cmdLogs(rest)
 		})
-	}), "Show recent provider logs and then follow them. The default is 250 lines; pass a number to change it. If the unit runs with RAMLOGS or a low-memory profile, this streams from the RAM log buffer instead of journald.", "  urnet-tools logs\n  urnet-tools logs --unit urnetwork-native.service 200")
+	}),
+		"Show the last N lines of the provider's log, then follow it. N defaults to\n250. For a unit that logs to RAM (ramlogs or a low-memory profile), this reads\nthe RAM buffer instead of journald.",
+		"  urnet-tools logs\n  urnet-tools logs 500\n  urnet-tools logs --unit urnetwork-native.service 200")
 }
 
 func newSummaryCmd() *cobra.Command {
-	return withHelp(newCobraCmd("summary [target]", "fleet-style summary for one provider", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("summary", "show proxy summary for one provider", nil, func(cmd *cobra.Command, args []string) error {
 		rest, err := parseDelegationArgs(args)
 		if err == errHelpShown {
 			return nil
@@ -382,7 +384,9 @@ func newSummaryCmd() *cobra.Command {
 			return err
 		}
 		return cmdSimpleDelegation("summary", rest)
-	}), "Show a fleet-style activity and performance summary for one provider. This delegates to the provider binary's own proxy summary command, so it needs the provider binary to be reachable and running.", "  urnet-tools summary\n  urnet-tools summary --network mynetwork")
+	}),
+		"Show an activity and performance summary for one provider. This delegates to\nthe provider binary's proxy summary command, so the provider must be reachable\nand running.",
+		"  urnet-tools summary\n  urnet-tools summary --network mynetwork")
 }
 
 func newVersionCmd() *cobra.Command {
@@ -391,16 +395,20 @@ func newVersionCmd() *cobra.Command {
 	// aliases. They print the bare tool version. Plain 'version' reports the
 	// provider inventory as well, and shares its implementation with the
 	// dispatcher so the two entry points cannot answer differently.
-	return withHelp(newCobraCmd("version", "print this tool's version and each provider's", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("version", "print tool and provider versions", nil, func(cmd *cobra.Command, args []string) error {
 		printToolVersionAndProviders()
 		return nil
-	}), "Print the urnet-tools build version, then every discovered provider and the version it is actually running. This is what to verify an upgrade with, rather than the exit status of 'update'. Use -v for the tool's own version alone.", "  urnet-tools version")
+	}),
+		"Print the urnet-tools build version and the running version of every\ndiscovered provider. Check this output, not the exit status of 'update', to\nconfirm an upgrade. Pass -v to print only the tool version.",
+		"  urnet-tools version")
 }
 
 func newDefaultCmd() *cobra.Command {
-	return withHelp(newCobraCmd("default", "persist a default provider target for this box", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("default", "save, show, or clear a default provider target", nil, func(cmd *cobra.Command, args []string) error {
 		return cmdDefault(args)
-	}), "Persist, show, or clear a default provider target for this box, so later commands with no explicit target resolve to it on multi-provider boxes. 'default set' requires exactly one of --unit, --user, --network, --network-id, or --state-dir; the default is stored per user and is ignored automatically if it becomes stale or ambiguous.", "  urnet-tools default set --network mynetwork\n  urnet-tools default show\n  urnet-tools default clear")
+	}),
+		"Save, show, or clear a default provider target for this box. Later commands\nwith no target flag use this default on multi-provider boxes. Pass one target\nflag (--unit, --user, --network, --network-id, or --state-dir) to 'default\nset'. The tool stores the default per user and ignores it if it becomes stale\nor ambiguous.",
+		"  urnet-tools default set --network mynetwork\n  urnet-tools default show\n  urnet-tools default clear")
 }
 
 func newSessionCmd() *cobra.Command {
@@ -408,9 +416,9 @@ func newSessionCmd() *cobra.Command {
 	// building raw here lets that help fire instead of Cobra's stub.
 	return &cobra.Command{
 		Use:                "session",
-		Short:              "export/import identity + proxy state",
-		Long:               "Export or import the targeted provider's identity and proxy state as a passphrase-encrypted bundle. 'session save' prompts twice for a passphrase with echo off and writes the file with owner-only permissions. 'session load' backs up the current identity first, refuses a bundle from a different account unless you pass --allow-different-account, and stages the new identity for the provider to pick up on restart.",
-		Example:            "  urnet-tools session save ~/urnet-session.enc           # Linux / macOS\n  urnet-tools session save C:\\Users\\<you>\\urnet-session.enc   # Windows (\\ or / separators)\n  urnet-tools session load ~/urnet-session.enc --unit urnetwork-native.service --force",
+		Short:              "export or import encrypted identity and proxy state",
+		Long:               "Export or import a provider's identity and proxy state as a passphrase-encrypted\nbundle. 'session save' prompts twice for a passphrase with echo off and writes\nthe file with owner-only permissions. 'session load' backs up the current\nidentity, rejects a bundle from a different account unless you pass\n--allow-different-account, and stages the new identity for restart.",
+		Example:            "  urnet-tools session save ~/urnet-session.enc               # Linux / macOS\n  urnet-tools session save C:\\Users\\<you>\\urnet-session.enc   # Windows (\\ or / separators)\n  urnet-tools session load ~/urnet-session.enc --unit urnetwork-native.service --force",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return cmdSession(args)
