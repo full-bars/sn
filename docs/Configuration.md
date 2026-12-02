@@ -284,8 +284,7 @@ Effective RAM is read from the cgroup v2 limit, then cgroup v1 inside a
 container, or the host total on other platforms. An unreadable value maps to
 the `4096` floor.
 
-Control sources never count toward `MaxPeerSequenceCount` and are never
-refused. A live peer that retries or replaces its own sequence is not refused at the limit, up to twice the limit while retiring workers exit. Retiring workers
+Control sources never count toward `MaxPeerSequenceCount` and bypass them. A live peer that retries or replaces its own sequence is not refused at the limit, up to twice the limit while retiring workers exit. Retiring workers
 count until they exit, and refused peers release their queue budget.
 
 The limits apply to each client, because every client owns its own receive buffer and session manager. A process that runs several clients applies them to each client separately, so the memory rule bounds one client and not the whole process.
