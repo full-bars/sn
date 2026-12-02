@@ -124,8 +124,8 @@ func refuseSeedSigningOnFleetNode(what string) error {
 func newWalletCmd() *cobra.Command {
 	walletCmd := &cobra.Command{
 		Use:     "wallet",
-		Short:   "network wallet consent",
-		Long:    "Manage the network wallet consent: the coldkey release settlement pays. 'status' shows the stored consent, apart from any legacy login-proof wallet; 'challenge' fetches the exact consent statement to sign (signs nothing); 'set' submits a signature, or signs with a local coldkey seed file; 'sign' runs the browser signing helper, so the seed phrase never leaves your wallet extension. The consent is one signature covering every provider client of your network, current and future. A fleet node needs nothing: run the signing forms on your own workstation only.",
+		Short:   "manage network wallet consent",
+		Long:    "Manage network wallet consent for the coldkey that release settlement pays. One signature covers every provider client on your network, current and future. A fleet node needs nothing. Run signing forms on your own workstation only. 'status' shows stored consent separately from any legacy login-proof wallet. 'challenge' fetches the exact statement to sign and signs nothing. 'set' submits a signature or signs with a local coldkey seed file. 'sign' uses a browser helper, so the seed phrase never leaves your wallet extension.",
 		Example: "  urnet-tools wallet status\n  urnet-tools wallet challenge 5CvF...ss58\n  urnet-tools wallet sign 5CvF...ss58",
 	}
 	walletCmd.AddCommand(
@@ -139,7 +139,7 @@ func newWalletCmd() *cobra.Command {
 		newWalletSubCmd(
 			"challenge <coldkey_ss58>",
 			"fetch the consent statement to sign",
-			"Fetch a fresh, verified consent statement for a coldkey from the platform. It signs nothing and changes nothing: it prints the exact message to sign and the epoch interval it covers (default: the next epoch through the full span), for the browser helper or any wallet that signs raw messages. Use --wallet-from-epoch/--wallet-through-epoch to pick an explicit interval; a mistaken interval cannot be undone.",
+			"Fetch a fresh, verified consent statement for a coldkey from the platform. It signs nothing and changes nothing. It prints the exact message to sign and the epoch interval it covers (default: the next epoch through the full span), for the browser helper or any wallet that signs raw messages. Use --wallet-from-epoch/--wallet-through-epoch to pick an explicit interval. A mistaken interval cannot be undone.",
 			"  urnet-tools wallet challenge 5CvF...ss58\n  urnet-tools wallet challenge 5CvF...ss58 --wallet-from-epoch 51 --wallet-through-epoch 65585",
 			cmdWalletChallenge,
 		),
@@ -189,7 +189,7 @@ func walletTarget(args []string) (Provider, []string, error) {
 
 func cmdWalletStatus(args []string) error {
 	if hasHelpFlag(args) {
-		fmt.Fprint(os.Stderr, `urnet-tools wallet status — show the network wallet consent
+		fmt.Fprint(os.Stderr, `urnet-tools wallet status: show the network wallet consent
 
 Usage: urnet-tools wallet status [target]
 
@@ -215,7 +215,7 @@ nothing. See 'providers' for each provider's --unit/--user/--network.
 
 func cmdWalletChallenge(args []string) error {
 	if hasHelpFlag(args) {
-		fmt.Fprint(os.Stderr, `urnet-tools wallet challenge — fetch the consent statement to sign
+		fmt.Fprint(os.Stderr, `urnet-tools wallet challenge: fetch the consent statement to sign
 
 Usage: urnet-tools wallet challenge <coldkey_ss58> [--wallet-from-epoch N --wallet-through-epoch N] [target]
 
@@ -244,7 +244,7 @@ wallet that signs raw messages. Provider flags pass through. See
 
 func cmdWalletSet(args []string) error {
 	if hasHelpFlag(args) {
-		fmt.Fprint(os.Stderr, `urnet-tools wallet set — submit a signed network wallet consent
+		fmt.Fprint(os.Stderr, `urnet-tools wallet set: submit a signed network wallet consent
 
 Usage: urnet-tools wallet set <coldkey_ss58> [--message=<text> --signature=0x<hex> | --coldkey_seed_file=<path>] [--wallet-from-epoch N --wallet-through-epoch N] [target]
 
@@ -286,7 +286,7 @@ proof this sends the legacy unsigned request. Provider flags pass through.
 
 func cmdWalletSign(args []string) error {
 	if hasHelpFlag(args) {
-		fmt.Fprint(os.Stderr, `urnet-tools wallet sign — sign the consent in the browser
+		fmt.Fprint(os.Stderr, `urnet-tools wallet sign: sign the consent in the browser
 
 Usage: urnet-tools wallet sign [coldkey_ss58] [--wallet-from-epoch N --wallet-through-epoch N] [--port N] [--no-open] [target]
 
