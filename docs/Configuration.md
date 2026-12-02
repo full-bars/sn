@@ -277,8 +277,8 @@ provider sets them automatically at startup.
 | Limit | Default | Applies in | Notes |
 | :--- | :--- | :--- | :--- |
 | Per-peer handshake inbox | `512 KiB` | All modes | Fixed upper bound on buffered handshake bytes per peer. |
-| `MaxSessionCount` | `1` slot per MiB of RAM (`4096` floor, `32768` ceiling) | `Opportunistic` and `Required` session modes | Bounds live per-peer encryption sessions (about `1.8 KB` per session structure). The session layer defaults to `EncryptionModeOff`, so this cap only applies when enabled. At the cap, new peers are refused with no plaintext fallback. |
-| `MaxPeerSequenceCount` | `1` slot per MiB of RAM (`4096` floor, `32768` ceiling) | All modes | Bounds live ordinary peer receive sequences (about `9 KB` per sequence structure). |
+| `MaxSessionCount` | `1` slot per MiB of RAM (`4096` floor, `32768` ceiling) | `Opportunistic` and `Required` session modes | Bounds live per-peer encryption sessions (a benchmark measured about `1.8 KB` of heap per session). The session layer defaults to `EncryptionModeOff`, so this cap only applies when enabled. At the cap, new peers are refused with no plaintext fallback. |
+| `MaxPeerSequenceCount` | `1` slot per MiB of RAM (`4096` floor, `32768` ceiling) | All modes | Bounds live ordinary peer receive sequences (a benchmark measured about `9 KB` of heap per sequence). |
 
 Effective RAM is read from the cgroup v2 limit, then cgroup v1 inside a
 container, or the host total on other platforms. An unreadable value maps to
