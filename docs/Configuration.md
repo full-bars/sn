@@ -268,6 +268,26 @@ provider is stopped is queued in `pending_overrides.json` and applied on the
 next start, before any provider builds a transport. The counters are in
 [Monitoring](Monitoring#metrics-for-peer-to-peer-source-checks).
 
+### Peer session and receive sequence limits
+
+Three automatic transport limits bound per-peer memory in `connect`. None of
+these values is exposed through `urnet-tools` or environment variables; the
+provider sets them automatically at startup.
+
+| Limit | Default | Applies in | Notes |
+| :--- | :--- | :--- | :--- |
+| Per-peer handshake inbox | `512 KiB` | All modes | Fixed upper bound on buffered handshake bytes per peer. |
+| `MaxSessionCount` | `1` slot per MiB of RAM (`4096` floor, `32768` ceiling) | `Opportunistic` and `Required` session modes | Bounds live per-peer encryption sessions (about `1.8 KB` per session structure). The session layer defaults to `EncryptionModeOff`, so this cap only applies when enabled. At the cap, new peers are refused with no plaintext fallback. |
+| `MaxPeerSequenceCount` | `1` slot per MiB of RAM (`4096` floor, `32768` ceiling) | All modes | Bounds live ordinary peer receive sequences (about `9 KB` per sequence structure). |
+
+Effective RAM is read from the cgroup v2 limit, then cgroup v1 inside a
+container, or the host total on other platforms. An unreadable value maps to
+the `4096` floor.
+
+Control sources never count toward `MaxPeerSequenceCount` and are never
+refused. A live peer that retries is not refused at the limit, retiring workers
+count until they exit, and refused peers release their queue budget.
+
 ## 🎛️ Profile Selection
 
 | Profile | Docker Value | Best For | RAM |
