@@ -132,6 +132,9 @@ On supported hosts, `urnet-tools extender setup` previews the proposed changes a
 
 ### Uninstall
 
+<details>
+<summary>Uninstall commands by platform</summary>
+
 ```sh
 curl -fSsL https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/scripts/Provider_Uninstall_Linux.sh | sh
 ```
@@ -139,6 +142,8 @@ curl -fSsL https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/script
 ```powershell
 irm https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/scripts/Provider_Uninstall_Win32.ps1 | iex
 ```
+
+</details>
 
 ## Bittensor payouts
 
