@@ -449,16 +449,16 @@ func readYesNo(prompt string) bool {
 // parser.
 func cmdSession(args []string) error {
 	if hasHelpFlag(args) {
-		fmt.Fprint(os.Stderr, `urnet-tools session — export/import provider identity + proxy state
+		fmt.Fprint(os.Stderr, `urnet-tools session: export or import encrypted identity and proxy state
 
 Usage: urnet-tools session save <file> [target]
        urnet-tools session load <file> [target] [-f] [-n] [--allow-different-account]
 
-save bundles the provider's identity and proxy state into an encrypted file.
-load restores a bundle, backing up the current state first, and prompts to
-restart. The loaded session must match the same URnetwork account unless
---allow-different-account is given. -f skips the confirmation prompt; -n prints
-the plan and changes nothing.
+save exports the provider's identity and proxy state into an encrypted file.
+load backs up the current state, restores the bundle, and prompts to restart.
+The loaded session must belong to the same URnetwork account unless you pass
+--allow-different-account. Pass -f to skip confirmation. Pass -n to print the
+plan without making changes.
 
 Examples:
   urnet-tools session save ~/urnet-session.enc               # Linux / macOS
