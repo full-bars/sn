@@ -354,7 +354,12 @@ func cmdDockerExec(args []string) error {
 		return err
 	}
 	providers := discoverDockerFn()
+	named := t.Unit == ""
 	t, positional = consumeDockerBareTarget(providers, t, positional)
+	if named && t.Unit != "" && t.PID > 0 {
+		// A PID selects the provider and would silently override the name.
+		return fmt.Errorf("a container name and --pid cannot be combined, use one of them")
+	}
 	if len(positional) != 0 {
 		return fmt.Errorf("unknown container target %q", positional[0])
 	}

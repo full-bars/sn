@@ -159,4 +159,7 @@ func TestDockerExecBareTarget(t *testing.T) {
 	if err := cmdDockerExec([]string{"missing", "--", "echo"}); err == nil || !strings.Contains(err.Error(), "unknown container target") {
 		t.Fatalf("unknown target: %v", err)
 	}
+	if err := cmdDockerExec([]string{"--pid=999", "beta", "--", "echo"}); err == nil || !strings.Contains(err.Error(), "cannot be combined") {
+		t.Fatalf("name with pid: %v", err)
+	}
 }
