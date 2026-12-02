@@ -24,7 +24,7 @@ The provider checks the relay the first time an identity tries HTTP/3 or client 
 
 For `ok` and `unknown`, the provider allows HTTP/3 and client UDP. For `no-relay` and `exit-mismatch`, it refuses both and uses TCP.
 
-Run `urnet-tools proxy scan` to refresh UDP and IPv6 capability for online proxies without waiting for the background sweep. The bounded scan shares the existing proxy state. Check progress and results with `urnet-tools status` or in `urnet-tools top`. A partial scan can resume from its saved progress.
+Run `urnet-tools proxy scan` to refresh UDP relay and IPv6 TCP capability for online proxies without waiting for the background sweep. The bounded scan shares the existing proxy state. Its UDP relay probe uses IPv4; proxied IPv6 UDP is unsupported. Check progress and results with `urnet-tools status` or in `urnet-tools top`. If a scan stops partway through, run `urnet-tools proxy scan` again to resume from saved progress.
 
 ### Choosing a proxy
 

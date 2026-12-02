@@ -8,7 +8,7 @@ The provider runs as an `rc.d` service named `urnetwork` under an unprivileged u
 > The OpenBSD installer, the `rc.d` script and the release assets are checked by reading the scripts and by cross-compiling. They have not been run on an OpenBSD host. The OpenBSD and FreeBSD installers are different scripts, so run each one only on its own platform.
 
 > [!WARNING]
-> **OpenBSD has no durable client registration in this line.** Registration is refused with `durable client registration requires Unix custody support`, because the unsupported-platform stub in `clientauth/registration_store_unsupported.go` is built for every platform except Linux, macOS and Windows. Legacy authentication remains available. Do not deploy OpenBSD nodes for production until that gap is closed.
+> **OpenBSD has no durable client registration in this line.** Registration is refused with `durable client registration requires Unix custody support`, because the unsupported-platform stub in `clientauth/registration_store_unsupported.go` is built for every platform except Linux, macOS and Windows. Legacy authentication remains available. Do not deploy OpenBSD nodes for production until that gap is closed. Legacy authentication remains available; authenticate as the service account and restart the service as described below.
 
 ## Before you start
 

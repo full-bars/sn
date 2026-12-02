@@ -45,9 +45,39 @@ curl -fSsL https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/script
 irm https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/scripts/Provider_Install_Win32.ps1 | iex
 ```
 
-Windows Defender sometimes flags the Windows one-liner and the unsigned binaries. The workaround is in [Installation](docs/Installation.md).
+Download the installer to disk, review it, and check the release checksums and scan report before running it. See the [Installation guide](docs/Installation.md).
 
 </details>
+
+<details>
+<summary>FreeBSD (rc.d)</summary>
+
+```sh
+fetch -qo urnet-install.sh https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/scripts/Provider_Install_FreeBSD.sh && \
+  sudo sh urnet-install.sh install
+```
+
+The installer installs the provider and an `rc.d` service. See [FreeBSD](docs/FreeBSD.md).
+
+</details>
+
+> [!WARNING]
+> FreeBSD and OpenBSD do not support durable client registration in this line. Do not run production nodes on either OS. Their [FreeBSD](docs/FreeBSD.md) and [OpenBSD](docs/OpenBSD.md) guides explain authenticating as the service account and restarting the service.
+
+<details>
+<summary>OpenBSD (rc.d)</summary>
+
+Install `jq` or `python3` first. Run this as a regular user with configured `doas` or `sudo` access.
+
+```sh
+ftp -o urnet-install.sh https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/scripts/Provider_Install_OpenBSD.sh && \
+  sh urnet-install.sh install
+```
+
+The installer installs the provider and an `rc.d` service managed by `rcctl`. See [OpenBSD](docs/OpenBSD.md).
+
+</details>
+
 After installing, authenticate and load a proxy list:
 
 ```sh
@@ -58,7 +88,8 @@ urnet-tools proxy scan
 urnet-tools status
 ```
 
-### Container and `urnet-docker`
+<details>
+<summary>Docker image and urnet-docker</summary>
 
 There is one image, `ghcr.io/full-bars/sn:latest`. Name the container with `urnet` in it so `urnet-docker` can find it. Get an auth code from [ur.io](https://ur.io), then run:
 
@@ -93,25 +124,7 @@ urnet-docker logs --unit urnet-miner 100
 urnet-docker update --unit urnet-miner
 ```
 
-**😈 FreeBSD (rc.d)**
-
-```sh
-fetch -qo urnet-install.sh https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/scripts/Provider_Install_FreeBSD.sh && \
-  sudo sh urnet-install.sh install
-```
-
-The installer installs the provider and an `rc.d` service. See [FreeBSD](docs/FreeBSD.md).
-
-**🐡 OpenBSD (rc.d)**
-
-Install `jq` or `python3` first. Run this as a regular user with configured `doas` or `sudo` access.
-
-```sh
-ftp -o urnet-install.sh https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/scripts/Provider_Install_OpenBSD.sh && \
-  sh urnet-install.sh install
-```
-
-The installer installs the provider and an `rc.d` service managed by `rcctl`. See [OpenBSD](docs/OpenBSD.md).
+</details>
 
 ### Extender setup
 
