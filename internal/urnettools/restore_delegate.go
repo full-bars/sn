@@ -48,16 +48,16 @@ func stripDryRunFlag(args []string) (bool, []string) {
 // the tool forcing an overwrite.
 func cmdAuth(args []string) error {
 	if hasHelpFlag(args) {
-		fmt.Fprint(os.Stderr, `urnet-tools auth — authenticate a provider
+		fmt.Fprint(os.Stderr, `urnet-tools auth: authenticate a provider
 
 Usage: urnet-tools auth [<auth-code>] [target]
 
-Authenticates the targeted provider against the URnetwork API. With no auth
-code it hashes the provider's stored identity. Existing credentials are
-overwritten only with -f (the provider otherwise prompts to confirm).
+Authenticate the targeted provider against the URnetwork API. Omit the auth
+code to hash the provider's stored identity and authenticate with it. Pass -f
+to overwrite existing credentials without a confirmation prompt.
 
-Provider flags pass through (e.g. --api_url=...). See 'providers' to learn
-each provider's --unit/--user/--network.
+Provider flags pass through (for example --api_url=...). Run 'providers' to
+see each provider's --unit, --user, and --network.
 `)
 		return nil
 	}
@@ -86,16 +86,16 @@ each provider's --unit/--user/--network.
 // network).
 func cmdChooseNetwork(args []string) error {
 	if hasHelpFlag(args) {
-		fmt.Fprint(os.Stderr, `urnet-tools choose-network — set the network the provider connects to
+		fmt.Fprint(os.Stderr, `urnet-tools choose-network: set the network the provider connects to
 
 Usage: urnet-tools choose-network <api_url> <connect_url> [target]
        urnet-tools choose-network main|beta [target]
        urnet-tools choose-network --reset [target]
 
-Saves an API URL (http/https) and connect URL (ws/wss) as the provider's
-chosen network. A preset name (main or beta) selects the built-in network
-without typing URLs. --reset clears the saved network and reverts to the main
-network. Delegates to the provider binary and streams its output.
+Save an API URL (http/https) and connect URL (ws/wss) as the provider's chosen
+network. Pass main or beta to select a built-in network preset without typing
+URLs. Pass --reset to clear the saved network and revert to main. Delegates to
+the provider binary and streams its output.
 `)
 		return nil
 	}
@@ -245,34 +245,34 @@ var setKeyFiles = map[string]string{
 
 // setKeyHelps describes each key for `set help` / usage.
 var setKeyHelps = []string{
-	"  extender             on|off   extender role (default on)",
+	"  extender            on|off        enable or disable the extender role (default: on)",
 	"  extender-udp443     on|off        QUIC carrier on UDP 443 (default: on)",
 	"  extender-udp4053    on|off        DNS carrier on UDP 4053 (default: on)",
-	"  extender-udp53      on|off        DNS carrier on UDP 53 (default: on; bind permission required)",
-	"  node-name           <string>      node name reported to the fleet (default: hostname). The miner has no node label: it persists this value but never sends it, so it has no effect there",
-	"  fast-auth           on|off        bypass auth rate limiter",
-	"  self-heal           on|off        dead proxy auto-cleanup & load gate",
+	"  extender-udp53      on|off        DNS carrier on UDP 53 (default: on, requires bind permission)",
+	"  node-name           <string>      dashboard node name (default: hostname). The miner has no node label: it persists this value but never sends it, so it has no effect there",
+	"  fast-auth           on|off        bypass the auth rate limiter",
+	"  self-heal           on|off        enable proxy load gate and dead-proxy cleanup",
 	"  proxy-url-max       <int>         max proxies from URL feeds (default: 500)",
-	"  proxy-url-refresh   <duration>    URL proxy list refresh interval (default: 1h, min: 10s)",
-	"  cleanup-scope       none|url|all  dead proxy auto-cleanup scope (default: url)",
+	"  proxy-url-refresh   <duration>    URL proxy refresh interval (default: 1h, min: 10s)",
+	"  cleanup-scope       none|url|all  dead proxy cleanup scope (default: url)",
 	"  cleanup-interval    <duration>    dead proxy cleanup interval (default: 6h, min: 1m)",
 	"  hot-restart         on|off        preserve client JWTs across restarts",
-	"  oom-cap             on|off|shadow OOM-aware start cap: shadow logs what it would do (default), on enforces, off is the kill switch and forgets the standing cap",
-	"  smart-dialer        on|off        adapt transport choice to measured network cost (skip DPI circumvention when not needed). Applies live: one background scheduler runs the probes",
-	"  h3-datagram         on|off        offer QUIC DATAGRAM on the H3 connection and receive small frames as datagrams (default: off; re-dials H3 to apply). The miner has no toggle: DATAGRAM stays on at the pinned connect default and neither a set nor a restart changes it",
-	"  h3-datagram-send    on|off        also SEND small frames as datagrams where the server accepted the offer (default: off; applies per message). The miner has no toggle: the send lane stays on at the pinned connect default",
-	"  h3                  off|direct|N|all  which identities run H3: none, the direct identity only, the N best proxies, or all. N must be a positive integer (on == direct, 0 == off, auto == all). N caps the PROXY set only; the direct identity is always additionally eligible and does not consume one of the N, so h3=N runs N proxies plus the direct identity (default: all)",
-	"  p2p-source-binding  off|count|drop  what to do with a frame that arrives on a peer-to-peer lane bound to one peer while naming a different source. count delivers the frame and counts it, because a multihop stream reaches a transit hop with the origin still in the frame. drop discards it before decode and breaks any multihop stream that rides a P2P leg. off counts nothing and never drops by this rule. Live and persisted (default: drop in this build, the pinned connect's own default)",
-	"  p2p-forged-source-drop on|off       drop a frame on a direct peer-to-peer lane that names the platform id or this client's own id, before decode. On by default; off is the kill switch and does not change p2p-source-binding. Live and persisted",
+	"  oom-cap             on|off|shadow OOM-aware start cap: shadow logs what it would do (default), on enforces, off disables and forgets the standing cap",
+	"  smart-dialer        on|off        prefer faster transports when DPI bypass is unneeded. Applies live: one background scheduler runs the probes",
+	"  h3-datagram         on|off        offer QUIC DATAGRAM on H3 connections and receive small frames as datagrams (default: off, re-dials H3 to apply). The miner has no toggle: DATAGRAM stays on at the pinned connect default and neither a set nor a restart changes it",
+	"  h3-datagram-send    on|off        send small frames as QUIC datagrams where the server accepted the offer (default: off, applies per message). The miner has no toggle: the send lane stays on at the pinned connect default",
+	"  h3                  off|direct|N|all  which identities run H3: none, direct identity only, the N best proxies, or all (default: all). N must be a positive integer (on == direct, 0 == off, auto == all). N caps the proxy set only: the direct identity stays eligible without consuming one of the N, so h3=N runs N proxies plus the direct identity",
+	"  p2p-source-binding  off|count|drop  handle a P2P frame whose source differs from the bound peer (default: drop, the pinned connect default). count delivers and counts it (needed for multihop P2P transit hops). drop discards before decode and breaks multihop P2P legs. off counts nothing and never drops by this rule. Live and persisted",
+	"  p2p-forged-source-drop on|off     drop direct P2P frames naming the platform id or this client's own id before decode (default: on). off is the kill switch and does not change p2p-source-binding. Live and persisted",
 	"  gomemlimit          <bytes>       Go runtime memory limit (e.g. 256MiB, 1GiB)",
-	"  gogc      <int>|off|disabled     GC target percentage (default: 100). off clears; disabled turns GC off entirely (unbounded heap)",
-	"  profile             <profile>     tuning profile (auto, eco, lowmem, turbo-v4, turbo-v8)",
-	"  ramlogs             on|off        in-memory ramlogs toggle",
-	"  metrics             on|off        enable metrics endpoint",
-	"  metrics-listen      auto|<ip:port> /metrics listen address. auto binds loopback plus every Tailscale IPv4 (0.0.0.0 in a container); an explicit address is used as-is, and off clears back to auto. Live; a change rebinds a running listener (default: auto)",
-	"  baseline            on|off        record this box's behaviour into baseline.jsonl every 15 minutes, with the lifetime billable counter, for `urnet-tools baseline show|compare` (default: on)",
-	"  pprof               on|off|<ip:port>  loopback diagnostics for goroutine, heap and thread profiles (default: on at 127.0.0.1:6060)",
-	"  proxy-audit         on|off        grade proxies and park the ones that prove junk. Observe mode by default (logs verdicts without acting); parking only acts when hot-restart is on (default: off)",
+	"  gogc                <int>|off|disabled  GC target percent (default: 100). off clears. disabled turns GC off entirely (unbounded heap)",
+	"  profile             <profile>     tuning profile: auto, eco, lowmem, turbo-v4, turbo-v8",
+	"  ramlogs             on|off        log to an in-memory buffer (needs restart)",
+	"  metrics             on|off        enable the Prometheus /metrics endpoint",
+	"  metrics-listen      auto|<ip:port>  /metrics listen address (default: auto). auto binds loopback and every Tailscale IPv4 (0.0.0.0 in a container). An explicit address is used as-is. off clears back to auto. Live: rebinds a running listener",
+	"  baseline            on|off        record behavior and the lifetime billable counter into baseline.jsonl every 15m for 'urnet-tools baseline show|compare' (default: on)",
+	"  pprof               on|off|<ip:port>  loopback pprof server for goroutine, heap, and thread profiles (default: on at 127.0.0.1:6060)",
+	"  proxy-audit         on|off        grade proxies and park failing ones (default: off). Observe mode by default (logs verdicts only). Parks failing proxies only when hot-restart is also on",
 }
 
 // treatsOffAsClear reports whether `set <key> off` is turned into a generic
@@ -298,17 +298,19 @@ func treatsOffAsClear(canonicalKey string) bool {
 }
 
 func printSetHelp() {
-	fmt.Fprint(os.Stderr, `urnet-tools set — runtime tuning overrides
+	fmt.Fprint(os.Stderr, `urnet-tools set: runtime tuning overrides
 
 Usage: urnet-tools set <key> [<value>|off] [target]
 
-Runtime overrides are managed via the provider's control socket (~/.urnetwork/provider.sock).
-When the provider is running, changes take effect immediately without a restart; profile and ramlogs need a restart.
-When the provider is not running, changes are queued in pending_overrides.json and apply on next startup.
+Manage runtime overrides through the provider control socket
+(~/.urnetwork/provider.sock). Most changes apply live without a restart.
+The profile and ramlogs keys require a restart. When the provider is stopped,
+changes queue in pending_overrides.json for next start.
 
 Set a value:  urnet-tools set <key> <value>
 Show current: urnet-tools set <key>
-Clear it:     urnet-tools set <key> off
+Clear it:     urnet-tools set <key> off (for keys that use off to clear)
+              For carrier and feature toggles, off is saved as a value.
 List all:     urnet-tools set
 
 Available keys:
