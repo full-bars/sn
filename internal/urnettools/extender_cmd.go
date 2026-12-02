@@ -12,9 +12,13 @@ import (
 
 func newExtenderCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "extender",
-		Short:   "show or configure the extender role",
-		Long:    "Show the live extender role or configure host privileges once.",
+		Use:   "extender",
+		Short: "show, toggle, or set up the extender role",
+		Long: "Manage the extender role, which relays censored clients over TCP 443\n" +
+			"(required), UDP 443, and UDP 4053. It is on by default and earns no payout.\n" +
+			"Run 'extender about' (works with the provider stopped) for details on ports,\n" +
+			"firewall rules, IPv6, and Docker. In Docker this command is unavailable: read\n" +
+			"`docker logs <container> | grep 🌉` and set URNETWORK_EXTENDER=off to disable it.",
 		Example: "  urnet-tools extender status\n  urnet-tools extender setup",
 	}
 	cmd.AddCommand(newExtenderStatusCmd(), newExtenderSetupCmd(), newExtenderAboutCmd(), newExtenderSwitchCmd("on"), newExtenderSwitchCmd("off"))

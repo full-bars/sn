@@ -289,7 +289,7 @@ Subcommands:
   clear                  remove all proxies (unconditional)
   remove                 remove matching proxies (addresses or --match=), or
                          remove all proxies when none are given
-  refresh                re-read the proxy source (--force to force)
+  refresh                re-read proxy sources (--force to force)
   add-source <url>       add a URL proxy source (fetched and cached)
   remove-source <url>    remove a URL proxy source
   health                 show proxy health from state files (single target)
@@ -297,19 +297,19 @@ Subcommands:
   ids                    show client_id per proxy from JWT store (single target)
   remove-dead            remove dead or degraded proxies (single target)
   trim [<N>|off]         show the trim cap, hold running proxies at N, or clear it with off (-n previews)
-  audit [action]         inspect or toggle automated proxy audit engine (status|on|off|release)
+  audit [action]         manage automated proxy audit (status|on|off|release)
   scan                   refresh UDP and IPv6 capability for every online proxy (single target)
   exclude [args]         pass exclusion arguments to one provider
 
-Examples (proxy add):
+Examples:
   urnet-tools proxy add ~/proxies.txt                 # Linux / macOS
   urnet-tools proxy add C:\Users\<you>\proxies.txt     # Windows (\ or / separators)
   urnet-tools proxy audit status                      # Show proxy quality audit status
   urnet-tools proxy audit on                          # Enable automated quality enforcement
   urnet-tools proxy audit release 1.2.3.4:1080        # Unbench and release a parked proxy
 
-Targets and batch flags work as for other commands (--unit/--user/--network,
---all/--include/--exclude). The --exclude flag leaves providers out of a batch.
+Target and batch flags work as for other commands (--unit, --user, --network,
+--all, --include, --exclude). The --exclude flag leaves providers out of a batch.
 Run 'urnet-tools help' for targeting rules.
 `)
 			return nil

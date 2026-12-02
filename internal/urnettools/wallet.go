@@ -123,37 +123,44 @@ func refuseSeedSigningOnFleetNode(what string) error {
 
 func newWalletCmd() *cobra.Command {
 	walletCmd := &cobra.Command{
-		Use:     "wallet",
-		Short:   "manage network wallet consent",
-		Long:    "Manage network wallet consent for the coldkey that release settlement pays. One signature covers every provider client on your network, current and future. A fleet node needs nothing. Run signing forms on your own workstation only. 'status' shows stored consent separately from any legacy login-proof wallet. 'challenge' fetches the exact statement to sign and signs nothing. 'set' submits a signature or signs with a local coldkey seed file. 'sign' uses a browser helper, so the seed phrase never leaves your wallet extension.",
+		Use:   "wallet",
+		Short: "manage network wallet consent",
+		Long: "Manage the network wallet consent (the coldkey that release settlement pays).\n" +
+			"One signature covers every provider client on your network, current and future.\n" +
+			"A fleet node needs nothing. Run signing commands on your own workstation only.\n\n" +
+			"Subcommands:\n" +
+			"  status      show stored consent apart from any legacy login-proof wallet\n" +
+			"  challenge   fetch the exact consent statement to sign (signs nothing)\n" +
+			"  set         submit a signature, or sign with a local coldkey seed file\n" +
+			"  sign        sign in a browser wallet extension (seed stays in extension)",
 		Example: "  urnet-tools wallet status\n  urnet-tools wallet challenge 5CvF...ss58\n  urnet-tools wallet sign 5CvF...ss58",
 	}
 	walletCmd.AddCommand(
 		newWalletSubCmd(
 			"status",
 			"show the network wallet consent",
-			"Show the network wallet consent stored for this provider's network: the consent coldkey, its epoch interval, and whether it is in effect now, still starts in an epoch, or ended. A legacy login-proof wallet (if any) is listed apart: it is not a consent and release settlement does not pay it. Read-only: delegates to the provider binary and sends nothing that changes state.",
+			"Show the network wallet consent stored for this provider's network: the consent\ncoldkey, its epoch interval, and whether it is active, upcoming, or ended. A\nlegacy login-proof wallet is listed separately because settlement does not pay\nit. This command is read-only and delegates to the provider binary.",
 			"  urnet-tools wallet status\n  urnet-tools wallet status --unit urnetwork-native.service",
 			cmdWalletStatus,
 		),
 		newWalletSubCmd(
 			"challenge <coldkey_ss58>",
 			"fetch the consent statement to sign",
-			"Fetch a fresh, verified consent statement for a coldkey from the platform. It signs nothing and changes nothing. It prints the exact message to sign and the epoch interval it covers (default: the next epoch through the full span), for the browser helper or any wallet that signs raw messages. Use --wallet-from-epoch/--wallet-through-epoch to pick an explicit interval. A mistaken interval cannot be undone.",
+			"Fetch a fresh, verified consent statement for a coldkey from the platform. This\nsigns nothing and changes nothing. It prints the exact message to sign and its\nepoch interval (default: next epoch through the full span), for the browser\nhelper or any raw-message wallet. Pass --wallet-from-epoch and\n--wallet-through-epoch to set an explicit interval. A mistaken interval cannot\nbe undone.",
 			"  urnet-tools wallet challenge 5CvF...ss58\n  urnet-tools wallet challenge 5CvF...ss58 --wallet-from-epoch 51 --wallet-through-epoch 65585",
 			cmdWalletChallenge,
 		),
 		newWalletSubCmd(
 			"set <coldkey_ss58>",
 			"submit a signed consent (or legacy set)",
-			"Submit a signed network wallet consent for a coldkey: pass the message from 'wallet challenge' and its signature (--message with --signature), or sign with a local coldkey seed file (--coldkey_seed_file), which is FOR THE OPERATOR'S OWN WORKSTATION ONLY and never a fleet node: on a fleet member the tool asks before it uses one and refuses when nothing can answer. Without a proof this sends the legacy unsigned request, which the platform may refuse under its signed wallet rules. A later consent must start at a later epoch than the one before it.",
+			"Submit a signed network wallet consent for a coldkey. Pass the message from\n'wallet challenge' and its signature (--message and --signature), or sign with\n--coldkey_seed_file on your OWN WORKSTATION only, never a fleet node. On a\nfleet member, the tool asks before using a seed file and refuses when nothing\ncan answer. Without a proof, this sends the legacy unsigned request, which the\nplatform may reject under its signed wallet rules. Each later consent must\nstart at a later epoch than the previous one.",
 			"  urnet-tools wallet sign 5CvF...ss58                 # browser signing, seed stays in the extension\n  urnet-tools wallet set 5CvF...ss58 --message=<text> --signature=0x<128 hex>\n  urnet-tools wallet set 5CvF...ss58 --coldkey_seed_file=~/coldkey  # OWN workstation only",
 			cmdWalletSet,
 		),
 		newWalletSubCmd(
 			"sign [coldkey_ss58]",
 			"sign the consent in the browser",
-			"Serve one local page (127.0.0.1 only, 15 minutes, visible countdowns) where a wallet extension (Talisman, SubWallet, Polkadot{.js}, Nova, or any Polkadot signRaw extension) signs the consent statement, then submit the signature and verify the platform's receipt. Without an address you choose the account on the page. The seed phrase never leaves the extension, so there is no fleet-node gate here: run it anywhere a browser with the extension can reach 127.0.0.1. Needs a browser with the extension on this machine; no extra tools.",
+			"Serve one local page on 127.0.0.1 only (15 minutes, with visible countdowns,\nextendable from the page) where a wallet extension (Talisman, SubWallet,\nPolkadot{.js}, Nova, or any Polkadot signRaw extension) signs the consent\nstatement, then submit and verify the platform receipt. The result is shown on\nthe page and in the terminal. Omit the address to pick an account on the page.\nThe seed phrase never leaves the extension, so there is no fleet-node gate:\nrun it anywhere a browser with the extension can reach 127.0.0.1. Requires a\nbrowser with the extension on this machine and no extra tools.",
 			"  urnet-tools wallet sign 5CvF...ss58\n  urnet-tools wallet sign                       # choose the account on the page\n  urnet-tools wallet sign 5CvF...ss58 --no-open",
 			cmdWalletSign,
 		),
@@ -193,11 +200,11 @@ func cmdWalletStatus(args []string) error {
 
 Usage: urnet-tools wallet status [target]
 
-Shows the network wallet consent stored for this provider's network: the
-consent coldkey, its epoch interval, and whether it is in effect. A legacy
-login-proof wallet is listed apart; it is not a consent. Read-only:
-delegates to the provider binary ('provider wallet status') and changes
-nothing. See 'providers' for each provider's --unit/--user/--network.
+Show the network wallet consent stored for this provider's network: the consent
+coldkey, its epoch interval, and whether it is in effect. A legacy login-proof
+wallet is listed separately because settlement does not pay it. This command is
+read-only and delegates to 'provider wallet status'. Run 'providers' to see
+each provider's --unit, --user, and --network.
 `)
 		return nil
 	}
@@ -219,11 +226,10 @@ func cmdWalletChallenge(args []string) error {
 
 Usage: urnet-tools wallet challenge <coldkey_ss58> [--wallet-from-epoch N --wallet-through-epoch N] [target]
 
-Fetches a fresh, verified consent statement for the coldkey. It signs
-nothing and changes nothing: it prints the exact message and the epoch
-interval it covers, for the browser helper (urnet-tools wallet sign) or any
-wallet that signs raw messages. Provider flags pass through. See
-'providers' for each provider's --unit/--user/--network.
+Fetch a fresh, verified consent statement for the coldkey. This signs nothing
+and changes nothing. It prints the exact message and epoch interval for
+'urnet-tools wallet sign' or any raw-message wallet. Provider flags pass
+through. Run 'providers' to see each provider's --unit, --user, and --network.
 `)
 		return nil
 	}
@@ -248,12 +254,12 @@ func cmdWalletSet(args []string) error {
 
 Usage: urnet-tools wallet set <coldkey_ss58> [--message=<text> --signature=0x<hex> | --coldkey_seed_file=<path>] [--wallet-from-epoch N --wallet-through-epoch N] [target]
 
-Submits the consent for the coldkey. Recommended: sign with 'urnet-tools
-wallet sign' (browser, seed stays in the extension) and let it call this.
-The --coldkey_seed_file form reads a seed from disk and is FOR THE
-OPERATOR'S OWN WORKSTATION ONLY, never a fleet node; on a fleet member the
-tool asks before it uses one and refuses when nothing can answer. Without a
-proof this sends the legacy unsigned request. Provider flags pass through.
+Submit the consent for the coldkey. Prefer 'urnet-tools wallet sign' so the
+seed phrase stays in your browser extension. Use --coldkey_seed_file on your
+OWN WORKSTATION only, never a fleet node. On a fleet member, the tool asks
+before using a seed file and refuses when nothing can answer. Without a proof,
+this sends the legacy unsigned request, which the platform may reject under its
+signed wallet rules. Provider flags pass through.
 `)
 		return nil
 	}
@@ -290,13 +296,14 @@ func cmdWalletSign(args []string) error {
 
 Usage: urnet-tools wallet sign [coldkey_ss58] [--wallet-from-epoch N --wallet-through-epoch N] [--port N] [--no-open] [target]
 
-Runs 'provider wallet sign': one local page on 127.0.0.1 (15 minutes, with
-visible countdowns, extendable from the page) where a wallet extension
+Run 'provider wallet sign' to serve one local page on 127.0.0.1 (15 minutes,
+with visible countdowns, extendable from the page) where a wallet extension
 (Talisman, SubWallet, Polkadot{.js}, Nova, or any Polkadot signRaw extension)
-signs the consent statement. Without an address you choose the account on
-the page. The platform's receipt is verified and the result shown on the page
-and in the terminal. The seed phrase never leaves the extension. Run it anywhere a browser with the extension can reach
-127.0.0.1; the seed stays in the extension.
+signs the consent statement. Omit the address to choose the account on the page.
+The tool verifies the platform receipt and shows the result on the page and in
+the terminal. The seed phrase never leaves the extension, so run it anywhere a
+browser with the extension can reach 127.0.0.1. Requires a browser with the
+extension on this machine and no extra tools.
 `)
 		return nil
 	}
