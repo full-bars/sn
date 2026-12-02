@@ -349,14 +349,18 @@ func cmdDockerExec(args []string) error {
 	if err != nil {
 		return err
 	}
-	t, _, err := parseTargetFlags(pre)
+	t, positional, err := parseTargetFlags(pre)
 	if err != nil {
 		return err
+	}
+	providers := discoverDockerFn()
+	t, positional = consumeDockerBareTarget(providers, t, positional)
+	if len(positional) != 0 {
+		return fmt.Errorf("unknown container target %q", positional[0])
 	}
 	if len(rest) == 0 {
 		return fmt.Errorf("exec requires a command, e.g. 'urnet-docker exec -- urnet-tools proxy add --proxy_file=/tmp/p.txt'")
 	}
-	providers := DiscoverDocker()
 	p, err := selectDockerTargetInteractive(providers, t)
 	if err != nil {
 		return err

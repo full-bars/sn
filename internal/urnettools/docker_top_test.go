@@ -128,3 +128,35 @@ func TestDockerSelfHealInvokesGoBinary(t *testing.T) {
 		t.Fatalf("docker exec args = %q, want %q", string(b), want)
 	}
 }
+
+func TestDockerExecBareTarget(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fake")
+	}
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "docker")
+	log := filepath.Join(dir, "args")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nif [ \"$1\" = ps ]; then printf '1|alpha|image|running\\n2|beta|image|running\\n'; exit 0; fi\nprintf '%s\\n' \"$@\" > \"$EXEC_TEST_LOG\"\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	oldBin := testDockerBin
+	testDockerBin = fake
+	t.Cleanup(func() { testDockerBin = oldBin })
+	oldDiscover := discoverDockerFn
+	discoverDockerFn = func() []Provider { return []Provider{{Unit: "alpha", Running: true}, {Unit: "beta", Running: true}} }
+	t.Cleanup(func() { discoverDockerFn = oldDiscover })
+	t.Setenv("EXEC_TEST_LOG", log)
+	if err := cmdDockerExec([]string{"beta", "--", "echo", "--help", "x"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "exec\nbeta\necho\n--help\nx\n" {
+		t.Fatalf("arguments: %q", got)
+	}
+	if err := cmdDockerExec([]string{"missing", "--", "echo"}); err == nil || !strings.Contains(err.Error(), "unknown container target") {
+		t.Fatalf("unknown target: %v", err)
+	}
+}
