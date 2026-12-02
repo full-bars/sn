@@ -108,19 +108,30 @@ func TestProductionAuthenticationRunReleaseInvalidApiKeepsObservation(t *testing
 			err := <-done
 			t.Fatalf("invalid API owner never reached original native recovery: %v", err)
 		}
+		// The withdrawal and the invalid reply are reported after the pending
+		// diagnostic. Cancelling at once drops the diagnostic writes, so wait
+		// for both marks before the context ends.
+		for _, mark := range []struct {
+			ch   <-chan struct{}
+			what string
+		}{
+			{withdrawn, "native receipt escaped actual API withdrawal"},
+			{output.invalid, "API invalid reply was hidden as healthy or transient"},
+		} {
+			select {
+			case <-mark.ch:
+			case err := <-done:
+				cancel()
+				t.Fatalf("%s: run ended early: %v", mark.what, err)
+			case <-t.Context().Done():
+				cancel()
+				<-done
+				t.Fatal(mark.what)
+			}
+		}
 		cancel()
 		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
 			t.Fatal(err)
-		}
-		select {
-		case <-withdrawn:
-		default:
-			t.Fatal("native receipt escaped actual API withdrawal")
-		}
-		select {
-		case <-output.invalid:
-		default:
-			t.Fatal("API invalid reply was hidden as healthy or transient")
 		}
 		var stored steeringIntentFile
 		if err := json.Unmarshal(fixture.storedIntentBytes(t), &stored); err != nil {
