@@ -70,21 +70,21 @@ Proxy Management:
   proxy add <file>        Add proxies from a text file
   proxy paste             Paste raw proxies from stdin, file, or URL
   proxy clear             Remove all configured proxies
-  proxy remove            Remove proxies (by addr/match, or all)
+  proxy remove            Remove proxies by address, match, or all
   proxy add-source <url>  Add a URL proxy source (fetched and cached)
   proxy remove-source <url> Remove a URL proxy source
   proxy refresh [--force] Re-read configs and hot-reload proxies
   proxy trim <N>|off      Hold running proxies at N, off clears it, -n previews
   proxy health            Show dead or degraded proxies and live event log
-  proxy traffic           Show real-time bandwidth and client session load
+  proxy traffic           Show live bandwidth and client session load
   proxy ids               Client IDs for each proxy (from JWT store)
   summary                 Fleet-style proxy summary (sources, health, counts)
   proxy remove-dead       Prune dead, degraded, or failing proxies interactively
   proxy scan              Refresh UDP and IPv6 capability on one provider
-  self-heal [on|off]      Auto-regulate proxies (load gate + cleanup)
+  self-heal [on|off]      Toggle automatic proxy load gate and cleanup
   show-ip [on|off|status] Show public IP on the dashboard label (was: ip-detect)
   direct [on|off]         Toggle providing on the machine's direct/local IP
-  usage [graph[s] <view>] Traffic accounting: billable vs control, time-series
+  usage [graph[s] <view>] Show billable and control traffic and time-series
 
 Wallet Consent:
   wallet status           Show the network wallet consent (read-only)
@@ -93,8 +93,8 @@ Wallet Consent:
   wallet sign <ck>        Sign in the browser (Talisman); the seed never leaves the extension
 
 Maintenance:
-  reinstall                     Reinstall provider
-  uninstall                     Uninstall provider
+  reinstall                     Reinstall the provider
+  uninstall                     Uninstall the provider
   auto-update                   Manage auto-update (--interval daily|weekly|monthly)
   auto-start                    Toggle auto-start on login
   providers                     List all providers on this box
@@ -149,9 +149,9 @@ func buildRootCmd() *cobra.Command {
 	rootCmd.PersistentFlags().String("user", "", "OS user, e.g. urnet")
 	rootCmd.PersistentFlags().String("network", "", "JWT network name, e.g. mynetwork")
 	rootCmd.PersistentFlags().String("network-id", "", "JWT network id")
-	rootCmd.PersistentFlags().String("state-dir", "", "state dir")
-	rootCmd.PersistentFlags().BoolP("force", "f", false, "skip confirm prompts ONLY")
-	rootCmd.PersistentFlags().BoolP("dry-run", "n", false, "print the plan, change nothing")
+	rootCmd.PersistentFlags().String("state-dir", "", "state directory")
+	rootCmd.PersistentFlags().BoolP("force", "f", false, "skip confirmation prompts ONLY (never picks providers)")
+	rootCmd.PersistentFlags().BoolP("dry-run", "n", false, "print the plan and change nothing")
 
 	rootCmd.AddCommand(
 		newProvidersCmd(),
