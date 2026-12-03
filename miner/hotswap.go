@@ -982,9 +982,9 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		// The yield only cancels each slot. Its teardown closes the slot's
 		// transports and then folds the slot's final lifetime counters, and
 		// that fold can land after the flush below and die with the image.
-		// Drain the workers first, bounded, so their last bytes reach the
-		// store the successor loads.
-		awaitSlotTeardownForHandoff(hotSwapSlotTeardownWait)
+		// Wait for the launches, bounded, so their last bytes reach the store
+		// the successor loads.
+		awaitSlotFoldsForHandoff(hotSwapSlotTeardownWait)
 		if err := flushLifetimeForHandoff(); err != nil {
 			hotswapLog("❌ [hotswap] Final lifetime flush failed before in-place exec: %v\n", err)
 			unsealExtenderRefusals()

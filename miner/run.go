@@ -1605,6 +1605,11 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// apart from the tracker because a slot that later fails leaves "running".
 	var authenticatedSlots atomic.Int64
 	provideWithProxy := func(slotCtx context.Context, index uint64, proxySettings *connect.ProxySettings) (returnErr error) {
+		// Registered before every cleanup defer below, so it runs after them,
+		// the lifetime fold included: the in-place handoff waits on this count
+		// before its final flush.
+		slotFoldPending.Add(1)
+		defer slotFoldPending.Add(-1)
 		display := providerSlotDisplay(proxySettings)
 		defer func() {
 			// Registered first, this runs after every real cleanup below.
@@ -2149,10 +2154,6 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// join is what the run waits on before it ends: the launched slots, the
 	// slots a reload starts later and the retries scheduled for failed ones.
 	join := newSlotJoin()
-	// The in-place handoff replaces this image, so its final flush has to run
-	// after the slots' teardown folds. That path cannot reach this join, so it
-	// is published for it.
-	publishHandoffSlotJoin(join)
 	retrier := newProxyRetrier(ctx, join, func(retryCtx context.Context) error {
 		if reloader == nil {
 			return nil

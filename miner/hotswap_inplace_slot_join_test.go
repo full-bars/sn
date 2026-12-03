@@ -10,23 +10,47 @@ import (
 	"github.com/docopt/docopt-go"
 )
 
-// waitDrained is the in-place handoff's ordering point. It must report the
-// drain only once every registered worker has released the join, and it must
-// return within its bound when one does not.
-func TestSlotJoinWaitDrainedReportOnlyAfterTheWorkersFinish(t *testing.T) {
-	join := newSlotJoin()
-	if !join.add() {
-		t.Fatal("join refused the worker")
+// The in-place handoff's ordering point: it must not report every slot
+// finished while a launch is still tearing down, and it must return within its
+// bound when one never does.
+func TestAwaitSlotFoldsForHandoffWaitsForTheSlotTeardown(t *testing.T) {
+	slotFoldPending.Add(1)
+	released := false
+	t.Cleanup(func() {
+		if !released {
+			slotFoldPending.Add(-1)
+		}
+	})
+	done := make(chan struct{})
+	go func() {
+		awaitSlotFoldsForHandoff(5 * time.Second)
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("the wait returned while a slot was still tearing down")
+	case <-time.After(20 * time.Millisecond):
 	}
-	if join.waitDrained(0) {
-		t.Fatal("waitDrained reported a drained join with a worker still running")
+	slotFoldPending.Add(-1)
+	released = true
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the wait did not return after the last slot finished teardown")
 	}
-	if join.waitDrained(20 * time.Millisecond) {
-		t.Fatal("waitDrained reported a drained join after its bound with a worker still running")
-	}
-	join.done()
-	if !join.waitDrained(0) {
-		t.Fatal("waitDrained did not report the drained join")
+
+	// A slot that ignores its cancel must not hold the handoff open forever.
+	slotFoldPending.Add(1)
+	t.Cleanup(func() { slotFoldPending.Add(-1) })
+	bounded := make(chan struct{})
+	go func() {
+		awaitSlotFoldsForHandoff(20 * time.Millisecond)
+		close(bounded)
+	}()
+	select {
+	case <-bounded:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the bounded wait never returned with a stuck slot")
 	}
 }
 
@@ -35,7 +59,7 @@ func TestSlotJoinWaitDrainedReportOnlyAfterTheWorkersFinish(t *testing.T) {
 // the fold runs after the transports close, in the worker's defer, and execve
 // discards whatever the flush did not write. End to end the two run on
 // different goroutines, so this pins the call site order and the wait itself
-// is pinned by TestSlotJoinWaitDrainedReportOnlyAfterTheWorkersFinish.
+// is pinned by TestAwaitSlotFoldsForHandoffWaitsForTheSlotTeardown.
 func TestInPlaceHandoffDrainsSlotTeardownBeforeTheFinalFlush(t *testing.T) {
 	source, err := os.ReadFile("hotswap.go")
 	if err != nil {
@@ -51,7 +75,7 @@ func TestInPlaceHandoffDrainsSlotTeardownBeforeTheFinalFlush(t *testing.T) {
 		branch = branch[:end]
 	}
 	yield := strings.Index(branch, "yieldCoordinatorSession()")
-	wait := strings.Index(branch, "awaitSlotTeardownForHandoff(hotSwapSlotTeardownWait)")
+	wait := strings.Index(branch, "awaitSlotFoldsForHandoff(hotSwapSlotTeardownWait)")
 	flush := strings.Index(branch, "flushLifetimeForHandoff()")
 	if yield < 0 || wait < 0 || flush < 0 {
 		t.Fatalf("the in-place branch is missing a step: yield=%d wait=%d flush=%d", yield, wait, flush)
@@ -62,9 +86,10 @@ func TestInPlaceHandoffDrainsSlotTeardownBeforeTheFinalFlush(t *testing.T) {
 }
 
 // What a lost fold costs: the in-place handoff replaced the image with the
-// slot's final traffic still in memory. The worker here stands in for a slot:
-// the yield cancels it, its teardown folds the bytes it counted, and only then
-// does it release the join. The exec must see the fold flushed.
+// slot's final traffic still in memory. The goroutine here stands in for a
+// slot launch: the yield cancels it, its teardown folds the bytes it counted,
+// and only then does it leave the pending count. The exec must see the fold
+// flushed.
 func TestContainerExecFlushesTheSlotTeardownFold(t *testing.T) {
 	testExtenderState(t)
 	resetLifetimeFoldState(t)
@@ -78,18 +103,12 @@ func TestContainerExecFlushesTheSlotTeardownFold(t *testing.T) {
 	hotSwapSlotTeardownWait = 2 * time.Second
 	t.Cleanup(func() { hotSwapSlotTeardownWait = origWait })
 
-	join := newSlotJoin()
-	publishHandoffSlotJoin(join)
-	t.Cleanup(func() { publishHandoffSlotJoin(nil) })
-	if !join.add() {
-		t.Fatal("join refused the worker")
-	}
-
+	slotFoldPending.Add(1)
+	released := make(chan struct{})
 	var folded atomic.Bool
-	release := make(chan struct{})
 	go func() {
-		defer join.done()
-		<-release
+		defer slotFoldPending.Add(-1)
+		<-released
 		lifetimeStore.AddTraffic(500, 1200)
 		folded.Store(true)
 	}()
@@ -102,7 +121,7 @@ func TestContainerExecFlushesTheSlotTeardownFold(t *testing.T) {
 		flushSawFold.Store(folded.Load() && !dirty)
 		return nil
 	})
-	unreg := RegisterCoordinatorCloser(func() { close(release) })
+	unreg := RegisterCoordinatorCloser(func() { close(released) })
 	t.Cleanup(unreg)
 
 	if err := runHotSwapParentHandoff(t.Context(), func() {}, docopt.Opts{}); err != nil {

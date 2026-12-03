@@ -82,61 +82,37 @@ func (j *slotJoin) wait(quiesce func()) {
 	}
 }
 
-// waitDrained waits until every worker registered with add has released the
-// join, up to timeout, and reports whether it did. Unlike wait it does not
-// seal: the in-place handoff needs an ordering point before it replaces the
-// image, not the run's end, and a second waiter inside wait() would take the
-// single wake notification and leave the run blocked on the join.
-func (j *slotJoin) waitDrained(timeout time.Duration) bool {
-	if j == nil {
-		return true
-	}
+// slotFoldPending counts the slot launches whose teardown has not finished.
+// provideWithProxy brackets each launch with it, and the bracket's release is
+// registered before every cleanup defer, so zero means every slot's final
+// lifetime fold has run. The in-place handoff waits on it before the flush
+// that execve cannot follow: a fold left in memory dies with the image.
+var slotFoldPending atomic.Int64
+
+// hotSwapSlotTeardownWait bounds the in-place handoff's wait for the slots to
+// finish tearing down. A variable so tests can shorten it.
+var hotSwapSlotTeardownWait = 5 * time.Second
+
+// awaitSlotFoldsForHandoff waits, bounded, for every in-flight slot launch to
+// finish its teardown, which is where the slot's final lifetime counters are
+// folded. The final flush must not run before this returns: execve discards
+// whatever that fold adds afterwards.
+func awaitSlotFoldsForHandoff(timeout time.Duration) {
+	limit := timeout
 	for {
-		j.mu.Lock()
-		n := j.n
-		j.mu.Unlock()
-		if n == 0 {
-			return true
+		if slotFoldPending.Load() == 0 {
+			return
 		}
 		if timeout <= 0 {
-			return false
+			hotswapLog("⚠️ [hotswap] Slot teardown did not finish within %s; the final flush may miss its last traffic\n", limit)
+			return
 		}
-		// Poll rather than take wake: wake carries one notification, which
-		// belongs to the run's own wait.
 		wait := 2 * time.Millisecond
 		if timeout < wait {
 			wait = timeout
 		}
 		time.Sleep(wait)
 		timeout -= wait
-	}
-}
-
-// handoffSlotJoin is the live run's worker join, published for the in-place
-// handoff, which cannot reach run's local join.
-var handoffSlotJoin atomic.Pointer[slotJoin]
-
-// publishHandoffSlotJoin makes join the one the in-place handoff drains. A
-// provider process runs once; a test publishes its own and clears it.
-func publishHandoffSlotJoin(join *slotJoin) {
-	handoffSlotJoin.Store(join)
-}
-
-// hotSwapSlotTeardownWait bounds the in-place handoff's wait for the slots to
-// finish tearing down. A variable so tests can shorten it.
-var hotSwapSlotTeardownWait = 5 * time.Second
-
-// awaitSlotTeardownForHandoff waits, bounded, for the run's slot workers to
-// finish. A slot's teardown closes its transports and then folds its final
-// lifetime counters, and that fold can land after flushLifetimeForHandoff and
-// be lost with the image on execve. The final flush must not run before it.
-func awaitSlotTeardownForHandoff(timeout time.Duration) {
-	join := handoffSlotJoin.Load()
-	if join == nil {
-		return
-	}
-	if !join.waitDrained(timeout) {
-		hotswapLog("⚠️ [hotswap] Slot teardown did not finish within %s; the final flush may miss its last traffic\n", timeout)
 	}
 }
 
