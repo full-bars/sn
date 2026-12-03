@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -1067,6 +1068,23 @@ func TestLifetimeResetTrafficPreservesUnpublishedJournalOperationalCounters(t *t
 }
 
 func TestLifetimeResetTrafficAndFoldLockOrderNoDeadlock(t *testing.T) {
+	if os.Getenv("SN_LIFETIME_LOCK_TEST_CHILD") != "1" {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLifetimeResetTrafficAndFoldLockOrderNoDeadlock$", "-test.timeout=15s")
+		cmd.Env = append(os.Environ(), "SN_LIFETIME_LOCK_TEST_CHILD=1")
+		output, err := cmd.CombinedOutput()
+		if ctx.Err() != nil {
+			t.Fatalf("deadlock scenario timed out: %s", output)
+		}
+		if err != nil {
+			t.Fatalf("deadlock scenario failed: %v: %s", err, output)
+		}
+		return
+	}
+	if os.Getenv("SN_LIFETIME_FORCE_DEADLOCK") == "1" {
+		lifetimeFoldMu.Lock()
+	}
 	testExtenderState(t)
 	prevStore := lifetimeStore
 	lifetimeStore = newProcessLifetimeMetrics()
@@ -1530,5 +1548,21 @@ func TestLifetimeClientsJournalRemovalReportsSyncFailure(t *testing.T) {
 	}
 	if got := tr.Snapshot(now).Lifetime; got != 1 {
 		t.Fatalf("replayed clients=%d, want 1", got)
+	}
+}
+
+func TestLifetimeFoldLockAvailableAfterDeadlock(t *testing.T) {
+	lifetimeFoldMu.Lock()
+	lifetimeFoldMu.Unlock()
+}
+
+func TestLifetimeDeadlockDoesNotBlockFollowingTests(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^(TestLifetimeResetTrafficAndFoldLockOrderNoDeadlock|TestLifetimeFoldLockAvailableAfterDeadlock)$", "-test.timeout=30s")
+	cmd.Env = append(os.Environ(), "SN_LIFETIME_FORCE_DEADLOCK=1")
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil || err == nil || !strings.Contains(string(out), "deadlock scenario timed out") {
+		t.Fatalf("deadlock did not fail in isolation: err=%v context=%v output=%s", err, ctx.Err(), out)
 	}
 }
