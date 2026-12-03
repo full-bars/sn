@@ -382,6 +382,10 @@ func TestLifetimeHandoffResetEpochReplaysDrainDeltas(t *testing.T) {
 	defer successorDB.Close()
 	successorOpener := func() (*providerStore, error) { return successorDB, nil }
 
+	// The parent continues serving before the successor performs the reset.
+	parentTraffic.AddTraffic(20, 30)
+	parentClients.Observe("before-reset-drain-client", now.Add(9*time.Second))
+
 	successorTraffic := loadLifetimeMetrics(legacyPath)
 	successorTraffic.openStore = successorOpener
 	successorTraffic.now = func() time.Time { return now.Add(10 * time.Second) }
@@ -409,7 +413,6 @@ func TestLifetimeHandoffResetEpochReplaysDrainDeltas(t *testing.T) {
 	// Draining parent journals observations from both sides of the reset.
 	parentTraffic.AddAll(3, 0, 0, 0, 0, 0, 9999, 88888)
 	parentTraffic.Flush()
-	parentClients.Observe("before-reset-drain-client", now.Add(9*time.Second))
 	parentClients.Observe("after-reset-drain-client", now.Add(11*time.Second))
 	parentClients.Flush()
 
@@ -445,8 +448,8 @@ func TestLifetimeHandoffResetEpochReplaysDrainDeltas(t *testing.T) {
 
 	pqe, _, _, _, _, _, bill := successorTraffic.Snapshot()
 	_, moved := successorTraffic.TrafficTotals()
-	if pqe != 7 || bill != 10076 || moved != 89043 {
-		t.Fatalf("post-reset traffic = pqe:%d bill:%d moved:%d, want 7/10076/89043", pqe, bill, moved)
+	if pqe != 7 || bill != 10096 || moved != 89073 {
+		t.Fatalf("post-reset traffic = pqe:%d bill:%d moved:%d, want 7/10096/89073", pqe, bill, moved)
 	}
 	csnap := successorClients.Snapshot(now.Add(15 * time.Second))
 	if csnap.Lifetime != 2 || csnap.Day != 2 || csnap.Hour != 2 {
@@ -1229,5 +1232,38 @@ func TestLifetimePostDrainCatchUpDoesNotDoubleCountParentDrainBytes(t *testing.T
 	// 2500 pre-takeover + 340 parent drain + 200 live successor = 3040
 	if bill != 1250 || moved != 3040 {
 		t.Fatalf("post-drain lifetime totals = %d/%d, want 1250/3040", bill, moved)
+	}
+}
+
+func TestLifetimeDirectPendingTrafficAcrossReset(t *testing.T) {
+	dir := t.TempDir()
+	db, err := openProviderStore(filepath.Join(dir, providerStoreFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Date(2026, 12, 2, 17, 0, 0, 0, time.UTC)
+	newTracker := func() *lifetimeMetrics {
+		lm := loadLifetimeMetrics(filepath.Join(dir, "lifetime_metrics.json"))
+		lm.openStore = func() (*providerStore, error) { return db, nil }
+		lm.now = func() time.Time { return now }
+		lm.initialize()
+		return lm
+	}
+	parent, successor := newTracker(), newTracker()
+	parent.AddTraffic(20, 30)
+	if err := successor.ResetTraffic(); err != nil {
+		t.Fatal(err)
+	}
+	parent.AddTraffic(40, 50)
+	if err := parent.FlushErr(); err != nil {
+		t.Fatal(err)
+	}
+	if err := parent.FlushErr(); err != nil {
+		t.Fatal(err)
+	}
+	successor.refresh()
+	if bill, moved := successor.TrafficTotals(); bill != 60 || moved != 80 {
+		t.Fatalf("pending traffic = %d/%d, want 60/80", bill, moved)
 	}
 }

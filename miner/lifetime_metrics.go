@@ -484,8 +484,8 @@ func (lm *lifetimeMetrics) flushForHandoffFallback() error {
 }
 
 // ResetTraffic zeroes lifetime billed and moved totals and advances the traffic
-// reset epoch in bbolt so a draining pre-reset parent cannot resurrect old
-// bytes. Operational counters (sessions, contracts, proxy transitions) stay.
+// reset epoch in bbolt. Untaken handoff traffic is attributed to the new
+// epoch. Operational counters (sessions, contracts, proxy transitions) stay.
 func (lm *lifetimeMetrics) ResetTraffic() error {
 	if lm.foldMu != nil {
 		lm.foldMu.Lock()
