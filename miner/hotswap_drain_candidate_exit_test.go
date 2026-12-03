@@ -40,12 +40,9 @@ func TestHandoffDrainParentExitsNonZeroWhenTheCandidateDiesDuringFlushRetries(t 
 
 	origOpen, origClientOpen, origRename, origExit := lifetimeStore.openStore, uniqueClients.openStore, providerStoreDurableRename, exitFunc
 	t.Cleanup(func() {
-		lifetimeStore.openStore, uniqueClients.openStore, providerStoreDurableRename, exitFunc = origOpen, origClientOpen, origRename, origExit
+		lifetimeStore.openStore, uniqueClients.openStore, providerStoreDurableRename = origOpen, origClientOpen, origRename
 	})
 	var allow atomic.Bool
-	// Whatever the test path, let the drain's flush finish, or cleanup would
-	// restore exitFunc while the drain is still retrying and could os.Exit.
-	t.Cleanup(func() { allow.Store(true) })
 	var attempts atomic.Int32
 	lifetimeStore.openStore = func() (*providerStore, error) {
 		if !allow.Load() {
@@ -72,6 +69,21 @@ func TestHandoffDrainParentExitsNonZeroWhenTheCandidateDiesDuringFlushRetries(t 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // the drain select must not wait out the 30s window
 	done := handoffDrainParent(ctx, func() {}, &HotswapParentSession{childCmd: &exec.Cmd{}}, os.Getpid())
+	// Join the drain before the hooks are restored. Cleanups run in reverse
+	// registration order, so this one runs before the hook cleanup above: a
+	// t.Fatal below leaves the drain retrying, and a restored exitFunc
+	// (os.Exit) would end the test process before the failure is reported. The
+	// bound makes a stuck drain fail the test instead of hanging it.
+	t.Cleanup(func() {
+		allow.Store(true)
+		select {
+		case <-done:
+			exitFunc = origExit
+		case <-time.After(5 * time.Second):
+			// exitFunc stays the stub: the drain is still running and will call it.
+			t.Errorf("the drain goroutine did not finish")
+		}
+	})
 
 	deadline := time.After(5 * time.Second)
 	for attempts.Load() == 0 {
