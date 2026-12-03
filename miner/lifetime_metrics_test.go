@@ -269,8 +269,8 @@ func TestLifetimeCollectorRestartKeepsBillableBaselines(t *testing.T) {
 	t.Cleanup(resetProxyEarnBandwidthForTest)
 
 	bw := &bandwidth.ProxyBandwidth{}
+	bw.BillableRx.Store(1000) // restored history is the registration seed
 	publishProxyEarnBandwidth("203.0.113.7:1081", bw)
-	bw.BillableRx.Store(1000) // a joining identity's history is its baseline
 
 	now := time.Now()
 	newLifetimeCollector().tick(now)
@@ -352,6 +352,8 @@ func TestLifetimeMovedBytesAndDirectSlotFold(t *testing.T) {
 	reg := bandwidth.NewRegistry()
 	directBw := reg.Register(0)
 	proxyBw := reg.Register(42)
+	proxyBw.BillableTx.Store(200) // restored seed, before publication
+	proxyBw.TotalTx.Store(500)
 	publishProxyEarnBandwidth("203.0.113.9:1080", proxyBw)
 
 	controlRuntime.mu.Lock()

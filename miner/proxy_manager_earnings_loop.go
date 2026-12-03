@@ -53,6 +53,15 @@ func publishProxyEarnBandwidth(key string, bw *bandwidth.ProxyBandwidth) {
 	if key == "" || bw == nil {
 		return
 	}
+	// Establish the generation's seed before publication. The fold lock also
+	// keeps a collector snapshot from expiring this new baseline mid-publish.
+	lifetimeFoldMu.Lock()
+	defer lifetimeFoldMu.Unlock()
+	lifetimeBillableBaselines.prev[key] = lifetimeTrafficBaseline{
+		billable: bw.BillableRx.Load() + bw.BillableTx.Load(),
+		moved:    bw.TotalRx.Load() + bw.TotalTx.Load(),
+	}
+	delete(lifetimeBillableBaselines.departed, key)
 	proxyEarnBandwidthRegistry.Lock()
 	defer proxyEarnBandwidthRegistry.Unlock()
 	proxyEarnBandwidthRegistry.byKey[key] = bw

@@ -1647,9 +1647,18 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		// slotClientStrategySettings. The closure keeps the run's side
 		// effects on them — the leg observer's log sink and the earnings
 		// publication below.
+		lifetimeFoldMu.Lock()
 		clientStrategySettings, bw, proxyAddr := slotClientStrategySettings(
 			proxySettings, bwRegistry, self.testEgressDialer,
 		)
+		if proxySettings == nil {
+			lifetimeBillableBaselines.prev["direct:0"] = lifetimeTrafficBaseline{
+				billable: bw.BillableRx.Load() + bw.BillableTx.Load(),
+				moved:    bw.TotalRx.Load() + bw.TotalTx.Load(),
+			}
+			delete(lifetimeBillableBaselines.departed, "direct:0")
+		}
+		lifetimeFoldMu.Unlock()
 		// Observe before authentication starts: the platform dials that run
 		// during bring-up go through this strategy, so a leg failure there is
 		// the same evidence as one during steady state.
@@ -1681,6 +1690,8 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			// unpublish folds final lifetime counters and withdraws the slot.
 			publishProxyEarnBandwidth(proxySettings.Key(), bw)
 			defer unpublishProxyEarnBandwidth(proxySettings.Key())
+		} else {
+			defer func() { foldLifetimeSlotTraffic("direct:0", bw, time.Now()) }()
 		}
 		clientStrategy := connect.NewClientStrategy(proxyCtx, clientStrategySettings)
 		defer clientStrategy.Close()
