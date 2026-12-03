@@ -1351,6 +1351,9 @@ func reconcileLifetimeJournals(ctx context.Context, ticks <-chan time.Time) {
 				return
 			}
 			refreshLifetimeStores()
+			if err := metricsCounters.catchUp(); err != nil {
+				tlog("[metrics] counter catch-up during reconciliation: %v\n", err)
+			}
 		}
 	}
 }

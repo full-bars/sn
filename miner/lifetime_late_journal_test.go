@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/urfoundation/sn/miner/bandwidth"
 )
 
 func TestLifetimeLateJournalReconcilesOnIdleSuccessor(t *testing.T) {
@@ -51,4 +53,34 @@ func TestLifetimeLateJournalReconcilesOnIdleSuccessor(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+func TestLifetimeReconcileCatchesLateParentCounters(t *testing.T) {
+	testExtenderState(t)
+	resetLifetimeFoldState(t)
+	resetControlRuntimeForTest()
+	t.Cleanup(resetControlRuntimeForTest)
+	parent := newTestMetricsCounterStore(t)
+	parent.setProxy(0, minerMetricsProxyCounters{BillableRx: 10, TotalRx: 20})
+	if err := parent.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	successor := swapMetricsCounterStore(t, parent.path)
+	registry := bandwidth.NewRegistry()
+	controlRuntime.setBandwidthRegistry(registry)
+	bw := registry.Register(0)
+	if err := successor.catchUp(); err != nil {
+		t.Fatal(err)
+	}
+	parent.setProxy(0, minerMetricsProxyCounters{BillableRx: 17, TotalRx: 35})
+	if err := parent.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	ticks := make(chan time.Time, 1)
+	ticks <- time.Now()
+	close(ticks)
+	reconcileLifetimeJournals(context.Background(), ticks)
+	if bill, moved := bw.BillableRx.Load(), bw.TotalRx.Load(); bill != 17 || moved != 35 {
+		t.Fatalf("late counters = %d/%d, want 17/35", bill, moved)
+	}
 }
