@@ -6,6 +6,7 @@ import (
 	"errors"
 	"runtime/pprof"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -78,6 +79,64 @@ func (j *slotJoin) wait(quiesce func()) {
 			return
 		}
 		j.mu.Unlock()
+	}
+}
+
+// waitDrained waits until every worker registered with add has released the
+// join, up to timeout, and reports whether it did. Unlike wait it does not
+// seal: the in-place handoff needs an ordering point before it replaces the
+// image, not the run's end, and a second waiter inside wait() would take the
+// single wake notification and leave the run blocked on the join.
+func (j *slotJoin) waitDrained(timeout time.Duration) bool {
+	if j == nil {
+		return true
+	}
+	for {
+		j.mu.Lock()
+		n := j.n
+		j.mu.Unlock()
+		if n == 0 {
+			return true
+		}
+		if timeout <= 0 {
+			return false
+		}
+		// Poll rather than take wake: wake carries one notification, which
+		// belongs to the run's own wait.
+		wait := 2 * time.Millisecond
+		if timeout < wait {
+			wait = timeout
+		}
+		time.Sleep(wait)
+		timeout -= wait
+	}
+}
+
+// handoffSlotJoin is the live run's worker join, published for the in-place
+// handoff, which cannot reach run's local join.
+var handoffSlotJoin atomic.Pointer[slotJoin]
+
+// publishHandoffSlotJoin makes join the one the in-place handoff drains. A
+// provider process runs once; a test publishes its own and clears it.
+func publishHandoffSlotJoin(join *slotJoin) {
+	handoffSlotJoin.Store(join)
+}
+
+// hotSwapSlotTeardownWait bounds the in-place handoff's wait for the slots to
+// finish tearing down. A variable so tests can shorten it.
+var hotSwapSlotTeardownWait = 5 * time.Second
+
+// awaitSlotTeardownForHandoff waits, bounded, for the run's slot workers to
+// finish. A slot's teardown closes its transports and then folds its final
+// lifetime counters, and that fold can land after flushLifetimeForHandoff and
+// be lost with the image on execve. The final flush must not run before it.
+func awaitSlotTeardownForHandoff(timeout time.Duration) {
+	join := handoffSlotJoin.Load()
+	if join == nil {
+		return
+	}
+	if !join.waitDrained(timeout) {
+		hotswapLog("⚠️ [hotswap] Slot teardown did not finish within %s; the final flush may miss its last traffic\n", timeout)
 	}
 }
 
