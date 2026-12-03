@@ -1425,6 +1425,88 @@ func TestLifetimeLegacyReadFailureRetriesMigration(t *testing.T) {
 	}
 }
 
+// After a reset, a backward clock correction makes the live path accept
+// observations stamped before the persisted boundary. A drain publishes them in
+// a handoff journal stamped with the current reset generation, and replay used
+// to drop every one at the same boundary: the accepted count vanished across
+// the handoff. An older generation's entries must still stay out.
+func TestLifetimeClientJournalReplayKeepsTheCurrentResetGeneration(t *testing.T) {
+	testExtenderState(t)
+	dir := filepath.Dir(lifetimeMetricsPath())
+	reset := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	corrected := reset.Add(-2 * time.Hour)
+
+	parent := newClientIdentityTracker(dir)
+	parent.now = func() time.Time { return reset }
+	parent.initialize()
+	if err := parent.Reset(reset); err != nil {
+		t.Fatalf("reset: %v", err)
+	}
+	if epoch := parent.currentEpoch(); epoch != 1 {
+		t.Fatalf("reset epoch = %d, want 1", epoch)
+	}
+
+	// The clock is corrected two hours back after the reset. The live path
+	// admits the observation, and the released store's publication path
+	// stamps the journal with the generation that admitted it.
+	parent.now = func() time.Time { return corrected }
+	parent.Observe("post-correction-client", corrected)
+	if got := parent.Snapshot(corrected).Lifetime; got != 1 {
+		t.Fatalf("the live path dropped the observation: lifetime=%d, want 1", got)
+	}
+	if err := parent.publishPendingClientJournalLocked(dir); err != nil {
+		t.Fatalf("publish journal: %v", err)
+	}
+
+	// The successor loads the store and replays the journal at the corrected
+	// clock: the journal's generation is the store's, so the observation is
+	// not pre-reset residue.
+	successor := newClientIdentityTracker(dir)
+	successor.now = func() time.Time { return corrected }
+	successor.initialize()
+	if got := successor.Snapshot(corrected); got.Lifetime != 1 || got.Day != 1 {
+		t.Fatalf("successor after replay = lifetime %d day %d, want 1/1", got.Lifetime, got.Day)
+	}
+
+	// The journal's generation, not the clock read at replay, decides. A
+	// second observation after the correction is published the same way, and
+	// the successor replays it after the clock has been corrected back above
+	// the boundary. It was counted live in this generation, so it stays
+	// counted.
+	parent.Observe("post-correction-client-2", corrected)
+	if err := parent.publishPendingClientJournalLocked(dir); err != nil {
+		t.Fatalf("publish second journal: %v", err)
+	}
+	repaired := reset.Add(30 * time.Minute)
+	successor.now = func() time.Time { return repaired }
+	successor.refresh()
+	if got := successor.Snapshot(repaired); got.Lifetime != 2 || got.Day != 2 {
+		t.Fatalf("successor after a clock-aware replay = lifetime %d day %d, want 2/2", got.Lifetime, got.Day)
+	}
+
+	// A journal from an older reset generation must not restore an entry the
+	// boundary holds out, whatever the clock reads.
+	if err := successor.Reset(corrected); err != nil {
+		t.Fatalf("second reset: %v", err)
+	}
+	if epoch := successor.currentEpoch(); epoch != 2 {
+		t.Fatalf("second reset epoch = %d, want 2", epoch)
+	}
+	older := newClientIdentityTracker("")
+	older.Observe("pre-reset-generation-client", corrected)
+	journal, err := newLifetimeClientsJournal(older.collectDirty(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := publishLifetimeClientsJournal(dir, journal); err != nil {
+		t.Fatal(err)
+	}
+	successor.refresh()
+	if got := successor.Snapshot(repaired).Lifetime; got != 0 {
+		t.Fatalf("an older generation's journal restored %d clients, want 0", got)
+	}
+}
+
 func TestLifetimeClientJournalReplayCorrectsFutureTimestamp(t *testing.T) {
 	testExtenderState(t)
 	dir := filepath.Dir(lifetimeMetricsPath())

@@ -69,6 +69,20 @@ func resetCutoffRejectsObservation(since, at, now time.Time) bool {
 	return at.Before(now.Add(-skew)) || at.After(now.Add(skew))
 }
 
+// journalClientObservationRejects reports whether a journaled observation must
+// be dropped at replay. A journal carries the reset generation that admitted its
+// entries, and the live path can admit a timestamp below the boundary after a
+// backward clock correction. So a current-generation journal is kept as it was
+// counted, whatever the clock reads at replay; an older generation's entries
+// are pre-reset residue and never return. A journal written before the field
+// existed decodes as generation zero and stays subject to the boundary.
+func journalClientObservationRejects(meta lifetimeClientsMeta, journalEpoch uint64, tsUnix int64) bool {
+	if meta.ResetEpoch == 0 || meta.Since.IsZero() || tsUnix >= meta.Since.Unix() {
+		return false
+	}
+	return journalEpoch != meta.ResetEpoch
+}
+
 type lifetimeClientsMeta struct {
 	Version    int                `json:"version"`
 	Since      time.Time          `json:"since"`
@@ -845,7 +859,7 @@ func (c *clientIdentityTracker) applyClientJournalLocked(store *providerStore, j
 			for digest, ts := range decoded {
 				// Observations have second resolution. Include the reset second;
 				// cross-process clock skew can shift attribution by that skew.
-				if meta.ResetEpoch > 0 && ts < meta.Since.Unix() {
+				if journalClientObservationRejects(meta, j.ClientEpoch, ts) {
 					continue
 				}
 				if existing := cb.Get(digest[:]); len(existing) == 8 {
