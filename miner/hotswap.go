@@ -522,7 +522,9 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		// disk. The successor merges audit.json after takeover, so this is
 		// what carries the parent's final entries forward.
 		forceAuditPersist()
-		flushLifetimeForHandoff()
+		if err := flushLifetimeForHandoff(); err != nil {
+			hotswapLog("⚠️ [hotswap] Final lifetime flush failed after retries: %v\n", err)
+		}
 		// This exit skips finishControlRun, so the error counts are written
 		// here too; the successor's counters would otherwise restart from the
 		// last periodic flush.
@@ -953,7 +955,11 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		recordHotSwapAndFlush()
 		yieldCoordinatorSession()
 		flushRetentionEvents()
-		flushLifetimeForHandoff()
+		if err := flushLifetimeForHandoff(); err != nil {
+			hotswapLog("❌ [hotswap] Final lifetime flush failed before in-place exec: %v\n", err)
+			unsealExtenderRefusals()
+			return fmt.Errorf("in-place hotswap aborted after teardown: flush lifetime state: %w", err)
+		}
 		// execve leaves no shutdown path; write the error counts with the rest
 		// of the state the successor will load.
 		FlushPersistentErrors()

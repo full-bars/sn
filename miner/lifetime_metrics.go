@@ -416,18 +416,71 @@ func (lm *lifetimeMetrics) prepareHandoff() error {
 	return nil
 }
 
-// Flush forces a write (shutdown and hotswap drain paths).
-func (lm *lifetimeMetrics) Flush() {
+// FlushErr forces a write (shutdown and hotswap drain paths) and returns any
+// persistence error to lifecycle callers.
+func (lm *lifetimeMetrics) FlushErr() error {
 	lm.mu.Lock()
 	defer lm.mu.Unlock()
 	if (!lm.dirty && !lm.recoveryPending && !lm.cleanupPending && lm.pending == (lifetimeTotals{}) && lm.journal == nil) || lm.effectivePathLocked() == "" {
-		return
+		return nil
 	}
-	if err := lm.writeLocked(); err == nil {
-		lm.dirty = false
-	} else {
+	if err := lm.writeLocked(); err != nil {
+		return err
+	}
+	lm.dirty = false
+	return nil
+}
+
+// Flush forces a write (shutdown and hotswap drain paths).
+func (lm *lifetimeMetrics) Flush() {
+	if err := lm.FlushErr(); err != nil {
+		lm.mu.Lock()
 		lm.warnStoreErrLocked(err)
+		lm.mu.Unlock()
 	}
+}
+
+func (lm *lifetimeMetrics) publishPendingJournalLocked(dir string) error {
+	for lm.journal != nil || lm.pending != (lifetimeTotals{}) {
+		if lm.journal == nil {
+			j, e := newLifetimeJournal(lm.pending, lm.TrafficEpoch)
+			if e != nil {
+				return e
+			}
+			lm.journal = &j
+			lm.pending = lifetimeTotals{}
+		}
+		if _, e := publishLifetimeJournal(dir, *lm.journal); e != nil {
+			return e
+		}
+		lm.journal = nil
+	}
+	return nil
+}
+
+// flushForHandoffFallback makes one final write attempt and, if bbolt remains
+// unavailable on an initialized store, falls back to publishing an idempotent
+// handoff delta file so an in-place successor can still replay the deltas.
+func (lm *lifetimeMetrics) flushForHandoffFallback() error {
+	lm.mu.Lock()
+	defer lm.mu.Unlock()
+	path := lm.effectivePathLocked()
+	if path == "" || (!lm.dirty && lm.pending == (lifetimeTotals{}) && lm.journal == nil) {
+		return nil
+	}
+	err := lm.writeLocked()
+	if err == nil {
+		lm.dirty = false
+		return nil
+	}
+	if !lm.initialized {
+		return err
+	}
+	if jerr := lm.publishPendingJournalLocked(filepath.Dir(path)); jerr != nil {
+		return errors.Join(err, jerr)
+	}
+	lm.dirty = false
+	return nil
 }
 
 // ResetTraffic zeroes lifetime billed and moved totals and advances the traffic
@@ -587,21 +640,7 @@ func (lm *lifetimeMetrics) writeLocked() error {
 	dir := filepath.Dir(path)
 	store, err := lm.openStoreLocked()
 	if errors.Is(err, errProviderStoreReleased) {
-		for lm.journal != nil || lm.pending != (lifetimeTotals{}) {
-			if lm.journal == nil {
-				j, e := newLifetimeJournal(lm.pending, lm.TrafficEpoch)
-				if e != nil {
-					return e
-				}
-				lm.journal = &j
-				lm.pending = lifetimeTotals{}
-			}
-			if _, e := publishLifetimeJournal(dir, *lm.journal); e != nil {
-				return e
-			}
-			lm.journal = nil
-		}
-		return nil
+		return lm.publishPendingJournalLocked(dir)
 	}
 	if err != nil {
 		return err
@@ -1040,16 +1079,49 @@ func prepareLifetimeHandoff() error {
 	return errors.Join(errs...)
 }
 
+// Bounded retry knobs for flushLifetimeForHandoff; package vars so tests can shorten them.
+var (
+	lifetimeHandoffFlushRetry   = 200 * time.Millisecond
+	lifetimeHandoffFlushTimeout = 5 * time.Second
+)
+
 // flushLifetimeForHandoff folds final live counters and flushes both stores at
-// the end of a hotswap parent drain or right before an in-place Docker execve.
-func flushLifetimeForHandoff() {
+// the end of a hotswap parent drain or right before an in-place Docker execve,
+// retrying transient failures up to lifetimeHandoffFlushTimeout and attempting
+// a durable handoff-journal fallback before returning any remaining error.
+func flushLifetimeForHandoff() error {
 	foldLifetimeCountersNow(time.Now())
-	if lifetimeStore != nil {
-		lifetimeStore.Flush()
+	deadline := time.Now().Add(lifetimeHandoffFlushTimeout)
+	var trafficErr, clientsErr error
+	for {
+		trafficErr = nil
+		if lifetimeStore != nil {
+			trafficErr = lifetimeStore.FlushErr()
+		}
+		clientsErr = nil
+		if uniqueClients != nil {
+			clientsErr = uniqueClients.FlushErr()
+		}
+		if trafficErr == nil && clientsErr == nil {
+			return nil
+		}
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			break
+		}
+		wait := lifetimeHandoffFlushRetry
+		if rem < wait {
+			wait = rem
+		}
+		time.Sleep(wait)
 	}
-	if uniqueClients != nil {
-		uniqueClients.Flush()
+	if trafficErr != nil && lifetimeStore != nil {
+		trafficErr = lifetimeStore.flushForHandoffFallback()
 	}
+	if clientsErr != nil && uniqueClients != nil {
+		clientsErr = uniqueClients.flushForHandoffFallback()
+	}
+	return errors.Join(trafficErr, clientsErr)
 }
 
 // runLifetimeCollector folds live counters into the bbolt-backed lifetime store,

@@ -522,21 +522,70 @@ func (c *clientIdentityTracker) MaybeFlush(now time.Time) bool {
 	return true
 }
 
-func (c *clientIdentityTracker) Flush() {
+func (c *clientIdentityTracker) FlushErr() error {
 	if c == nil {
-		return
+		return nil
 	}
 	c.flushMu.Lock()
 	defer c.flushMu.Unlock()
 	if c.effectiveDir() == "" {
-		return
+		return nil
 	}
 	if !c.hasDirty() && c.pendingFile == nil && c.initialized && c.replayDone && !c.cleanupPending {
-		return
+		return nil
 	}
-	if err := c.writeLocked(); err != nil {
+	return c.writeLocked()
+}
+
+func (c *clientIdentityTracker) Flush() {
+	if err := c.FlushErr(); err != nil {
 		c.warnStoreErrOnce(err)
 	}
+}
+
+func (c *clientIdentityTracker) publishPendingClientJournalLocked(dir string) error {
+	for c.pendingFile != nil || c.hasDirty() {
+		if c.pendingFile == nil {
+			dirty := c.collectDirty()
+			if len(dirty) == 0 {
+				break
+			}
+			j, jerr := newLifetimeClientsJournal(dirty, c.currentEpoch())
+			if jerr != nil {
+				c.restoreDirty(dirty)
+				return jerr
+			}
+			c.pendingFile = &j
+		}
+		if _, perr := publishLifetimeClientsJournal(dir, *c.pendingFile); perr != nil {
+			return perr
+		}
+		c.pendingFile = nil
+	}
+	return nil
+}
+
+func (c *clientIdentityTracker) flushForHandoffFallback() error {
+	if c == nil {
+		return nil
+	}
+	c.flushMu.Lock()
+	defer c.flushMu.Unlock()
+	dir := c.effectiveDir()
+	if dir == "" || (!c.hasDirty() && c.pendingFile == nil) {
+		return nil
+	}
+	err := c.writeLocked()
+	if err == nil {
+		return nil
+	}
+	if !c.initialized {
+		return err
+	}
+	if jerr := c.publishPendingClientJournalLocked(dir); jerr != nil {
+		return errors.Join(err, jerr)
+	}
+	return nil
 }
 
 func (c *clientIdentityTracker) loadFromBboltLocked(store *providerStore, now time.Time) error {
@@ -842,25 +891,7 @@ func (c *clientIdentityTracker) writeLocked() error {
 	now := c.clockNow()
 	store, err := c.openStoreHandle()
 	if errors.Is(err, errProviderStoreReleased) {
-		for c.pendingFile != nil || c.hasDirty() {
-			if c.pendingFile == nil {
-				dirty := c.collectDirty()
-				if len(dirty) == 0 {
-					break
-				}
-				j, jerr := newLifetimeClientsJournal(dirty, c.currentEpoch())
-				if jerr != nil {
-					c.restoreDirty(dirty)
-					return jerr
-				}
-				c.pendingFile = &j
-			}
-			if _, perr := publishLifetimeClientsJournal(dir, *c.pendingFile); perr != nil {
-				return perr
-			}
-			c.pendingFile = nil
-		}
-		return nil
+		return c.publishPendingClientJournalLocked(dir)
 	}
 	if err != nil {
 		return err

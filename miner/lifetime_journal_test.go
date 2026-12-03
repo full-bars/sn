@@ -2,15 +2,18 @@ package miner
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/docopt/docopt-go"
 	"github.com/urfoundation/sn/miner/bandwidth"
 	"go.etcd.io/bbolt"
 )
@@ -1001,4 +1004,124 @@ func TestLifetimeResetTrafficAndFoldLockOrderNoDeadlock(t *testing.T) {
 	if bill, moved := lifetimeStore.TrafficTotals(); bill != 0 || moved != 0 {
 		t.Fatalf("pre-reset bytes leaked past reset/reanchor: bill=%d moved=%d, want 0/0", bill, moved)
 	}
+}
+
+func shortenLifetimeHandoffFlush(t *testing.T) {
+	t.Helper()
+	origRetry, origTimeout := lifetimeHandoffFlushRetry, lifetimeHandoffFlushTimeout
+	lifetimeHandoffFlushRetry = 5 * time.Millisecond
+	lifetimeHandoffFlushTimeout = 60 * time.Millisecond
+	t.Cleanup(func() {
+		lifetimeHandoffFlushRetry, lifetimeHandoffFlushTimeout = origRetry, origTimeout
+	})
+}
+
+func TestLifetimeHandoffContainerExecAbortsWhenFinalFlushFails(t *testing.T) {
+	testExtenderState(t)
+	shortenLifetimeHandoffFlush(t)
+	if providerStoreInstance() == nil {
+		t.Fatal("store did not open")
+	}
+	lifetimeStore.initialize()
+	lifetimeStore.AddTraffic(500, 1200)
+
+	// Make both bbolt and journal publication fail so outgoing state cannot be persisted.
+	origOpen := lifetimeStore.openStore
+	t.Cleanup(func() { lifetimeStore.openStore = origOpen })
+	lifetimeStore.openStore = func() (*providerStore, error) {
+		return nil, errors.New("simulated bbolt failure")
+	}
+	failJournalRename(t)
+
+	var execed atomic.Bool
+	containerHandoffForTest(t, func() {}, func() error {
+		execed.Store(true)
+		return nil
+	})
+
+	err := runHotSwapParentHandoff(context.Background(), func() {}, docopt.Opts{})
+	if err == nil || execed.Load() {
+		t.Fatalf("in-place exec proceeded despite failed final lifetime flush: execed=%t err=%v", execed.Load(), err)
+	}
+}
+
+func TestLifetimeHandoffFinalFlushRetriesAndFallsBackToJournal(t *testing.T) {
+	t.Run("drain_retries_transient_rename_failure", func(t *testing.T) {
+		testExtenderState(t)
+		shortenLifetimeHandoffFlush(t)
+		now := time.Date(2026, 12, 2, 20, 0, 0, 0, time.UTC)
+
+		lifetimeStore.initialize()
+		uniqueClients.initialize()
+		releaseProviderStore()
+
+		lifetimeStore.AddTraffic(300, 700)
+		uniqueClients.Observe("drain-retry-client", now)
+
+		origRename := providerStoreDurableRename
+		t.Cleanup(func() { providerStoreDurableRename = origRename })
+		var attempts atomic.Int32
+		providerStoreDurableRename = func(from, to string) error {
+			if attempts.Add(1) <= 2 {
+				return errors.New("transient rename error")
+			}
+			return origRename(from, to)
+		}
+
+		if err := flushLifetimeForHandoff(); err != nil {
+			t.Fatalf("flushLifetimeForHandoff should succeed on retry: %v", err)
+		}
+		if err := restoreProviderStoreAfterAbortedHandoff(); err != nil {
+			t.Fatal(err)
+		}
+		reloaded := loadLifetimeMetrics(lifetimeMetricsPath())
+		reloaded.initialize()
+		if bill, moved := reloaded.TrafficTotals(); bill != 300 || moved != 700 {
+			t.Fatalf("replayed drain traffic = %d/%d, want 300/700", bill, moved)
+		}
+		reloadedClients := newClientIdentityTracker(filepath.Dir(lifetimeMetricsPath()))
+		reloadedClients.initialize()
+		if got := reloadedClients.Snapshot(now).Lifetime; got != 1 {
+			t.Fatalf("replayed drain clients = %d, want 1", got)
+		}
+	})
+
+	t.Run("exec_falls_back_to_journal_when_bbolt_fails", func(t *testing.T) {
+		testExtenderState(t)
+		shortenLifetimeHandoffFlush(t)
+		now := time.Date(2026, 12, 2, 20, 30, 0, 0, time.UTC)
+
+		lifetimeStore.initialize()
+		uniqueClients.initialize()
+		lifetimeStore.AddTraffic(450, 950)
+		uniqueClients.Observe("fallback-client", now)
+
+		origTrafficOpen := lifetimeStore.openStore
+		origClientsOpen := uniqueClients.openStore
+		t.Cleanup(func() {
+			lifetimeStore.openStore = origTrafficOpen
+			uniqueClients.openStore = origClientsOpen
+		})
+		lifetimeStore.openStore = func() (*providerStore, error) {
+			return nil, errors.New("bbolt unavailable")
+		}
+		uniqueClients.openStore = func() (*providerStore, error) {
+			return nil, errors.New("bbolt unavailable")
+		}
+
+		if err := flushLifetimeForHandoff(); err != nil {
+			t.Fatalf("flushLifetimeForHandoff fallback should publish journals: %v", err)
+		}
+
+		reloaded := loadLifetimeMetrics(lifetimeMetricsPath())
+		reloaded.initialize()
+		if bill, moved := reloaded.TrafficTotals(); bill != 450 || moved != 950 {
+			t.Fatalf("replayed fallback traffic = %d/%d, want 450/950", bill, moved)
+		}
+		reloadedClients := newClientIdentityTracker(filepath.Dir(lifetimeMetricsPath()))
+		reloadedClients.initialize()
+		if got := reloadedClients.Snapshot(now).Lifetime; got != 1 {
+			t.Fatalf("replayed fallback clients = %d, want 1", got)
+		}
+	})
 }
