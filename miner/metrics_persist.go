@@ -433,14 +433,13 @@ func (s *metricsCounterStore) catchUp() error {
 		if !ok {
 			continue
 		}
-		billableDelta, movedDelta := addCounterDelta(bw, counters, applied[index])
-		if billableDelta != 0 || movedDelta != 0 {
+		delta := addCounterDelta(bw, counters, applied[index])
+		if !delta.isZero() {
 			if imported == nil {
 				imported = make(map[*bandwidth.ProxyBandwidth]lifetimeTrafficBaseline)
 			}
 			cur := imported[bw]
-			cur.billable += billableDelta
-			cur.moved += movedDelta
+			cur.addSaturating(delta)
 			imported[bw] = cur
 		}
 		applied[index] = counters
@@ -507,9 +506,9 @@ func raiseUint64(v *atomic.Uint64, want uint64) {
 // addCounterDelta adds the part of stored that this process has not already
 // folded in and returns the imported billable and moved byte deltas. subFloor
 // keeps a store that went backwards from lowering a counter.
-func addCounterDelta(bw *bandwidth.ProxyBandwidth, stored, applied minerMetricsProxyCounters) (billableDelta, movedDelta uint64) {
+func addCounterDelta(bw *bandwidth.ProxyBandwidth, stored, applied minerMetricsProxyCounters) lifetimeTrafficBaseline {
 	if bw == nil {
-		return 0, 0
+		return lifetimeTrafficBaseline{}
 	}
 	totalRx := subFloor(stored.TotalRx, applied.TotalRx)
 	totalTx := subFloor(stored.TotalTx, applied.TotalTx)
@@ -521,7 +520,12 @@ func addCounterDelta(bw *bandwidth.ProxyBandwidth, stored, applied minerMetricsP
 	bw.BillableTx.Add(billableTx)
 	bw.ContractUsedIngress.Add(subFloor(stored.ContractUsedIngress, applied.ContractUsedIngress))
 	bw.ContractUsedEgress.Add(subFloor(stored.ContractUsedEgress, applied.ContractUsedEgress))
-	return billableRx + billableTx, totalRx + totalTx
+	return lifetimeTrafficBaseline{
+		billableRx: billableRx,
+		billableTx: billableTx,
+		movedRx:    totalRx,
+		movedTx:    totalTx,
+	}
 }
 
 func subFloor(v, applied uint64) uint64 {

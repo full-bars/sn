@@ -1652,10 +1652,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			proxySettings, bwRegistry, self.testEgressDialer,
 		)
 		if proxySettings == nil {
-			lifetimeBillableBaselines.prev["direct:0"] = lifetimeTrafficBaseline{
-				billable: bw.BillableRx.Load() + bw.BillableTx.Load(),
-				moved:    bw.TotalRx.Load() + bw.TotalTx.Load(),
-			}
+			lifetimeBillableBaselines.prev["direct:0"] = readLifetimeTrafficBaseline(bw)
 			delete(lifetimeBillableBaselines.departed, "direct:0")
 		}
 		lifetimeFoldMu.Unlock()

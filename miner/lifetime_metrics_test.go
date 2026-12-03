@@ -305,7 +305,7 @@ func TestLifetimeBillableFlipAdvanceKeepsImportedBytesFromFolding(t *testing.T) 
 	// baseline with them, so only the 10/20 that arrives afterwards folds.
 	bw.BillableRx.Add(150)
 	bw.TotalTx.Add(400)
-	if !f.advance(key, lifetimeTrafficBaseline{billable: 150, moved: 400}) {
+	if !f.advance(key, lifetimeTrafficBaseline{billableRx: 150, movedTx: 400}) {
 		t.Fatal("advance missed the live baseline")
 	}
 	bw.BillableRx.Add(10)
@@ -317,7 +317,7 @@ func TestLifetimeBillableFlipAdvanceKeepsImportedBytesFromFolding(t *testing.T) 
 	// The identity goes away and comes back with fresh counters, so its
 	// baseline is the tombstone now; the import must move that one.
 	f.foldTraffic(nil, now.Add(2*time.Second))
-	if !f.advance(key, lifetimeTrafficBaseline{billable: 5, moved: 7}) {
+	if !f.advance(key, lifetimeTrafficBaseline{billableRx: 5, movedTx: 7}) {
 		t.Fatal("advance missed the departed baseline")
 	}
 	back := &bandwidth.ProxyBandwidth{}
@@ -330,7 +330,7 @@ func TestLifetimeBillableFlipAdvanceKeepsImportedBytesFromFolding(t *testing.T) 
 	// With no baseline anywhere the next sighting is a baseline and adds
 	// nothing, so the advance has nothing to move and the import still folds
 	// nothing.
-	if f.advance("203.0.113.21:1080", lifetimeTrafficBaseline{billable: 9, moved: 9}) {
+	if f.advance("203.0.113.21:1080", lifetimeTrafficBaseline{billableRx: 9, movedTx: 9}) {
 		t.Fatal("advance invented a baseline")
 	}
 	fresh := &bandwidth.ProxyBandwidth{}
@@ -535,5 +535,38 @@ func TestLifetimeRetiredGenerationLateWritesAndReplacement(t *testing.T) {
 	foldLifetimeCountersNow(time.Now())
 	if bill, moved := lifetimeStore.TrafficTotals(); bill != 46 || moved != 89 {
 		t.Fatalf("replacement traffic = %d/%d, want 46/89", bill, moved)
+	}
+}
+
+func TestLifetimeBillableFlipPerDirectionNoWrapOverflow(t *testing.T) {
+	now := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	const nearMax = ^uint64(0) - 10
+
+	f := newLifetimeBillableFlip()
+	bw := &bandwidth.ProxyBandwidth{}
+	bw.BillableRx.Store(nearMax)
+	bw.BillableTx.Store(10)
+	bw.TotalRx.Store(nearMax - 10)
+	bw.TotalTx.Store(20)
+
+	// First fold records baseline (Rx+Tx == MaxUint64).
+	if bill, moved := f.foldTraffic(map[string]*bandwidth.ProxyBandwidth{"p1": bw}, now); bill != 0 || moved != 0 {
+		t.Fatalf("baseline fold = %d/%d, want 0/0", bill, moved)
+	}
+
+	// Increment Tx so Rx+Tx wraps uint64 if summed before subtracting the baseline.
+	bw.BillableTx.Add(5)
+	bw.TotalTx.Add(7)
+	bill, moved := f.foldTraffic(map[string]*bandwidth.ProxyBandwidth{"p1": bw}, now.Add(time.Second))
+	if bill != 5 || moved != 7 {
+		t.Fatalf("foldTraffic across uint64 Rx+Tx wrap = %d/%d, want 5/7", bill, moved)
+	}
+
+	// foldSingle must also subtract per direction before summing.
+	bw.BillableRx.Add(3)
+	bw.TotalRx.Add(4)
+	bill, moved = f.foldSingle("p1", bw, now.Add(2*time.Second))
+	if bill != 3 || moved != 4 {
+		t.Fatalf("foldSingle across uint64 Rx+Tx wrap = %d/%d, want 3/4", bill, moved)
 	}
 }

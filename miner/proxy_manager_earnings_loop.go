@@ -72,10 +72,7 @@ func publishProxyEarnBandwidth(key string, bw *bandwidth.ProxyBandwidth) {
 		}
 		delete(lifetimeBillableBaselines.retired, bw)
 	} else {
-		lifetimeBillableBaselines.prev[key] = lifetimeTrafficBaseline{
-			billable: bw.BillableRx.Load() + bw.BillableTx.Load(),
-			moved:    bw.TotalRx.Load() + bw.TotalTx.Load(),
-		}
+		lifetimeBillableBaselines.prev[key] = readLifetimeTrafficBaseline(bw)
 	}
 	delete(lifetimeBillableBaselines.departed, key)
 	proxyEarnBandwidthRegistry.byKey[key] = bw

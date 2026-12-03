@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"sync"
@@ -768,9 +769,60 @@ func noteHealthReportForLifetime(report proxyHealthReport) {
 // history instead of re-counting everything it ever carried.
 const lifetimeDepartedTTL = 24 * time.Hour
 
+// lifetimeTrafficBaseline tracks per-direction cumulative readings so summing
+// Rx and Tx cannot wrap uint64 before subtracting the previous baseline.
 type lifetimeTrafficBaseline struct {
-	billable uint64
-	moved    uint64
+	billableRx uint64
+	billableTx uint64
+	movedRx    uint64
+	movedTx    uint64
+}
+
+func readLifetimeTrafficBaseline(p *bandwidth.ProxyBandwidth) lifetimeTrafficBaseline {
+	return lifetimeTrafficBaseline{
+		billableRx: p.BillableRx.Load(),
+		billableTx: p.BillableTx.Load(),
+		movedRx:    p.TotalRx.Load(),
+		movedTx:    p.TotalTx.Load(),
+	}
+}
+
+func subtractCounterDelta(cur, base uint64) uint64 {
+	if cur < base {
+		return 0
+	}
+	return cur - base
+}
+
+func saturatingAddUint64(a, b uint64) uint64 {
+	sum, carry := bits.Add64(a, b, 0)
+	if carry != 0 {
+		return ^uint64(0)
+	}
+	return sum
+}
+
+func (b lifetimeTrafficBaseline) deltaFrom(base lifetimeTrafficBaseline) (billable, moved uint64) {
+	billable = saturatingAddUint64(
+		subtractCounterDelta(b.billableRx, base.billableRx),
+		subtractCounterDelta(b.billableTx, base.billableTx),
+	)
+	moved = saturatingAddUint64(
+		subtractCounterDelta(b.movedRx, base.movedRx),
+		subtractCounterDelta(b.movedTx, base.movedTx),
+	)
+	return billable, moved
+}
+
+func (b *lifetimeTrafficBaseline) addSaturating(d lifetimeTrafficBaseline) {
+	b.billableRx = saturatingAddUint64(b.billableRx, d.billableRx)
+	b.billableTx = saturatingAddUint64(b.billableTx, d.billableTx)
+	b.movedRx = saturatingAddUint64(b.movedRx, d.movedRx)
+	b.movedTx = saturatingAddUint64(b.movedTx, d.movedTx)
+}
+
+func (b lifetimeTrafficBaseline) isZero() bool {
+	return b.billableRx == 0 && b.billableTx == 0 && b.movedRx == 0 && b.movedTx == 0
 }
 
 type lifetimeDepartedBaseline struct {
@@ -809,23 +861,17 @@ func (f *lifetimeBillableFlip) fold(bw map[string]*bandwidth.ProxyBandwidth, now
 // lifetimeDepartedTTL.
 func (f *lifetimeBillableFlip) foldTraffic(bw map[string]*bandwidth.ProxyBandwidth, now time.Time) (billableSum, movedSum uint64) {
 	for p, base := range f.retired {
-		cur := lifetimeTrafficBaseline{billable: p.BillableRx.Load() + p.BillableTx.Load(), moved: p.TotalRx.Load() + p.TotalTx.Load()}
-		if cur.billable >= base.billable {
-			billableSum += cur.billable - base.billable
-		}
-		if cur.moved >= base.moved {
-			movedSum += cur.moved - base.moved
-		}
+		cur := readLifetimeTrafficBaseline(p)
+		bd, md := cur.deltaFrom(base)
+		billableSum = saturatingAddUint64(billableSum, bd)
+		movedSum = saturatingAddUint64(movedSum, md)
 		f.retired[p] = cur
 	}
 	for key, p := range bw {
 		if p == nil {
 			continue
 		}
-		cur := lifetimeTrafficBaseline{
-			billable: p.BillableRx.Load() + p.BillableTx.Load(),
-			moved:    p.TotalRx.Load() + p.TotalTx.Load(),
-		}
+		cur := readLifetimeTrafficBaseline(p)
 		base, seen := f.prev[key]
 		if !seen {
 			if dep, was := f.departed[key]; was && now.Sub(dep.left) < lifetimeDepartedTTL {
@@ -834,12 +880,9 @@ func (f *lifetimeBillableFlip) foldTraffic(bw map[string]*bandwidth.ProxyBandwid
 		}
 		delete(f.departed, key)
 		if seen {
-			if cur.billable >= base.billable {
-				billableSum += cur.billable - base.billable
-			}
-			if cur.moved >= base.moved {
-				movedSum += cur.moved - base.moved
-			}
+			bd, md := cur.deltaFrom(base)
+			billableSum = saturatingAddUint64(billableSum, bd)
+			movedSum = saturatingAddUint64(movedSum, md)
 		}
 		f.prev[key] = cur
 	}
@@ -866,10 +909,7 @@ func (f *lifetimeBillableFlip) foldSingle(key string, p *bandwidth.ProxyBandwidt
 	if key == "" || p == nil {
 		return 0, 0
 	}
-	cur := lifetimeTrafficBaseline{
-		billable: p.BillableRx.Load() + p.BillableTx.Load(),
-		moved:    p.TotalRx.Load() + p.TotalTx.Load(),
-	}
+	cur := readLifetimeTrafficBaseline(p)
 	base, seen := f.prev[key]
 	if !seen {
 		if dep, was := f.departed[key]; was && now.Sub(dep.left) < lifetimeDepartedTTL {
@@ -878,12 +918,7 @@ func (f *lifetimeBillableFlip) foldSingle(key string, p *bandwidth.ProxyBandwidt
 	}
 	delete(f.departed, key)
 	if seen {
-		if cur.billable >= base.billable {
-			billableDelta = cur.billable - base.billable
-		}
-		if cur.moved >= base.moved {
-			movedDelta = cur.moved - base.moved
-		}
+		billableDelta, movedDelta = cur.deltaFrom(base)
 	}
 	f.prev[key] = cur
 	return billableDelta, movedDelta
@@ -896,14 +931,12 @@ func (f *lifetimeBillableFlip) foldSingle(key string, p *bandwidth.ProxyBandwidt
 // the next sighting is a baseline and adds nothing, so nothing is advanced.
 func (f *lifetimeBillableFlip) advance(key string, delta lifetimeTrafficBaseline) bool {
 	if base, ok := f.prev[key]; ok {
-		base.billable += delta.billable
-		base.moved += delta.moved
+		base.addSaturating(delta)
 		f.prev[key] = base
 		return true
 	}
 	if dep, ok := f.departed[key]; ok {
-		dep.baseline.billable += delta.billable
-		dep.baseline.moved += delta.moved
+		dep.baseline.addSaturating(delta)
 		f.departed[key] = dep
 		return true
 	}
