@@ -418,7 +418,13 @@ func (s *metricsCounterStore) catchUp() error {
 
 	// Add the part of the stored total this process has not folded in yet.
 	// Every live slot counts from zero at registration, so stored + own is the
-	// true continuation; a max would drop one side or the other.
+	// true continuation; a max would drop one side or the other. Keep
+	// lifetimeFoldMu across the counter updates and the baseline advance that
+	// follows: the imported parent bytes reach the counters and the baselines
+	// as one step, so no fold can run between and count them as new traffic,
+	// and live bytes that arrive meanwhile still fold once.
+	var imported map[*bandwidth.ProxyBandwidth]lifetimeTrafficBaseline
+	lifetimeFoldMu.Lock()
 	for index, bw := range live {
 		if bw == nil {
 			continue
@@ -427,9 +433,22 @@ func (s *metricsCounterStore) catchUp() error {
 		if !ok {
 			continue
 		}
-		addCounterDelta(bw, counters, applied[index])
+		billableDelta, movedDelta := addCounterDelta(bw, counters, applied[index])
+		if billableDelta != 0 || movedDelta != 0 {
+			if imported == nil {
+				imported = make(map[*bandwidth.ProxyBandwidth]lifetimeTrafficBaseline)
+			}
+			cur := imported[bw]
+			cur.billable += billableDelta
+			cur.moved += movedDelta
+			imported[bw] = cur
+		}
 		applied[index] = counters
 	}
+	if len(imported) > 0 {
+		advanceLifetimeTrafficBaselinesLocked(imported)
+	}
+	lifetimeFoldMu.Unlock()
 	if s.addControl != nil {
 		s.addControl(controlCountersDelta(file.Control, appliedControl))
 	}
@@ -486,18 +505,23 @@ func raiseUint64(v *atomic.Uint64, want uint64) {
 }
 
 // addCounterDelta adds the part of stored that this process has not already
-// folded in. subFloor keeps a store that went backwards from lowering a
-// counter.
-func addCounterDelta(bw *bandwidth.ProxyBandwidth, stored, applied minerMetricsProxyCounters) {
+// folded in and returns the imported billable and moved byte deltas. subFloor
+// keeps a store that went backwards from lowering a counter.
+func addCounterDelta(bw *bandwidth.ProxyBandwidth, stored, applied minerMetricsProxyCounters) (billableDelta, movedDelta uint64) {
 	if bw == nil {
-		return
+		return 0, 0
 	}
-	bw.TotalRx.Add(subFloor(stored.TotalRx, applied.TotalRx))
-	bw.TotalTx.Add(subFloor(stored.TotalTx, applied.TotalTx))
-	bw.BillableRx.Add(subFloor(stored.BillableRx, applied.BillableRx))
-	bw.BillableTx.Add(subFloor(stored.BillableTx, applied.BillableTx))
+	totalRx := subFloor(stored.TotalRx, applied.TotalRx)
+	totalTx := subFloor(stored.TotalTx, applied.TotalTx)
+	billableRx := subFloor(stored.BillableRx, applied.BillableRx)
+	billableTx := subFloor(stored.BillableTx, applied.BillableTx)
+	bw.TotalRx.Add(totalRx)
+	bw.TotalTx.Add(totalTx)
+	bw.BillableRx.Add(billableRx)
+	bw.BillableTx.Add(billableTx)
 	bw.ContractUsedIngress.Add(subFloor(stored.ContractUsedIngress, applied.ContractUsedIngress))
 	bw.ContractUsedEgress.Add(subFloor(stored.ContractUsedEgress, applied.ContractUsedEgress))
+	return billableRx + billableTx, totalRx + totalTx
 }
 
 func subFloor(v, applied uint64) uint64 {

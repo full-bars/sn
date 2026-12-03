@@ -1125,3 +1125,82 @@ func TestLifetimeHandoffFinalFlushRetriesAndFallsBackToJournal(t *testing.T) {
 		}
 	})
 }
+
+func TestLifetimePostDrainCatchUpDoesNotDoubleCountParentDrainBytes(t *testing.T) {
+	testExtenderState(t)
+	resetLifetimeFoldState(t)
+	resetProxyEarnBandwidthForTest()
+	t.Cleanup(resetProxyEarnBandwidthForTest)
+	resetControlRuntimeForTest()
+	t.Cleanup(resetControlRuntimeForTest)
+
+	now := time.Date(2026, 12, 2, 21, 0, 0, 0, time.UTC)
+	dir := filepath.Dir(lifetimeMetricsPath())
+
+	// Seed pre-takeover lifetime totals in bbolt (600+400 billable, 1500+1000 moved).
+	seed := loadLifetimeMetrics(lifetimeMetricsPath())
+	seed.now = func() time.Time { return now }
+	seed.AddTraffic(1000, 2500)
+	seed.Flush()
+
+	// Parent writes pre-takeover counters to the metrics counter store.
+	parentCounters := newTestMetricsCounterStore(t)
+	parentCounters.setProxy(0, minerMetricsProxyCounters{BillableRx: 600, TotalRx: 1500})
+	parentCounters.setProxy(1, minerMetricsProxyCounters{BillableTx: 400, TotalTx: 1000})
+	if err := parentCounters.store.flush(); err != nil {
+		t.Fatalf("seed parent counters: %v", err)
+	}
+
+	// Successor registers direct slot (0) and proxy slot (1) and takes over.
+	succCounters := swapMetricsCounterStore(t, parentCounters.path)
+	registry := bandwidth.NewRegistry()
+	controlRuntime.setBandwidthRegistry(registry)
+	directBw := registry.Register(0)
+	proxyBw := registry.Register(1)
+	publishProxyEarnBandwidth("203.0.113.10:1080", proxyBw)
+
+	if err := succCounters.catchUp(); err != nil {
+		t.Fatalf("takeover catchUp: %v", err)
+	}
+	lifetimeStore.initialize()
+	// First collector tick establishes baselines on the successor.
+	foldLifetimeCountersNow(now)
+
+	// Successor serves live traffic after the last fold and BEFORE post-drain catch-up.
+	directBw.BillableRx.Add(50)
+	directBw.TotalRx.Add(120)
+	proxyBw.BillableTx.Add(30)
+	proxyBw.TotalTx.Add(80)
+
+	// Draining parent moves +100/+200 on direct slot and +70/+140 on proxy slot,
+	// publishes its handoff delta journal, and writes final metrics counters.
+	drainJournal, err := newLifetimeJournal(lifetimeTotals{BillableBytes: 170, MovedBytes: 340}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := publishLifetimeJournal(dir, drainJournal); err != nil {
+		t.Fatal(err)
+	}
+	parentCounters.setProxy(0, minerMetricsProxyCounters{BillableRx: 700, TotalRx: 1700})
+	parentCounters.setProxy(1, minerMetricsProxyCounters{BillableTx: 470, TotalTx: 1140})
+	if err := parentCounters.store.flush(); err != nil {
+		t.Fatalf("flush parent post-drain counters: %v", err)
+	}
+
+	// Post-drain catch-up replays the parent handoff delta and imports counter growth.
+	refreshLifetimeStores()
+	if err := succCounters.catchUp(); err != nil {
+		t.Fatalf("post-drain catchUp: %v", err)
+	}
+
+	// Next lifetime fold must count live successor traffic (+80/+200) without
+	// counting the imported parent drain delta (+170/+340) a second time.
+	foldLifetimeCountersNow(now.Add(10 * time.Second))
+
+	bill, moved := lifetimeStore.TrafficTotals()
+	// 1000 pre-takeover + 170 parent drain + 80 live successor = 1250
+	// 2500 pre-takeover + 340 parent drain + 200 live successor = 3040
+	if bill != 1250 || moved != 3040 {
+		t.Fatalf("post-drain lifetime totals = %d/%d, want 1250/3040", bill, moved)
+	}
+}

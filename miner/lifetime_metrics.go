@@ -859,6 +859,27 @@ func (f *lifetimeBillableFlip) foldSingle(key string, p *bandwidth.ProxyBandwidt
 	return billableDelta, movedDelta
 }
 
+// advance raises an identity's existing baseline by bytes imported into its
+// live counters, without emitting them, so the next fold counts only traffic
+// that arrived after the import. It follows the baseline wherever it lives: the
+// live map, or the tombstone a bouncing identity resumes from. With neither,
+// the next sighting is a baseline and adds nothing, so nothing is advanced.
+func (f *lifetimeBillableFlip) advance(key string, delta lifetimeTrafficBaseline) bool {
+	if base, ok := f.prev[key]; ok {
+		base.billable += delta.billable
+		base.moved += delta.moved
+		f.prev[key] = base
+		return true
+	}
+	if dep, ok := f.departed[key]; ok {
+		dep.baseline.billable += delta.billable
+		dep.baseline.moved += delta.moved
+		f.departed[key] = dep
+		return true
+	}
+	return false
+}
+
 // reanchor resets baselines to current live counters without emitting a delta,
 // used right after ResetTraffic so pre-reset bytes are not folded on the next tick.
 func (f *lifetimeBillableFlip) reanchor(bw map[string]*bandwidth.ProxyBandwidth, now time.Time) {
@@ -938,6 +959,24 @@ func lifetimeBandwidthSnapshot() map[string]*bandwidth.ProxyBandwidth {
 
 func reanchorLifetimeTrafficBaselinesLocked(now time.Time) {
 	lifetimeBillableBaselines.reanchor(lifetimeBandwidthSnapshot(), now)
+}
+
+// advanceLifetimeTrafficBaselinesLocked raises the baselines of the slots whose
+// counters metrics counter catch-up just raised, by exactly what it imported.
+// The parent's drain bytes then reach the next fold as no new traffic, while
+// traffic that arrived after the last fold still does.
+// Caller must hold lifetimeFoldMu.
+func advanceLifetimeTrafficBaselinesLocked(imported map[*bandwidth.ProxyBandwidth]lifetimeTrafficBaseline) {
+	if len(imported) == 0 {
+		return
+	}
+	for key, bw := range lifetimeBandwidthSnapshot() {
+		delta, ok := imported[bw]
+		if !ok {
+			continue
+		}
+		lifetimeBillableBaselines.advance(key, delta)
+	}
 }
 
 func reanchorLifetimeTrafficBaselines(now time.Time) {

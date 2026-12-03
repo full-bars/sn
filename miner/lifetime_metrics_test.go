@@ -285,6 +285,62 @@ func TestLifetimeCollectorRestartKeepsBillableBaselines(t *testing.T) {
 	}
 }
 
+// A metrics counter catch-up raises a live slot's counters with bytes another
+// writer already stored. The baseline has to move with them, wherever it
+// lives: on the live identity, on the tombstone a bouncing identity resumes
+// from, or nowhere yet, where the next sighting is a baseline anyway.
+func TestLifetimeBillableFlipAdvanceKeepsImportedBytesFromFolding(t *testing.T) {
+	now := time.Date(2026, 12, 2, 21, 0, 0, 0, time.UTC)
+	key := "203.0.113.20:1080"
+	bw := &bandwidth.ProxyBandwidth{}
+	bw.BillableRx.Store(100)
+	bw.TotalTx.Store(300)
+	live := map[string]*bandwidth.ProxyBandwidth{key: bw}
+	f := newLifetimeBillableFlip()
+	if b, m := f.foldTraffic(live, now); b != 0 || m != 0 {
+		t.Fatalf("first sighting = %d/%d, want 0/0", b, m)
+	}
+
+	// An import raises the counters to 250/700 and the advance moves the
+	// baseline with them, so only the 10/20 that arrives afterwards folds.
+	bw.BillableRx.Add(150)
+	bw.TotalTx.Add(400)
+	if !f.advance(key, lifetimeTrafficBaseline{billable: 150, moved: 400}) {
+		t.Fatal("advance missed the live baseline")
+	}
+	bw.BillableRx.Add(10)
+	bw.TotalTx.Add(20)
+	if b, m := f.foldTraffic(live, now.Add(time.Second)); b != 10 || m != 20 {
+		t.Fatalf("fold after an import = %d/%d, want 10/20", b, m)
+	}
+
+	// The identity goes away and comes back with fresh counters, so its
+	// baseline is the tombstone now; the import must move that one.
+	f.foldTraffic(nil, now.Add(2*time.Second))
+	if !f.advance(key, lifetimeTrafficBaseline{billable: 5, moved: 7}) {
+		t.Fatal("advance missed the departed baseline")
+	}
+	back := &bandwidth.ProxyBandwidth{}
+	back.BillableRx.Store(265) // 260 folded + 5 imported
+	back.TotalTx.Store(727)    // 720 folded + 7 imported
+	if b, m := f.foldTraffic(map[string]*bandwidth.ProxyBandwidth{key: back}, now.Add(3*time.Second)); b != 0 || m != 0 {
+		t.Fatalf("a returning identity folded the imported bytes again: %d/%d", b, m)
+	}
+
+	// With no baseline anywhere the next sighting is a baseline and adds
+	// nothing, so the advance has nothing to move and the import still folds
+	// nothing.
+	if f.advance("203.0.113.21:1080", lifetimeTrafficBaseline{billable: 9, moved: 9}) {
+		t.Fatal("advance invented a baseline")
+	}
+	fresh := &bandwidth.ProxyBandwidth{}
+	fresh.BillableRx.Store(9)
+	fresh.TotalTx.Store(9)
+	if b, m := f.foldTraffic(map[string]*bandwidth.ProxyBandwidth{"203.0.113.21:1080": fresh}, now.Add(4*time.Second)); b != 0 || m != 0 {
+		t.Fatalf("a first sighting folded %d/%d, want 0/0", b, m)
+	}
+}
+
 // Both billed and moved lifetime bytes persist across restart in bbolt, and
 // direct-slot traffic (index 0) is folded alongside proxy slots without double-counting.
 func TestLifetimeMovedBytesAndDirectSlotFold(t *testing.T) {
