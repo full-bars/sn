@@ -399,7 +399,7 @@ func replayLifetimeJournals(store *providerStore, dir string, now time.Time, war
 			continue
 		}
 		name := entry.Name()
-		if !strings.HasPrefix(name, lifetimeJournalPrefix) || !strings.HasSuffix(name, ".json") {
+		if _, ok := parseHandoffJournalFilename(name, lifetimeJournalPrefix); !ok {
 			continue
 		}
 		path := filepath.Join(dir, name)

@@ -849,7 +849,7 @@ func (c *clientIdentityTracker) replayClientJournalsLocked(store *providerStore,
 			continue
 		}
 		name := entry.Name()
-		if !strings.HasPrefix(name, lifetimeClientsJournalPrefix) || !strings.HasSuffix(name, ".json") {
+		if _, ok := parseHandoffJournalFilename(name, lifetimeClientsJournalPrefix); !ok {
 			continue
 		}
 		path := filepath.Join(dir, name)
