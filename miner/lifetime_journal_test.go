@@ -886,6 +886,12 @@ func TestLifetimeMetricsRetryStartupRecoveryWhenIdle(t *testing.T) {
 	successor.now = func() time.Time { return now.Add(2 * time.Second) }
 	successor.initialize()
 
+	pqeBefore, _, _, _, _, _, billBefore := successor.Snapshot()
+	_, movedBefore := successor.TrafficTotals()
+	if pqeBefore != 5 || billBefore != 500 || movedBefore != 1200 {
+		t.Fatalf("committed totals while replay is blocked: pqe=%d bill=%d moved=%d, want 5/500/1200", pqeBefore, billBefore, movedBefore)
+	}
+
 	// File becomes readable while successor stays idle (no counter deltas added).
 	failRead = false
 	if !successor.MaybeFlush(now.Add(10 * time.Second)) {

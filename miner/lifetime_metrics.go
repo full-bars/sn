@@ -660,6 +660,16 @@ func (lm *lifetimeMetrics) writeLocked() error {
 		lm.cleanupPending = false
 	}
 	if applyErr != nil {
+		// Keep the committed base visible even when an unrelated journal cannot
+		// be replayed yet. Local pending deltas have not entered the record.
+		if !lm.loaded && lm.journal == nil {
+			var record lifetimeRecord
+			if found, err := store.load(providerStoreBucketState, lifetimeRecordKey, &record); err == nil && found {
+				record.lifetimeTotals.add(lm.pending)
+				lm.syncFromRecordLocked(record)
+				lm.loaded = true
+			}
+		}
 		return applyErr
 	}
 	if lm.journal != nil {
