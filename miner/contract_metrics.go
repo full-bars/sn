@@ -408,6 +408,7 @@ func (self *contractOutcomeDirection) ContractDetailsChanged(details *sdk.Contra
 	if details == nil || details.ContractId == nil {
 		return
 	}
+	observeContractUniqueClient(self.feed == contractFeedIngress, details)
 	self.totals.observe(self.slot, self.feed, details.ContractId.String(), details)
 }
 

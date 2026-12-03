@@ -1,0 +1,249 @@
+package miner
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sdk"
+
+	"github.com/urfoundation/sn/miner/bandwidth"
+)
+
+func TestUniqueClientsRolling1hAnd24hAndLifetime(t *testing.T) {
+	testExtenderState(t)
+	dir := filepath.Dir(lifetimeMetricsPath())
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+	tr := newClientIdentityTracker(dir)
+	tr.now = func() time.Time { return t0 }
+
+	// Client A seen at t0 (will be >24h old at t0+25h).
+	tr.Observe("11111111-1111-1111-1111-111111111111", t0)
+	// Client B seen at t0+20h (inside 24h at t0+25h, outside 1h).
+	tr.Observe("22222222-2222-2222-2222-222222222222", t0.Add(20*time.Hour))
+	// Client C seen at t0+24h30m (inside 1h and 24h at t0+25h).
+	tr.Observe("33333333-3333-3333-3333-333333333333", t0.Add(24*time.Hour+30*time.Minute))
+	// Long-running Client D first seen at t0, still active at t0+24h45m.
+	tr.Observe("44444444-4444-4444-4444-444444444444", t0)
+	tr.Observe("44444444-4444-4444-4444-444444444444", t0.Add(24*time.Hour+45*time.Minute))
+	tr.Flush()
+
+	at := t0.Add(25 * time.Hour)
+	snap := tr.Snapshot(at)
+	if snap.Lifetime != 4 || snap.Day != 3 || snap.Hour != 2 {
+		t.Fatalf("snapshot = %+v, want Lifetime=4 Day=3 Hour=2", snap)
+	}
+
+	// Reload from bbolt in a fresh tracker and verify exact persistence.
+	reloaded := newClientIdentityTracker(dir)
+	reloaded.now = func() time.Time { return at }
+	reloaded.initialize()
+	rsnap := reloaded.Snapshot(at)
+	if rsnap.Lifetime != 4 || rsnap.Day != 3 || rsnap.Hour != 2 {
+		t.Fatalf("reloaded snapshot = %+v, want Lifetime=4 Day=3 Hour=2", rsnap)
+	}
+
+	// Advance another 2 hours: C and D fall out of 1h window, B falls out of 24h window.
+	later := at.Add(2 * time.Hour) // t0 + 27h (B was at +20h -> still in 24h; C/D outside 1h)
+	lsnap := reloaded.Snapshot(later)
+	if lsnap.Lifetime != 4 || lsnap.Day != 3 || lsnap.Hour != 0 {
+		t.Fatalf("later snapshot = %+v, want Lifetime=4 Day=3 Hour=0", lsnap)
+	}
+}
+
+func TestUniqueClientsNormalizationAndNoRawIDOnDisk(t *testing.T) {
+	testExtenderState(t)
+	dir := filepath.Dir(lifetimeMetricsPath())
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	rawID := "ABCDEF12-3456-7890-ABCD-EF1234567890"
+
+	tr := newClientIdentityTracker(dir)
+	tr.now = func() time.Time { return now }
+	tr.Observe("", now)
+	tr.Observe("   ", now)
+	tr.Observe(zeroClientIDString, now)
+	tr.Observe(rawID, now)
+	tr.Observe("  abcdef12-3456-7890-abcd-ef1234567890  ", now.Add(5*time.Second))
+	tr.Flush()
+
+	snap := tr.Snapshot(now.Add(10 * time.Second))
+	if snap.Lifetime != 1 || snap.Day != 1 || snap.Hour != 1 {
+		t.Fatalf("snapshot = %+v, want 1/1/1", snap)
+	}
+
+	// Close store briefly to inspect raw file bytes and confirm privacy hashing.
+	closeProviderStore()
+	dbBytes, err := os.ReadFile(filepath.Join(dir, providerStoreFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(bytes.ToLower(dbBytes), bytes.ToLower([]byte(rawID))) {
+		t.Fatal("raw client source ID must never be written to provider_state.db")
+	}
+}
+
+func TestUniqueClientsContractAndBillingObservers(t *testing.T) {
+	testExtenderState(t)
+	peerID, err := sdk.ParseId("55555555-5555-5555-5555-555555555555")
+	if err != nil {
+		t.Fatal(err)
+	}
+	localID, err := sdk.ParseId("99999999-9999-9999-9999-999999999999")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract1, err := sdk.ParseId("10000000-0000-0000-0000-000000000001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract2, err := sdk.ParseId("10000000-0000-0000-0000-000000000002")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherPeer, err := sdk.ParseId("66666666-6666-6666-6666-666666666666")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Ingress contract: peer is SourceId. Egress contract: same peer is DestinationId.
+	observeContractUniqueClient(true, &sdk.ContractDetails{
+		ContractId:           contract1,
+		Status:               sdk.ContractStatusOpen,
+		ContractTransferPath: sdk.NewTransferPath(peerID, localID, nil),
+	})
+	observeContractUniqueClient(false, &sdk.ContractDetails{
+		ContractId:           contract2,
+		Status:               sdk.ContractStatusOpen,
+		ContractTransferPath: sdk.NewTransferPath(localID, peerID, nil),
+	})
+	if got := uniqueClients.Snapshot(time.Now()).Lifetime; got != 1 {
+		t.Fatalf("same peer across ingress and egress must count once, got %d", got)
+	}
+
+	// Billing sampler open contracts feed another distinct client.
+	ingressList := sdk.NewContractDetailsList()
+	ingressList.Add(&sdk.ContractDetails{
+		ContractId:           contract1,
+		Status:               sdk.ContractStatusOpen,
+		ContractTransferPath: sdk.NewTransferPath(otherPeer, localID, nil),
+	})
+	sampler := &proxyBillingSampler{bw: &bandwidth.ProxyBandwidth{}}
+	sampler.sampleClients(&fakeUniqueClientBillingSource{ingress: ingressList})
+	if got := uniqueClients.Snapshot(time.Now()).Lifetime; got != 2 {
+		t.Fatalf("billing sampler open contract should record second peer, got %d", got)
+	}
+}
+
+type fakeUniqueClientBillingSource struct {
+	ingress *sdk.ContractDetailsList
+	egress  *sdk.ContractDetailsList
+}
+
+func (f *fakeUniqueClientBillingSource) GetProviderPacketStats() *sdk.PacketStats { return nil }
+func (f *fakeUniqueClientBillingSource) GetProviderIngressContractStats() *sdk.ContractStats {
+	return nil
+}
+func (f *fakeUniqueClientBillingSource) GetProviderEgressContractStats() *sdk.ContractStats {
+	return nil
+}
+func (f *fakeUniqueClientBillingSource) GetProviderIngressContractDetails() *sdk.ContractDetailsList {
+	return f.ingress
+}
+func (f *fakeUniqueClientBillingSource) GetProviderEgressContractDetails() *sdk.ContractDetailsList {
+	return f.egress
+}
+
+func TestSnapshotAndControlSocketLifetimeResets(t *testing.T) {
+	testExtenderState(t)
+	minerSnapshot.reset()
+	t.Cleanup(func() { minerSnapshot.reset() })
+
+	// Register a live bandwidth registry so snapshot.Traffic is populated.
+	reg := bandwidth.NewRegistry()
+	bw := reg.Register(0)
+	bw.BillableRx.Store(100)
+	bw.TotalRx.Store(250)
+	controlRuntime.mu.Lock()
+	prevReg := controlRuntime.registry
+	controlRuntime.registry = reg
+	controlRuntime.mu.Unlock()
+	t.Cleanup(func() {
+		controlRuntime.mu.Lock()
+		controlRuntime.registry = prevReg
+		controlRuntime.mu.Unlock()
+	})
+
+	lifetimeStore.initialize()
+	lifetimeStore.AddTraffic(1200, 3400)
+	lifetimeStore.Flush()
+
+	uniqueClients.initialize()
+	uniqueClients.Observe("77777777-7777-7777-7777-777777777777", time.Now())
+	uniqueClients.Observe("88888888-8888-8888-8888-888888888888", time.Now())
+	uniqueClients.Flush()
+
+	snap, err := buildMinerSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Traffic == nil || snap.Traffic.LifetimeBillableBytes == nil || snap.Traffic.LifetimeTotalBytes == nil {
+		t.Fatalf("snapshot traffic missing lifetime totals: %+v", snap.Traffic)
+	}
+	if *snap.Traffic.LifetimeBillableBytes != 1200 || *snap.Traffic.LifetimeTotalBytes != 3400 {
+		t.Fatalf("snapshot lifetime traffic = %d/%d, want 1200/3400",
+			*snap.Traffic.LifetimeBillableBytes, *snap.Traffic.LifetimeTotalBytes)
+	}
+	if snap.UniqueClients == nil || snap.UniqueClients.Lifetime != 2 || snap.UniqueClients.Day != 2 || snap.UniqueClients.Hour != 2 {
+		t.Fatalf("snapshot unique_clients = %+v, want 2/2/2", snap.UniqueClients)
+	}
+
+	// Verify JSON wire field names match urnet-tools expectations.
+	wire, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(wire, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	trMap := decoded["traffic"].(map[string]any)
+	if trMap["lifetime_billable_bytes"].(float64) != 1200 || trMap["lifetime_total_bytes"].(float64) != 3400 {
+		t.Fatalf("unexpected wire traffic fields: %v", trMap)
+	}
+	ucMap := decoded["unique_clients"].(map[string]any)
+	if ucMap["lifetime"].(float64) != 2 || ucMap["hour"].(float64) != 2 || ucMap["day"].(float64) != 2 {
+		t.Fatalf("unexpected wire unique_clients fields: %v", ucMap)
+	}
+
+	// Control socket guarded resets reject missing/wrong confirmation.
+	state := newControlState()
+	if resp := handleControlRequest(state, controlRequest{Cmd: "reset_lifetime_traffic", Value: "reset"}); resp.OK {
+		t.Fatalf("lowercase reset must be rejected: %+v", resp)
+	}
+	if resp := handleControlRequest(state, controlRequest{Cmd: "reset_unique_clients", Value: ""}); resp.OK {
+		t.Fatalf("empty unique-client reset must be rejected: %+v", resp)
+	}
+
+	// Confirmed resets clear persisted bbolt values.
+	if resp := handleControlRequest(state, controlRequest{Cmd: "reset_lifetime_traffic", Value: "RESET"}); !resp.OK {
+		t.Fatalf("confirmed traffic reset failed: %+v", resp)
+	}
+	if resp := handleControlRequest(state, controlRequest{Cmd: "reset_unique_clients", Value: "RESET"}); !resp.OK {
+		t.Fatalf("confirmed unique-client reset failed: %+v", resp)
+	}
+
+	after, err := buildMinerSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *after.Traffic.LifetimeBillableBytes != 0 || *after.Traffic.LifetimeTotalBytes != 0 {
+		t.Fatalf("traffic after reset = %d/%d, want 0/0", *after.Traffic.LifetimeBillableBytes, *after.Traffic.LifetimeTotalBytes)
+	}
+	if after.UniqueClients.Lifetime != 0 || after.UniqueClients.Day != 0 || after.UniqueClients.Hour != 0 {
+		t.Fatalf("unique_clients after reset = %+v, want 0/0/0", after.UniqueClients)
+	}
+}

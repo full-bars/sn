@@ -1209,6 +1209,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		if err := providerStartupStoreVerdict(ctx); err != nil {
 			return err
 		}
+		initializeLifetimeStores()
 	}
 	if err := validateProviderRegistrationSlots(self.proxySettings); err != nil {
 		output.observe(providerStartupRecoveryRequired, 0, false, err, 0, nil)

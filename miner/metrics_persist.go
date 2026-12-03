@@ -1305,6 +1305,7 @@ func catchUpMetricsCountersAfterDrain(ctx context.Context) {
 		return
 	case <-timer.C:
 	}
+	refreshLifetimeStores()
 	if err := metricsCounters.catchUp(); err != nil {
 		tlog("[metrics] counter catch-up after the parent's drain: %v\n", err)
 	}

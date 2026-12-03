@@ -23,9 +23,6 @@ package miner
 //     miner's socket port predates the handoff.
 //   - The state dir is the miner's providerStateDir (URNETWORK_STATE_DIR
 //     honoured) rather than ~/.urnetwork, matching every other miner file.
-//   - lifetimeStore is an empty seam: the v33 provider's lifetime metrics
-//     (provider/lifetime_metrics.go) were not part of this port, so the
-//     drain/execve paths flush nothing while keeping the call order.
 //   - restoreStdioBeforeExec is the no-op the provider uses when its ramlog
 //     pipe redirect is inactive; the miner does not redirect stdio.
 //     (Superseded by the ported ramlog: the linux build restores the
@@ -319,6 +316,9 @@ func handoffBatonSendTakeover(session *HotswapParentSession, parentPID, childPID
 	// finishes its drain without the file rather than reopening what the
 	// candidate owns, and a save that still arrives reports the lost write.
 	// Every abort below takes the file back, because the parent keeps serving.
+	if err := prepareLifetimeHandoff(); err != nil {
+		hotswapLog("⚠️ [hotswap] Failed to flush lifetime state before releasing %s: %v\n", providerStoreFileName, err)
+	}
 	flushSettingsBeforeRelease()
 	releaseProviderStore()
 	hotswapLog("⚡ [hotswap] Released %s for the candidate\n", providerStoreFileName)
@@ -522,7 +522,7 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		// disk. The successor merges audit.json after takeover, so this is
 		// what carries the parent's final entries forward.
 		forceAuditPersist()
-		lifetimeStore.Flush()
+		flushLifetimeForHandoff()
 		// This exit skips finishControlRun, so the error counts are written
 		// here too; the successor's counters would otherwise restart from the
 		// last periodic flush.
@@ -953,7 +953,7 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		recordHotSwapAndFlush()
 		yieldCoordinatorSession()
 		flushRetentionEvents()
-		lifetimeStore.Flush()
+		flushLifetimeForHandoff()
 		// execve leaves no shutdown path; write the error counts with the rest
 		// of the state the successor will load.
 		FlushPersistentErrors()
@@ -1232,6 +1232,7 @@ func (self providerRunSettings) hotSwapTakeoverCandidate(ctx context.Context, ca
 	// the audit merge, before the control socket -- so the socket and audit
 	// handoff steps keep their sequence.
 	startMetricsAfterTakeover(globalControlState)
+	initializeLifetimeStores()
 	// The parent writes the counter store once more at the end of its drain,
 	// which is after this takeover, so the same window the audit re-merge uses
 	// is when those final totals become readable.
