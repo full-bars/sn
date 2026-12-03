@@ -560,6 +560,69 @@ func TestMetricsCounterCatchUpAfterOwnFlushDoesNotDoubleCount(t *testing.T) {
 	}
 }
 
+// A flush writes this process's own control counts into the store. With no
+// other writer, the next catch-up must see nothing new. Advancing only the
+// proxy baseline left the stored control count reading as foreign activity, so
+// every reconcile tick reimported the successor's own commands and the
+// exported command count grew without bound.
+func TestMetricsCounterCatchUpAfterOwnFlushDoesNotReimportControl(t *testing.T) {
+	h := newTestMetricsCounterStore(t)
+	seeded := minerMetricsControlCounters{Acked: 10, Set: 2, Get: 3, Clear: 1}
+	h.snap.Control = seeded
+	if err := h.store.flush(); err != nil {
+		t.Fatalf("seed store: %v", err)
+	}
+
+	// The successor restores over the same file and shares the fake snapshot
+	// and addControl, so h.snap.Control is its live counter. It starts at zero
+	// as a new process does; restore adds the stored counts.
+	h.snap.Control = minerMetricsControlCounters{}
+	successor := newMetricsCounterStore(h.path)
+	successor.now = h.store.now
+	successor.write = h.store.write
+	successor.snapshot = h.store.snapshot
+	successor.addControl = h.store.addControl
+	if err := successor.restore(); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	if got := h.snap.Control; got != seeded {
+		t.Fatalf("restored control = %+v, want the stored %+v", got, seeded)
+	}
+
+	// One command arrives locally, so the successor's live count is one ahead
+	// of the store.
+	h.snap.Control.Acked++
+	want := h.snap.Control
+
+	if err := successor.flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	if err := successor.catchUp(); err != nil {
+		t.Fatalf("catch-up: %v", err)
+	}
+	if got := h.snap.Control; got != want {
+		t.Fatalf("a catch-up after this process's own flush reimported its own command: control = %+v, want %+v", got, want)
+	}
+
+	// The import still works for a foreign writer: a higher stored count is
+	// parent activity and must reach the live counters.
+	file := h.readFile(t)
+	file.Control = minerMetricsControlCounters{Acked: 15, Set: 2, Get: 3, Clear: 1}
+	raw, err := json.Marshal(file)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if err := os.WriteFile(h.path, raw, 0o600); err != nil {
+		t.Fatalf("rewrite store: %v", err)
+	}
+	if err := successor.catchUp(); err != nil {
+		t.Fatalf("catch-up after a foreign flush: %v", err)
+	}
+	if got := h.snap.Control.Acked; got != 15 {
+		t.Fatalf("foreign control activity not imported: acked = %d, want 15", got)
+	}
+}
+
 // A slot registered after a restore starts at the seeded total rather than at
 // zero, so the next catch-up must not add that same total again.
 func TestMetricsCounterCatchUpAfterSeededRegistrationDoesNotDoubleCount(t *testing.T) {

@@ -654,6 +654,12 @@ func (s *metricsCounterStore) flush() error {
 	// reads the file it just wrote, finds the whole value "new", and adds this
 	// process's own bytes a second time.
 	s.recordApplied(proxies)
+	// The control totals have the same reading problem: this process's own
+	// commands are now in the store, and a catch-up may import only what a
+	// foreign writer added. Advance the baseline to the counts this process
+	// wrote, not to the merged value: a higher count another writer stored is
+	// exactly the parent activity the catch-up must import.
+	s.recordAppliedControl(snap.Control)
 
 	// A process that restored, or that flushed before catching up, can hold
 	// LOWER control totals than the store. Merge rather than assign, or the
@@ -707,6 +713,17 @@ func (s *metricsCounterStore) recordApplied(written map[int]minerMetricsProxyCou
 		}
 		s.applied[index] = maxMinerProxyCounters(s.applied[index], counters)
 	}
+}
+
+// recordAppliedControl marks the control counts this process wrote as already
+// folded into its live counters, the control counterpart of recordApplied.
+// Without it the next catch-up read the counts this process had just flushed
+// as foreign activity and added them again, once per reconcile tick.
+func (s *metricsCounterStore) recordAppliedControl(written minerMetricsControlCounters) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.appliedControl = maxMinerControlCounters(s.appliedControl, written)
+	s.controlAppliedSet = true
 }
 
 // maxMinerProxyCounters keeps the larger of two per-index totals.
