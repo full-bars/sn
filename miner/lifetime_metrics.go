@@ -67,6 +67,7 @@ type lifetimeMetrics struct {
 	// Injectable hooks for deterministic and concurrent hotswap testing.
 	openStore            func() (*providerStore, error)
 	now                  func() time.Time
+	foldMu               *sync.Mutex
 	resetTrafficBaseline func()
 
 	// Warn-once guards so corrupt or unavailable records never spam logs.
@@ -93,8 +94,9 @@ func newProcessLifetimeMetrics() *lifetimeMetrics {
 		Since:         time.Now(),
 		openStore:     openProviderStoreForProcess,
 		now:           time.Now,
+		foldMu:        &lifetimeFoldMu,
 		resetTrafficBaseline: func() {
-			reanchorLifetimeTrafficBaselines(time.Now())
+			reanchorLifetimeTrafficBaselinesLocked(time.Now())
 		},
 	}
 	return lm
@@ -432,6 +434,10 @@ func (lm *lifetimeMetrics) Flush() {
 // reset epoch in bbolt so a draining pre-reset parent cannot resurrect old
 // bytes. Operational counters (sessions, contracts, proxy transitions) stay.
 func (lm *lifetimeMetrics) ResetTraffic() error {
+	if lm.foldMu != nil {
+		lm.foldMu.Lock()
+		defer lm.foldMu.Unlock()
+	}
 	lm.mu.Lock()
 	defer lm.mu.Unlock()
 	now := lm.clockNowLocked()
@@ -471,6 +477,15 @@ func (lm *lifetimeMetrics) ResetTraffic() error {
 	if applyErr != nil {
 		return applyErr
 	}
+	// Apply any retained unpublished handoff journal through its ID-based replay
+	// path before zeroing traffic so its operational counters survive reset
+	// without double-counting if publication actually succeeded.
+	if lm.journal != nil {
+		if err := applyLifetimeJournalWithDir(store, dir, *lm.journal, now, lm.warnCorruptRecordLocked); err != nil {
+			return err
+		}
+		lm.journal = nil
+	}
 	var record lifetimeRecord
 	err = updateLifetimeRecord(store, &record, lm.warnCorruptRecordLocked, func(found bool) error {
 		if !found && record.Since.IsZero() {
@@ -486,7 +501,6 @@ func (lm *lifetimeMetrics) ResetTraffic() error {
 		return err
 	}
 	lm.pending = lifetimeTotals{}
-	lm.journal = nil
 	lm.initialized = true
 	lm.loaded = true
 	lm.recoveryPending = false
@@ -853,10 +867,14 @@ func lifetimeBandwidthSnapshot() map[string]*bandwidth.ProxyBandwidth {
 	return out
 }
 
+func reanchorLifetimeTrafficBaselinesLocked(now time.Time) {
+	lifetimeBillableBaselines.reanchor(lifetimeBandwidthSnapshot(), now)
+}
+
 func reanchorLifetimeTrafficBaselines(now time.Time) {
 	lifetimeFoldMu.Lock()
 	defer lifetimeFoldMu.Unlock()
-	lifetimeBillableBaselines.reanchor(lifetimeBandwidthSnapshot(), now)
+	reanchorLifetimeTrafficBaselinesLocked(now)
 }
 
 // foldLifetimeCountersNow folds any live counter growth since the last tick

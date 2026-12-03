@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urfoundation/sn/miner/bandwidth"
 	"go.etcd.io/bbolt"
 )
 
@@ -864,5 +865,140 @@ func TestLifetimeMetricsRetryStartupRecoveryWhenIdle(t *testing.T) {
 	}
 	if successor.MaybeFlush(now.Add(10 * time.Minute)) {
 		t.Fatal("idle successor must stop flushing once startup recovery completed")
+	}
+}
+
+func TestLifetimeResetTrafficPreservesUnpublishedJournalOperationalCounters(t *testing.T) {
+	t.Run("unpublished_before_rename", func(t *testing.T) {
+		testExtenderState(t)
+		now := time.Date(2026, 12, 2, 17, 0, 0, 0, time.UTC)
+
+		lm := loadLifetimeMetrics(lifetimeMetricsPath())
+		lm.now = func() time.Time { return now }
+		lm.AddAll(5, 0, 0, 0, 0, 0, 500, 1000)
+		if err := lm.prepareHandoff(); err != nil {
+			t.Fatal(err)
+		}
+		releaseProviderStore()
+
+		origRename := providerStoreDurableRename
+		t.Cleanup(func() { providerStoreDurableRename = origRename })
+		providerStoreDurableRename = func(from, to string) error {
+			return errors.New("simulated failure before rename")
+		}
+		lm.AddAll(3, 0, 0, 0, 0, 0, 400, 900)
+		lm.Flush() // retains lm.journal in memory; no file published
+
+		providerStoreDurableRename = origRename
+		if err := restoreProviderStoreAfterAbortedHandoff(); err != nil {
+			t.Fatal(err)
+		}
+		if err := lm.ResetTraffic(); err != nil {
+			t.Fatalf("ResetTraffic: %v", err)
+		}
+		pqe, _, _, _, _, _, bill := lm.Snapshot()
+		_, moved := lm.TrafficTotals()
+		if pqe != 8 || bill != 0 || moved != 0 {
+			t.Fatalf("after ResetTraffic = pqe:%d bill:%d moved:%d, want 8/0/0", pqe, bill, moved)
+		}
+	})
+
+	t.Run("ambiguous_rename_no_double_count", func(t *testing.T) {
+		testExtenderState(t)
+		now := time.Date(2026, 12, 2, 17, 30, 0, 0, time.UTC)
+
+		lm := loadLifetimeMetrics(lifetimeMetricsPath())
+		lm.now = func() time.Time { return now }
+		lm.AddAll(5, 0, 0, 0, 0, 0, 500, 1000)
+		if err := lm.prepareHandoff(); err != nil {
+			t.Fatal(err)
+		}
+		releaseProviderStore()
+
+		origRename := providerStoreDurableRename
+		t.Cleanup(func() { providerStoreDurableRename = origRename })
+		providerStoreDurableRename = func(from, to string) error {
+			if err := origRename(from, to); err != nil {
+				return err
+			}
+			return errors.New("directory sync outcome unknown")
+		}
+		lm.AddAll(3, 0, 0, 0, 0, 0, 400, 900)
+		lm.Flush() // file published AND lm.journal retained
+
+		providerStoreDurableRename = origRename
+		if err := restoreProviderStoreAfterAbortedHandoff(); err != nil {
+			t.Fatal(err)
+		}
+		if err := lm.ResetTraffic(); err != nil {
+			t.Fatalf("ResetTraffic: %v", err)
+		}
+		pqe, _, _, _, _, _, bill := lm.Snapshot()
+		_, moved := lm.TrafficTotals()
+		if pqe != 8 || bill != 0 || moved != 0 {
+			t.Fatalf("after ambiguous ResetTraffic = pqe:%d bill:%d moved:%d, want 8/0/0", pqe, bill, moved)
+		}
+	})
+}
+
+func TestLifetimeResetTrafficAndFoldLockOrderNoDeadlock(t *testing.T) {
+	testExtenderState(t)
+	prevStore := lifetimeStore
+	lifetimeStore = newProcessLifetimeMetrics()
+	t.Cleanup(func() { lifetimeStore = prevStore })
+	resetLifetimeFoldState(t)
+	resetProxyEarnBandwidthForTest()
+	t.Cleanup(resetProxyEarnBandwidthForTest)
+
+	bw := &bandwidth.ProxyBandwidth{}
+	publishProxyEarnBandwidth("203.0.113.55:1080", bw)
+	now := time.Date(2026, 12, 2, 18, 0, 0, 0, time.UTC)
+	foldLifetimeCountersNow(now)
+
+	// Force deterministic overlap: while ResetTraffic is inside openStore,
+	// trigger foldLifetimeCountersNow so reversed lock order deadlocks immediately.
+	origOpen := lifetimeStore.openStore
+	t.Cleanup(func() { lifetimeStore.openStore = origOpen })
+	inReset := make(chan struct{})
+	var signalOnce sync.Once
+	lifetimeStore.openStore = func() (*providerStore, error) {
+		signalOnce.Do(func() {
+			close(inReset)
+			time.Sleep(25 * time.Millisecond)
+		})
+		return origOpen()
+	}
+
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+		<-inReset
+		bw.BillableRx.Add(100)
+		bw.TotalRx.Add(250)
+		foldLifetimeCountersNow(now.Add(time.Second))
+	}()
+
+	go func() {
+		defer wg.Done()
+		if err := lifetimeStore.ResetTraffic(); err != nil {
+			t.Errorf("ResetTraffic: %v", err)
+		}
+	}()
+
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("deadlock between ResetTraffic and foldLifetimeCountersNow")
+	}
+	if bill, moved := lifetimeStore.TrafficTotals(); bill != 0 || moved != 0 {
+		t.Fatalf("pre-reset bytes leaked past reset/reanchor: bill=%d moved=%d, want 0/0", bill, moved)
 	}
 }
