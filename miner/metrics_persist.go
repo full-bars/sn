@@ -1333,4 +1333,24 @@ func catchUpMetricsCountersAfterDrain(ctx context.Context) {
 	if err := metricsCounters.catchUp(); err != nil {
 		tlog("[metrics] counter catch-up after the parent's drain: %v\n", err)
 	}
+	// There is no reliable parent-completion signal: a failed durable flush can
+	// keep the parent alive beyond the expected drain window. Keep checking
+	// until this run ends so late journals and transient replay errors recover.
+	ticker := time.NewTicker(lifetimeCollectorInterval)
+	defer ticker.Stop()
+	reconcileLifetimeJournals(ctx, ticker.C)
+}
+
+func reconcileLifetimeJournals(ctx context.Context, ticks <-chan time.Time) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case _, ok := <-ticks:
+			if !ok {
+				return
+			}
+			refreshLifetimeStores()
+		}
+	}
 }
