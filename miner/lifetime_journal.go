@@ -258,8 +258,8 @@ func updateLifetimeRecord(store *providerStore, out *lifetimeRecord, warnCorrupt
 
 // applyLifetimeJournal commits the delta and its deduplication marker in one
 // transaction. A crash before deleting the handoff file replays as a no-op.
-// Stale pre-reset traffic deltas (TrafficEpoch mismatch) are skipped while
-// preserving operational counters and recording the dedup ID.
+// Unseen traffic is attributed to the current epoch, including any untaken
+// interval that began before a reset.
 func applyLifetimeJournal(store *providerStore, j lifetimeJournal, now time.Time, warnCorrupt func(error)) error {
 	return applyLifetimeJournalWithPinned(store, j, now, nil, false, warnCorrupt)
 }
@@ -287,11 +287,7 @@ func applyLifetimeJournalWithPinned(store *providerStore, j lifetimeJournal, now
 		if _, already := record.Applied[j.ID]; already {
 			return nil
 		}
-		if j.TrafficEpoch == record.TrafficEpoch {
-			record.lifetimeTotals.add(j.Delta)
-		} else {
-			record.lifetimeTotals.addOperationalOnly(j.Delta)
-		}
+		record.lifetimeTotals.add(j.Delta)
 		record.Applied[j.ID] = now.Unix()
 		if canPrune {
 			record.Applied = pruneLifetimeApplied(record.Applied, now, pinned)

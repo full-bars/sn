@@ -774,13 +774,18 @@ func (c *clientIdentityTracker) applyClientJournalLocked(store *providerStore, j
 			finalMeta = meta
 			return nil
 		}
-		if j.ClientEpoch == meta.ResetEpoch && len(decoded) > 0 {
+		if len(decoded) > 0 {
 			cb, err := tx.CreateBucketIfNotExists([]byte(providerStoreBucketLifetimeClients))
 			if err != nil {
 				return err
 			}
 			appliedClients = make(map[[32]byte]int64, len(decoded))
 			for digest, ts := range decoded {
+				// Observations have second resolution. Include the reset second;
+				// cross-process clock skew can shift attribution by that skew.
+				if meta.ResetEpoch > 0 && ts < meta.Since.Unix() {
+					continue
+				}
 				if existing := cb.Get(digest[:]); len(existing) == 8 {
 					prev := int64(binary.BigEndian.Uint64(existing))
 					if prev >= ts {

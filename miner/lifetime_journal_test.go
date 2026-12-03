@@ -336,7 +336,7 @@ func TestLifetimeHandoffRetryAfterAmbiguousRename(t *testing.T) {
 
 // A draining parent from before an operator reset must not resurrect pre-reset
 // traffic or pre-reset unique clients when the successor replays its drain deltas.
-func TestLifetimeHandoffResetEpochDropsStaleDrainDeltas(t *testing.T) {
+func TestLifetimeHandoffResetEpochReplaysDrainDeltas(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, providerStoreFileName)
 	legacyPath := filepath.Join(dir, "lifetime_metrics.json")
@@ -406,24 +406,51 @@ func TestLifetimeHandoffResetEpochDropsStaleDrainDeltas(t *testing.T) {
 	successorClients.Observe("post-reset-client", now.Add(12*time.Second))
 	successorClients.Flush()
 
-	// Draining parent (still on epoch 0) flushes pre-reset traffic & clients.
+	// Draining parent journals observations from both sides of the reset.
 	parentTraffic.AddAll(3, 0, 0, 0, 0, 0, 9999, 88888)
 	parentTraffic.Flush()
-	parentClients.Observe("stale-drain-client", now.Add(11*time.Second))
+	parentClients.Observe("before-reset-drain-client", now.Add(9*time.Second))
+	parentClients.Observe("after-reset-drain-client", now.Add(11*time.Second))
 	parentClients.Flush()
 
-	// Successor replays drain deltas: operational PQE adds, stale traffic/clients dropped.
+	// Preserve the journal files to model a crash after commit before removal.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journals := map[string][]byte{}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), lifetimeJournalPrefix) || strings.HasPrefix(entry.Name(), lifetimeClientsJournalPrefix) {
+			path := filepath.Join(dir, entry.Name())
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			journals[path] = data
+		}
+	}
+	if len(journals) != 2 {
+		t.Fatalf("got %d journals, want 2", len(journals))
+	}
+	// Replay twice: traffic is retained, while clients use the reset boundary.
+	successorTraffic.refresh()
+	successorClients.refresh()
+	for path, data := range journals {
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	successorTraffic.refresh()
 	successorClients.refresh()
 
 	pqe, _, _, _, _, _, bill := successorTraffic.Snapshot()
 	_, moved := successorTraffic.TrafficTotals()
-	if pqe != 7 || bill != 77 || moved != 155 {
-		t.Fatalf("post-reset traffic = pqe:%d bill:%d moved:%d, want 7/77/155", pqe, bill, moved)
+	if pqe != 7 || bill != 10076 || moved != 89043 {
+		t.Fatalf("post-reset traffic = pqe:%d bill:%d moved:%d, want 7/10076/89043", pqe, bill, moved)
 	}
 	csnap := successorClients.Snapshot(now.Add(15 * time.Second))
-	if csnap.Lifetime != 1 || csnap.Day != 1 || csnap.Hour != 1 {
-		t.Fatalf("post-reset clients = %+v, want 1/1/1", csnap)
+	if csnap.Lifetime != 2 || csnap.Day != 2 || csnap.Hour != 2 {
+		t.Fatalf("post-reset clients = %+v, want 2/2/2", csnap)
 	}
 }
 
