@@ -672,9 +672,33 @@ func (c *clientIdentityTracker) loadFromBboltLocked(store *providerStore, now ti
 		})
 	}
 
+	c.resetMu.Lock()
+	defer c.resetMu.Unlock()
 	if hasMeta {
 		if meta.Since.IsZero() {
 			meta.Since = now.UTC()
+		}
+		if meta.ResetEpoch > c.currentEpoch() {
+			cutoff := meta.Since.Unix()
+			for i := range c.shards {
+				s := &c.shards[i]
+				s.keysMu.Lock()
+				for key, cached := range s.keys {
+					if cached.lastUnix < cutoff {
+						delete(s.keys, key)
+					}
+				}
+				s.keysMu.Unlock()
+				s.mu.Lock()
+				for _, entries := range []map[[32]byte]int64{s.seen, s.recent, s.dirty} {
+					for digest, ts := range entries {
+						if ts < cutoff {
+							delete(entries, digest)
+						}
+					}
+				}
+				s.mu.Unlock()
+			}
 		}
 		c.setMeta(meta.Since, meta.ResetEpoch)
 		c.metaPersisted = true
