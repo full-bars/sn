@@ -572,3 +572,39 @@ func TestClientIdentityTrackerBackwardClockCorrection(t *testing.T) {
 		t.Fatalf("small duplicate regressed last-seen: hour=%d, want 1", jsnap.Hour)
 	}
 }
+
+// mergeLoaded can replace a clock-ahead seen stamp with the client's real,
+// older last sighting. It kept the recent copy of the ahead stamp, and
+// Snapshot skips an ahead stamp only until the clock reaches it: the client
+// then counted in the 1h and 24h windows with no observation behind it.
+func TestUniqueClientsMergeLoadedDropsTheReplacedAheadStamp(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	ahead := now.Add(2 * time.Hour)
+	tr := newClientIdentityTracker("")
+	tr.now = func() time.Time { return now }
+
+	tr.Observe("replaced-client", ahead)
+	if got := tr.Snapshot(now).Day; got != 0 {
+		t.Fatalf("ahead stamp counted before the clock reached it: day=%d, want 0", got)
+	}
+
+	// The load replaces the ahead stamp with the client's real last sighting,
+	// two days old and outside the day window.
+	digest := sha256.Sum256([]byte(normalizeClientSourceID("replaced-client")))
+	tr.mergeLoaded(map[[32]byte]int64{digest: now.Add(-48 * time.Hour).Unix()}, now)
+	if got := tr.Snapshot(now).Lifetime; got != 1 {
+		t.Fatalf("lifetime=%d, want 1", got)
+	}
+	if got := tr.Snapshot(ahead).Day; got != 0 {
+		t.Fatalf("the replaced ahead stamp counted once the clock reached it: day=%d, want 0", got)
+	}
+
+	// A replacement inside the day window still counts.
+	recentID := "recent-client"
+	tr.Observe(recentID, ahead)
+	recentDigest := sha256.Sum256([]byte(normalizeClientSourceID(recentID)))
+	tr.mergeLoaded(map[[32]byte]int64{recentDigest: now.Add(-time.Hour).Unix()}, now)
+	if got := tr.Snapshot(now).Day; got != 1 {
+		t.Fatalf("day=%d, want 1 (the replacement inside the window)", got)
+	}
+}

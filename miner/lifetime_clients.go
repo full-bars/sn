@@ -448,6 +448,12 @@ func (c *clientIdentityTracker) mergeLoaded(entries map[[32]byte]int64, now time
 					s.recent = make(map[[32]byte]int64, 16)
 				}
 				s.recent[digest] = ts
+			} else {
+				// The replacement is outside the day window, so the recent
+				// copy of the replaced stamp must go with it: Snapshot skips an
+				// ahead stamp only until the clock reaches it, and would then
+				// count a client nothing has observed.
+				delete(s.recent, digest)
 			}
 			changed = true
 		}
