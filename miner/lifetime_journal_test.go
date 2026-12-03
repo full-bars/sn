@@ -266,6 +266,7 @@ func TestLifetimeHandoffConcurrentParentDrainAndSuccessorWrites(t *testing.T) {
 
 	restartedClients := newClientIdentityTracker(dir)
 	restartedClients.openStore = restartOpener
+	restartedClients.now = func() time.Time { return now.Add(2 * time.Minute) }
 	restartedClients.initialize()
 	rsnap := restartedClients.Snapshot(now.Add(2 * time.Minute))
 	if rsnap.Lifetime != wantClients || rsnap.Day != wantClients || rsnap.Hour != wantClients {
@@ -491,8 +492,8 @@ func TestLifetimeCorruptRecordsDegradeToZeroAndWarnOnce(t *testing.T) {
 	}
 
 	// 2. Seed corrupt handoff delta files (must be quarantined, never block commits).
-	badTraffic := filepath.Join(dir, lifetimeJournalPrefix+"bad.json")
-	badClients := filepath.Join(dir, lifetimeClientsJournalPrefix+"bad.json")
+	badTraffic := filepath.Join(dir, lifetimeJournalPrefix+"0123456789abcdef0123456789abcdef.json")
+	badClients := filepath.Join(dir, lifetimeClientsJournalPrefix+"fedcba9876543210fedcba9876543210.json")
 	if err := os.WriteFile(badTraffic, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
