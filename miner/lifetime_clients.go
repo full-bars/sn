@@ -50,6 +50,25 @@ func clientIdentityStampAhead(storedUnix, atUnix int64) bool {
 	return storedUnix-atUnix > clientIdentityClockSkewSec
 }
 
+// resetCutoffRejectsObservation reports whether an observation at at predates
+// the last reset and must not be counted. The boundary is a wall-clock instant,
+// so a backward clock correction can leave it in the future: when this
+// process's own clock has been corrected below the boundary, an observation
+// stamped by that clock is new rather than pre-reset residue. Only a timestamp
+// the corrected clock cannot vouch for (outside the skew window around it) is
+// still rejected. Journal replay keeps its own persisted boundary, so a
+// pre-reset entry still cannot return through that path.
+func resetCutoffRejectsObservation(since, at, now time.Time) bool {
+	if since.IsZero() || !at.Before(since) {
+		return false
+	}
+	if !now.Before(since) {
+		return true
+	}
+	skew := time.Duration(clientIdentityClockSkewSec) * time.Second
+	return at.Before(now.Add(-skew)) || at.After(now.Add(skew))
+}
+
 type lifetimeClientsMeta struct {
 	Version    int                `json:"version"`
 	Since      time.Time          `json:"since"`
@@ -238,7 +257,7 @@ func (c *clientIdentityTracker) Observe(clientID string, at time.Time) {
 	resetEpoch := c.resetEpoch
 	since := c.since
 	c.metaMu.RUnlock()
-	if resetEpoch > 0 && !since.IsZero() && at.Before(since) {
+	if resetEpoch > 0 && resetCutoffRejectsObservation(since, at, c.clockNow()) {
 		return
 	}
 	atUnix := at.Unix()

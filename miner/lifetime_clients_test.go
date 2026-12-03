@@ -480,6 +480,45 @@ func TestUniqueClientsRejectsPreResetObservationAndOlderResetBoundary(t *testing
 	}
 }
 
+// A reset boundary is a wall-clock instant. When the host clock is corrected
+// backwards past it, the tracker used to reject every live observation until
+// the clock caught up, and a second reset could not help because Reset keeps
+// the older boundary.
+func TestUniqueClientsAcceptLiveObservationsAfterABackwardClockCorrection(t *testing.T) {
+	reset := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	corrected := reset.Add(-2 * time.Hour)
+
+	tr := newClientIdentityTracker("")
+	tr.now = func() time.Time { return reset }
+	if err := tr.Reset(reset); err != nil {
+		t.Fatalf("reset: %v", err)
+	}
+
+	// The clock is corrected two hours back after the reset.
+	tr.now = func() time.Time { return corrected }
+	tr.Observe("live-after-correction", corrected)
+	if got := tr.Snapshot(corrected).Lifetime; got != 1 {
+		t.Fatalf("live observation dropped after the clock correction: lifetime=%d, want 1", got)
+	}
+
+	// A timestamp from before the reset is not an observation: the corrected
+	// clock cannot vouch for it, so it must not be counted.
+	tr.Observe("pre-reset", reset.Add(-30*time.Second))
+	if got := tr.Snapshot(corrected).Lifetime; got != 1 {
+		t.Fatalf("a pre-reset timestamp was recorded after the correction: lifetime=%d, want 1", got)
+	}
+
+	// Another reset keeps the boundary where it was, which used to leave the
+	// live path rejecting observations for as long as the offset lasted.
+	if err := tr.Reset(corrected); err != nil {
+		t.Fatalf("second reset: %v", err)
+	}
+	tr.Observe("live-after-second-reset", corrected)
+	if got := tr.Snapshot(corrected).Lifetime; got != 1 {
+		t.Fatalf("live observation dropped after a second reset: lifetime=%d, want 1", got)
+	}
+}
+
 func TestClientIdentityTrackerBackwardClockCorrection(t *testing.T) {
 	testExtenderState(t)
 	dir := filepath.Dir(lifetimeMetricsPath())
