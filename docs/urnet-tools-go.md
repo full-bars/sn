@@ -78,7 +78,7 @@ On a host where OpenRC is the running init system, the lifecycle commands (`star
 | `proxy ids [target]` | Show the `client_id` the platform assigned to each proxy, including the `direct` transport. Read from the provider's local client-JWT store. The bearer tokens themselves are never printed. |
 | `proxy health [target]` | Display live health state (Up, Down, Dropped, Never up). |
 | `proxy traffic [target]` | Display bandwidth, billable traffic, and active NAT sessions per proxy. |
-| `proxy remove-dead [target]` | Interactively prune never-up and dropped proxies. Honors `--dry-run`. |
+| `proxy remove-dead [target]` | Interactively prune never-up, inactive (including proxies down for 7 days or more), and degraded proxies. Accepts `--degraded=<duration>` (default `24h` when bare `--degraded` is passed) and honors `--preview` / `--dry-run`. Removed proxies leave `proxy.state` at once, while load-shed proxies keep their entry. |
 | `summary [target]` | Fleet-style summary of proxy counts by source (url, file, internal). Top-level command, not a `proxy` subcommand. |
 
 Exclusion uses `proxy remove --match=<pattern>`. Matching removes proxies and persists the pattern so future URL refreshes skip them. There is no `proxy exclude` subcommand.
