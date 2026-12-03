@@ -1437,3 +1437,98 @@ func TestLifetimeClientJournalReplayCorrectsFutureTimestamp(t *testing.T) {
 		t.Fatalf("reloaded replay count=%d, want 1", got)
 	}
 }
+
+func TestLifetimeJournalRemovalSyncFailureKeepsMarker(t *testing.T) {
+	dir := t.TempDir()
+	store, err := openProviderStore(filepath.Join(dir, providerStoreFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	now := time.Now()
+	j, err := newLifetimeJournal(lifetimeTotals{BillableBytes: 10}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := publishLifetimeJournal(dir, j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := lifetimeJournalSyncDir
+	t.Cleanup(func() { lifetimeJournalSyncDir = orig })
+	calls := 0
+	lifetimeJournalSyncDir = func(string) error {
+		calls++
+		if calls > 1 {
+			return errors.New("sync failed")
+		}
+		return nil
+	}
+	applyErr, cleanupErr := replayLifetimeJournals(store, dir, now, nil, nil)
+	if applyErr != nil || cleanupErr == nil {
+		t.Fatalf("apply=%v cleanup=%v", applyErr, cleanupErr)
+	}
+	// With sync still failing, a later unrelated journal must not prune the
+	// first marker even when it is older than the retention window.
+	k, err := newLifetimeJournal(lifetimeTotals{BillableBytes: 7}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := publishLifetimeJournal(dir, k); err != nil {
+		t.Fatal(err)
+	}
+	applyErr, _ = replayLifetimeJournals(store, dir, now.Add(48*time.Hour), nil, nil)
+	if applyErr != nil {
+		t.Fatal(applyErr)
+	}
+	if err := os.WriteFile(path, content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	lifetimeJournalSyncDir = orig
+	applyErr, cleanupErr = replayLifetimeJournals(store, dir, now.Add(48*time.Hour), nil, nil)
+	if applyErr != nil || cleanupErr != nil {
+		t.Fatalf("replay apply=%v cleanup=%v", applyErr, cleanupErr)
+	}
+	var rec lifetimeRecord
+	found, err := store.load(providerStoreBucketState, lifetimeRecordKey, &rec)
+	if err != nil || !found || rec.BillableBytes != 17 {
+		t.Fatalf("record=%+v found=%v err=%v", rec, found, err)
+	}
+}
+
+func TestLifetimeClientsJournalRemovalReportsSyncFailure(t *testing.T) {
+	testExtenderState(t)
+	dir := filepath.Dir(lifetimeMetricsPath())
+	now := time.Now()
+	source := newClientIdentityTracker("")
+	source.Observe("client", now)
+	j, err := newLifetimeClientsJournal(source.collectDirty(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := publishLifetimeClientsJournal(dir, j); err != nil {
+		t.Fatal(err)
+	}
+	orig := lifetimeJournalSyncDir
+	t.Cleanup(func() { lifetimeJournalSyncDir = orig })
+	calls := 0
+	lifetimeJournalSyncDir = func(string) error {
+		calls++
+		if calls > 1 {
+			return errors.New("sync failed")
+		}
+		return nil
+	}
+	tr := newClientIdentityTracker(dir)
+	applyErr, cleanupErr := tr.replayClientJournalsLocked(providerStoreInstance(), dir, now)
+	if applyErr != nil || cleanupErr == nil {
+		t.Fatalf("apply=%v cleanup=%v", applyErr, cleanupErr)
+	}
+	if got := tr.Snapshot(now).Lifetime; got != 1 {
+		t.Fatalf("replayed clients=%d, want 1", got)
+	}
+}

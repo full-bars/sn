@@ -881,6 +881,11 @@ func (c *clientIdentityTracker) replayClientJournalsLocked(store *providerStore,
 	}
 	var applyFailures []error
 	var cleanupFailures []error
+	canPrune := true
+	if err := lifetimeJournalSyncDir(dir); err != nil {
+		cleanupFailures = append(cleanupFailures, err)
+		canPrune = false
+	}
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -910,7 +915,7 @@ func (c *clientIdentityTracker) replayClientJournalsLocked(store *providerStore,
 			quarantineCorruptLifetimeFile(path, c.warnHandoff, parseErr)
 			continue
 		}
-		replayed, err := c.applyClientJournalLocked(store, j, now, pinned, true)
+		replayed, err := c.applyClientJournalLocked(store, j, now, pinned, canPrune)
 		if err != nil {
 			applyFailures = append(applyFailures, fmt.Errorf("%s: %w", name, err))
 			continue
@@ -918,6 +923,9 @@ func (c *clientIdentityTracker) replayClientJournalsLocked(store *providerStore,
 		c.mergeLoaded(replayed, now)
 		if rmErr := lifetimeJournalRemove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
 			cleanupFailures = append(cleanupFailures, rmErr)
+		} else if err := lifetimeJournalSyncDir(dir); err != nil {
+			cleanupFailures = append(cleanupFailures, err)
+			canPrune = false
 		} else {
 			delete(pinned, j.ID)
 		}

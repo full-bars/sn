@@ -21,6 +21,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/urfoundation/sn/internal/durablesync"
 )
 
 const (
@@ -41,6 +43,7 @@ const (
 // lifetimeJournalRemove and lifetimeJournalReadFile are package variables so
 // tests can inject deterministic file I/O failures without relying on OS permissions.
 var (
+	lifetimeJournalSyncDir  = durablesync.SyncDir
 	lifetimeJournalRemove   = os.Remove
 	lifetimeJournalReadFile = os.ReadFile
 )
@@ -139,6 +142,10 @@ func presentHandoffIDs(dir, prefix string) (pinned map[string]struct{}, ok bool)
 			}
 			pinned[id] = struct{}{}
 		}
+	}
+	// The listing may omit an unlinked journal only after the unlink is durable.
+	if err := lifetimeJournalSyncDir(dir); err != nil {
+		return pinned, false
 	}
 	return pinned, true
 }
@@ -394,6 +401,12 @@ func replayLifetimeJournals(store *providerStore, dir string, now time.Time, war
 	}
 	var applyFailures []error
 	var cleanupFailures []error
+	// Sync after the listing so every absence in that snapshot is durable.
+	canPrune := true
+	if err := lifetimeJournalSyncDir(dir); err != nil {
+		cleanupFailures = append(cleanupFailures, err)
+		canPrune = false
+	}
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -420,12 +433,15 @@ func replayLifetimeJournals(store *providerStore, dir string, now time.Time, war
 			quarantineCorruptLifetimeFile(path, warn, parseErr)
 			continue
 		}
-		if err := applyLifetimeJournalWithPinned(store, j, now, pinned, true, warnCorrupt); err != nil {
+		if err := applyLifetimeJournalWithPinned(store, j, now, pinned, canPrune, warnCorrupt); err != nil {
 			applyFailures = append(applyFailures, fmt.Errorf("%s: %w", name, err))
 			continue
 		}
 		if rmErr := lifetimeJournalRemove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
 			cleanupFailures = append(cleanupFailures, rmErr)
+		} else if err := lifetimeJournalSyncDir(dir); err != nil {
+			cleanupFailures = append(cleanupFailures, err)
+			canPrune = false
 		} else {
 			delete(pinned, j.ID)
 		}
