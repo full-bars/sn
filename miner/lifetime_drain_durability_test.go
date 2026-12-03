@@ -81,3 +81,134 @@ func TestLifetimeParentDrainWaitsForDurability(t *testing.T) {
 		t.Fatal("parent exited while store and journal were unavailable")
 	}
 }
+
+func TestLifetimeParentDrainCleanupOnTimeoutPaths(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		timeoutOnFirstWait bool
+	}{
+		{name: "first_wait_timeout", timeoutOnFirstWait: true},
+		{name: "second_wait_timeout", timeoutOnFirstWait: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testExtenderState(t)
+			resetLifetimeFoldState(t)
+			resetRetentionEventWriterForTest(t)
+			ResetHotSwapStateForTest()
+			t.Cleanup(ResetHotSwapStateForTest)
+			shortenLifetimeHandoffFlush(t)
+			lifetimeStore.initialize()
+			uniqueClients.initialize()
+			lifetimeStore.AddTraffic(500, 1200)
+			uniqueClients.Observe("drain-timeout-client", time.Now())
+
+			origOpen, origClientOpen, origRename, origExit := lifetimeStore.openStore, uniqueClients.openStore, providerStoreDurableRename, exitFunc
+			t.Cleanup(func() {
+				lifetimeStore.openStore, uniqueClients.openStore, providerStoreDurableRename, exitFunc = origOpen, origClientOpen, origRename, origExit
+			})
+
+			var sentinelExitCalled atomic.Bool
+			sentinelExit := func(code int) { sentinelExitCalled.Store(true) }
+			exitFunc = sentinelExit
+
+			var allow atomic.Bool
+			var attempts atomic.Int32
+			holdRecovery := make(chan struct{})
+			recoveryEntered := make(chan struct{}, 1)
+
+			lifetimeStore.openStore = func() (*providerStore, error) {
+				if !allow.Load() {
+					return nil, errors.New("store unavailable")
+				}
+				if !tc.timeoutOnFirstWait {
+					select {
+					case recoveryEntered <- struct{}{}:
+					default:
+					}
+					<-holdRecovery
+				}
+				return origOpen()
+			}
+			uniqueClients.openStore = func() (*providerStore, error) {
+				if !allow.Load() {
+					return nil, errors.New("store unavailable")
+				}
+				return origClientOpen()
+			}
+			providerStoreDurableRename = func(from, to string) error {
+				if !allow.Load() {
+					attempts.Add(1)
+					return errors.New("journal unavailable")
+				}
+				return origRename(from, to)
+			}
+			exited := make(chan int, 1)
+			exitFunc = func(code int) { exited <- code }
+
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			done := handoffDrainParent(ctx, func() {}, &HotswapParentSession{}, os.Getpid())
+
+			var cleanupDone atomic.Bool
+			cleanup := func() {
+				allow.Store(true)
+				if !tc.timeoutOnFirstWait {
+					// Release recovery only after cleanup begins waiting on done.
+					go func() {
+						time.Sleep(20 * time.Millisecond)
+						close(holdRecovery)
+					}()
+				}
+				<-done
+				lifetimeStore.openStore, uniqueClients.openStore, providerStoreDurableRename, exitFunc = origOpen, origClientOpen, origRename, sentinelExit
+				cleanupDone.Store(true)
+			}
+
+			if tc.timeoutOnFirstWait {
+				// Simulate first wait timing out before allow is enabled.
+				cleanup()
+			} else {
+				// Wait for the first journal failure, enable recovery, and simulate
+				// the second wait timing out while recovery is still in flight.
+				deadline := time.After(3 * time.Second)
+				for attempts.Load() == 0 {
+					select {
+					case <-deadline:
+						close(holdRecovery)
+						cleanup()
+						t.Fatal("journal failure not reached")
+					case <-time.After(5 * time.Millisecond):
+					}
+				}
+				allow.Store(true)
+				select {
+				case <-recoveryEntered:
+				case <-time.After(3 * time.Second):
+					close(holdRecovery)
+					cleanup()
+					t.Fatal("recovery did not start")
+				}
+				// Second wait times out while holdRecovery blocks the drain worker.
+				cleanup()
+			}
+
+			if !cleanupDone.Load() {
+				t.Fatal("cleanup did not complete")
+			}
+			select {
+			case <-done:
+			default:
+				t.Fatal("drain goroutine still running after cleanup")
+			}
+			select {
+			case <-exited:
+			default:
+				t.Fatal("drain worker did not invoke test exit hook before cleanup restored globals")
+			}
+			exitFunc(0)
+			if !sentinelExitCalled.Load() {
+				t.Fatal("exitFunc was not restored after drain joined")
+			}
+		})
+	}
+}
