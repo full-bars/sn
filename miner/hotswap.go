@@ -963,6 +963,7 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		if err := flushLifetimeForHandoff(); err != nil {
 			hotswapLog("❌ [hotswap] Final lifetime flush failed before in-place exec: %v\n", err)
 			unsealExtenderRefusals()
+			exitFunc(1)
 			return fmt.Errorf("in-place hotswap aborted after teardown: flush lifetime state: %w", err)
 		}
 		// execve leaves no shutdown path; write the error counts with the rest

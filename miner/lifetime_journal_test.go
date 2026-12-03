@@ -1076,10 +1076,24 @@ func TestLifetimeHandoffContainerExecAbortsWhenFinalFlushFails(t *testing.T) {
 		execed.Store(true)
 		return nil
 	})
+	var yielded bool
+	t.Cleanup(RegisterCoordinatorCloser(func() { yielded = true }))
+	oldExit := exitFunc
+	t.Cleanup(func() { exitFunc = oldExit })
+	exitCode := 0
+	exitFunc = func(code int) {
+		if !yielded {
+			t.Error("exit before coordinator teardown")
+		}
+		exitCode = code
+	}
 
 	err := runHotSwapParentHandoff(context.Background(), func() {}, docopt.Opts{})
 	if err == nil || execed.Load() {
 		t.Fatalf("in-place exec proceeded despite failed final lifetime flush: execed=%t err=%v", execed.Load(), err)
+	}
+	if !yielded || exitCode == 0 {
+		t.Fatalf("failed flush after teardown: yielded=%t exit=%d", yielded, exitCode)
 	}
 }
 
