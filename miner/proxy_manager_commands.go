@@ -894,6 +894,12 @@ func collectRemoveDeadCandidates(state *ProxyState, o removeDeadOptions, uptime 
 		case "inactive":
 			inactive = append(inactive, removedProxy{addr: addr, entry: e})
 		case "recently_offline", "offline", "long_offline":
+			// Nothing rewrites the saved label as an outage grows, so the age
+			// decides here, by the same rule top uses for a dead cell.
+			if proxyDownLongEnough(e.DownSince, time.Now()) {
+				inactive = append(inactive, removedProxy{addr: addr, entry: e})
+				break
+			}
 			// Degraded removal requires an explicit --degraded threshold:
 			// without it (degradedDur==0) offline proxies are NOT collected
 			// here (matches runProxyURLCleanupOnce), so a plain `proxy

@@ -103,6 +103,17 @@ func resetProxyCellStoreForTest() {
 	proxyCellStore_ = &proxyCellStore{prev: map[int]uint64{}}
 }
 
+// proxyInactiveAfter is how long a proxy stays down before it counts as
+// inactive: top shows it as dead and `proxy remove-dead` collects it.
+const proxyInactiveAfter = 7 * 24 * time.Hour
+
+// proxyDownLongEnough reports whether the down_since stamp is at least
+// proxyInactiveAfter old. A missing or unreadable stamp is not.
+func proxyDownLongEnough(downSince string, now time.Time) bool {
+	t, err := time.Parse(time.RFC3339, downSince)
+	return err == nil && !t.IsZero() && now.Sub(t) >= proxyInactiveAfter
+}
+
 func proxyEntryCellState(health, downSince string, now time.Time) uint8 {
 	switch health {
 	case "parked":
@@ -112,10 +123,8 @@ func proxyEntryCellState(health, downSince string, now time.Time) uint8 {
 	case "connecting":
 		return ProxyCellConnecting
 	case "recently_offline", "offline", "long_offline":
-		if downSince != "" {
-			if t, err := time.Parse(time.RFC3339, downSince); err == nil && !t.IsZero() && now.Sub(t) >= 7*24*time.Hour {
-				return ProxyCellDead
-			}
+		if proxyDownLongEnough(downSince, now) {
+			return ProxyCellDead
 		}
 		return ProxyCellDegraded
 	case "dead", "inactive":

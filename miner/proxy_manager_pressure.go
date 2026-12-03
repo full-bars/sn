@@ -655,7 +655,7 @@ func shedPoolToTarget(target int) pressureShedResult {
 	for _, key := range cancelled {
 		applyShedBackoff(key, now)
 	}
-	if err := removeDeadProxies(state, map[string][]string{"url": cancelled}); err != nil {
+	if err := shedProxiesFromSources(state, map[string][]string{"url": cancelled}); err != nil {
 		// The slots are gone either way, so the result is still truthful; say
 		// that the cache write did not land so the next fetch can explain the
 		// re-appearance.
