@@ -317,7 +317,51 @@ func removeProxiesLocked(state *ProxyState, addrsBySource map[string][]string) e
 // the URL cache is keyed by bare address, so it is cleared by the key's
 // address part. Used by both the interactive `proxy remove-dead` command and
 // the automatic scoped cleanup job, so removal logic only lives in one place.
+// The removed proxies also leave proxy.state: one that is already gone from its
+// source has no goroutine, and nothing else would ever drop its entry.
 func removeDeadProxies(state *ProxyState, addrsBySource map[string][]string) error {
+	return removeProxiesAndReload(state, addrsBySource, true)
+}
+
+// shedProxiesFromSources takes proxies out of their sources like
+// removeDeadProxies but keeps their proxy.state entries, because a shed proxy
+// may come back with its ID and history.
+func shedProxiesFromSources(state *ProxyState, addrsBySource map[string][]string) error {
+	return removeProxiesAndReload(state, addrsBySource, false)
+}
+
+// forgetProxyStateEntries deletes removed identities from proxy.state. A file
+// entry is only removed when there is a file source to remove it from. The
+// caller holds the cross-process proxy lock.
+func forgetProxyStateEntries(fileSource string, addrsBySource map[string][]string) error {
+	proxyStateMu.Lock()
+	defer proxyStateMu.Unlock()
+	state, err := readProxyState()
+	if err != nil {
+		return err
+	}
+	changed := false
+	for source, keys := range addrsBySource {
+		switch {
+		case source == "url" || source == "internal":
+		case source == "file" && fileSource != "":
+		default:
+			continue
+		}
+		for _, key := range keys {
+			if _, ok := state.Proxies[key]; ok {
+				delete(state.Proxies, key)
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return writeProxyState(state)
+}
+
+func removeProxiesAndReload(state *ProxyState, addrsBySource map[string][]string, forget bool) error {
 	release, err := acquireProxyLock()
 	if err != nil {
 		return fmt.Errorf("could not acquire proxy lock: %w", err)
@@ -326,6 +370,11 @@ func removeDeadProxies(state *ProxyState, addrsBySource map[string][]string) err
 
 	if err := removeProxiesLocked(state, addrsBySource); err != nil {
 		return err
+	}
+	if forget {
+		if err := forgetProxyStateEntries(state.Source, addrsBySource); err != nil {
+			return fmt.Errorf("could not update proxy.state: %w", err)
+		}
 	}
 
 	// Release the lock before writing the reload trigger so the running

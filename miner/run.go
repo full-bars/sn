@@ -549,11 +549,13 @@ func Run(args []string) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	args, degradedDuration := liftDegradedDuration(args)
 	opts, err := cliParser(args, typed, os.Stdout, os.Stderr).ParseArgs(mainUsage(), args, RequireVersion())
 
 	if err != nil {
 		panic(err)
 	}
+	restoreDegradedDuration(opts, degradedDuration)
 	providing, _ := opts.Bool("provide")
 	authProviding, _ := opts.Bool("auth-provide")
 	if providing || authProviding {
