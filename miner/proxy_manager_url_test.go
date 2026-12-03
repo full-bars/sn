@@ -611,11 +611,19 @@ func TestFetchFailureResolutionReasonUsesTheRedactedLabel(t *testing.T) {
 
 func TestNotifyProxyReloadReportsWriteFailureDuringDebounce(t *testing.T) {
 	withTempHome(t)
+	debounce := writeReloadTriggerDebounce
 	lastReloadTriggerTime.Lock()
+	ts, pending := lastReloadTriggerTime.ts, lastReloadTriggerTime.pending
 	lastReloadTriggerTime.ts = time.Now()
 	lastReloadTriggerTime.pending = true
 	lastReloadTriggerTime.Unlock()
 	writeReloadTriggerDebounce = time.Hour
+	t.Cleanup(func() {
+		writeReloadTriggerDebounce = debounce
+		lastReloadTriggerTime.Lock()
+		lastReloadTriggerTime.ts, lastReloadTriggerTime.pending = ts, pending
+		lastReloadTriggerTime.Unlock()
+	})
 	path, err := proxyReloadPath()
 	if err != nil {
 		t.Fatal(err)
