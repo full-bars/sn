@@ -1431,6 +1431,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		rawCancel()
 		joinHealthLoop(proxyHistoryPruneDone, "proxy history prune")
 	}()
+	publishObservedPublicIPFromEnv()
 	// Startup barrier. The control socket is bound and control state is
 	// loaded, so the miner is self-managing; the proxy launch below is retry
 	// loops that supervise themselves. READY must not wait for any proxy: see

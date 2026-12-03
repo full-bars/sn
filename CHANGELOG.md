@@ -6,6 +6,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Security
 
+- **Provider-local observed public address.** The miner now publishes `URNETWORK_PUBLIC_IP` (when set) to the provider-local dial guard at startup so destinations resolving to a provider's NAT gateway address are refused alongside host interface addresses.
 - **DTLS library 3.1.14.** The WebRTC path now uses `pion/dtls` 3.1.14. The library release fixes security issues in session resumption, cookie checks and certificate checks.
 - **Contract MAC cutover** (connect pin). A stored contract used to carry a tag that an attacker without the provide secret could forge when the key-only form `HMAC(key, "")` was accepted. The verifier now rejects that legacy form once `NetworkEventTimeChangeHmac` (`2026-09-01`) has passed. Contracts signed with the current format are unaffected.
 - **DNS carrier bounds** (connect pin). The DNS carrier now bounds request and response sections (up to 2 questions and 16 answers for carrier traffic, a 16-question parse ceiling for ordinary DNS), caps fragment sizes, returns an error instead of stalling the worker, and checks section counts before the parser allocates. Ordinary multi-question DNS queries of up to 16 questions still reach the other-DNS handler when one is configured. The pump header label must decode to the full 18 bytes.
