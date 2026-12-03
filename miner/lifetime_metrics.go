@@ -659,24 +659,32 @@ func (lm *lifetimeMetrics) writeLocked() error {
 	} else {
 		lm.cleanupPending = false
 	}
-	if applyErr != nil {
-		// Keep the committed base visible even when an unrelated journal cannot
-		// be replayed yet. Local pending deltas have not entered the record.
-		if !lm.loaded && lm.journal == nil {
-			var record lifetimeRecord
-			if found, err := store.load(providerStoreBucketState, lifetimeRecordKey, &record); err == nil && found {
-				record.lifetimeTotals.add(lm.pending)
-				lm.syncFromRecordLocked(record)
-				lm.loaded = true
-			}
-		}
-		return applyErr
-	}
 	if lm.journal != nil {
 		if err := applyLifetimeJournalWithDir(store, dir, *lm.journal, now, lm.warnCorruptRecordLocked); err != nil {
-			return err
+			applyErr = errors.Join(applyErr, err)
+		} else {
+			lm.journal = nil
 		}
-		lm.journal = nil
+	}
+	if applyErr != nil {
+		// Keep the committed base visible even when an unrelated journal cannot
+		// be replayed yet. Refresh from bbolt and layer any unapplied retained
+		// journal (by ID) plus local pending deltas without double-counting.
+		var record lifetimeRecord
+		if found, err := store.load(providerStoreBucketState, lifetimeRecordKey, &record); err == nil && found {
+			if lm.journal != nil {
+				if _, already := record.Applied[lm.journal.ID]; !already {
+					record.lifetimeTotals.add(lm.journal.Delta)
+				} else {
+					lm.journal = nil
+				}
+			}
+			record.lifetimeTotals.add(lm.pending)
+			lm.syncFromRecordLocked(record)
+			lm.loaded = true
+		}
+		lm.recoveryPending = true
+		return applyErr
 	}
 	var record lifetimeRecord
 	err = updateLifetimeRecord(store, &record, lm.warnCorruptRecordLocked, func(found bool) error {

@@ -907,6 +907,91 @@ func TestLifetimeMetricsRetryStartupRecoveryWhenIdle(t *testing.T) {
 	}
 }
 
+func TestLifetimeMetricsRecoveryWithRetainedJournal(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		renameSucceeds bool
+	}{
+		{name: "unpublished_retained_journal", renameSucceeds: false},
+		{name: "ambiguous_prior_application", renameSucceeds: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testExtenderState(t)
+			legacyPath := lifetimeMetricsPath()
+			dir := filepath.Dir(legacyPath)
+			now := time.Date(2026, 12, 2, 16, 30, 0, 0, time.UTC)
+
+			first := loadLifetimeMetrics(legacyPath)
+			first.now = func() time.Time { return now }
+			first.AddAll(5, 0, 0, 0, 0, 0, 500, 1200)
+			first.Flush()
+
+			blocked, err := newLifetimeJournal(lifetimeTotals{PQEOpens: 2, BillableBytes: 100, MovedBytes: 300}, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			blockedPath, err := publishLifetimeJournal(dir, blocked)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			successor := loadLifetimeMetrics(legacyPath)
+			successor.now = func() time.Time { return now.Add(2 * time.Second) }
+
+			// Force a retained in-memory journal before startup load completes.
+			releaseProviderStore()
+			origRename := providerStoreDurableRename
+			t.Cleanup(func() { providerStoreDurableRename = origRename })
+			providerStoreDurableRename = func(from, to string) error {
+				if tc.renameSucceeds {
+					if err := os.Rename(from, to); err != nil {
+						return err
+					}
+					return errors.New("simulated post-rename dir sync failure")
+				}
+				return errors.New("simulated pre-rename failure")
+			}
+			successor.AddAll(3, 0, 0, 0, 0, 0, 200, 400)
+			successor.Flush()
+			providerStoreDurableRename = origRename
+			if err := restoreProviderStoreAfterAbortedHandoff(); err != nil {
+				t.Fatal(err)
+			}
+
+			// Add local pending deltas after the retained journal was captured.
+			successor.AddAll(1, 0, 0, 0, 0, 0, 50, 150)
+
+			origRead := lifetimeJournalReadFile
+			t.Cleanup(func() { lifetimeJournalReadFile = origRead })
+			failRead := true
+			lifetimeJournalReadFile = func(p string) ([]byte, error) {
+				if failRead && p == blockedPath {
+					return nil, errors.New("simulated transient read failure")
+				}
+				return origRead(p)
+			}
+
+			successor.initialize()
+
+			pqeBefore, _, _, _, _, _, billBefore := successor.Snapshot()
+			_, movedBefore := successor.TrafficTotals()
+			if pqeBefore != 9 || billBefore != 750 || movedBefore != 1750 {
+				t.Fatalf("while unrelated journal is blocked: pqe=%d bill=%d moved=%d, want 9/750/1750", pqeBefore, billBefore, movedBefore)
+			}
+
+			failRead = false
+			if !successor.MaybeFlush(now.Add(10 * time.Second)) {
+				t.Fatal("expected recovery retry to succeed once blocked journal becomes readable")
+			}
+			pqe, _, _, _, _, _, bill := successor.Snapshot()
+			_, moved := successor.TrafficTotals()
+			if pqe != 11 || bill != 850 || moved != 2050 {
+				t.Fatalf("after recovery: pqe=%d bill=%d moved=%d, want 11/850/2050", pqe, bill, moved)
+			}
+		})
+	}
+}
+
 func TestLifetimeResetTrafficPreservesUnpublishedJournalOperationalCounters(t *testing.T) {
 	t.Run("unpublished_before_rename", func(t *testing.T) {
 		testExtenderState(t)
