@@ -180,7 +180,7 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 	}
 	if haveCounters {
 		directions := controlRuntime.directions.block()
-		snap.Traffic = &snapshotTraffic{
+		tr := &snapshotTraffic{
 			BillableBytes:   billable,
 			TotalBytes:      total,
 			TotalNowBps:     totalNow,
@@ -189,7 +189,14 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 			TotalHistoryBps: totalHistory,
 			Directions:      &directions,
 		}
+		if lifetimeStore != nil {
+			lb, lm := lifetimeStore.TrafficTotals()
+			tr.LifetimeBillableBytes = &lb
+			tr.LifetimeTotalBytes = &lm
+		}
+		snap.Traffic = tr
 	}
+	snap.UniqueClients = uniqueClientSnapshot(now)
 	if restartState.PreviousVersion == minerControlVersion() {
 		snap.PreviousVersion = ""
 	}

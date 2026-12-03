@@ -6,6 +6,7 @@ import (
 	"errors"
 	"runtime/pprof"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -78,6 +79,40 @@ func (j *slotJoin) wait(quiesce func()) {
 			return
 		}
 		j.mu.Unlock()
+	}
+}
+
+// slotFoldPending counts the slot launches whose teardown has not finished.
+// provideWithProxy brackets each launch with it, and the bracket's release is
+// registered before every cleanup defer, so zero means every slot's final
+// lifetime fold has run. The in-place handoff waits on it before the flush
+// that execve cannot follow: a fold left in memory dies with the image.
+var slotFoldPending atomic.Int64
+
+// hotSwapSlotTeardownWait bounds the in-place handoff's wait for the slots to
+// finish tearing down. A variable so tests can shorten it.
+var hotSwapSlotTeardownWait = 5 * time.Second
+
+// awaitSlotFoldsForHandoff waits, bounded, for every in-flight slot launch to
+// finish its teardown, which is where the slot's final lifetime counters are
+// folded. The final flush must not run before this returns: execve discards
+// whatever that fold adds afterwards.
+func awaitSlotFoldsForHandoff(timeout time.Duration) {
+	limit := timeout
+	for {
+		if slotFoldPending.Load() == 0 {
+			return
+		}
+		if timeout <= 0 {
+			hotswapLog("⚠️ [hotswap] Slot teardown did not finish within %s; the final flush may miss its last traffic\n", limit)
+			return
+		}
+		wait := 2 * time.Millisecond
+		if timeout < wait {
+			wait = timeout
+		}
+		time.Sleep(wait)
+		timeout -= wait
 	}
 }
 

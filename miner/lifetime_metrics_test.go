@@ -1,6 +1,7 @@
 package miner
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -32,15 +33,8 @@ func TestLifetimeStorePersistsAcrossRestart(t *testing.T) {
 	store.Add(3, 5, 7, 11, 2, 1, 1024)
 	store.Flush()
 
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(b), `"pqe_opens": 3`) {
-		t.Fatalf("persisted store = %s", string(b))
-	}
-
 	reloaded := loadLifetimeMetrics(path)
+	reloaded.initialize()
 	pqe, clas, up, deny, rec, lost, bill := reloaded.Snapshot()
 	if pqe != 3 || clas != 5 || up != 7 || deny != 11 || rec != 2 || lost != 1 || bill != 1024 {
 		t.Fatalf("reloaded totals = %d %d %d %d %d %d %d", pqe, clas, up, deny, rec, lost, bill)
@@ -64,23 +58,22 @@ func TestLifetimeLegacyStoreWithoutStartIsApproximateAndPinned(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := loadLifetimeMetrics(path)
-	if _, approx := store.Started(); !approx {
-		t.Fatal("a store with no recorded start must report an approximate one")
+	pinnedSince, approx := store.Started()
+	if pinnedSince.IsZero() || !approx {
+		t.Fatalf("a store with no recorded start must report a nonzero approximate start, got %v approx=%v", pinnedSince, approx)
 	}
 	if !store.MaybeFlush(time.Now()) {
 		t.Fatal("the pinned start must be persisted on the first flush")
 	}
-	b, err := os.ReadFile(path)
-	if err != nil {
+	// Remove the legacy fixture so reload can only satisfy the assertion from bbolt.
+	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), `"since"`) {
-		t.Fatalf("the pinned start was not written back: %s", string(b))
-	}
 	again := loadLifetimeMetrics(path)
+	again.initialize()
 	since, approx := again.Started()
-	if since.IsZero() || !approx {
-		t.Fatalf("reloaded start = %v approx=%v, want a pinned approximate start", since, approx)
+	if !approx || !since.Equal(pinnedSince) {
+		t.Fatalf("reloaded start = %v approx=%v, want %v approx=true", since, approx, pinnedSince)
 	}
 }
 
@@ -276,8 +269,8 @@ func TestLifetimeCollectorRestartKeepsBillableBaselines(t *testing.T) {
 	t.Cleanup(resetProxyEarnBandwidthForTest)
 
 	bw := &bandwidth.ProxyBandwidth{}
+	bw.BillableRx.Store(1000) // restored history is the registration seed
 	publishProxyEarnBandwidth("203.0.113.7:1081", bw)
-	bw.BillableRx.Store(1000) // a joining identity's history is its baseline
 
 	now := time.Now()
 	newLifetimeCollector().tick(now)
@@ -289,5 +282,291 @@ func TestLifetimeCollectorRestartKeepsBillableBaselines(t *testing.T) {
 	newLifetimeCollector().tick(now.Add(time.Minute))
 	if _, _, _, _, _, _, bill := store.Snapshot(); bill != 500 {
 		t.Fatalf("billable folded across the restart = %d, want 500", bill)
+	}
+}
+
+// A metrics counter catch-up raises a live slot's counters with bytes another
+// writer already stored. The baseline has to move with them, wherever it
+// lives: on the live identity, on the tombstone a bouncing identity resumes
+// from, or nowhere yet, where the next sighting is a baseline anyway.
+func TestLifetimeBillableFlipAdvanceKeepsImportedBytesFromFolding(t *testing.T) {
+	now := time.Date(2026, 12, 2, 21, 0, 0, 0, time.UTC)
+	key := "203.0.113.20:1080"
+	bw := &bandwidth.ProxyBandwidth{}
+	bw.BillableRx.Store(100)
+	bw.TotalTx.Store(300)
+	live := map[string]*bandwidth.ProxyBandwidth{key: bw}
+	f := newLifetimeBillableFlip()
+	if b, m := f.foldTraffic(live, now); b != 0 || m != 0 {
+		t.Fatalf("first sighting = %d/%d, want 0/0", b, m)
+	}
+
+	// An import raises the counters to 250/700 and the advance moves the
+	// baseline with them, so only the 10/20 that arrives afterwards folds.
+	bw.BillableRx.Add(150)
+	bw.TotalTx.Add(400)
+	if !f.advance(key, lifetimeTrafficBaseline{billableRx: 150, movedTx: 400}) {
+		t.Fatal("advance missed the live baseline")
+	}
+	bw.BillableRx.Add(10)
+	bw.TotalTx.Add(20)
+	if b, m := f.foldTraffic(live, now.Add(time.Second)); b != 10 || m != 20 {
+		t.Fatalf("fold after an import = %d/%d, want 10/20", b, m)
+	}
+
+	// The identity goes away and comes back with fresh counters, so its
+	// baseline is the tombstone now; the import must move that one.
+	f.foldTraffic(nil, now.Add(2*time.Second))
+	if !f.advance(key, lifetimeTrafficBaseline{billableRx: 5, movedTx: 7}) {
+		t.Fatal("advance missed the departed baseline")
+	}
+	back := &bandwidth.ProxyBandwidth{}
+	back.BillableRx.Store(265) // 260 folded + 5 imported
+	back.TotalTx.Store(727)    // 720 folded + 7 imported
+	if b, m := f.foldTraffic(map[string]*bandwidth.ProxyBandwidth{key: back}, now.Add(3*time.Second)); b != 0 || m != 0 {
+		t.Fatalf("a returning identity folded the imported bytes again: %d/%d", b, m)
+	}
+
+	// With no baseline anywhere the next sighting is a baseline and adds
+	// nothing, so the advance has nothing to move and the import still folds
+	// nothing.
+	if f.advance("203.0.113.21:1080", lifetimeTrafficBaseline{billableRx: 9, movedTx: 9}) {
+		t.Fatal("advance invented a baseline")
+	}
+	fresh := &bandwidth.ProxyBandwidth{}
+	fresh.BillableRx.Store(9)
+	fresh.TotalTx.Store(9)
+	if b, m := f.foldTraffic(map[string]*bandwidth.ProxyBandwidth{"203.0.113.21:1080": fresh}, now.Add(4*time.Second)); b != 0 || m != 0 {
+		t.Fatalf("a first sighting folded %d/%d, want 0/0", b, m)
+	}
+}
+
+// Both billed and moved lifetime bytes persist across restart in bbolt, and
+// direct-slot traffic (index 0) is folded alongside proxy slots without double-counting.
+func TestLifetimeMovedBytesAndDirectSlotFold(t *testing.T) {
+	testExtenderState(t)
+	resetLifetimeFoldState(t)
+	resetProxyEarnBandwidthForTest()
+	t.Cleanup(resetProxyEarnBandwidthForTest)
+
+	reg := bandwidth.NewRegistry()
+	directBw := reg.Register(0)
+	proxyBw := reg.Register(42)
+	proxyBw.BillableTx.Store(200) // restored seed, before publication
+	proxyBw.TotalTx.Store(500)
+	publishProxyEarnBandwidth("203.0.113.9:1080", proxyBw)
+
+	controlRuntime.mu.Lock()
+	prevReg := controlRuntime.registry
+	controlRuntime.registry = reg
+	controlRuntime.mu.Unlock()
+	t.Cleanup(func() {
+		controlRuntime.mu.Lock()
+		controlRuntime.registry = prevReg
+		controlRuntime.mu.Unlock()
+	})
+
+	now := time.Now()
+	// First tick establishes baselines.
+	directBw.BillableRx.Store(100)
+	directBw.TotalRx.Store(300)
+	proxyBw.BillableTx.Store(200)
+	proxyBw.TotalTx.Store(500)
+	newLifetimeCollector().tick(now)
+	if bill, moved := lifetimeStore.TrafficTotals(); bill != 0 || moved != 0 {
+		t.Fatalf("baseline tick must fold 0/0, got %d/%d", bill, moved)
+	}
+
+	// Second tick folds deltas from both direct and proxy slots.
+	directBw.BillableRx.Store(160) // +60 billable
+	directBw.TotalRx.Store(480)    // +180 moved
+	proxyBw.BillableTx.Store(340)  // +140 billable
+	proxyBw.TotalTx.Store(820)     // +320 moved
+	newLifetimeCollector().tick(now.Add(10 * time.Second))
+	lifetimeStore.Flush()
+
+	bill, moved := lifetimeStore.TrafficTotals()
+	if bill != 200 || moved != 500 {
+		t.Fatalf("folded = %d/%d, want 200/500", bill, moved)
+	}
+
+	reloaded := loadLifetimeMetrics(lifetimeMetricsPath())
+	reloaded.initialize()
+	gotBill, gotMoved := reloaded.TrafficTotals()
+	if gotBill != 200 || gotMoved != 500 {
+		t.Fatalf("reloaded = %d/%d, want 200/500", gotBill, gotMoved)
+	}
+}
+
+func TestLifetimePendingDeltasDoNotLeakIntoMigrationBase(t *testing.T) {
+	t.Run("no_legacy_file", func(t *testing.T) {
+		testExtenderState(t)
+		lm := newProcessLifetimeMetrics()
+		failOpen := true
+		lm.openStore = func() (*providerStore, error) {
+			if failOpen {
+				return nil, errors.New("transient open error")
+			}
+			return openProviderStoreForProcess()
+		}
+
+		// Startup open fails, then traffic arrives before initialization retries.
+		lm.initialize()
+		lm.AddAll(2, 1, 3, 0, 1, 0, 100, 250)
+
+		failOpen = false
+		lm.Flush()
+
+		pqe, clas, up, _, rec, _, bill := lm.Snapshot()
+		_, moved := lm.TrafficTotals()
+		if pqe != 2 || clas != 1 || up != 3 || rec != 1 || bill != 100 || moved != 250 {
+			t.Fatalf("committed totals = pqe:%d clas:%d up:%d rec:%d bill:%d moved:%d, want 2/1/3/1/100/250",
+				pqe, clas, up, rec, bill, moved)
+		}
+
+		reloaded := loadLifetimeMetrics(lifetimeMetricsPath())
+		reloaded.initialize()
+		rbill, rmoved := reloaded.TrafficTotals()
+		if rbill != 100 || rmoved != 250 {
+			t.Fatalf("reloaded totals = %d/%d, want 100/250", rbill, rmoved)
+		}
+	})
+
+	t.Run("with_legacy_file", func(t *testing.T) {
+		testExtenderState(t)
+		legacyPath := lifetimeMetricsPath()
+		if err := os.WriteFile(legacyPath, []byte(`{"pqe_opens":10,"billable_bytes":1000,"moved_bytes":2000,"since":"2026-11-01T00:00:00Z"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		lm := newProcessLifetimeMetrics()
+		failOpen := true
+		lm.openStore = func() (*providerStore, error) {
+			if failOpen {
+				return nil, errors.New("transient open error")
+			}
+			return openProviderStoreForProcess()
+		}
+
+		lm.initialize()
+		lm.AddAll(2, 0, 0, 0, 0, 0, 100, 250)
+
+		failOpen = false
+		lm.Flush()
+
+		pqe, _, _, _, _, _, bill := lm.Snapshot()
+		_, moved := lm.TrafficTotals()
+		if pqe != 12 || bill != 1100 || moved != 2250 {
+			t.Fatalf("migrated + pending = pqe:%d bill:%d moved:%d, want 12/1100/2250", pqe, bill, moved)
+		}
+	})
+}
+
+func TestLifetimeSlotTeardownFoldsFinalCountersBeforeUnpublish(t *testing.T) {
+	testExtenderState(t)
+	resetLifetimeFoldState(t)
+	resetProxyEarnBandwidthForTest()
+	t.Cleanup(resetProxyEarnBandwidthForTest)
+
+	key := "203.0.113.88:1080"
+	bw := &bandwidth.ProxyBandwidth{}
+	bw.BillableRx.Store(100)
+	bw.TotalRx.Store(300)
+	publishProxyEarnBandwidth(key, bw)
+
+	now := time.Date(2026, 12, 2, 19, 0, 0, 0, time.UTC)
+	// Initial fold establishes baseline.
+	foldLifetimeCountersNow(now)
+
+	// Pre-release fold captures first increment.
+	bw.BillableRx.Store(250) // +150
+	bw.TotalRx.Store(700)    // +400
+	foldLifetimeCountersNow(now.Add(time.Second))
+
+	// Proxy moves more bytes after pre-release fold and then tears down before drain-end fold.
+	bw.BillableRx.Store(375) // +125
+	bw.TotalRx.Store(1050)   // +350
+	unpublishProxyEarnBandwidth(key)
+
+	// Drain-end fold runs after teardown unpublished the slot.
+	foldLifetimeCountersNow(now.Add(2 * time.Second))
+
+	bill, moved := lifetimeStore.TrafficTotals()
+	if bill != 275 || moved != 750 {
+		t.Fatalf("totals after slot teardown + drain-end fold = %d/%d, want 275/750", bill, moved)
+	}
+}
+
+func TestLifetimeRetiredGenerationLateWritesAndReplacement(t *testing.T) {
+	testExtenderState(t)
+	resetLifetimeFoldState(t)
+	resetProxyEarnBandwidthForTest()
+	t.Cleanup(resetProxyEarnBandwidthForTest)
+	key := "retired-test"
+	old := &bandwidth.ProxyBandwidth{}
+	publishProxyEarnBandwidth(key, old)
+	old.BillableRx.Add(10)
+	old.TotalRx.Add(20)
+	unpublishProxyEarnBandwidth(key, old)
+	old.BillableRx.Add(3)
+	old.TotalRx.Add(7)
+	foldLifetimeCountersNow(time.Now())
+	foldLifetimeCountersNow(time.Now())
+	if bill, moved := lifetimeStore.TrafficTotals(); bill != 13 || moved != 27 {
+		t.Fatalf("late retired traffic = %d/%d, want 13/27", bill, moved)
+	}
+
+	first := &bandwidth.ProxyBandwidth{}
+	publishProxyEarnBandwidth(key, first)
+	first.BillableRx.Add(11)
+	first.TotalRx.Add(22)
+	second := &bandwidth.ProxyBandwidth{}
+	publishProxyEarnBandwidth(key, second)
+	// The old teardown runs after publication of the replacement.
+	unpublishProxyEarnBandwidth(key, first)
+	if proxyEarnBandwidthFor(key) != second {
+		t.Fatal("old teardown removed replacement")
+	}
+	first.BillableRx.Add(5)
+	first.TotalRx.Add(9)
+	second.BillableRx.Add(17)
+	second.TotalRx.Add(31)
+	foldLifetimeCountersNow(time.Now())
+	unpublishProxyEarnBandwidth(key, second)
+	foldLifetimeCountersNow(time.Now())
+	if bill, moved := lifetimeStore.TrafficTotals(); bill != 46 || moved != 89 {
+		t.Fatalf("replacement traffic = %d/%d, want 46/89", bill, moved)
+	}
+}
+
+func TestLifetimeBillableFlipPerDirectionNoWrapOverflow(t *testing.T) {
+	now := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	const nearMax = ^uint64(0) - 10
+
+	f := newLifetimeBillableFlip()
+	bw := &bandwidth.ProxyBandwidth{}
+	bw.BillableRx.Store(nearMax)
+	bw.BillableTx.Store(10)
+	bw.TotalRx.Store(nearMax - 10)
+	bw.TotalTx.Store(20)
+
+	// First fold records baseline (Rx+Tx == MaxUint64).
+	if bill, moved := f.foldTraffic(map[string]*bandwidth.ProxyBandwidth{"p1": bw}, now); bill != 0 || moved != 0 {
+		t.Fatalf("baseline fold = %d/%d, want 0/0", bill, moved)
+	}
+
+	// Increment Tx so Rx+Tx wraps uint64 if summed before subtracting the baseline.
+	bw.BillableTx.Add(5)
+	bw.TotalTx.Add(7)
+	bill, moved := f.foldTraffic(map[string]*bandwidth.ProxyBandwidth{"p1": bw}, now.Add(time.Second))
+	if bill != 5 || moved != 7 {
+		t.Fatalf("foldTraffic across uint64 Rx+Tx wrap = %d/%d, want 5/7", bill, moved)
+	}
+
+	// foldSingle must also subtract per direction before summing.
+	bw.BillableRx.Add(3)
+	bw.TotalRx.Add(4)
+	bill, moved = f.foldSingle("p1", bw, now.Add(2*time.Second))
+	if bill != 3 || moved != 4 {
+		t.Fatalf("foldSingle across uint64 Rx+Tx wrap = %d/%d, want 3/4", bill, moved)
 	}
 }

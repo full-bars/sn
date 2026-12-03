@@ -1211,6 +1211,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		if err := providerStartupStoreVerdict(ctx); err != nil {
 			return err
 		}
+		initializeLifetimeStores()
 	}
 	if err := validateProviderRegistrationSlots(self.proxySettings); err != nil {
 		output.observe(providerStartupRecoveryRequired, 0, false, err, 0, nil)
@@ -1604,6 +1605,11 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// apart from the tracker because a slot that later fails leaves "running".
 	var authenticatedSlots atomic.Int64
 	provideWithProxy := func(slotCtx context.Context, index uint64, proxySettings *connect.ProxySettings) (returnErr error) {
+		// Registered before every cleanup defer below, so it runs after them,
+		// the lifetime fold included: the in-place handoff waits on this count
+		// before its final flush.
+		slotFoldPending.Add(1)
+		defer slotFoldPending.Add(-1)
 		display := providerSlotDisplay(proxySettings)
 		defer func() {
 			// Registered first, this runs after every real cleanup below.
@@ -1648,9 +1654,15 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		// slotClientStrategySettings. The closure keeps the run's side
 		// effects on them — the leg observer's log sink and the earnings
 		// publication below.
+		lifetimeFoldMu.Lock()
 		clientStrategySettings, bw, proxyAddr := slotClientStrategySettings(
 			proxySettings, bwRegistry, self.testEgressDialer,
 		)
+		if proxySettings == nil {
+			lifetimeBillableBaselines.prev["direct:0"] = readLifetimeTrafficBaseline(bw)
+			delete(lifetimeBillableBaselines.departed, "direct:0")
+		}
+		lifetimeFoldMu.Unlock()
 		// Observe before authentication starts: the platform dials that run
 		// during bring-up go through this strategy, so a leg failure there is
 		// the same evidence as one during steady state.
@@ -1674,17 +1686,19 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		// One strategy per slot, built where the slot's settings are assembled,
 		// so the measured transport order and the dial actually taken are the
 		// same dialer set.
-		clientStrategy := connect.NewClientStrategy(proxyCtx, clientStrategySettings)
-		defer clientStrategy.Close()
 		if proxySettings != nil {
 			// Publish the same counter for the earnings recording loop
 			// (proxy_manager_earnings_loop.go), which folds it into the earned
-			// history and the earn tracker once a minute. Withdrawn when the
-			// slot exits: an offline identity leaves the live snapshot, while
-			// its earnings record survives in the store.
+			// history and the earn tracker once a minute. Registered before
+			// clientStrategy so teardown closes all slot transports before
+			// unpublish folds final lifetime counters and withdraws the slot.
 			publishProxyEarnBandwidth(proxySettings.Key(), bw)
-			defer unpublishProxyEarnBandwidth(proxySettings.Key())
+			defer unpublishProxyEarnBandwidth(proxySettings.Key(), bw)
+		} else {
+			defer func() { foldLifetimeSlotTraffic("direct:0", bw, time.Now()) }()
 		}
+		clientStrategy := connect.NewClientStrategy(proxyCtx, clientStrategySettings)
+		defer clientStrategy.Close()
 		networkSpace := sdk.NewNetworkSpaceWithUrls(proxyCtx, self.apiUrl, self.connectUrl, clientStrategySettings)
 		defer networkSpace.Close()
 		api := networkSpace.GetApi()

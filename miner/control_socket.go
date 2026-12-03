@@ -768,7 +768,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 	// answer the next request: an operator who sets a key and asks for status
 	// would otherwise see the previous state for up to a second
 	switch req.Cmd {
-	case "set", "clear", "audit":
+	case "set", "clear", "audit", "reset_lifetime_traffic", "reset_unique_clients":
 		defer minerSnapshot.reset()
 	}
 
@@ -782,6 +782,27 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			return controlResponse{OK: false, Error: err.Error()}
 		}
 		return controlResponse{OK: true, Snapshot: snap}
+
+	case "reset_lifetime_traffic":
+		if req.Value != "RESET" {
+			return controlResponse{OK: false, Error: "confirmation required"}
+		}
+		if lifetimeStore == nil {
+			return controlResponse{OK: false, Error: "lifetime store is not initialized"}
+		}
+		if err := lifetimeStore.ResetTraffic(); err != nil {
+			return controlResponse{OK: false, Error: err.Error()}
+		}
+		return controlResponse{OK: true}
+
+	case "reset_unique_clients":
+		if req.Value != "RESET" {
+			return controlResponse{OK: false, Error: "confirmation required"}
+		}
+		if err := resetUniqueClients(); err != nil {
+			return controlResponse{OK: false, Error: err.Error()}
+		}
+		return controlResponse{OK: true}
 
 	case "traffic":
 		traffic, err := minerControlTraffic()

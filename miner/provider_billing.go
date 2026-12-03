@@ -146,18 +146,22 @@ func (s *proxyBillingSampler) sampleClients(src slotBillingSource) {
 		return
 	}
 	open := map[string]struct{}{}
-	for _, details := range []*sdk.ContractDetailsList{
-		src.GetProviderIngressContractDetails(),
-		src.GetProviderEgressContractDetails(),
+	for _, feed := range []struct {
+		ingress bool
+		details *sdk.ContractDetailsList
+	}{
+		{ingress: true, details: src.GetProviderIngressContractDetails()},
+		{ingress: false, details: src.GetProviderEgressContractDetails()},
 	} {
-		if details == nil {
+		if feed.details == nil {
 			continue
 		}
-		for i := 0; i < details.Len(); i += 1 {
-			contract := details.Get(i)
+		for i := 0; i < feed.details.Len(); i += 1 {
+			contract := feed.details.Get(i)
 			if contract == nil || contract.ContractId == nil || contract.Status != sdk.ContractStatusOpen {
 				continue
 			}
+			observeContractUniqueClient(feed.ingress, contract)
 			open[contract.ContractId.String()] = struct{}{}
 		}
 	}

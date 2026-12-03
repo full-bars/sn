@@ -57,8 +57,13 @@ const (
 	providerStoreFileName = "provider_state.db"
 	// The bucket for small keyed records. Each record is one JSON value.
 	providerStoreBucketState = "state"
+	// The bucket for lifetime unique client digests (32-byte SHA-256 key ->
+	// 8-byte big-endian unix last-seen timestamp).
+	providerStoreBucketLifetimeClients = "lifetime_clients"
 	// The record keys the provider keeps today.
-	providerStoreKeyExtenderActivation = "extender_activation"
+	providerStoreKeyExtenderActivation  = "extender_activation"
+	providerStoreKeyLifetimeMetrics     = "lifetime_metrics"
+	providerStoreKeyLifetimeClientsMeta = "lifetime_clients_meta"
 	// How long to wait for another process's lock before giving up. The
 	// provider is the only writer, so a wait means a stale process is holding
 	// the file and the error should say so rather than hang.
@@ -418,6 +423,50 @@ func (s *providerStore) delete(bucket, key string) error {
 		}
 		return b.Delete([]byte(key))
 	})
+}
+
+// view runs fn inside a read-only bbolt transaction with the same handle lock,
+// release/close checks, and panic containment as load.
+func (s *providerStore) view(fn func(*bbolt.Tx) error) error {
+	if s == nil {
+		return errProviderStoreClosed
+	}
+	if fn == nil {
+		return errors.New("provider store: view with a nil callback")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.db == nil {
+		if s.released {
+			return errProviderStoreReleased
+		}
+		return errProviderStoreClosed
+	}
+	return runProviderStoreView(s.db, fn)
+}
+
+// update runs fn inside a read-write bbolt transaction with the same handle
+// lock, release/close checks, write metrics, and panic containment as save.
+func (s *providerStore) update(fn func(*bbolt.Tx) error) error {
+	if s == nil {
+		return errProviderStoreClosed
+	}
+	if fn == nil {
+		return errors.New("provider store: update with a nil callback")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.db == nil {
+		if s.released {
+			return errProviderStoreReleased
+		}
+		return errProviderStoreClosed
+	}
+	err := s.write(fn)
+	if errors.Is(err, errProviderStoreUnchanged) {
+		return nil
+	}
+	return err
 }
 
 // appendBounded adds one record under a sequence key and drops the record keep

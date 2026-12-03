@@ -23,9 +23,6 @@ package miner
 //     miner's socket port predates the handoff.
 //   - The state dir is the miner's providerStateDir (URNETWORK_STATE_DIR
 //     honoured) rather than ~/.urnetwork, matching every other miner file.
-//   - lifetimeStore is an empty seam: the v33 provider's lifetime metrics
-//     (provider/lifetime_metrics.go) were not part of this port, so the
-//     drain/execve paths flush nothing while keeping the call order.
 //   - restoreStdioBeforeExec is the no-op the provider uses when its ramlog
 //     pipe redirect is inactive; the miner does not redirect stdio.
 //     (Superseded by the ported ramlog: the linux build restores the
@@ -319,6 +316,9 @@ func handoffBatonSendTakeover(session *HotswapParentSession, parentPID, childPID
 	// finishes its drain without the file rather than reopening what the
 	// candidate owns, and a save that still arrives reports the lost write.
 	// Every abort below takes the file back, because the parent keeps serving.
+	if err := prepareLifetimeHandoff(); err != nil {
+		hotswapLog("⚠️ [hotswap] Failed to flush lifetime state before releasing %s: %v\n", providerStoreFileName, err)
+	}
 	flushSettingsBeforeRelease()
 	releaseProviderStore()
 	hotswapLog("⚡ [hotswap] Released %s for the candidate\n", providerStoreFileName)
@@ -459,19 +459,35 @@ func monitorCandidateExit(name string, wait func() error) <-chan error {
 	return ch
 }
 
+// monitorCandidateExitFunc is monitorCandidateExit, replaceable by a test that
+// has to decide exactly when the candidate's exit becomes visible.
+var monitorCandidateExitFunc = monitorCandidateExit
+
 // handoffDrainParent runs the common graceful-drain-then-exit logic shared by
 // both the Windows baton handoff and the Unix systemd handoff. It monitors the
 // candidate's liveness during the drain window, flushes retention events, and
 // exits cleanly (or non-zero if the candidate dies prematurely).
-func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session *HotswapParentSession, parentPID int) {
+func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session *HotswapParentSession, parentPID int) <-chan struct{} {
 	isHotSwapDraining.Store(true)
 	drainDone := beginHotSwapDrain()
+	workerDone := make(chan struct{})
 	// From here this parent's closing transports produce only stale IPv6
 	// evidence, and the successor owns v6-ledger.json: write once and stop.
 	stopV6LedgerWritesForDrain()
 	hotswapLog("♻️⚡ [hotswap] Parent PID %d entering graceful stream drain (max %s)...\n", parentPID, HotSwapDrainTimeout)
 
 	go func() {
+		defer close(workerDone)
+		// exitDrain takes the parent's exit, and only then releases a run
+		// blocked in waitForHotSwapDrain. That run returns through Run and
+		// main, so releasing it first let the process exit 0 while this worker
+		// was still deciding to exit 1 for a dead candidate. exitFunc is
+		// os.Exit in production and does not return there; a test seam that
+		// returns gets the latch released after the decision.
+		exitDrain := func(code int) {
+			exitFunc(code)
+			finishHotSwapDrain(drainDone)
+		}
 		// This goroutine owns the parent's exit. By the time it runs the
 		// coordinator session is already yielded, so a panic anywhere below
 		// that escaped would either take the process down mid-drain or (if it
@@ -484,8 +500,7 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 				reportRecoveredPanic("hotswap-drain-monitor", cause)
 				isHotSwapDraining.Store(false)
 				cancel()
-				finishHotSwapDrain(drainDone)
-				exitFunc(1)
+				exitDrain(1)
 			}
 		}()
 
@@ -500,7 +515,7 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		// intended behaviour when there is no candidate process to outlive.
 		var childWaitCh <-chan error
 		if session.hasChildProcess() {
-			childWaitCh = monitorCandidateExit("hotswap-candidate-wait", session.Wait)
+			childWaitCh = monitorCandidateExitFunc("hotswap-candidate-wait", session.Wait)
 		}
 
 		candidateDied := false
@@ -522,7 +537,14 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		// disk. The successor merges audit.json after takeover, so this is
 		// what carries the parent's final entries forward.
 		forceAuditPersist()
-		lifetimeStore.Flush()
+		for {
+			if err := flushLifetimeForHandoff(); err != nil {
+				hotswapLog("⚠️ [hotswap] Final lifetime flush failed; keeping parent alive and retrying: %v\n", err)
+				time.Sleep(time.Second)
+				continue
+			}
+			break
+		}
 		// This exit skips finishControlRun, so the error counts are written
 		// here too; the successor's counters would otherwise restart from the
 		// last periodic flush.
@@ -534,9 +556,18 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		stopMetricsCounterPersistence()
 		isHotSwapDraining.Store(false)
 		cancel()
-		// Release a run that unwound its slots at the yield; it must not exit
-		// before the drain window has elapsed.
-		finishHotSwapDrain(drainDone)
+		// The drain select above read the candidate's result once. The final
+		// flush retries, so the candidate can exit after that read and before
+		// this decision: the flush then succeeds and the parent would take the
+		// clean-exit path with nothing serving. Read the result again.
+		if !candidateDied && childWaitCh != nil {
+			select {
+			case <-childWaitCh:
+				hotswapLog("⚠️ [hotswap] Candidate process exited during the final flush retries!\n")
+				candidateDied = true
+			default:
+			}
+		}
 		if candidateDied {
 			// The candidate already holds MainPID/traffic ownership; it died before
 			// taking over, so no process is left serving. Exit non-zero so systemd
@@ -544,12 +575,13 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 			// instead of leaving the node silently offline after a clean exit(0).
 			critLog("FATAL: hotswap candidate died during parent drain; exiting non-zero for supervisor restart")
 			captureIncidentBundle(incidentTriggerRestart, "hotswap candidate died during parent drain", nil)
-			exitFunc(1)
+			exitDrain(1)
 			return
 		}
 		hotswapLog("♻️⚡ [hotswap] Graceful drain complete -> parent PID %d exiting cleanly.\n", parentPID)
-		exitFunc(0)
+		exitDrain(0)
 	}()
+	return workerDone
 }
 
 // hotSwapExecutablePath returns the binary a handoff should launch: the path
@@ -953,7 +985,18 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		recordHotSwapAndFlush()
 		yieldCoordinatorSession()
 		flushRetentionEvents()
-		lifetimeStore.Flush()
+		// The yield only cancels each slot. Its teardown closes the slot's
+		// transports and then folds the slot's final lifetime counters, and
+		// that fold can land after the flush below and die with the image.
+		// Wait for the launches, bounded, so their last bytes reach the store
+		// the successor loads.
+		awaitSlotFoldsForHandoff(hotSwapSlotTeardownWait)
+		if err := flushLifetimeForHandoff(); err != nil {
+			hotswapLog("❌ [hotswap] Final lifetime flush failed before in-place exec: %v\n", err)
+			unsealExtenderRefusals()
+			exitFunc(1)
+			return fmt.Errorf("in-place hotswap aborted after teardown: flush lifetime state: %w", err)
+		}
 		// execve leaves no shutdown path; write the error counts with the rest
 		// of the state the successor will load.
 		FlushPersistentErrors()
@@ -1232,6 +1275,7 @@ func (self providerRunSettings) hotSwapTakeoverCandidate(ctx context.Context, ca
 	// the audit merge, before the control socket -- so the socket and audit
 	// handoff steps keep their sequence.
 	startMetricsAfterTakeover(globalControlState)
+	initializeLifetimeStores()
 	// The parent writes the counter store once more at the end of its drain,
 	// which is after this takeover, so the same window the audit re-merge uses
 	// is when those final totals become readable.

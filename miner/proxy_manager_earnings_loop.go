@@ -53,20 +53,58 @@ func publishProxyEarnBandwidth(key string, bw *bandwidth.ProxyBandwidth) {
 	if key == "" || bw == nil {
 		return
 	}
+	// Publication, retirement and folding share the same lock order.
+	lifetimeFoldMu.Lock()
+	defer lifetimeFoldMu.Unlock()
 	proxyEarnBandwidthRegistry.Lock()
 	defer proxyEarnBandwidthRegistry.Unlock()
+	if old := proxyEarnBandwidthRegistry.byKey[key]; old != nil {
+		if old == bw {
+			return
+		}
+		retireProxyLifetimeLocked(key, old)
+	}
+	if base, retired := lifetimeBillableBaselines.retired[bw]; retired {
+		lifetimeBillableBaselines.prev[key] = base
+		billable, moved := lifetimeBillableBaselines.foldSingle(key, bw, time.Now())
+		if lifetimeStore != nil && (billable != 0 || moved != 0) {
+			lifetimeStore.AddTraffic(billable, moved)
+		}
+		delete(lifetimeBillableBaselines.retired, bw)
+	} else {
+		lifetimeBillableBaselines.prev[key] = readLifetimeTrafficBaseline(bw)
+	}
+	delete(lifetimeBillableBaselines.departed, key)
 	proxyEarnBandwidthRegistry.byKey[key] = bw
 }
 
-// unpublishProxyEarnBandwidth withdraws a slot's counters when it exits, so an
-// offline identity leaves the live snapshot (the tracker prunes it; the
-// earnings record survives in the store, which is the point of the store).
-func unpublishProxyEarnBandwidth(key string) {
+// retireProxyLifetimeLocked preserves the record so asynchronous late writes
+// remain observable, even after another generation takes the same key.
+func retireProxyLifetimeLocked(key string, bw *bandwidth.ProxyBandwidth) {
+	billable, moved := lifetimeBillableBaselines.foldSingle(key, bw, time.Now())
+	if lifetimeStore != nil && (billable != 0 || moved != 0) {
+		lifetimeStore.AddTraffic(billable, moved)
+	}
+	lifetimeBillableBaselines.retired[bw] = lifetimeBillableBaselines.prev[key]
+	delete(lifetimeBillableBaselines.prev, key)
+	delete(lifetimeBillableBaselines.departed, key)
+}
+
+// unpublishProxyEarnBandwidth withdraws only the generation that is exiting.
+// The optional pointer keeps older test and administrative callers compatible.
+func unpublishProxyEarnBandwidth(key string, generation ...*bandwidth.ProxyBandwidth) {
 	if key == "" {
 		return
 	}
+	lifetimeFoldMu.Lock()
+	defer lifetimeFoldMu.Unlock()
 	proxyEarnBandwidthRegistry.Lock()
 	defer proxyEarnBandwidthRegistry.Unlock()
+	bw := proxyEarnBandwidthRegistry.byKey[key]
+	if bw == nil || (len(generation) != 0 && generation[0] != bw) {
+		return
+	}
+	retireProxyLifetimeLocked(key, bw)
 	delete(proxyEarnBandwidthRegistry.byKey, key)
 }
 

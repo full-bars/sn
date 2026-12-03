@@ -33,9 +33,10 @@ type nodeSnapshot struct {
 	Busy           bool   `json:"busy"`
 	RestartPending bool   `json:"restart_pending"`
 
-	Rate     snapshotRate     `json:"rate"`
-	Clients  int64            `json:"clients"`
-	Sessions snapshotSessions `json:"sessions"`
+	Rate          snapshotRate           `json:"rate"`
+	Clients       int64                  `json:"clients"`
+	UniqueClients *snapshotUniqueClients `json:"unique_clients,omitempty"`
+	Sessions      snapshotSessions       `json:"sessions"`
 	// CountsKnown is false when the counters were unavailable. Clients and
 	// Sessions are then zeros that mean "not read", not "none".
 	CountsKnown bool            `json:"-"`
@@ -69,11 +70,21 @@ func (p snapshotProxies) total() int {
 	return p.Up + p.Degraded + p.Connecting + p.Dead
 }
 
+// snapshotUniqueClients counts distinct source client IDs observed while
+// serving traffic.
+type snapshotUniqueClients struct {
+	Lifetime int       `json:"lifetime"`
+	Hour     int       `json:"hour"`
+	Day      int       `json:"day"`
+	Since    time.Time `json:"since"`
+}
+
 // snapshotTraffic is billable versus total traffic.
 type snapshotTraffic struct {
 	BillableBytes         uint64    `json:"billable_bytes"`
 	TotalBytes            uint64    `json:"total_bytes"`
 	LifetimeBillableBytes *uint64   `json:"lifetime_billable_bytes,omitempty"`
+	LifetimeTotalBytes    *uint64   `json:"lifetime_total_bytes,omitempty"`
 	TotalNowBps           float64   `json:"total_now_bps"`
 	TotalAvg1mBps         float64   `json:"total_avg_1m_bps"`
 	TotalAvg5mBps         float64   `json:"total_avg_5m_bps"`

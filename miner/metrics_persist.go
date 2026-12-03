@@ -418,7 +418,13 @@ func (s *metricsCounterStore) catchUp() error {
 
 	// Add the part of the stored total this process has not folded in yet.
 	// Every live slot counts from zero at registration, so stored + own is the
-	// true continuation; a max would drop one side or the other.
+	// true continuation; a max would drop one side or the other. Keep
+	// lifetimeFoldMu across the counter updates and the baseline advance that
+	// follows: the imported parent bytes reach the counters and the baselines
+	// as one step, so no fold can run between and count them as new traffic,
+	// and live bytes that arrive meanwhile still fold once.
+	var imported map[*bandwidth.ProxyBandwidth]lifetimeTrafficBaseline
+	lifetimeFoldMu.Lock()
 	for index, bw := range live {
 		if bw == nil {
 			continue
@@ -427,9 +433,21 @@ func (s *metricsCounterStore) catchUp() error {
 		if !ok {
 			continue
 		}
-		addCounterDelta(bw, counters, applied[index])
+		delta := addCounterDelta(bw, counters, applied[index])
+		if !delta.isZero() {
+			if imported == nil {
+				imported = make(map[*bandwidth.ProxyBandwidth]lifetimeTrafficBaseline)
+			}
+			cur := imported[bw]
+			cur.addSaturating(delta)
+			imported[bw] = cur
+		}
 		applied[index] = counters
 	}
+	if len(imported) > 0 {
+		advanceLifetimeTrafficBaselinesLocked(imported)
+	}
+	lifetimeFoldMu.Unlock()
 	if s.addControl != nil {
 		s.addControl(controlCountersDelta(file.Control, appliedControl))
 	}
@@ -486,18 +504,28 @@ func raiseUint64(v *atomic.Uint64, want uint64) {
 }
 
 // addCounterDelta adds the part of stored that this process has not already
-// folded in. subFloor keeps a store that went backwards from lowering a
-// counter.
-func addCounterDelta(bw *bandwidth.ProxyBandwidth, stored, applied minerMetricsProxyCounters) {
+// folded in and returns the imported billable and moved byte deltas. subFloor
+// keeps a store that went backwards from lowering a counter.
+func addCounterDelta(bw *bandwidth.ProxyBandwidth, stored, applied minerMetricsProxyCounters) lifetimeTrafficBaseline {
 	if bw == nil {
-		return
+		return lifetimeTrafficBaseline{}
 	}
-	bw.TotalRx.Add(subFloor(stored.TotalRx, applied.TotalRx))
-	bw.TotalTx.Add(subFloor(stored.TotalTx, applied.TotalTx))
-	bw.BillableRx.Add(subFloor(stored.BillableRx, applied.BillableRx))
-	bw.BillableTx.Add(subFloor(stored.BillableTx, applied.BillableTx))
+	totalRx := subFloor(stored.TotalRx, applied.TotalRx)
+	totalTx := subFloor(stored.TotalTx, applied.TotalTx)
+	billableRx := subFloor(stored.BillableRx, applied.BillableRx)
+	billableTx := subFloor(stored.BillableTx, applied.BillableTx)
+	bw.TotalRx.Add(totalRx)
+	bw.TotalTx.Add(totalTx)
+	bw.BillableRx.Add(billableRx)
+	bw.BillableTx.Add(billableTx)
 	bw.ContractUsedIngress.Add(subFloor(stored.ContractUsedIngress, applied.ContractUsedIngress))
 	bw.ContractUsedEgress.Add(subFloor(stored.ContractUsedEgress, applied.ContractUsedEgress))
+	return lifetimeTrafficBaseline{
+		billableRx: billableRx,
+		billableTx: billableTx,
+		movedRx:    totalRx,
+		movedTx:    totalTx,
+	}
 }
 
 func subFloor(v, applied uint64) uint64 {
@@ -626,6 +654,12 @@ func (s *metricsCounterStore) flush() error {
 	// reads the file it just wrote, finds the whole value "new", and adds this
 	// process's own bytes a second time.
 	s.recordApplied(proxies)
+	// The control totals have the same reading problem: this process's own
+	// commands are now in the store, and a catch-up may import only what a
+	// foreign writer added. Advance the baseline to the counts this process
+	// wrote, not to the merged value: a higher count another writer stored is
+	// exactly the parent activity the catch-up must import.
+	s.recordAppliedControl(snap.Control)
 
 	// A process that restored, or that flushed before catching up, can hold
 	// LOWER control totals than the store. Merge rather than assign, or the
@@ -679,6 +713,17 @@ func (s *metricsCounterStore) recordApplied(written map[int]minerMetricsProxyCou
 		}
 		s.applied[index] = maxMinerProxyCounters(s.applied[index], counters)
 	}
+}
+
+// recordAppliedControl marks the control counts this process wrote as already
+// folded into its live counters, the control counterpart of recordApplied.
+// Without it the next catch-up read the counts this process had just flushed
+// as foreign activity and added them again, once per reconcile tick.
+func (s *metricsCounterStore) recordAppliedControl(written minerMetricsControlCounters) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.appliedControl = maxMinerControlCounters(s.appliedControl, written)
+	s.controlAppliedSet = true
 }
 
 // maxMinerProxyCounters keeps the larger of two per-index totals.
@@ -1305,7 +1350,31 @@ func catchUpMetricsCountersAfterDrain(ctx context.Context) {
 		return
 	case <-timer.C:
 	}
+	refreshLifetimeStores()
 	if err := metricsCounters.catchUp(); err != nil {
 		tlog("[metrics] counter catch-up after the parent's drain: %v\n", err)
+	}
+	// There is no reliable parent-completion signal: a failed durable flush can
+	// keep the parent alive beyond the expected drain window. Keep checking
+	// until this run ends so late journals and transient replay errors recover.
+	ticker := time.NewTicker(lifetimeCollectorInterval)
+	defer ticker.Stop()
+	reconcileLifetimeJournals(ctx, ticker.C)
+}
+
+func reconcileLifetimeJournals(ctx context.Context, ticks <-chan time.Time) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case _, ok := <-ticks:
+			if !ok {
+				return
+			}
+			refreshLifetimeStores()
+			if err := metricsCounters.catchUp(); err != nil {
+				tlog("[metrics] counter catch-up during reconciliation: %v\n", err)
+			}
+		}
 	}
 }
