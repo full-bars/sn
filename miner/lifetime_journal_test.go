@@ -999,11 +999,12 @@ func TestLifetimeResetTrafficAndFoldLockOrderNoDeadlock(t *testing.T) {
 	origOpen := lifetimeStore.openStore
 	t.Cleanup(func() { lifetimeStore.openStore = origOpen })
 	inReset := make(chan struct{})
+	counted := make(chan struct{})
 	var signalOnce sync.Once
 	lifetimeStore.openStore = func() (*providerStore, error) {
 		signalOnce.Do(func() {
 			close(inReset)
-			time.Sleep(25 * time.Millisecond)
+			<-counted
 		})
 		return origOpen()
 	}
@@ -1017,6 +1018,7 @@ func TestLifetimeResetTrafficAndFoldLockOrderNoDeadlock(t *testing.T) {
 		<-inReset
 		bw.BillableRx.Add(100)
 		bw.TotalRx.Add(250)
+		close(counted)
 		foldLifetimeCountersNow(now.Add(time.Second))
 	}()
 
