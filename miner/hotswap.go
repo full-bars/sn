@@ -478,6 +478,16 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 
 	go func() {
 		defer close(workerDone)
+		// exitDrain takes the parent's exit, and only then releases a run
+		// blocked in waitForHotSwapDrain. That run returns through Run and
+		// main, so releasing it first let the process exit 0 while this worker
+		// was still deciding to exit 1 for a dead candidate. exitFunc is
+		// os.Exit in production and does not return there; a test seam that
+		// returns gets the latch released after the decision.
+		exitDrain := func(code int) {
+			exitFunc(code)
+			finishHotSwapDrain(drainDone)
+		}
 		// This goroutine owns the parent's exit. By the time it runs the
 		// coordinator session is already yielded, so a panic anywhere below
 		// that escaped would either take the process down mid-drain or (if it
@@ -490,8 +500,7 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 				reportRecoveredPanic("hotswap-drain-monitor", cause)
 				isHotSwapDraining.Store(false)
 				cancel()
-				finishHotSwapDrain(drainDone)
-				exitFunc(1)
+				exitDrain(1)
 			}
 		}()
 
@@ -547,9 +556,6 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		stopMetricsCounterPersistence()
 		isHotSwapDraining.Store(false)
 		cancel()
-		// Release a run that unwound its slots at the yield; it must not exit
-		// before the drain window has elapsed.
-		finishHotSwapDrain(drainDone)
 		// The drain select above read the candidate's result once. The final
 		// flush retries, so the candidate can exit after that read and before
 		// this decision: the flush then succeeds and the parent would take the
@@ -569,11 +575,11 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 			// instead of leaving the node silently offline after a clean exit(0).
 			critLog("FATAL: hotswap candidate died during parent drain; exiting non-zero for supervisor restart")
 			captureIncidentBundle(incidentTriggerRestart, "hotswap candidate died during parent drain", nil)
-			exitFunc(1)
+			exitDrain(1)
 			return
 		}
 		hotswapLog("♻️⚡ [hotswap] Graceful drain complete -> parent PID %d exiting cleanly.\n", parentPID)
-		exitFunc(0)
+		exitDrain(0)
 	}()
 	return workerDone
 }

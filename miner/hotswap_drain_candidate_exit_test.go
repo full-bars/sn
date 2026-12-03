@@ -118,3 +118,77 @@ func TestHandoffDrainParentExitsNonZeroWhenTheCandidateDiesDuringFlushRetries(t 
 		t.Fatal("the drain goroutine did not finish")
 	}
 }
+
+// The drain worker owns the parent's exit, but the run blocked in
+// waitForHotSwapDrain returns through Run and main. Releasing that latch before
+// the exit decision let main return 0 while the worker was still deciding to
+// exit 1 for a dead candidate: a clean exit no supervisor restarts.
+func TestHandoffDrainParentHoldsTheRunUntilTheExitDecision(t *testing.T) {
+	testExtenderState(t)
+	resetLifetimeFoldState(t)
+	resetRetentionEventWriterForTest(t)
+	ResetHotSwapStateForTest()
+	t.Cleanup(ResetHotSwapStateForTest)
+	lifetimeStore.initialize()
+	uniqueClients.initialize()
+
+	// The candidate is already dead when the drain select reads it, so no
+	// flush retries are needed to reach the exit decision.
+	exits := make(chan error, 1)
+	exits <- errors.New("candidate exited")
+	origMonitor := monitorCandidateExitFunc
+	monitorCandidateExitFunc = func(string, func() error) <-chan error { return exits }
+	t.Cleanup(func() { monitorCandidateExitFunc = origMonitor })
+
+	origExit := exitFunc
+	exited := make(chan int, 1)
+	var releasedBeforeExit atomic.Bool
+	exitFunc = func(code int) {
+		hotSwapDrainMu.Lock()
+		drain := hotSwapDrainDone
+		hotSwapDrainMu.Unlock()
+		if drain != nil {
+			select {
+			case <-drain:
+				releasedBeforeExit.Store(true)
+			default:
+			}
+		}
+		exited <- code
+	}
+
+	done := handoffDrainParent(context.Background(), func() {}, &HotswapParentSession{childCmd: &exec.Cmd{}}, os.Getpid())
+	t.Cleanup(func() {
+		select {
+		case <-done:
+			exitFunc = origExit
+		case <-time.After(5 * time.Second):
+			// exitFunc stays the stub: the drain is still running and will call it.
+			t.Errorf("the drain goroutine did not finish")
+		}
+	})
+
+	select {
+	case code := <-exited:
+		if code != 1 {
+			t.Fatalf("exit code = %d, want 1 for a dead candidate", code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the drain never reached its exit")
+	}
+	if releasedBeforeExit.Load() {
+		t.Fatal("the drain released the run before its exit decision: main could return 0 with a dead candidate")
+	}
+	// Once the exit call returns, the latch is released so a run waiting on it
+	// (and a test seam that does not os.Exit) cannot hang.
+	waited := make(chan struct{})
+	go func() {
+		waitForHotSwapDrain()
+		close(waited)
+	}()
+	select {
+	case <-waited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the drain latch was never released after the exit call")
+	}
+}
