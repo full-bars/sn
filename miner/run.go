@@ -1689,7 +1689,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			// clientStrategy so teardown closes all slot transports before
 			// unpublish folds final lifetime counters and withdraws the slot.
 			publishProxyEarnBandwidth(proxySettings.Key(), bw)
-			defer unpublishProxyEarnBandwidth(proxySettings.Key())
+			defer unpublishProxyEarnBandwidth(proxySettings.Key(), bw)
 		} else {
 			defer func() { foldLifetimeSlotTraffic("direct:0", bw, time.Now()) }()
 		}

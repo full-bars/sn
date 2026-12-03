@@ -53,34 +53,52 @@ func publishProxyEarnBandwidth(key string, bw *bandwidth.ProxyBandwidth) {
 	if key == "" || bw == nil {
 		return
 	}
-	// Establish the generation's seed before publication. The fold lock also
-	// keeps a collector snapshot from expiring this new baseline mid-publish.
+	// Publication, retirement and folding share the same lock order.
 	lifetimeFoldMu.Lock()
 	defer lifetimeFoldMu.Unlock()
+	proxyEarnBandwidthRegistry.Lock()
+	defer proxyEarnBandwidthRegistry.Unlock()
+	if old := proxyEarnBandwidthRegistry.byKey[key]; old != nil {
+		if old == bw {
+			return
+		}
+		retireProxyLifetimeLocked(key, old)
+	}
 	lifetimeBillableBaselines.prev[key] = lifetimeTrafficBaseline{
 		billable: bw.BillableRx.Load() + bw.BillableTx.Load(),
 		moved:    bw.TotalRx.Load() + bw.TotalTx.Load(),
 	}
 	delete(lifetimeBillableBaselines.departed, key)
-	proxyEarnBandwidthRegistry.Lock()
-	defer proxyEarnBandwidthRegistry.Unlock()
 	proxyEarnBandwidthRegistry.byKey[key] = bw
 }
 
-// unpublishProxyEarnBandwidth folds a slot's final lifetime counters and
-// withdraws its counters when it exits, so an offline identity leaves the live
-// snapshot without losing bytes moved after the previous fold (the tracker
-// prunes it; the earnings record survives in the store, which is the point of
-// the store).
-func unpublishProxyEarnBandwidth(key string) {
+// retireProxyLifetimeLocked preserves the record so asynchronous late writes
+// remain observable, even after another generation takes the same key.
+func retireProxyLifetimeLocked(key string, bw *bandwidth.ProxyBandwidth) {
+	billable, moved := lifetimeBillableBaselines.foldSingle(key, bw, time.Now())
+	if lifetimeStore != nil && (billable != 0 || moved != 0) {
+		lifetimeStore.AddTraffic(billable, moved)
+	}
+	lifetimeBillableBaselines.retired[bw] = lifetimeBillableBaselines.prev[key]
+	delete(lifetimeBillableBaselines.prev, key)
+	delete(lifetimeBillableBaselines.departed, key)
+}
+
+// unpublishProxyEarnBandwidth withdraws only the generation that is exiting.
+// The optional pointer keeps older test and administrative callers compatible.
+func unpublishProxyEarnBandwidth(key string, generation ...*bandwidth.ProxyBandwidth) {
 	if key == "" {
 		return
 	}
-	if bw := proxyEarnBandwidthFor(key); bw != nil {
-		foldLifetimeSlotTraffic(key, bw, time.Now())
-	}
+	lifetimeFoldMu.Lock()
+	defer lifetimeFoldMu.Unlock()
 	proxyEarnBandwidthRegistry.Lock()
 	defer proxyEarnBandwidthRegistry.Unlock()
+	bw := proxyEarnBandwidthRegistry.byKey[key]
+	if bw == nil || (len(generation) != 0 && generation[0] != bw) {
+		return
+	}
+	retireProxyLifetimeLocked(key, bw)
 	delete(proxyEarnBandwidthRegistry.byKey, key)
 }
 

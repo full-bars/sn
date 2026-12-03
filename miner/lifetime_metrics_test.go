@@ -495,3 +495,45 @@ func TestLifetimeSlotTeardownFoldsFinalCountersBeforeUnpublish(t *testing.T) {
 		t.Fatalf("totals after slot teardown + drain-end fold = %d/%d, want 275/750", bill, moved)
 	}
 }
+
+func TestLifetimeRetiredGenerationLateWritesAndReplacement(t *testing.T) {
+	testExtenderState(t)
+	resetLifetimeFoldState(t)
+	resetProxyEarnBandwidthForTest()
+	t.Cleanup(resetProxyEarnBandwidthForTest)
+	key := "retired-test"
+	old := &bandwidth.ProxyBandwidth{}
+	publishProxyEarnBandwidth(key, old)
+	old.BillableRx.Add(10)
+	old.TotalRx.Add(20)
+	unpublishProxyEarnBandwidth(key, old)
+	old.BillableRx.Add(3)
+	old.TotalRx.Add(7)
+	foldLifetimeCountersNow(time.Now())
+	foldLifetimeCountersNow(time.Now())
+	if bill, moved := lifetimeStore.TrafficTotals(); bill != 13 || moved != 27 {
+		t.Fatalf("late retired traffic = %d/%d, want 13/27", bill, moved)
+	}
+
+	first := &bandwidth.ProxyBandwidth{}
+	publishProxyEarnBandwidth(key, first)
+	first.BillableRx.Add(11)
+	first.TotalRx.Add(22)
+	second := &bandwidth.ProxyBandwidth{}
+	publishProxyEarnBandwidth(key, second)
+	// The old teardown runs after publication of the replacement.
+	unpublishProxyEarnBandwidth(key, first)
+	if proxyEarnBandwidthFor(key) != second {
+		t.Fatal("old teardown removed replacement")
+	}
+	first.BillableRx.Add(5)
+	first.TotalRx.Add(9)
+	second.BillableRx.Add(17)
+	second.TotalRx.Add(31)
+	foldLifetimeCountersNow(time.Now())
+	unpublishProxyEarnBandwidth(key, second)
+	foldLifetimeCountersNow(time.Now())
+	if bill, moved := lifetimeStore.TrafficTotals(); bill != 46 || moved != 89 {
+		t.Fatalf("replacement traffic = %d/%d, want 46/89", bill, moved)
+	}
+}

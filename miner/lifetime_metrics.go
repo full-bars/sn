@@ -767,12 +767,14 @@ type lifetimeDepartedBaseline struct {
 type lifetimeBillableFlip struct {
 	prev     map[string]lifetimeTrafficBaseline
 	departed map[string]lifetimeDepartedBaseline
+	retired  map[*bandwidth.ProxyBandwidth]lifetimeTrafficBaseline
 }
 
 func newLifetimeBillableFlip() *lifetimeBillableFlip {
 	return &lifetimeBillableFlip{
 		prev:     map[string]lifetimeTrafficBaseline{},
 		departed: map[string]lifetimeDepartedBaseline{},
+		retired:  map[*bandwidth.ProxyBandwidth]lifetimeTrafficBaseline{},
 	}
 }
 
@@ -788,6 +790,16 @@ func (f *lifetimeBillableFlip) fold(bw map[string]*bandwidth.ProxyBandwidth, now
 // reset counter adds nothing; a departed identity's baseline is kept for
 // lifetimeDepartedTTL.
 func (f *lifetimeBillableFlip) foldTraffic(bw map[string]*bandwidth.ProxyBandwidth, now time.Time) (billableSum, movedSum uint64) {
+	for p, base := range f.retired {
+		cur := lifetimeTrafficBaseline{billable: p.BillableRx.Load() + p.BillableTx.Load(), moved: p.TotalRx.Load() + p.TotalTx.Load()}
+		if cur.billable >= base.billable {
+			billableSum += cur.billable - base.billable
+		}
+		if cur.moved >= base.moved {
+			movedSum += cur.moved - base.moved
+		}
+		f.retired[p] = cur
+	}
 	for key, p := range bw {
 		if p == nil {
 			continue
