@@ -37,11 +37,18 @@ import (
 )
 
 const (
-	clientTrackerShards      = 256
-	clientKeyCacheMaxPerShd  = 64
-	clientIdentityFlushEvery = 10 * time.Second
-	zeroClientIDString       = "00000000-0000-0000-0000-000000000000"
+	clientTrackerShards        = 256
+	clientKeyCacheMaxPerShd    = 64
+	clientIdentityFlushEvery   = 10 * time.Second
+	clientIdentityClockSkewSec = 60
+	zeroClientIDString         = "00000000-0000-0000-0000-000000000000"
 )
+
+// clientIdentityStampAhead reports whether storedUnix is far enough ahead of
+// atUnix to be residue from a backward clock step rather than a later sighting.
+func clientIdentityStampAhead(storedUnix, atUnix int64) bool {
+	return storedUnix-atUnix > clientIdentityClockSkewSec
+}
 
 type lifetimeClientsMeta struct {
 	Version    int                `json:"version"`
@@ -239,7 +246,8 @@ func (c *clientIdentityTracker) Observe(clientID string, at time.Time) {
 	cacheShard := &c.shards[keyCacheShardIndex(norm)]
 	cacheShard.keysMu.Lock()
 	cached, ok := cacheShard.keys[norm]
-	if ok && atUnix <= cached.lastUnix {
+	stale := ok && clientIdentityStampAhead(cached.lastUnix, atUnix)
+	if ok && !stale && atUnix <= cached.lastUnix {
 		cacheShard.keysMu.Unlock()
 		return
 	}
@@ -265,7 +273,9 @@ func (c *clientIdentityTracker) Observe(clientID string, at time.Time) {
 func (c *clientIdentityTracker) recordDigest(digest [32]byte, atUnix int64, markDirty bool) {
 	s := &c.shards[digest[0]]
 	s.mu.Lock()
-	if prev, exists := s.seen[digest]; exists && prev >= atUnix {
+	prev, exists := s.seen[digest]
+	stale := exists && clientIdentityStampAhead(prev, atUnix)
+	if exists && !stale && prev >= atUnix {
 		s.mu.Unlock()
 		return
 	}
@@ -281,7 +291,7 @@ func (c *clientIdentityTracker) recordDigest(digest [32]byte, atUnix int64, mark
 		if s.dirty == nil {
 			s.dirty = make(map[[32]byte]int64, 8)
 		}
-		if prev, exists := s.dirty[digest]; !exists || atUnix > prev {
+		if prevDirty, exists := s.dirty[digest]; !exists || atUnix > prevDirty || clientIdentityStampAhead(prevDirty, atUnix) {
 			s.dirty[digest] = atUnix
 		}
 	}
@@ -318,6 +328,9 @@ func (c *clientIdentityTracker) Snapshot(now time.Time) snapshotUniqueClients {
 		for k, ts := range s.recent {
 			if ts < dayCutoff {
 				delete(s.recent, k)
+				continue
+			}
+			if clientIdentityStampAhead(ts, nowSec) {
 				continue
 			}
 			day++
@@ -377,7 +390,7 @@ func (c *clientIdentityTracker) restoreDirty(deltas map[[32]byte]int64) {
 		if s.dirty == nil {
 			s.dirty = make(map[[32]byte]int64, 8)
 		}
-		if prev, exists := s.dirty[digest]; !exists || ts > prev {
+		if prev, exists := s.dirty[digest]; !exists || (ts > prev && !clientIdentityStampAhead(ts, prev)) {
 			s.dirty[digest] = ts
 		}
 		s.mu.Unlock()
@@ -1001,7 +1014,8 @@ func (c *clientIdentityTracker) writeLocked() error {
 			}
 			for digest, ts := range dirty {
 				if existing := cb.Get(digest[:]); len(existing) == 8 {
-					if int64(binary.BigEndian.Uint64(existing)) >= ts {
+					existingTs := int64(binary.BigEndian.Uint64(existing))
+					if existingTs >= ts && !clientIdentityStampAhead(existingTs, ts) {
 						continue
 					}
 				}

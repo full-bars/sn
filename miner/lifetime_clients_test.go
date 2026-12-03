@@ -479,3 +479,57 @@ func TestUniqueClientsRejectsPreResetObservationAndOlderResetBoundary(t *testing
 		t.Fatalf("observation at reset boundary not recorded: lifetime=%d, want 1", got)
 	}
 }
+
+func TestClientIdentityTrackerBackwardClockCorrection(t *testing.T) {
+	testExtenderState(t)
+	dir := filepath.Dir(lifetimeMetricsPath())
+
+	future := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	corrected := future.Add(-2 * time.Hour)
+
+	tr := newClientIdentityTracker(dir)
+	tr.now = func() time.Time { return future }
+	tr.initialize()
+	tr.Observe("clock-client", future)
+	tr.Flush()
+
+	// After a backward clock step, a far-future timestamp is excluded from
+	// rolling windows until a real observation replaces it.
+	tr.now = func() time.Time { return corrected }
+	before := tr.Snapshot(corrected)
+	if before.Lifetime != 1 || before.Hour != 0 || before.Day != 0 {
+		t.Fatalf("before re-observation = %+v, want lifetime=1 hour=0 day=0", before)
+	}
+
+	// Re-observing at the corrected wall time replaces the future stamp in
+	// memory and in bbolt.
+	tr.Observe("clock-client", corrected)
+	tr.Flush()
+
+	after := tr.Snapshot(corrected)
+	if after.Lifetime != 1 || after.Hour != 1 || after.Day != 1 {
+		t.Fatalf("after re-observation = %+v, want lifetime=1 hour=1 day=1", after)
+	}
+
+	// Reload from bbolt and confirm the persisted timestamp is corrected, not future.
+	reloaded := newClientIdentityTracker(dir)
+	reloaded.now = func() time.Time { return corrected }
+	reloaded.initialize()
+	rsnap := reloaded.Snapshot(corrected)
+	if rsnap.Lifetime != 1 || rsnap.Hour != 1 || rsnap.Day != 1 {
+		t.Fatalf("reloaded at corrected time = %+v, want lifetime=1 hour=1 day=1", rsnap)
+	}
+	expired := reloaded.Snapshot(corrected.Add(65 * time.Minute))
+	if expired.Lifetime != 1 || expired.Hour != 0 || expired.Day != 1 {
+		t.Fatalf("reloaded after 65m = %+v, want lifetime=1 hour=0 day=1", expired)
+	}
+
+	// A small out-of-order duplicate within skew must not regress last-seen.
+	t0 := corrected.Add(10 * time.Minute)
+	reloaded.Observe("jitter-client", t0)
+	reloaded.Observe("jitter-client", t0.Add(-30*time.Second))
+	jsnap := reloaded.Snapshot(t0.Add(time.Hour - 10*time.Second))
+	if jsnap.Hour != 1 {
+		t.Fatalf("small duplicate regressed last-seen: hour=%d, want 1", jsnap.Hour)
+	}
+}
