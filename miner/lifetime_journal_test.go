@@ -34,15 +34,15 @@ func TestLifetimeJournalReplayIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = replayLifetimeJournals(store, dir, now, nil, nil); err != nil {
-		t.Fatal(err)
+	if applyErr, cleanupErr := replayLifetimeJournals(store, dir, now, nil, nil); applyErr != nil || cleanupErr != nil {
+		t.Fatalf("first replay: applyErr=%v cleanupErr=%v", applyErr, cleanupErr)
 	}
 	// Model a crash after the bbolt transaction but before durable removal.
 	if err = os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err = replayLifetimeJournals(store, dir, now.Add(time.Minute), nil, nil); err != nil {
-		t.Fatal(err)
+	if applyErr, cleanupErr := replayLifetimeJournals(store, dir, now.Add(time.Minute), nil, nil); applyErr != nil || cleanupErr != nil {
+		t.Fatalf("second replay: applyErr=%v cleanupErr=%v", applyErr, cleanupErr)
 	}
 	var record lifetimeRecord
 	found, err := store.load(providerStoreBucketState, lifetimeRecordKey, &record)
@@ -562,4 +562,209 @@ func TestLifetimeCorruptRecordsDegradeToZeroAndWarnOnce(t *testing.T) {
 			t.Fatalf("expected exactly 1 corrupt entry warning, got %d:\n%s", count, logBuf.String())
 		}
 	})
+}
+
+func TestLifetimeReplayMarkerSurvivesTTLAndCapWhileJournalRemainsOnDisk(t *testing.T) {
+	dir := t.TempDir()
+	store, err := openProviderStore(filepath.Join(dir, providerStoreFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	t0 := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	j := lifetimeJournal{
+		Version: 1,
+		ID:      "ffffffffffffffffffffffffffffffff",
+		Delta:   lifetimeTotals{PQEOpens: 3, BillableBytes: 100, MovedBytes: 250},
+	}
+	jPath, err := publishLifetimeJournal(dir, j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Apply J at t0 while removal fails so J remains on disk.
+	origRemove := lifetimeJournalRemove
+	t.Cleanup(func() { lifetimeJournalRemove = origRemove })
+	blockJ := true
+	lifetimeJournalRemove = func(p string) error {
+		if blockJ && p == jPath {
+			return errors.New("simulated unlink failure")
+		}
+		return origRemove(p)
+	}
+
+	if applyErr, cleanupErr := replayLifetimeJournals(store, dir, t0, nil, nil); applyErr != nil || cleanupErr == nil {
+		t.Fatalf("first replay: applyErr=%v cleanupErr=%v, want nil and unlink error", applyErr, cleanupErr)
+	}
+
+	// Past the 24h TTL, publish K sorting BEFORE J while J is still on disk.
+	t1 := t0.Add(25 * time.Hour)
+	k := lifetimeJournal{
+		Version: 1,
+		ID:      "00000000000000000000000000000001",
+		Delta:   lifetimeTotals{PQEOpens: 1, BillableBytes: 10, MovedBytes: 20},
+	}
+	if _, err := publishLifetimeJournal(dir, k); err != nil {
+		t.Fatal(err)
+	}
+	if applyErr, cleanupErr := replayLifetimeJournals(store, dir, t1, nil, nil); applyErr != nil || cleanupErr == nil {
+		t.Fatalf("TTL replay: applyErr=%v cleanupErr=%v, want nil and unlink error", applyErr, cleanupErr)
+	}
+	var rec lifetimeRecord
+	found, err := store.load(providerStoreBucketState, lifetimeRecordKey, &rec)
+	if err != nil || !found {
+		t.Fatalf("load record: found=%t err=%v", found, err)
+	}
+	if rec.PQEOpens != 4 || rec.BillableBytes != 110 || rec.MovedBytes != 270 {
+		t.Fatalf("after TTL replay: pqe=%d bill=%d moved=%d, want 4/110/270 (J was double-applied)", rec.PQEOpens, rec.BillableBytes, rec.MovedBytes)
+	}
+
+	// Also exceed the 256-entry applied cap with newer journals while J stays on disk.
+	t2 := t1.Add(time.Hour)
+	for i := 0; i < lifetimeAppliedMax+20; i++ {
+		id := fmt.Sprintf("1000000000000000000000000000%04x", i)
+		extra := lifetimeJournal{
+			Version: 1,
+			ID:      id,
+			Delta:   lifetimeTotals{BillableBytes: 1},
+		}
+		if _, err := publishLifetimeJournal(dir, extra); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if applyErr, cleanupErr := replayLifetimeJournals(store, dir, t2, nil, nil); applyErr != nil || cleanupErr == nil {
+		t.Fatalf("cap replay: applyErr=%v cleanupErr=%v, want nil and unlink error", applyErr, cleanupErr)
+	}
+	found, err = store.load(providerStoreBucketState, lifetimeRecordKey, &rec)
+	if err != nil || !found {
+		t.Fatalf("load record after cap: found=%t err=%v", found, err)
+	}
+	wantBill := uint64(110 + lifetimeAppliedMax + 20)
+	if rec.PQEOpens != 4 || rec.BillableBytes != wantBill || rec.MovedBytes != 270 {
+		t.Fatalf("after cap replay: pqe=%d bill=%d moved=%d, want 4/%d/270", rec.PQEOpens, rec.BillableBytes, rec.MovedBytes, wantBill)
+	}
+
+	// Once J becomes removable, retry removes it without double-applying.
+	blockJ = false
+	if applyErr, cleanupErr := replayLifetimeJournals(store, dir, t2.Add(time.Minute), nil, nil); applyErr != nil || cleanupErr != nil {
+		t.Fatalf("cleanup replay: applyErr=%v cleanupErr=%v", applyErr, cleanupErr)
+	}
+	if _, err := os.Stat(jPath); !os.IsNotExist(err) {
+		t.Fatalf("expected J to be removed after cleanup retry, stat err=%v", err)
+	}
+}
+
+func TestLifetimeTrafficCommitAndResetProceedWhenAppliedJournalUnlinkFails(t *testing.T) {
+	testExtenderState(t)
+	legacyPath := lifetimeMetricsPath()
+	dir := filepath.Dir(legacyPath)
+	now := time.Date(2026, 12, 2, 13, 0, 0, 0, time.UTC)
+
+	j, err := newLifetimeJournal(lifetimeTotals{PQEOpens: 2, BillableBytes: 50, MovedBytes: 120}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jPath, err := publishLifetimeJournal(dir, j)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	origRemove := lifetimeJournalRemove
+	t.Cleanup(func() { lifetimeJournalRemove = origRemove })
+	blockRemove := true
+	lifetimeJournalRemove = func(p string) error {
+		if blockRemove && p == jPath {
+			return errors.New("simulated unlink failure")
+		}
+		return origRemove(p)
+	}
+
+	lm := loadLifetimeMetrics(legacyPath)
+	lm.now = func() time.Time { return now }
+	lm.AddTraffic(30, 80)
+	lm.Flush()
+
+	// Both the journal and local pending deltas must be durable in bbolt.
+	reloaded := loadLifetimeMetrics(legacyPath)
+	reloaded.now = func() time.Time { return now }
+	reloaded.initialize()
+	pqe, _, _, _, _, _, bill := reloaded.Snapshot()
+	_, moved := reloaded.TrafficTotals()
+	if pqe != 2 || bill != 80 || moved != 200 {
+		t.Fatalf("committed despite unlink error = pqe:%d bill:%d moved:%d, want 2/80/200", pqe, bill, moved)
+	}
+
+	// ResetTraffic must also succeed and advance epoch while J still cannot be unlinked.
+	if err := lm.ResetTraffic(); err != nil {
+		t.Fatalf("ResetTraffic blocked by applied journal unlink failure: %v", err)
+	}
+	pqe, _, _, _, _, _, bill = lm.Snapshot()
+	_, moved = lm.TrafficTotals()
+	if pqe != 2 || bill != 0 || moved != 0 {
+		t.Fatalf("after ResetTraffic = pqe:%d bill:%d moved:%d, want 2/0/0", pqe, bill, moved)
+	}
+
+	// Once unlink works again, idle MaybeFlush retries cleanup without double-counting.
+	blockRemove = false
+	if !lm.MaybeFlush(now.Add(10 * time.Minute)) {
+		t.Fatal("expected MaybeFlush to retry pending journal cleanup")
+	}
+	if _, err := os.Stat(jPath); !os.IsNotExist(err) {
+		t.Fatalf("expected J to be removed on cleanup retry, stat err=%v", err)
+	}
+	pqe, _, _, _, _, _, bill = lm.Snapshot()
+	_, moved = lm.TrafficTotals()
+	if pqe != 2 || bill != 0 || moved != 0 {
+		t.Fatalf("after cleanup retry = pqe:%d bill:%d moved:%d, want 2/0/0", pqe, bill, moved)
+	}
+}
+
+func TestLifetimeClientsCommitProceedsWhenAppliedJournalUnlinkFails(t *testing.T) {
+	testExtenderState(t)
+	dir := filepath.Dir(lifetimeMetricsPath())
+	now := time.Date(2026, 12, 2, 14, 0, 0, 0, time.UTC)
+
+	seed := newClientIdentityTracker("")
+	seed.Observe("journal-client", now)
+	deltas := seed.collectDirty()
+	j, err := newLifetimeClientsJournal(deltas, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jPath, err := publishLifetimeClientsJournal(dir, j)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	origRemove := lifetimeJournalRemove
+	t.Cleanup(func() { lifetimeJournalRemove = origRemove })
+	blockRemove := true
+	lifetimeJournalRemove = func(p string) error {
+		if blockRemove && p == jPath {
+			return errors.New("simulated unlink failure")
+		}
+		return origRemove(p)
+	}
+
+	tr := newClientIdentityTracker(dir)
+	tr.now = func() time.Time { return now }
+	tr.Observe("local-client", now)
+	tr.Flush()
+
+	// Reload from bbolt and confirm local dirty digests were persisted despite unlink error.
+	reloaded := newClientIdentityTracker(dir)
+	reloaded.now = func() time.Time { return now }
+	reloaded.initialize()
+	if got := reloaded.Snapshot(now).Lifetime; got != 2 {
+		t.Fatalf("reloaded lifetime = %d, want 2 (journal + local client persisted)", got)
+	}
+
+	// Once unlink works again, idle MaybeFlush retries cleanup and removes the file.
+	blockRemove = false
+	if !tr.MaybeFlush(now.Add(time.Minute)) {
+		t.Fatal("expected MaybeFlush to retry pending client journal cleanup")
+	}
+	if _, err := os.Stat(jPath); !os.IsNotExist(err) {
+		t.Fatalf("expected client journal to be removed on cleanup retry, stat err=%v", err)
+	}
 }

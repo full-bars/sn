@@ -51,14 +51,15 @@ type lifetimeMetrics struct {
 	SinceApprox  bool      `json:"since_approx,omitempty"`
 	TrafficEpoch uint64    `json:"traffic_epoch,omitempty"`
 
-	path          string
-	useProcessDir bool
-	dirty         bool
-	lastFlush     time.Time
-	flushEvery    time.Duration
-	initialized   bool
-	pending       lifetimeTotals
-	journal       *lifetimeJournal
+	path           string
+	useProcessDir  bool
+	dirty          bool
+	lastFlush      time.Time
+	flushEvery     time.Duration
+	initialized    bool
+	cleanupPending bool
+	pending        lifetimeTotals
+	journal        *lifetimeJournal
 
 	// Injectable hooks for deterministic and concurrent hotswap testing.
 	openStore            func() (*providerStore, error)
@@ -306,7 +307,7 @@ func (lm *lifetimeMetrics) AddAll(pqeOpens, clasOpens, contractsUp, contractsDen
 func (lm *lifetimeMetrics) MaybeFlush(now time.Time) bool {
 	lm.mu.Lock()
 	defer lm.mu.Unlock()
-	if lm.effectivePathLocked() == "" || !lm.dirty {
+	if lm.effectivePathLocked() == "" || (!lm.dirty && !lm.cleanupPending) {
 		return false
 	}
 	if !lm.lastFlush.IsZero() && now.Sub(lm.lastFlush) < lm.flushEvery {
@@ -367,7 +368,7 @@ func (lm *lifetimeMetrics) prepareHandoff() error {
 func (lm *lifetimeMetrics) Flush() {
 	lm.mu.Lock()
 	defer lm.mu.Unlock()
-	if (!lm.dirty && lm.pending == (lifetimeTotals{}) && lm.journal == nil) || lm.effectivePathLocked() == "" {
+	if (!lm.dirty && !lm.cleanupPending && lm.pending == (lifetimeTotals{}) && lm.journal == nil) || lm.effectivePathLocked() == "" {
 		return
 	}
 	if err := lm.writeLocked(); err == nil {
@@ -408,9 +409,17 @@ func (lm *lifetimeMetrics) ResetTraffic() error {
 	}
 	// Replay any pending handoff deltas before advancing the epoch so
 	// operational counters from a draining parent are not lost, and then reset
-	// traffic cleanly under the new epoch.
-	if err := replayLifetimeJournals(store, dir, now, lm.warnHandoffLocked, lm.warnCorruptRecordLocked); err != nil {
-		return err
+	// traffic cleanly under the new epoch. Unlink failures on already-applied
+	// journals are retried separately rather than blocking epoch advancement.
+	applyErr, cleanupErr := replayLifetimeJournals(store, dir, now, lm.warnHandoffLocked, lm.warnCorruptRecordLocked)
+	if cleanupErr != nil {
+		lm.cleanupPending = true
+		lm.warnHandoffLocked("applied lifetime handoff delta could not be removed (will retry): %v", cleanupErr)
+	} else {
+		lm.cleanupPending = false
+	}
+	if applyErr != nil {
+		return applyErr
 	}
 	var record lifetimeRecord
 	err = updateLifetimeRecord(store, &record, lm.warnCorruptRecordLocked, func(found bool) error {
@@ -541,11 +550,18 @@ func (lm *lifetimeMetrics) writeLocked() error {
 			return err
 		}
 	}
-	if err := replayLifetimeJournals(store, dir, now, lm.warnHandoffLocked, lm.warnCorruptRecordLocked); err != nil {
-		return err
+	applyErr, cleanupErr := replayLifetimeJournals(store, dir, now, lm.warnHandoffLocked, lm.warnCorruptRecordLocked)
+	if cleanupErr != nil {
+		lm.cleanupPending = true
+		lm.warnHandoffLocked("applied lifetime handoff delta could not be removed (will retry): %v", cleanupErr)
+	} else {
+		lm.cleanupPending = false
+	}
+	if applyErr != nil {
+		return applyErr
 	}
 	if lm.journal != nil {
-		if err := applyLifetimeJournal(store, *lm.journal, now, lm.warnCorruptRecordLocked); err != nil {
+		if err := applyLifetimeJournalWithDir(store, dir, *lm.journal, now, lm.warnCorruptRecordLocked); err != nil {
 			return err
 		}
 		lm.journal = nil

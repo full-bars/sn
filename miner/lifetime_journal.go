@@ -31,9 +31,16 @@ const (
 	// lifetimeAppliedTTL bounds how long a replayed handoff delta ID is kept
 	// for deduplication. It outlives any hotswap drain (60s) and crash-before-
 	// delete window while keeping the bbolt record strictly bounded.
-	lifetimeAppliedTTL = 24 * time.Hour
-	lifetimeAppliedMax = 256
+	// lifetimeAppliedRetryWindow keeps recently applied IDs immune to cap
+	// eviction while a draining parent may still retry an ambiguous publish.
+	lifetimeAppliedTTL         = 24 * time.Hour
+	lifetimeAppliedRetryWindow = 5 * time.Minute
+	lifetimeAppliedMax         = 256
 )
+
+// lifetimeJournalRemove removes an already-applied handoff delta file. It is a
+// package variable so tests can inject deterministic unlink failures.
+var lifetimeJournalRemove = os.Remove
 
 type lifetimeTotals struct {
 	PQEOpens      uint64 `json:"pqe_opens"`
@@ -94,16 +101,59 @@ func (m *lifetimeAppliedMap) UnmarshalJSON(data []byte) error {
 	return errors.New("invalid applied id map")
 }
 
-func pruneLifetimeApplied(applied lifetimeAppliedMap, now time.Time) lifetimeAppliedMap {
+func parseHandoffJournalFilename(name, prefix string) (string, bool) {
+	if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".json") {
+		return "", false
+	}
+	id := strings.TrimSuffix(strings.TrimPrefix(name, prefix), ".json")
+	if !validHandoffID(id) {
+		return "", false
+	}
+	return id, true
+}
+
+// presentHandoffIDs lists handoff delta IDs still present on disk in dir.
+// ok is false when dir is unset or cannot be read; callers must skip pruning
+// in that case rather than risking eviction of a still-replayable marker.
+func presentHandoffIDs(dir, prefix string) (pinned map[string]struct{}, ok bool) {
+	if dir == "" {
+		return nil, false
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, true
+	}
+	if err != nil {
+		return nil, false
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		if id, valid := parseHandoffJournalFilename(entry.Name(), prefix); valid {
+			if pinned == nil {
+				pinned = make(map[string]struct{})
+			}
+			pinned[id] = struct{}{}
+		}
+	}
+	return pinned, true
+}
+
+func pruneLifetimeApplied(applied lifetimeAppliedMap, now time.Time, pinned map[string]struct{}) lifetimeAppliedMap {
 	if len(applied) == 0 {
 		return nil
 	}
 	nowUnix := now.Unix()
 	cutoff := now.Add(-lifetimeAppliedTTL).Unix()
+	retryCutoff := now.Add(-lifetimeAppliedRetryWindow).Unix()
 	for id, ts := range applied {
 		if ts <= 1 {
 			// Legacy boolean marker: stamp once so it expires after TTL.
 			applied[id] = nowUnix
+			continue
+		}
+		if _, keep := pinned[id]; keep {
 			continue
 		}
 		if ts < cutoff {
@@ -120,19 +170,33 @@ func pruneLifetimeApplied(applied lifetimeAppliedMap, now time.Time) lifetimeApp
 		id string
 		ts int64
 	}
-	items := make([]item, 0, len(applied))
+	evictable := make([]item, 0, len(applied))
 	for id, ts := range applied {
-		items = append(items, item{id: id, ts: ts})
-	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].ts != items[j].ts {
-			return items[i].ts < items[j].ts
+		if _, keep := pinned[id]; keep {
+			continue
 		}
-		return items[i].id < items[j].id
-	})
-	drop := len(items) - lifetimeAppliedMax
-	for i := 0; i < drop; i++ {
-		delete(applied, items[i].id)
+		if ts >= retryCutoff {
+			continue
+		}
+		evictable = append(evictable, item{id: id, ts: ts})
+	}
+	if len(evictable) > 0 {
+		sort.Slice(evictable, func(i, j int) bool {
+			if evictable[i].ts != evictable[j].ts {
+				return evictable[i].ts < evictable[j].ts
+			}
+			return evictable[i].id < evictable[j].id
+		})
+		drop := len(applied) - lifetimeAppliedMax
+		if drop > len(evictable) {
+			drop = len(evictable)
+		}
+		for i := 0; i < drop; i++ {
+			delete(applied, evictable[i].id)
+		}
+	}
+	if len(applied) == 0 {
+		return nil
 	}
 	return applied
 }
@@ -194,6 +258,15 @@ func updateLifetimeRecord(store *providerStore, out *lifetimeRecord, warnCorrupt
 // Stale pre-reset traffic deltas (TrafficEpoch mismatch) are skipped while
 // preserving operational counters and recording the dedup ID.
 func applyLifetimeJournal(store *providerStore, j lifetimeJournal, now time.Time, warnCorrupt func(error)) error {
+	return applyLifetimeJournalWithPinned(store, j, now, nil, false, warnCorrupt)
+}
+
+func applyLifetimeJournalWithDir(store *providerStore, dir string, j lifetimeJournal, now time.Time, warnCorrupt func(error)) error {
+	pinned, canPrune := presentHandoffIDs(dir, lifetimeJournalPrefix)
+	return applyLifetimeJournalWithPinned(store, j, now, pinned, canPrune, warnCorrupt)
+}
+
+func applyLifetimeJournalWithPinned(store *providerStore, j lifetimeJournal, now time.Time, pinned map[string]struct{}, canPrune bool, warnCorrupt func(error)) error {
 	if j.Version != 1 || !validHandoffID(j.ID) {
 		return errors.New("invalid lifetime handoff delta")
 	}
@@ -217,7 +290,9 @@ func applyLifetimeJournal(store *providerStore, j lifetimeJournal, now time.Time
 			record.lifetimeTotals.addOperationalOnly(j.Delta)
 		}
 		record.Applied[j.ID] = now.Unix()
-		record.Applied = pruneLifetimeApplied(record.Applied, now)
+		if canPrune {
+			record.Applied = pruneLifetimeApplied(record.Applied, now, pinned)
+		}
 		return nil
 	})
 }
@@ -295,18 +370,31 @@ func quarantineCorruptLifetimeFile(path string, warn func(string, ...any), reaso
 // replayLifetimeJournals replays any pending traffic handoff delta files (and
 // migrates any draft lifetime-delta-*.json files) into bbolt. Corrupt files
 // are quarantined with a single warning rather than blocking valid commits.
-func replayLifetimeJournals(store *providerStore, dir string, now time.Time, warn func(string, ...any), warnCorrupt func(error)) error {
+// Read/apply errors are returned separately from post-commit unlink errors so
+// an already-applied journal that cannot be removed does not block new commits
+// or resets while its replay marker remains pinned on disk.
+func replayLifetimeJournals(store *providerStore, dir string, now time.Time, warn func(string, ...any), warnCorrupt func(error)) (applyErr, cleanupErr error) {
 	if dir == "" {
-		return nil
+		return nil, nil
 	}
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return err, nil
 	}
-	var failures []error
+	pinned := make(map[string]struct{})
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		if id, ok := parseHandoffJournalFilename(entry.Name(), lifetimeJournalPrefix); ok {
+			pinned[id] = struct{}{}
+		}
+	}
+	var applyFailures []error
+	var cleanupFailures []error
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -321,7 +409,7 @@ func replayLifetimeJournals(store *providerStore, dir string, now time.Time, war
 			continue
 		}
 		if readErr != nil {
-			failures = append(failures, readErr)
+			applyFailures = append(applyFailures, readErr)
 			continue
 		}
 		var j lifetimeJournal
@@ -333,13 +421,15 @@ func replayLifetimeJournals(store *providerStore, dir string, now time.Time, war
 			quarantineCorruptLifetimeFile(path, warn, parseErr)
 			continue
 		}
-		if applyErr := applyLifetimeJournal(store, j, now, warnCorrupt); applyErr != nil {
-			failures = append(failures, fmt.Errorf("%s: %w", name, applyErr))
+		if err := applyLifetimeJournalWithPinned(store, j, now, pinned, true, warnCorrupt); err != nil {
+			applyFailures = append(applyFailures, fmt.Errorf("%s: %w", name, err))
 			continue
 		}
-		if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-			failures = append(failures, rmErr)
+		if rmErr := lifetimeJournalRemove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			cleanupFailures = append(cleanupFailures, rmErr)
+		} else {
+			delete(pinned, j.ID)
 		}
 	}
-	return errors.Join(failures...)
+	return errors.Join(applyFailures...), errors.Join(cleanupFailures...)
 }

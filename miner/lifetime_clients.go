@@ -92,14 +92,15 @@ type clientIdentityTracker struct {
 	since      time.Time
 	resetEpoch uint64
 
-	flushMu       sync.Mutex
-	dir           string
-	useProcessDir bool
-	flushEvery    time.Duration
-	lastFlush     time.Time
-	initialized   bool
-	metaPersisted bool
-	pendingFile   *lifetimeClientsJournal
+	flushMu        sync.Mutex
+	dir            string
+	useProcessDir  bool
+	flushEvery     time.Duration
+	lastFlush      time.Time
+	initialized    bool
+	metaPersisted  bool
+	cleanupPending bool
+	pendingFile    *lifetimeClientsJournal
 
 	// Injectable hooks for deterministic and concurrent hotswap testing.
 	openStore func() (*providerStore, error)
@@ -506,7 +507,7 @@ func (c *clientIdentityTracker) MaybeFlush(now time.Time) bool {
 	if c.effectiveDir() == "" {
 		return false
 	}
-	if !c.hasDirty() && c.pendingFile == nil && c.initialized {
+	if !c.hasDirty() && c.pendingFile == nil && c.initialized && !c.cleanupPending {
 		return false
 	}
 	if !c.lastFlush.IsZero() && now.Sub(c.lastFlush) < c.flushEvery {
@@ -528,7 +529,7 @@ func (c *clientIdentityTracker) Flush() {
 	if c.effectiveDir() == "" {
 		return
 	}
-	if !c.hasDirty() && c.pendingFile == nil && c.initialized {
+	if !c.hasDirty() && c.pendingFile == nil && c.initialized && !c.cleanupPending {
 		return
 	}
 	if err := c.writeLocked(); err != nil {
@@ -676,7 +677,7 @@ func publishLifetimeClientsJournal(dir string, j lifetimeClientsJournal) (string
 	return publishHandoffFile(dir, lifetimeClientsJournalPrefix, j.ID, j)
 }
 
-func (c *clientIdentityTracker) applyClientJournalLocked(store *providerStore, j lifetimeClientsJournal, now time.Time) (map[[32]byte]int64, error) {
+func (c *clientIdentityTracker) applyClientJournalLocked(store *providerStore, j lifetimeClientsJournal, now time.Time, pinned map[string]struct{}, canPrune bool) (map[[32]byte]int64, error) {
 	if j.Version != 1 || !validHandoffID(j.ID) {
 		return nil, errors.New("invalid client handoff delta")
 	}
@@ -747,7 +748,9 @@ func (c *clientIdentityTracker) applyClientJournalLocked(store *providerStore, j
 			}
 		}
 		meta.Applied[j.ID] = now.Unix()
-		meta.Applied = pruneLifetimeApplied(meta.Applied, now)
+		if canPrune {
+			meta.Applied = pruneLifetimeApplied(meta.Applied, now, pinned)
+		}
 		raw, err := json.Marshal(meta)
 		if err != nil {
 			return err
@@ -766,15 +769,25 @@ func (c *clientIdentityTracker) applyClientJournalLocked(store *providerStore, j
 	return appliedClients, nil
 }
 
-func (c *clientIdentityTracker) replayClientJournalsLocked(store *providerStore, dir string, now time.Time) error {
+func (c *clientIdentityTracker) replayClientJournalsLocked(store *providerStore, dir string, now time.Time) (applyErr, cleanupErr error) {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return err, nil
 	}
-	var failures []error
+	pinned := make(map[string]struct{})
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		if id, ok := parseHandoffJournalFilename(entry.Name(), lifetimeClientsJournalPrefix); ok {
+			pinned[id] = struct{}{}
+		}
+	}
+	var applyFailures []error
+	var cleanupFailures []error
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -789,7 +802,7 @@ func (c *clientIdentityTracker) replayClientJournalsLocked(store *providerStore,
 			continue
 		}
 		if readErr != nil {
-			failures = append(failures, readErr)
+			applyFailures = append(applyFailures, readErr)
 			continue
 		}
 		var j lifetimeClientsJournal
@@ -804,17 +817,19 @@ func (c *clientIdentityTracker) replayClientJournalsLocked(store *providerStore,
 			quarantineCorruptLifetimeFile(path, c.warnHandoff, parseErr)
 			continue
 		}
-		replayed, applyErr := c.applyClientJournalLocked(store, j, now)
-		if applyErr != nil {
-			failures = append(failures, fmt.Errorf("%s: %w", name, applyErr))
+		replayed, err := c.applyClientJournalLocked(store, j, now, pinned, true)
+		if err != nil {
+			applyFailures = append(applyFailures, fmt.Errorf("%s: %w", name, err))
 			continue
 		}
 		c.mergeLoaded(replayed, now)
-		if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-			failures = append(failures, rmErr)
+		if rmErr := lifetimeJournalRemove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			cleanupFailures = append(cleanupFailures, rmErr)
+		} else {
+			delete(pinned, j.ID)
 		}
 	}
-	return errors.Join(failures...)
+	return errors.Join(applyFailures...), errors.Join(cleanupFailures...)
 }
 
 func (c *clientIdentityTracker) writeLocked() error {
@@ -854,13 +869,21 @@ func (c *clientIdentityTracker) writeLocked() error {
 			return err
 		}
 	}
-	if err := c.replayClientJournalsLocked(store, dir, now); err != nil {
-		return err
+	applyErr, cleanupErr := c.replayClientJournalsLocked(store, dir, now)
+	if cleanupErr != nil {
+		c.cleanupPending = true
+		c.warnHandoff("applied client handoff delta could not be removed (will retry): %v", cleanupErr)
+	} else {
+		c.cleanupPending = false
+	}
+	if applyErr != nil {
+		return applyErr
 	}
 	if c.pendingFile != nil {
-		replayed, applyErr := c.applyClientJournalLocked(store, *c.pendingFile, now)
-		if applyErr != nil {
-			return applyErr
+		pinned, canPrune := presentHandoffIDs(dir, lifetimeClientsJournalPrefix)
+		replayed, err := c.applyClientJournalLocked(store, *c.pendingFile, now, pinned, canPrune)
+		if err != nil {
+			return err
 		}
 		c.mergeLoaded(replayed, now)
 		c.pendingFile = nil
@@ -986,6 +1009,7 @@ func (c *clientIdentityTracker) Reset(now time.Time) error {
 		return err
 	}
 
+	pinned, canPrune := presentHandoffIDs(dir, lifetimeClientsJournalPrefix)
 	var nextMeta lifetimeClientsMeta
 	err = store.update(func(tx *bbolt.Tx) error {
 		sb, err := tx.CreateBucketIfNotExists([]byte(providerStoreBucketState))
@@ -1009,11 +1033,15 @@ func (c *clientIdentityTracker) Reset(now time.Time) error {
 		if prev.ResetEpoch > 0 && !prev.Since.IsZero() && nextSince.Before(prev.Since) {
 			nextSince = prev.Since
 		}
+		applied := prev.Applied
+		if canPrune {
+			applied = pruneLifetimeApplied(prev.Applied, now, pinned)
+		}
 		nextMeta = lifetimeClientsMeta{
 			Version:    1,
 			Since:      nextSince,
 			ResetEpoch: prev.ResetEpoch + 1,
-			Applied:    pruneLifetimeApplied(prev.Applied, now),
+			Applied:    applied,
 		}
 		raw, err := json.Marshal(nextMeta)
 		if err != nil {
