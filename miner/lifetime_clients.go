@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,6 +111,10 @@ type clientIdentityShard struct {
 	seen   map[[32]byte]int64
 	recent map[[32]byte]int64
 	dirty  map[[32]byte]int64
+	// recentFloor is the highest day cutoff this shard has evicted at. A
+	// snapshot asking for a window that starts before it is a clock that ran
+	// ahead and came back, so `recent` no longer holds what that window needs.
+	recentFloor int64
 }
 
 type clientIdentitySnapshotCache struct {
@@ -319,7 +324,11 @@ func (c *clientIdentityTracker) recordDigest(digest [32]byte, atUnix int64, mark
 	if s.recent == nil {
 		s.recent = make(map[[32]byte]int64, 16)
 	}
-	s.recent[digest] = atUnix
+	// A stamp below the high-water cutoff is outside the day window already,
+	// so it must not enter the map Snapshot counts from.
+	if atUnix >= s.recentFloor {
+		s.recent[digest] = atUnix
+	}
 	if markDirty {
 		if s.dirty == nil {
 			s.dirty = make(map[[32]byte]int64, 8)
@@ -358,17 +367,36 @@ func (c *clientIdentityTracker) Snapshot(now time.Time) snapshotUniqueClients {
 		s := &c.shards[i]
 		s.mu.Lock()
 		lifetime += len(s.seen)
-		for k, ts := range s.recent {
-			if ts < dayCutoff {
-				delete(s.recent, k)
-				continue
+		if dayCutoff >= s.recentFloor {
+			for k, ts := range s.recent {
+				if ts < dayCutoff {
+					delete(s.recent, k)
+					continue
+				}
+				if clientIdentityStampAhead(ts, nowSec) {
+					continue
+				}
+				day++
+				if ts >= hourCutoff {
+					hour++
+				}
 			}
-			if clientIdentityStampAhead(ts, nowSec) {
-				continue
+			if dayCutoff > s.recentFloor {
+				s.recentFloor = dayCutoff
 			}
-			day++
-			if ts >= hourCutoff {
-				hour++
+		} else {
+			// A forward clock step evicted entries this window still needs, so
+			// count from the full last-seen set instead of the evicted map.
+			for _, ts := range s.seen {
+				if clientIdentityStampAhead(ts, nowSec) {
+					continue
+				}
+				if ts >= dayCutoff {
+					day++
+				}
+				if ts >= hourCutoff {
+					hour++
+				}
 			}
 		}
 		s.mu.Unlock()
@@ -457,7 +485,7 @@ func (c *clientIdentityTracker) mergeLoaded(entries map[[32]byte]int64, now time
 				s.seen = make(map[[32]byte]int64, 16)
 			}
 			s.seen[digest] = ts
-			if ts >= dayCutoff {
+			if ts >= dayCutoff && ts >= s.recentFloor {
 				if s.recent == nil {
 					s.recent = make(map[[32]byte]int64, 16)
 				}
@@ -488,6 +516,8 @@ func (c *clientIdentityTracker) clearAllShards() {
 		clear(s.seen)
 		clear(s.recent)
 		clear(s.dirty)
+		// Nothing has been evicted yet, so no window is ahead of the maps.
+		s.recentFloor = math.MinInt64
 		s.mu.Unlock()
 	}
 	c.gen.Add(1)

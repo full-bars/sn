@@ -608,3 +608,30 @@ func TestUniqueClientsMergeLoadedDropsTheReplacedAheadStamp(t *testing.T) {
 		t.Fatalf("day=%d, want 1 (the replacement inside the window)", got)
 	}
 }
+
+// A forward clock step must not cost the rolling windows their entries. The
+// snapshot taken during the step evicts everything, and once the clock is
+// corrected back the same clients are inside the window again.
+func TestUniqueClientsSnapshotSurvivesAClockStepBack(t *testing.T) {
+	t0 := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	tr := newClientIdentityTracker("")
+	tr.now = func() time.Time { return t0 }
+	tr.Observe("11111111-1111-1111-1111-111111111111", t0)
+	tr.Observe("22222222-2222-2222-2222-222222222222", t0.Add(-2*time.Hour))
+
+	if snap := tr.Snapshot(t0); snap.Lifetime != 2 || snap.Day != 2 || snap.Hour != 1 {
+		t.Fatalf("before the step: %+v, want lifetime=2 day=2 hour=1", snap)
+	}
+	// The clock runs a day and a half ahead and a snapshot lands there.
+	if snap := tr.Snapshot(t0.Add(36 * time.Hour)); snap.Lifetime != 2 || snap.Day != 0 || snap.Hour != 0 {
+		t.Fatalf("during the step: %+v, want lifetime=2 day=0 hour=0", snap)
+	}
+	// Corrected back: both clients are inside their windows again.
+	if snap := tr.Snapshot(t0.Add(time.Minute)); snap.Lifetime != 2 || snap.Day != 2 || snap.Hour != 1 {
+		t.Fatalf("after the step: %+v, want lifetime=2 day=2 hour=1", snap)
+	}
+	// A later honest snapshot still evicts what has really aged out.
+	if snap := tr.Snapshot(t0.Add(25 * time.Hour)); snap.Lifetime != 2 || snap.Day != 0 || snap.Hour != 0 {
+		t.Fatalf("a day later: %+v, want lifetime=2 day=0 hour=0", snap)
+	}
+}
