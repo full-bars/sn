@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -28,6 +29,9 @@ func TestLifetimeParentDrainWaitsForDurability(t *testing.T) {
 	lifetimeStore.openStore = func() (*providerStore, error) {
 		if !allow.Load() {
 			return nil, errors.New("store unavailable")
+		}
+		if os.Getenv("SN_DRAIN_TEST_FORCE_PANIC") == "1" {
+			panic("forced drain failure")
 		}
 		return origOpen()
 	}
@@ -74,13 +78,27 @@ func TestLifetimeParentDrainWaitsForDurability(t *testing.T) {
 	allow.Store(true)
 	if !premature {
 		select {
-		case <-exited:
+		case code := <-exited:
+			if code != 0 {
+				t.Fatalf("unexpected drain exit code %d", code)
+			}
 		case <-time.After(5 * time.Second):
 			t.Fatal("drain did not finish after recovery")
 		}
 	}
 	if premature {
 		t.Fatal("parent exited while store and journal were unavailable")
+	}
+	<-done
+	reloaded := loadLifetimeMetrics(lifetimeMetricsPath())
+	reloaded.initialize()
+	if bill, moved := reloaded.TrafficTotals(); bill != 500 || moved != 1200 {
+		t.Fatalf("persisted traffic = %d/%d, want 500/1200", bill, moved)
+	}
+	clients := newClientIdentityTracker(filepath.Dir(lifetimeMetricsPath()))
+	clients.initialize()
+	if got := clients.Snapshot(time.Now()).Lifetime; got != 1 {
+		t.Fatalf("persisted clients = %d, want 1", got)
 	}
 }
 
@@ -229,5 +247,14 @@ func TestLifetimeParentDrainTimeoutCleanupDoesNotPanic(t *testing.T) {
 	output, err := cmd.CombinedOutput()
 	if err == nil || !strings.Contains(string(output), "forced timeout") || strings.Contains(string(output), "panic:") {
 		t.Fatalf("timeout subprocess: err=%v output=%s", err, output)
+	}
+}
+
+func TestLifetimeParentDrainRejectsWorkerFailure(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestLifetimeParentDrainWaitsForDurability$", "-test.timeout=15s")
+	cmd.Env = append(os.Environ(), "SN_DRAIN_TEST_FORCE_PANIC=1")
+	output, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(output), "unexpected drain exit code 1") {
+		t.Fatalf("worker failure accepted: err=%v output=%s", err, output)
 	}
 }
