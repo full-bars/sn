@@ -338,8 +338,8 @@ func (lm *lifetimeMetrics) AddAll(pqeOpens, clasOpens, contractsUp, contractsDen
 	lm.ContractsDeny += contractsDeny
 	lm.ProxiesRecov += proxiesRecov
 	lm.ProxiesLost += proxiesLost
-	lm.BillableBytes += billableBytesDelta
-	lm.MovedBytes += movedBytesDelta
+	lm.BillableBytes = saturatingAddUint64(lm.BillableBytes, billableBytesDelta)
+	lm.MovedBytes = saturatingAddUint64(lm.MovedBytes, movedBytesDelta)
 	lm.pending.add(lifetimeTotals{
 		PQEOpens:      pqeOpens,
 		ClasOpens:     clasOpens,

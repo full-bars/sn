@@ -2,6 +2,7 @@ package miner
 
 import (
 	"errors"
+	"math"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -568,5 +569,27 @@ func TestLifetimeBillableFlipPerDirectionNoWrapOverflow(t *testing.T) {
 	bill, moved = f.foldSingle("p1", bw, now.Add(2*time.Second))
 	if bill != 3 || moved != 4 {
 		t.Fatalf("foldSingle across uint64 Rx+Tx wrap = %d/%d, want 3/4", bill, moved)
+	}
+}
+
+// A stored total beside the ceiling saturates on both paths: the replayed
+// delta add and the live traffic add. The traffic fold already saturates, and
+// a wrap would leave one path a whole range behind the other.
+func TestLifetimeTotalsSaturateAtTheCeiling(t *testing.T) {
+	replayed := lifetimeTotals{BillableBytes: math.MaxUint64 - 1, MovedBytes: math.MaxUint64 - 2}
+	replayed.add(lifetimeTotals{BillableBytes: 5, MovedBytes: 5})
+	if replayed.BillableBytes != math.MaxUint64 || replayed.MovedBytes != math.MaxUint64 {
+		t.Fatalf("replayed totals = %d/%d, want both at the ceiling", replayed.BillableBytes, replayed.MovedBytes)
+	}
+
+	store := withLifetimeStore(t)
+	store.mu.Lock()
+	store.BillableBytes = math.MaxUint64 - 1
+	store.MovedBytes = math.MaxUint64 - 1
+	store.mu.Unlock()
+	store.AddTraffic(2, 2)
+	bill, moved := store.TrafficTotals()
+	if bill != math.MaxUint64 || moved != math.MaxUint64 {
+		t.Fatalf("live totals = %d/%d, want both at the ceiling", bill, moved)
 	}
 }

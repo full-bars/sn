@@ -66,8 +66,10 @@ func (t *lifetimeTotals) add(d lifetimeTotals) {
 	t.ContractsDeny += d.ContractsDeny
 	t.ProxiesRecov += d.ProxiesRecov
 	t.ProxiesLost += d.ProxiesLost
-	t.BillableBytes += d.BillableBytes
-	t.MovedBytes += d.MovedBytes
+	// The traffic fold saturates these two, so a replayed delta must too or a
+	// total near the ceiling wraps to a small value on one path only.
+	t.BillableBytes = saturatingAddUint64(t.BillableBytes, d.BillableBytes)
+	t.MovedBytes = saturatingAddUint64(t.MovedBytes, d.MovedBytes)
 }
 
 func (t *lifetimeTotals) addOperationalOnly(d lifetimeTotals) {
