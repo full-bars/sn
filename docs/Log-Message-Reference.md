@@ -14,6 +14,7 @@ This page lists the log line prefixes the provider emits. Prefixes mirror the su
 | `[direct]` | Direct providing (no proxy) status |
 | `[earn]` | Per-minute earning windows: billable_1m, billable_5m, billable_15m, billable_60m |
 | `[encryption]` | Packet encryption subsystem events |
+| `[family]` | Control connection address family: a demotion, its removal, or a clear after a network change |
 | `[gossip]` | Extender mesh: node startup identity, peer connections, applied records |
 | `[health]` | Health heartbeat: uptime, profile, heap, sys, connections |
 | `[hot-restart]` | Hot-restart enablement and trigger events |
@@ -24,7 +25,7 @@ This page lists the log line prefixes the provider emits. Prefixes mirror the su
 | `[init]` | Startup initialization phases |
 | `[jwt]` | JWT lifecycle: mint, refresh, expiry warnings |
 | `[jwt-store]` | Client JWT store: persist, prune, reload |
-| `[lifetime]` | Process-lifetime metric snapshots |
+| `[lifetime]` | All-time counter summary and lifetime store warnings |
 | `[mem]` | Memory pressure monitor |
 | `[metrics]` | Prometheus metrics endpoint events |
 | `[no-direct]` | Direct providing disabled notices |
@@ -39,6 +40,7 @@ This page lists the log line prefixes the provider emits. Prefixes mirror the su
 | `[proxy][cleanup]` | Proxy cleanup pass: automatic removal, degraded threshold, proxy lock and state write warnings |
 | `[relay]` | Relay connection events |
 | `[report]` | Leftover bandwidth report posts. The hub that received them was removed, so you should not see these on a normal setup. |
+| `[security]` | Provider-local guard observations. The platform-observed address count is V(1) detail |
 | `[session]` | Identity session events |
 | `[profit]` | Profit heartbeat: earning yes/no, clients, rate |
 | `[startup]` | Startup phase markers, the Ready summary, and the extender head-start line |
@@ -56,6 +58,9 @@ This page lists the log line prefixes the provider emits. Prefixes mirror the su
 
 ## Lines added or changed in this release
 
+- **Lifetime summary.** `♾️⚖️ [lifetime] all-time (<since>): post-quantum=<n> classical=<n> contracts_acquired=<n> proxies_recovered=<n> lost=<n> billable_total=<bytes>` prints at most once per earn interval, and only when one of those counters moved. The parenthesized field says when the totals began, for example `since 2026-12-03 10:00 PST`; an approximated start adds `, start approximate, totals include earlier history`, and a store that never recorded one reads `since unknown`. The store warnings are `⚠️ [lifetime] corrupt lifetime metrics record in provider_state.db; degrading to zero: <error>`, `⚠️ [lifetime] corrupt legacy lifetime file <path>; degrading to zero: <error>`, `⚠️ [lifetime] lifetime store unavailable; continuing in memory: <error>`, and the unique-client pair `⚠️ [lifetime] corrupt unique-client metadata in provider_state.db; degrading to zero: <error>` and `⚠️ [lifetime] skipped <n> corrupt unique-client entry(ies) in provider_state.db`. A store that degrades to zero keeps serving; fix the file or restore a good copy with the provider stopped.
+- **Control connection family.** `[family]demote family=<4|6> strikes=<n> for=<duration>` marks a demotion; the wait starts at 5 minutes and doubles on each further strike up to 6 hours. `[family]undemote family=<n> (contradicted)` means later evidence removed it, and `[family]clear (network changed)` means a network change dropped everything learned. A demotion narrows the API and connect dials to the other family for its duration.
+- **Provider-local refusals are silent.** A refused packet writes no log line. The guard's platform-observed addresses print a count only at V(1): `[security] <client tag> observed addresses count=<n>`. The reason string is not written anywhere in this line; the provider diagnostics a client reads carry the blocked packet and byte counts and the policy generation instead.
 - **IPv6 pin of a proxied slot.** `🌐 [ipv6] proxy:<host>:<port>: IPv6 pin on (the proxy reaches the platform over IPv6)` is printed when a slot joins the pinned set, and `🌐 [ipv6] proxy:<host>:<port>: IPv6 pin off` when it leaves. Both print at default verbosity. A pin that keeps failing in service prints `🌐 [ipv6] proxy:<host>:<port>: 3 IPv6 dials failed through the proxy while it carried IPv4; recording no`. The probe detail is V(2): `[ipv6] proxy:<host>:<port>: probe yes (v4 control yes, v6 yes)`. The pin dials through the slot's proxy, so it runs on a host that has no IPv6 of its own.
 - **Control-plane tally.** One line per wave replaces one warning per slot: `⚠️ [control] 465 of 465 identities authenticated but not control-connected after 1m; oldest 3m12s; sample: 203.0.113.9:1081, 198.51.100.4:1081`. It prints when the not-connected count changes and repeats an unchanged count at most every five minutes, so a single stuck slot cannot print for the life of the process. `oldest` is the longest wait of a slot that authenticated and has not dialed, not the process's uptime. The sample names each proxy address once: several slots can sit behind one address, and a per-identity sample spent its slots repeating that address and hid how broad the problem was.
 - **Identity outcomes are counted, not printed per slot.** The startup summary gains a clause only when an identity was decided in this start: `; identity: 12 minted new, 3 minted replacement, 4 adopted, 0 revoked`. A start that reused every saved identity prints exactly the line it printed before, so nothing new appears on a healthy host. When the platform rejects the identities the pool presented past `max(3, 5% of them)`, one warning follows: `⚠️ [identity] 37 of 500 saved identities were replaced or refused this start (threshold 25); check first that the state directory is the one holding the identities (wrong mount, a restore older than the identities, permissions), then whether the platform is refusing identities that used to work`. The decision is made when the last slot resolves, never at the first heartbeat: a rate over the slots that happened to come up first is not a rate over the pool. A start that finds no saved identity at all raises no warning, because a first start mints every identity by design; that case is visible as `0 reused, N new` in the same summary. Per-slot detail — which slot, which outcome, the reason, the time — is appended to the `identity_events` record in `provider_state.db` (bounded at 2000) rather than to the log. A host running with hot restart off mints every identity by contract on every start, so that path writes no per-slot event: there the tally's `0 reused, N new` is the count.

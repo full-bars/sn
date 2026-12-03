@@ -9,7 +9,7 @@ This page lists the top-level folders, grouped by what they are for. The sibling
 | Path | What it is |
 |---|---|
 | `cli/miner/` | Entry point of the provider program (`main.go`). The Docker image and the release archives ship this binary as `provider`. |
-| `miner/` | The library behind `cli/miner/`: proxy handling, health checks, hot reload, hot swap, metrics and the control socket. It also holds the subnet miner code, the `provider fleet` commands and the mainnet fleet storage preparation (`miner/fleet_storage_unix.go`). |
+| `miner/` | The library behind `cli/miner/`: proxy handling, health checks, hot reload, hot swap, metrics and the control socket. It also holds the subnet miner code, the `provider fleet` commands and the mainnet fleet storage preparation (`miner/fleet_storage_unix.go`). Lifetime traffic and unique client counters are in `miner/lifetime_metrics.go`, `miner/lifetime_clients.go` and `miner/lifetime_journal.go`, and the provider-local observed address is published by `miner/provider_observed.go`. |
 | `cmd/urnet-tools/` | Entry point of `urnet-tools`, the command line tool that starts, stops, updates and checks a provider. |
 | `cmd/urnet-docker/` | Entry point of `urnet-docker`, the same kind of tool for providers that run in Docker containers. |
 | `cmd/fake-provider/` | A stand-in provider used by the CI lifecycle tests. |
@@ -25,7 +25,7 @@ This page lists the top-level folders, grouped by what they are for. The sibling
 | `.github/scripts/` | The CI helpers. They include the installer, systemd, OpenRC, FreeBSD and distro smoke harnesses, the ClamAV scan, the churn soak helpers (`soak-growth.sh`, `soak_settled.py` and `check-churn-reload.py`) and the script that refreshes the Bittensor live numbers. |
 | `deploy/` | A systemd unit for the provider, and the policy files for the test and main networks. |
 | `fake-release-server/` | A built binary of the fake release server that the installer tests use. Its source is in `scripts/ci/fake-release-server/`. |
-| `releases/` | Release notes. Draft the next sn body as `next-sn.md`; at tag time use `releases/<tag>.md`, which the release workflow reads. |
+| `releases/` | Release notes. Draft the next sn body as `releases/next-<month>.md`, currently `releases/next-2026-12.md`; at tag time use `releases/<tag>.md`, which the release workflow reads. |
 
 > [!NOTE]
 > `cmd/provider/` and the `provider/` package were removed in commit `d79c04bf2`, which archived the relay. The provider entry point is now `cli/miner/` and its library is `miner/`. `Dockerfile.miner` was also removed, in commit `0d8c4604c`. `Dockerfile` is now the only image build. If a script or document still builds `./cmd/provider/` or tests `./provider/...`, switch it to the commands under [Build and test](#build-and-test).

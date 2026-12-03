@@ -172,6 +172,24 @@ The auth series are read from `auth_backoff.json` in the state directory, so
 the counters survive a restart without a second store. They are exported at
 zero before the first failure, so panels and alerts have a stable series.
 
+## Lifetime counters
+
+The `urnet_lifetime_*` family reads the persisted store, so the values survive a restart, a reboot and a hot swap. See [Configuration](Configuration#-lifetime-counters) for where the store lives and how to reset it.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `urnet_lifetime_sessions_total` | counter | `encryption` | Lifetime sessions opened, split by `pqe` and `classical` |
+| `urnet_lifetime_contracts_total` | counter | `result` | Lifetime contract outcomes. Only `acquired` is exported: the miner has no denial source, so a denied series would read as zero when nothing was refused |
+| `urnet_lifetime_proxies_total` | counter | `event` | Lifetime proxy transitions, `recovered` and `lost` |
+| `urnet_lifetime_billable_bytes_total` | counter | | Lifetime billable bytes transferred |
+| `urnet_lifetime_start_timestamp_seconds` | gauge | | When the counters began accumulating; absent before the first store write |
+| `urnet_lifetime_start_approximate` | gauge | | `1` when the start predates tracking, so the totals cover earlier history |
+| `urnet_lifetime_errors_total` | counter | `category` | Persistent error counts by category |
+
+A reset moves the values down in one scrape. Plot the value itself to see it. `rate()` treats the drop as a counter restart and keeps working, so a rate panel cannot show that the reset happened.
+
+The unique client counts are not exported as metrics. The control socket's `snapshot` command carries them as `unique_clients` (`lifetime`, `hour`, `day` and `since`), together with `traffic.lifetime_total_bytes`. `urnet-tools top` shows the billable lifetime total in its traffic block.
+
 ## Reading the pool health line
 
 `[health][proxies]` is one line per interval, and every field is a count of

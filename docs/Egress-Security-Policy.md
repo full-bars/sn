@@ -6,24 +6,41 @@ is no forked copy in this repo. Layered checks run in order on egress (and the
 CFAA source check on ingress); the first layer that decides wins. Verdicts
 (`ip_security.go`): **allow**, **drop**, or **incident** (drop + reported).
 
-**0. SMTP policy (`ip_smtp_policy.go`)** — runs ahead of CFAA. Port 25 is
+**0. SMTP policy (`ip_smtp_policy.go`)**: runs ahead of the destination rules. Port 25 is
 local-only; 465 must open with a TLS ClientHello; 587 allows only bounded
 negotiation until STARTTLS → ClientHello. Per-flow state bounded at 1024 flows
 (`smtpMaxFlowCount`); violations reset and count.
 
-**1. CFAA endpoint reputation (`ip_security_cfaa.go`)** — packed, sorted,
+**1. Destination rules (`ip_security_public.go`, `ip_security_local.go`)**: only
+public unicast destinations pass. In the provider role the destination must also
+be not local to the provider host: every public interface address and the prefix
+around each IPv6 one (default `/56`), the public addresses the platform observes
+for this host, the addresses in `URNETWORK_PUBLIC_IP`, and the service anycast
+addresses (`192.0.0.9`, `192.0.0.10`, `2001:1::1`, `2001:1::2`, `2001:1::3`). A
+local destination is an `incident` with reason `provider-local`. Before the first
+interface read succeeds the guard fails closed with a `drop` and reason
+`provider-local-unknown`, because the consumer did nothing wrong. Same-network
+(`ProvideMode_Network`) traffic bypasses the destination rules.
+
+The rule is applied twice: when the packet arrives, and again at the NAT socket
+(`ip_security_nat_dial.go`), because a host address can change in between. The
+extender role judges its forward dials with the same rule through the dialer's
+control (`ip_security_dial.go`), so a forwarded name that resolves to this host or
+its LAN is refused before a socket connects.
+
+**2. CFAA endpoint reputation (`ip_security_cfaa.go`)**: packed, sorted,
 non-overlapping blocklist of abused IP ranges, generated at build time from
-threat feeds (pinned build: 46,789 IPv4 + 604 IPv6 prefixes). Blocked
+threat feeds (pinned build: 42,808 IPv4 + 617 IPv6 prefixes). Blocked
 destinations are refused on the egress hot path and on ingress.
 
-**2. DMCA stateful inspection (`ip_security_dmca.go`)** — drops BitTorrent on
+**3. DMCA stateful inspection (`ip_security_dmca.go`)**: drops BitTorrent on
 all ports: BEP 3 peer-wire/HTTP tracker, BEP 5 DHT (KRPC), BEP 15 UDP tracker,
 BEP 29 uTP. Plaintext signature → incident; entropy heuristic on encrypted
 payloads backstops obfuscated BitTorrent (MSE/PE over TCP, uTP over UDP).
 
-**3. Web-standard matcher (`ip_security_webstandard.go`)** — clean-room RFC
+**4. Web-standard matcher (`ip_security_webstandard.go`)**: clean-room RFC
 recognizers for TLS (RFC 8446/5246), DTLS (6347/9147), QUIC (9000/9369), STUN
 (5389) exempt legitimate encrypted traffic from the entropy heuristic.
 
-The policy is compiled into the library and is **not tunable at runtime** — it
+The policy is compiled into the library and is **not tunable at runtime**: it
 cannot be misconfigured away. Fork divergences are recorded in FORK_CHANGES.md.

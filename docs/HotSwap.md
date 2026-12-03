@@ -81,6 +81,10 @@ The old process closes its control socket and releases its state store before it
 
 If the socket cannot be rebound, the failure is logged as `Failed to restore control socket after aborted handoff` and joined to the handoff error, so `urnet-tools update` reports it instead of showing a handoff that merely did not happen. A provider that is already shutting down does not rebind. If the candidate still holds `provider_state.db` when the parent tries to reopen it, the parent keeps serving and its state writes fail until the candidate exits, and the log says so.
 
+## Lifetime data during a handoff
+
+The old process hands its lifetime counters to the new one before it exits. After the new process takes `provider_state.db`, the draining parent writes small delta files beside it, `lifetime-delta-<id>.json` and `lifetime-clients-delta-<id>.json`. The successor replays each file once and deletes it, so a restart in the middle of a drain cannot lose or double count the traffic. The parent also waits for its slots to fold their final counters before it flushes. Do not remove these files by hand while a handoff is running. See [Lifetime counters](/full-bars/sn/wiki/Configuration#-lifetime-counters).
+
 ## Windows
 
 HotSwap is declined on Windows in this release, before any candidate is started. The bundled Windows supervisor waits on the original miner command and returns when it exits cleanly, so after a takeover the new provider would not be supervised: the service could stop while a provider is still running, or leave no provider at all. The CLI preflight reports the decline before it contacts the provider, and the provider refuses the handoff itself with `hot-swap not supported: supervisor adoption is not implemented on Windows in this release, so the running provider stays as it is`. Unix behaviour is unchanged.

@@ -29,17 +29,47 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 
 ---
 
+## Lifetime counters in the provider store
+
+**Purpose**: Keep all-time traffic and client counts across a restart, a reboot, an update and a hot swap, in the single bbolt store the provider already owns, without a second file that can fall out of step.
+
+**Files added**: `miner/lifetime_clients.go`, `miner/lifetime_clients_test.go`, `miner/lifetime_journal.go`, `miner/lifetime_journal_test.go`, `miner/lifetime_drain_durability_test.go`.
+
+**Files changed**: `miner/lifetime_metrics.go`, `miner/state_store.go`, `miner/hotswap.go`, `miner/metrics_persist.go`, `miner/control_socket.go`, `miner/control_report.go`, `miner/control_report_miner.go`, `miner/run.go`, `miner/slot_join.go`, `miner/provider_billing.go`, `miner/contract_metrics.go`, `CHANGELOG.md`, `docs/Configuration.md`, `docs/Monitoring.md`, `docs/Log-Message-Reference.md`, `docs/HotSwap.md`, `docs/urnet-tools-go.md`, `releases/next-2026-12.md`.
+
+**Behavior**:
+- **Store move**: Billed and moved totals live in the `state` bucket of `provider_state.db` under `lifetime_metrics`. A legacy `lifetime_metrics.json` is read once when bbolt holds no record, imported, and left on disk. A store written before the moved total existed starts that total at zero.
+- **Unique clients**: A `lifetime_clients` bucket holds 32-byte SHA-256 digests of lowercase client IDs with their last-seen time, plus a metadata record with the tracking start, a reset generation and bounded replay markers. It counts all time, the last hour and the last day, writes only dirty keys, and flushes at most every 10 seconds.
+- **Handoff**: After the successor takes the store, the draining parent publishes `lifetime-delta-<id>.json` and `lifetime-clients-delta-<id>.json` files that the successor replays once and deletes. The parent is retained until its slots fold their final counters and the handoff is safe.
+- **Reset**: `reset_lifetime_traffic` zeroes billed and moved totals and advances the traffic generation; operational counters stay. `reset_unique_clients` clears the client set and advances the reset generation. Both require the value `RESET`.
+- **Report**: The `snapshot` control reply carries `unique_clients` and `traffic.lifetime_total_bytes`. The `urnet_lifetime_*` metrics read the same store.
+
+---
+
+## Control connection family fallback
+
+**Purpose**: Make an IPv4 or IPv6 demotion follow real path evidence, so a failed name lookup or a name only one family can serve does not keep a family demoted for hours.
+
+**Files changed**: `go.mod`, `go.sum` (the `connect` and `sdk` pins).
+
+**Behavior**: A DNS timeout no longer counts as a path failure, and Windows unreachable errors count as they do on POSIX. A demotion is not extended by dials that began before it. A name that only the demoted family resolves clears the demotion and redials without narrowing. The backoff starts at 5 minutes and doubles to 6 hours.
+
+---
+
 ## Security hardening in the connect pin
 
-**Purpose**: Bound per-peer resource usage, tighten DNS carrier parsing, reject forged legacy contract MACs after the cutover date, and exclude eight additional reserved IPv6 ranges in the pinned `connect` library.
+**Purpose**: Bound per-peer resource usage, tighten DNS carrier parsing, reject forged legacy contract MACs after the cutover date, exclude eight additional reserved IPv6 ranges, enforce required post-quantum sessions, and guard provider-local destinations in the pinned `connect` library.
 
-**Files changed**: `go.mod`, `go.sum`, `scripts/mainnet-release-build/sources.go`, `scripts/mainnet-release-build/sources_test.go`, `scripts/source-graph/source_graph_test.go` (updating the `connect` and `sdk` pins).
+**Files changed**: `go.mod`, `go.sum`, `miner/provider_observed.go`, `miner/provider_observed_test.go`, `miner/run.go`, `scripts/mainnet-release-build/sources.go`, `scripts/mainnet-release-build/sources_test.go`, `scripts/source-graph/source_graph_test.go` (updating the `connect` and `sdk` pins and publishing `URNETWORK_PUBLIC_IP`).
 
 **Behavior**:
 - **Contract MAC cutover**: `VerifyStoredContract` rejects the legacy `HMAC(key, "")` tag form once `NetworkEventTimeChangeHmac` (`2026-09-01`) has passed. Current contract signatures are unaffected.
 - **DNS carrier bounds**: Request and response sections are bounded (up to 2 questions and 16 answers for carrier traffic, a 16-question parse ceiling for ordinary DNS). Fragment sizes are capped, section counts are checked before parser allocation, ordinary multi-question queries still reach the other-DNS handler, malformed inputs return an error instead of stalling the worker, and the pump header label must decode to the full 18 bytes.
 - **IPv6 range subtraction**: `security/main.go` subtracts eight more reserved IPv6 ranges (`100:0:0:1::/64`, `2001::/32`, `2001:2::/48`, `2001:10::/28`, `3ffe::/16`, `3fff::/20`, `5f00::/16`, `fec0::/10`) from the blocklist feed so feed entries that overlap them no longer cover them.
 - **Peer caps with a memory rule**: Each peer handshake inbox is bounded at 512 KiB. `MaxSessionCount` and `MaxPeerSequenceCount` default to 1 slot per MiB of effective RAM (from cgroup v2, cgroup v1, or host total), with a floor of 4096 (also used when RAM is unreadable) and a ceiling of 32768. Control sources never count and bypass these limits, live peers that retry are not refused at the limit, retiring workers count until exit, and refused peers release their queue budget. Because the session layer defaults to `EncryptionModeOff`, `MaxSessionCount` applies only when it is enabled (refusing new peers in Opportunistic and Required mode with no plaintext fallback), while `MaxPeerSequenceCount` and the 512 KiB handshake bound apply in every mode.
+- **Required post-quantum sessions**: A session in `EncryptionModeRequired` allows TLS 1.3 with a post-quantum key exchange only. The config it presents refuses a TLS 1.2 ceiling or a `GetConfigForClient` callback, and the completed handshake is checked again for version and group. A provider advertises post-quantum support only when its server config can deliver it, and a required client turns the companion reply off for its own session.
+- **Provider-local destinations**: The provider role refuses destinations that are the host's own public interface addresses, the prefix around each IPv6 one (default `/56`), the platform-observed public addresses, `URNETWORK_PUBLIC_IP`, or the service anycast addresses. The packet check runs first and the NAT rechecks the numeric destination at the socket. The extender role judges its forward dials with the same rule. `miner/provider_observed.go` publishes `URNETWORK_PUBLIC_IP` at startup.
+- **Blocklist data set**: The CFAA and blocker tables move to the upstream 2026-12-01 data set. The blocker's signed-update reader is present but has no compiled key, so nothing is fetched or read in this build.
 
 ---
 

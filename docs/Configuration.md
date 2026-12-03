@@ -79,7 +79,7 @@ The startup runtime-tuning line reports the live GOGC value. If it differs from 
 | `ENABLE_VNSTAT` | - | **Removed.** The image installs no vnStat and serves no port 8080, so this does nothing. See [Docker Deployment](/full-bars/sn/wiki/Docker-Deployment). |
 | `ENABLE_IP_CHECKER` | - | **Not in this image.** The IP-checker script is not packaged, so nothing prints your public IP at startup. |
 | `/metrics` endpoint | auto (`9100`-`9103`) | The Prometheus metrics endpoint is enabled by default. In auto mode the listener binds loopback plus every Tailscale IPv4 address on bare metal, and every interface inside a container only when every address it holds is private or unique-local (a container that shares a publicly addressed network stays on loopback plus Tailscale), trying the first free port in `9100`-`9103`. Scrape `http://<host>:<port>/metrics` from Prometheus or any compatible collector. Override the bind address with `URNETWORK_METRICS=ip:port`; disable with `urnet-tools metrics off`. |
-| `URNETWORK_PUBLIC_IP` | `<auto-detected>` | Set by the Docker startup scripts from `ip.me`, or by the operator. The miner reads it at startup and gives it to the provider-local security guard, so remote client traffic to that address is refused. It does not change the actual egress IP. Node labels are not implemented in this line; see [Node-Identity.md](/full-bars/sn/wiki/Node-Identity). |
+| `URNETWORK_PUBLIC_IP` | `<auto-detected>` in Docker, otherwise unset | A public address this host is reachable from, for example the NAT gateway in front of a home link. The Docker startup scripts set it from `ip.me`. The provider adds it to the [provider-local guard](#-provider-local-destinations), so a remote client cannot reach the router or the host through that address. Accepts one address or a comma-separated list of IPv4 and IPv6 addresses; an entry that does not parse is ignored. It does not change the actual egress IP. Node labels are not implemented in this line; see [Node-Identity.md](/full-bars/sn/wiki/Node-Identity). |
 | `URNETWORK_HEALTH_INTERVAL` | `5m` | How often the health heartbeat pulses: one `[health]` log line per pulse, plus the `heartbeat:` line it publishes into `proxy_health.state` (the stamp an external monitor checks to tell a wedged process from a quiet one — a heartbeat older than its own `stale_after` means the pulse loop stopped). Carries uptime, heap/sys MiB, goroutine, proxy and client counts. Accepts Go duration strings such as `10m` or `1h`. Minimum `1m`: a smaller duration is raised to `1m`, and only an unparseable value falls back to `5m`. |
 | `URNETWORK_PPROF` | - | An explicit override of the diagnostics address, for example `127.0.0.1:6060`. Loopback diagnostics are on by default at `127.0.0.1:6060` through the `pprof` setting (`urnet-tools set pprof off` turns them off, `urnet-tools set pprof 127.0.0.1:7000` moves them). When this variable is set it decides the address and the `pprof` setting waits. Only literal loopback IPs are accepted. |
 | `URNETWORK_PROXY_BENCHMARK` | - | **Not implemented in this line.** Nothing in the tree reads this variable, so setting it enables no per-proxy latency probes. |
@@ -135,6 +135,7 @@ cat ~/.urnetwork/events.log
 | :--- | :--- |
 | `~/.urnetwork/provider.sock` | Unix domain socket, owner-only `0600`. The live control plane `urnet-tools` talks to. |
 | `~/.urnetwork/provider_state.json` | Persisted runtime state. The provider is its single writer (atomic temp file + rename). |
+| `~/.urnetwork/provider_state.db` | bbolt store. Holds the lifetime totals, the unique client digests, the identity event record, the settings and the extender activation. The provider is its only writer and holds an exclusive lock while it runs. See [Lifetime counters](#-lifetime-counters). |
 | `~/.urnetwork/pending_overrides.json` | Queue for changes made while the provider is stopped. Flock-guarded, merged atomically on the next start, then removed. |
 
 ```bash
@@ -288,6 +289,32 @@ Control sources never count toward `MaxPeerSequenceCount` and bypass them. A liv
 count until they exit, and refused peers release their queue budget.
 
 The limits apply to each client, because every client owns its own receive buffer and session manager. A process that runs several clients applies them to each client separately, so the memory rule bounds one client and not the whole process.
+
+## 🔐 Provider-local destinations
+
+The provider role refuses remote client traffic to addresses that belong to the provider's own host or its links. The rule ships in the pinned `connect` library and has no on or off switch.
+
+- **Blocked:** every public address on every interface, up or down; the local IPv6 prefix around each IPv6 address (default `/56`); the public addresses the platform observes for this host, which behind a NAT is the router's public address; the addresses in `URNETWORK_PUBLIC_IP`; and the service anycast addresses `192.0.0.9`, `192.0.0.10`, `2001:1::1`, `2001:1::2` and `2001:1::3`.
+- **Checked at the packet and at the socket.** The packet check runs first. The NAT dials the numeric destination again before it opens a socket, because a host address can change in between.
+- **Extender forwards.** A forward dial of the extender role is judged after the name resolves, so a name that points at this host or its LAN is refused before a socket connects.
+- **Reasons.** A known local address is refused with `provider-local` and an abuse incident. Before the first interface read succeeds, traffic drops with `provider-local-unknown` and no incident, because the consumer did nothing wrong.
+- **Not blocked.** Same-network (`Network` mode) traffic bypasses the guard, so a user's own devices still reach their own LAN. The client role has no guard.
+- **Fresh addresses.** The address snapshot refreshes every 30 seconds and about a second after a network change. A failed later read keeps the last good snapshot.
+- **No local signal.** A refused packet is not written to the provider log and adds no metric in this line. The provider diagnostics a client reads carry the blocked packet and byte counts and the policy generation, not the reason string.
+
+Do not point a client at the provider host as a test. Use a destination on another network.
+
+## 🧮 Lifetime counters
+
+The provider keeps all-time counters in `provider_state.db` (bbolt). They survive a restart, a reboot, an update and a hot swap.
+
+- **Traffic.** Billed and moved byte totals. An older build wrote them to `lifetime_metrics.json`; the first start imports that file once and leaves it on disk. A store that predates moved totals starts that total at zero.
+- **Operational counters.** Sessions by encryption, acquired contracts, and proxy recovered and lost transitions. `/metrics` exports them as the `urnet_lifetime_*` family, with the start time and an approximate flag; see [Monitoring](Monitoring#lifetime-counters).
+- **Unique clients.** Distinct client IDs for all time, the last hour and the last day. The store keeps a SHA-256 of each ID and not the ID itself, and writes at most every 10 seconds.
+- **Flush.** Traffic totals flush at most every 5 minutes and on exit. A hot swap hands the totals to the successor before the old process exits.
+- **Where to read them.** The traffic block of `urnet-tools top` shows the billable lifetime total. The control socket's `snapshot` command carries `unique_clients` and `traffic.lifetime_total_bytes`.
+- **Reset.** `reset_lifetime_traffic` zeroes the billed and moved totals and starts a new traffic generation; the operational counters stay. `reset_unique_clients` clears the client set. Both are control-socket commands and require the value `RESET`.
+- **Restore.** The store is single-writer. Stop every provider process before you restore an older copy, or the running process writes its own totals back.
 
 ## 🎛️ Profile Selection
 
