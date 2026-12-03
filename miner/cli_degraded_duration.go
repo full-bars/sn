@@ -18,6 +18,9 @@ func liftDegradedDuration(args []string) ([]string, string) {
 	out := slices.Clone(args)
 	duration := ""
 	for i, arg := range out {
+		if arg == "--" {
+			break
+		}
 		if value, ok := strings.CutPrefix(arg, "--degraded="); ok && value != "" {
 			out[i] = "--degraded"
 			duration = value

@@ -2,6 +2,7 @@ package miner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -330,17 +331,17 @@ func shedProxiesFromSources(state *ProxyState, addrsBySource map[string][]string
 	return removeProxiesAndReload(state, addrsBySource, false)
 }
 
-// forgetProxyStateEntries deletes removed identities from proxy.state. A file
-// entry is only removed when there is a file source to remove it from. The
-// caller holds the cross-process proxy lock.
-func forgetProxyStateEntries(fileSource string, addrsBySource map[string][]string) error {
+// forgetProxyStateEntries deletes removed identities from proxy.state and
+// returns what it deleted. A file entry is only removed when there is a file
+// source to remove it from. The caller holds the cross-process proxy lock.
+func forgetProxyStateEntries(fileSource string, addrsBySource map[string][]string) (map[string]ProxyEntry, error) {
 	proxyStateMu.Lock()
 	defer proxyStateMu.Unlock()
 	state, err := readProxyState()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	changed := false
+	forgotten := map[string]ProxyEntry{}
 	for source, keys := range addrsBySource {
 		switch {
 		case source == "url" || source == "internal":
@@ -349,16 +350,55 @@ func forgetProxyStateEntries(fileSource string, addrsBySource map[string][]strin
 			continue
 		}
 		for _, key := range keys {
-			if _, ok := state.Proxies[key]; ok {
+			if entry, ok := state.Proxies[key]; ok {
+				forgotten[key] = entry
 				delete(state.Proxies, key)
-				changed = true
 			}
 		}
 	}
-	if !changed {
+	if len(forgotten) == 0 {
+		return nil, nil
+	}
+	if err := writeProxyState(state); err != nil {
+		return nil, err
+	}
+	return forgotten, nil
+}
+
+// restoreProxyStateEntries puts forgotten entries back, so that a removal the
+// running provider was never told about can be run again.
+func restoreProxyStateEntries(entries map[string]ProxyEntry) error {
+	if len(entries) == 0 {
 		return nil
 	}
+	release, err := acquireProxyLockWithRetry()
+	if err != nil {
+		return fmt.Errorf("could not acquire proxy lock: %w", err)
+	}
+	defer release()
+	proxyStateMu.Lock()
+	defer proxyStateMu.Unlock()
+	state, err := readProxyState()
+	if err != nil {
+		return err
+	}
+	if state.Proxies == nil {
+		state.Proxies = map[string]ProxyEntry{}
+	}
+	for key, entry := range entries {
+		if _, ok := state.Proxies[key]; !ok {
+			state.Proxies[key] = entry
+		}
+	}
 	return writeProxyState(state)
+}
+
+func notifyProxyReload() error {
+	reloadPath, err := proxyReloadPath()
+	if err != nil {
+		return fmt.Errorf("could not determine reload path: %w", err)
+	}
+	return writeReloadTrigger(reloadPath)
 }
 
 func removeProxiesAndReload(state *ProxyState, addrsBySource map[string][]string, forget bool) error {
@@ -371,8 +411,9 @@ func removeProxiesAndReload(state *ProxyState, addrsBySource map[string][]string
 	if err := removeProxiesLocked(state, addrsBySource); err != nil {
 		return err
 	}
+	var forgotten map[string]ProxyEntry
 	if forget {
-		if err := forgetProxyStateEntries(state.Source, addrsBySource); err != nil {
+		if forgotten, err = forgetProxyStateEntries(state.Source, addrsBySource); err != nil {
 			return fmt.Errorf("could not update proxy.state: %w", err)
 		}
 	}
@@ -381,11 +422,10 @@ func removeProxiesAndReload(state *ProxyState, addrsBySource map[string][]string
 	// provider's reload() can acquire it. The deferred release is a no-op
 	// (sync.Once idempotent guard in acquireProxyLockAt).
 	release()
-	reloadPath, err := proxyReloadPath()
-	if err != nil {
-		return fmt.Errorf("could not determine reload path: %w", err)
+	if err := notifyProxyReload(); err != nil {
+		return errors.Join(err, restoreProxyStateEntries(forgotten))
 	}
-	return writeReloadTrigger(reloadPath)
+	return nil
 }
 
 // evictProxyURLAddress permanently removes address from the URL cache and

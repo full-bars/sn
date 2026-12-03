@@ -1,6 +1,8 @@
 package miner
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -97,9 +99,52 @@ func TestRemoveDeadDegradedDurationIsAccepted(t *testing.T) {
 		t.Fatalf("--degraded = %q, want 168h", got)
 	}
 
+	// everything after -- is a literal argument
+	literal := []string{"proxy", "auth", "add", "alice", "--", "remove-dead", "--degraded=24h"}
+	if args, duration := liftDegradedDuration(literal); duration != "" || args[6] != "--degraded=24h" {
+		t.Fatalf("rewrote a literal argument: %v %q", args, duration)
+	}
+
 	// other commands are left alone, so their unknown flags are still refused
 	other := []string{"proxy", "summary", "--degraded=1h"}
 	if args, duration := liftDegradedDuration(other); duration != "" || args[2] != "--degraded=1h" {
 		t.Fatalf("rewrote another command: %v %q", args, duration)
+	}
+}
+
+// If the reload trigger cannot be written, the running provider was never told.
+// The entries must come back so that running the command again retries it.
+func TestRemoveDeadProxiesKeepsStateWhenReloadTriggerFails(t *testing.T) {
+	withTempHome(t)
+	if err := writeProxyURLState(&ProxyURLState{Cache: map[string]ProxyURLEntry{"4.4.4.4:1080": {}}}); err != nil {
+		t.Fatal(err)
+	}
+	state := &ProxyState{Proxies: map[string]ProxyEntry{
+		"4.4.4.4:1080": {ID: 2, Health: "inactive", Source: "url"},
+	}}
+	if err := writeProxyState(state); err != nil {
+		t.Fatal(err)
+	}
+	reloadPath, err := proxyReloadPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a non-empty directory in the trigger's place makes the write fail
+	if err := os.MkdirAll(filepath.Join(reloadPath, "block"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lastReloadTriggerTime.Lock()
+	lastReloadTriggerTime.ts = time.Time{}
+	lastReloadTriggerTime.Unlock()
+
+	if err := removeDeadProxies(state, map[string][]string{"url": {"4.4.4.4:1080"}}); err == nil {
+		t.Fatal("the failed reload trigger was not reported")
+	}
+	after, err := readProxyState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := after.Proxies["4.4.4.4:1080"]; !ok {
+		t.Fatal("the entry is gone, so a retry has nothing to remove")
 	}
 }
