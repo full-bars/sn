@@ -2,6 +2,7 @@ package miner
 
 import (
 	"os"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -91,6 +92,12 @@ func TestInPlaceHandoffDrainsSlotTeardownBeforeTheFinalFlush(t *testing.T) {
 // and only then does it leave the pending count. The exec must see the fold
 // flushed.
 func TestContainerExecFlushesTheSlotTeardownFold(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// runHotSwapParentHandoff returns the unsupported-platform error
+		// before the container branch is reached, so this test can never run
+		// there. The wait tests above stay portable.
+		t.Skip("the in-place container handoff is not reachable on Windows")
+	}
 	testExtenderState(t)
 	resetLifetimeFoldState(t)
 	resetRetentionEventWriterForTest(t)
