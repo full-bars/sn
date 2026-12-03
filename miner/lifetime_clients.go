@@ -419,7 +419,7 @@ func (c *clientIdentityTracker) mergeLoaded(entries map[[32]byte]int64, now time
 	for digest, ts := range entries {
 		s := &c.shards[digest[0]]
 		s.mu.Lock()
-		if prev, exists := s.seen[digest]; !exists || ts > prev {
+		if prev, exists := s.seen[digest]; !exists || ts > prev || (clientIdentityStampAhead(prev, now.Unix()) && !clientIdentityStampAhead(ts, now.Unix())) {
 			if s.seen == nil {
 				s.seen = make(map[[32]byte]int64, 16)
 			}
@@ -825,7 +825,7 @@ func (c *clientIdentityTracker) applyClientJournalLocked(store *providerStore, j
 				}
 				if existing := cb.Get(digest[:]); len(existing) == 8 {
 					prev := int64(binary.BigEndian.Uint64(existing))
-					if prev >= ts {
+					if prev >= ts && !(clientIdentityStampAhead(prev, now.Unix()) && !clientIdentityStampAhead(ts, now.Unix())) {
 						appliedClients[digest] = prev
 						continue
 					}

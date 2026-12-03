@@ -1406,3 +1406,34 @@ func TestLifetimeLegacyReadFailureRetriesMigration(t *testing.T) {
 		t.Fatalf("migrated record = %+v, found=%v, err=%v", record, found, err)
 	}
 }
+
+func TestLifetimeClientJournalReplayCorrectsFutureTimestamp(t *testing.T) {
+	testExtenderState(t)
+	dir := filepath.Dir(lifetimeMetricsPath())
+	now := time.Date(2026, 12, 2, 15, 0, 0, 0, time.UTC)
+	tr := newClientIdentityTracker(dir)
+	tr.now = func() time.Time { return now }
+	tr.Observe("client", now.Add(2*time.Hour))
+	tr.Flush()
+	parent := newClientIdentityTracker("")
+	parent.Observe("client", now)
+	j, err := newLifetimeClientsJournal(parent.collectDirty(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := publishLifetimeClientsJournal(dir, j); err != nil {
+		t.Fatal(err)
+	}
+	if applyErr, cleanupErr := tr.replayClientJournalsLocked(providerStoreInstance(), dir, now); applyErr != nil || cleanupErr != nil {
+		t.Fatalf("replay: %v %v", applyErr, cleanupErr)
+	}
+	if got := tr.Snapshot(now).Day; got != 1 {
+		t.Fatalf("live replay count=%d, want 1", got)
+	}
+	restarted := newClientIdentityTracker(dir)
+	restarted.now = func() time.Time { return now }
+	restarted.initialize()
+	if got := restarted.Snapshot(now).Day; got != 1 {
+		t.Fatalf("reloaded replay count=%d, want 1", got)
+	}
+}
