@@ -295,9 +295,10 @@ func (self *contractOutcomeTotals) retire(slot int64) {
 	self.closed.forget(slot)
 }
 
-// observe folds one contract detail into the accounting. See
+// observe folds one contract detail into the accounting and reports whether
+// the detail passed the active-slot and closed-contract gates. See
 // contractOutcomeDirection.ContractDetailsChanged for the id gate.
-func (self *contractOutcomeTotals) observe(slot int64, feed contractFeed, id string, details *sdk.ContractDetails) {
+func (self *contractOutcomeTotals) observe(slot int64, feed contractFeed, id string, details *sdk.ContractDetails) bool {
 	key := contractKey{slot: slot, id: id}
 	self.mu.Lock()
 	defer self.mu.Unlock()
@@ -305,14 +306,14 @@ func (self *contractOutcomeTotals) observe(slot int64, feed contractFeed, id str
 		// A callback from a slot that has retired (see retire): it must not
 		// resurrect the slot's contract into the open book, and it is not
 		// work this process is providing any more.
-		return
+		return false
 	}
 	if self.closed.has(key) {
 		// Already closed: a duplicate tombstone, the second feed's tombstone
 		// for the same grant, or a detail that arrived after the SDK evicted
 		// the contract. The SDK's sequence guard is deleted with the contract,
 		// so nothing upstream filters these by the time they reach here.
-		return
+		return false
 	}
 	state, isOpen := self.open[key]
 	if details.Status == sdk.ContractStatusClosed {
@@ -322,18 +323,18 @@ func (self *contractOutcomeTotals) observe(slot int64, feed contractFeed, id str
 			// still a contract this provider acquired.
 			self.acquired += 1
 			self.closed.add(key)
-			return
+			return true
 		}
 		// The tombstone is this feed's final report. The same grant can be
 		// open on the other feed, in which case it is still one open contract.
 		state.open &^= feed.bit()
 		if state.open != 0 {
 			self.open[key] = state
-			return
+			return true
 		}
 		delete(self.open, key)
 		self.closed.add(key)
-		return
+		return true
 	}
 	if isOpen {
 		// Still open, re-reported by the next stats epoch (or by the other
@@ -341,7 +342,7 @@ func (self *contractOutcomeTotals) observe(slot int64, feed contractFeed, id str
 		// count of open contracts does not change, the bytes do.
 		state.merge(feed, details)
 		self.open[key] = state
-		return
+		return true
 	}
 	self.acquired += 1
 	if self.open == nil {
@@ -350,6 +351,7 @@ func (self *contractOutcomeTotals) observe(slot int64, feed contractFeed, id str
 	var opened contractOpenState
 	opened.merge(feed, details)
 	self.open[key] = opened
+	return true
 }
 
 // reading returns one consistent snapshot of the process accounting, plus
@@ -408,8 +410,9 @@ func (self *contractOutcomeDirection) ContractDetailsChanged(details *sdk.Contra
 	if details == nil || details.ContractId == nil {
 		return
 	}
-	observeContractUniqueClient(self.feed == contractFeedIngress, details)
-	self.totals.observe(self.slot, self.feed, details.ContractId.String(), details)
+	if self.totals.observe(self.slot, self.feed, details.ContractId.String(), details) {
+		observeContractUniqueClient(self.feed == contractFeedIngress, details)
+	}
 }
 
 // contractStatsSnapshot reports the process-wide contract accounting: how many

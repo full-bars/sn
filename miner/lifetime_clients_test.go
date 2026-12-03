@@ -247,3 +247,87 @@ func TestSnapshotAndControlSocketLifetimeResets(t *testing.T) {
 		t.Fatalf("unique_clients after reset = %+v, want 0/0/0", after.UniqueClients)
 	}
 }
+
+func TestUniqueClientsRejectsRetiredSlotAndClosedContractDetails(t *testing.T) {
+	testExtenderState(t)
+
+	localID, err := sdk.ParseId("99999999-9999-9999-9999-999999999999")
+	if err != nil {
+		t.Fatal(err)
+	}
+	retiredPeer, err := sdk.ParseId("11111111-1111-1111-1111-111111111111")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedPeer, err := sdk.ParseId("22222222-2222-2222-2222-222222222222")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tombstonePeer, err := sdk.ParseId("33333333-3333-3333-3333-333333333333")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cRetired, err := sdk.ParseId("10000000-0000-0000-0000-000000000010")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cClosed, err := sdk.ParseId("10000000-0000-0000-0000-000000000011")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cTombstone, err := sdk.ParseId("10000000-0000-0000-0000-000000000012")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	totals := &contractOutcomeTotals{}
+	retiredSlot := totals.register()
+	retiredDir := &contractOutcomeDirection{totals: totals, slot: retiredSlot, feed: contractFeedIngress}
+	totals.retire(retiredSlot)
+
+	// Late detail on a retired slot must not record a unique client.
+	retiredDir.ContractDetailsChanged(&sdk.ContractDetails{
+		ContractId:           cRetired,
+		Status:               sdk.ContractStatusOpen,
+		ContractTransferPath: sdk.NewTransferPath(retiredPeer, localID, nil),
+	})
+	if got := uniqueClients.Snapshot(time.Now()).Lifetime; got != 0 {
+		t.Fatalf("retired slot recorded unique client: lifetime=%d, want 0", got)
+	}
+
+	// Active slot: open then close contract, reset unique clients, then replay a duplicate tombstone.
+	activeSlot := totals.register()
+	activeDir := &contractOutcomeDirection{totals: totals, slot: activeSlot, feed: contractFeedIngress}
+	activeDir.ContractDetailsChanged(&sdk.ContractDetails{
+		ContractId:           cClosed,
+		Status:               sdk.ContractStatusOpen,
+		ContractTransferPath: sdk.NewTransferPath(closedPeer, localID, nil),
+	})
+	activeDir.ContractDetailsChanged(&sdk.ContractDetails{
+		ContractId:           cClosed,
+		Status:               sdk.ContractStatusClosed,
+		ContractTransferPath: sdk.NewTransferPath(closedPeer, localID, nil),
+	})
+	if err := uniqueClients.Reset(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// Duplicate close tombstone for an already-closed contract must be ignored.
+	activeDir.ContractDetailsChanged(&sdk.ContractDetails{
+		ContractId:           cClosed,
+		Status:               sdk.ContractStatusClosed,
+		ContractTransferPath: sdk.NewTransferPath(closedPeer, localID, nil),
+	})
+	if got := uniqueClients.Snapshot(time.Now()).Lifetime; got != 0 {
+		t.Fatalf("duplicate closed tombstone recorded unique client: lifetime=%d, want 0", got)
+	}
+
+	// First-seen tombstone on an active slot must remain eligible.
+	activeDir.ContractDetailsChanged(&sdk.ContractDetails{
+		ContractId:           cTombstone,
+		Status:               sdk.ContractStatusClosed,
+		ContractTransferPath: sdk.NewTransferPath(tombstonePeer, localID, nil),
+	})
+	if got := uniqueClients.Snapshot(time.Now()).Lifetime; got != 1 {
+		t.Fatalf("first-seen tombstone on active slot not recorded: lifetime=%d, want 1", got)
+	}
+}
