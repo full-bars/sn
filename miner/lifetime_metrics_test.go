@@ -32,15 +32,8 @@ func TestLifetimeStorePersistsAcrossRestart(t *testing.T) {
 	store.Add(3, 5, 7, 11, 2, 1, 1024)
 	store.Flush()
 
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(b), `"pqe_opens": 3`) {
-		t.Fatalf("persisted store = %s", string(b))
-	}
-
 	reloaded := loadLifetimeMetrics(path)
+	reloaded.initialize()
 	pqe, clas, up, deny, rec, lost, bill := reloaded.Snapshot()
 	if pqe != 3 || clas != 5 || up != 7 || deny != 11 || rec != 2 || lost != 1 || bill != 1024 {
 		t.Fatalf("reloaded totals = %d %d %d %d %d %d %d", pqe, clas, up, deny, rec, lost, bill)
@@ -70,14 +63,8 @@ func TestLifetimeLegacyStoreWithoutStartIsApproximateAndPinned(t *testing.T) {
 	if !store.MaybeFlush(time.Now()) {
 		t.Fatal("the pinned start must be persisted on the first flush")
 	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(b), `"since"`) {
-		t.Fatalf("the pinned start was not written back: %s", string(b))
-	}
 	again := loadLifetimeMetrics(path)
+	again.initialize()
 	since, approx := again.Started()
 	if since.IsZero() || !approx {
 		t.Fatalf("reloaded start = %v approx=%v, want a pinned approximate start", since, approx)
@@ -289,5 +276,60 @@ func TestLifetimeCollectorRestartKeepsBillableBaselines(t *testing.T) {
 	newLifetimeCollector().tick(now.Add(time.Minute))
 	if _, _, _, _, _, _, bill := store.Snapshot(); bill != 500 {
 		t.Fatalf("billable folded across the restart = %d, want 500", bill)
+	}
+}
+
+// Both billed and moved lifetime bytes persist across restart in bbolt, and
+// direct-slot traffic (index 0) is folded alongside proxy slots without double-counting.
+func TestLifetimeMovedBytesAndDirectSlotFold(t *testing.T) {
+	testExtenderState(t)
+	resetLifetimeFoldState(t)
+	resetProxyEarnBandwidthForTest()
+	t.Cleanup(resetProxyEarnBandwidthForTest)
+
+	reg := bandwidth.NewRegistry()
+	directBw := reg.Register(0)
+	proxyBw := reg.Register(42)
+	publishProxyEarnBandwidth("203.0.113.9:1080", proxyBw)
+
+	controlRuntime.mu.Lock()
+	prevReg := controlRuntime.registry
+	controlRuntime.registry = reg
+	controlRuntime.mu.Unlock()
+	t.Cleanup(func() {
+		controlRuntime.mu.Lock()
+		controlRuntime.registry = prevReg
+		controlRuntime.mu.Unlock()
+	})
+
+	now := time.Now()
+	// First tick establishes baselines.
+	directBw.BillableRx.Store(100)
+	directBw.TotalRx.Store(300)
+	proxyBw.BillableTx.Store(200)
+	proxyBw.TotalTx.Store(500)
+	newLifetimeCollector().tick(now)
+	if bill, moved := lifetimeStore.TrafficTotals(); bill != 0 || moved != 0 {
+		t.Fatalf("baseline tick must fold 0/0, got %d/%d", bill, moved)
+	}
+
+	// Second tick folds deltas from both direct and proxy slots.
+	directBw.BillableRx.Store(160) // +60 billable
+	directBw.TotalRx.Store(480)    // +180 moved
+	proxyBw.BillableTx.Store(340)  // +140 billable
+	proxyBw.TotalTx.Store(820)     // +320 moved
+	newLifetimeCollector().tick(now.Add(10 * time.Second))
+	lifetimeStore.Flush()
+
+	bill, moved := lifetimeStore.TrafficTotals()
+	if bill != 200 || moved != 500 {
+		t.Fatalf("folded = %d/%d, want 200/500", bill, moved)
+	}
+
+	reloaded := loadLifetimeMetrics(lifetimeMetricsPath())
+	reloaded.initialize()
+	gotBill, gotMoved := reloaded.TrafficTotals()
+	if gotBill != 200 || gotMoved != 500 {
+		t.Fatalf("reloaded = %d/%d, want 200/500", gotBill, gotMoved)
 	}
 }

@@ -40,6 +40,14 @@ const (
 func testExtenderState(t *testing.T) {
 	t.Helper()
 	t.Setenv("URNETWORK_STATE_DIR", shortStateDir(t))
+	previousLifetime := lifetimeStore
+	lifetimeStore = loadLifetimeMetrics(lifetimeMetricsPath())
+	previousClients := uniqueClients
+	uniqueClients = newProcessClientIdentityTracker()
+	t.Cleanup(func() {
+		lifetimeStore = previousLifetime
+		uniqueClients = previousClients
+	})
 	closeProviderStore()
 	resetExtenderRefusals()
 	// A test that reads the record straight after a callback expects the

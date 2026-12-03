@@ -23,6 +23,14 @@ func withTempHome(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("URNETWORK_STATE_DIR", dir)
+	previousLifetime := lifetimeStore
+	lifetimeStore = loadLifetimeMetrics(lifetimeMetricsPath())
+	previousClients := uniqueClients
+	uniqueClients = newProcessClientIdentityTracker()
+	t.Cleanup(func() {
+		lifetimeStore = previousLifetime
+		uniqueClients = previousClients
+	})
 	prevHistory := globalProxyFailureHistory
 	globalProxyFailureHistory = &proxyFailureHistory{failures: map[string]int{}}
 	t.Cleanup(func() { globalProxyFailureHistory = prevHistory })
