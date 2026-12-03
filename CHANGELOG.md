@@ -6,6 +6,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Security
 
+- **Required post-quantum encryption is enforced** (connect pin). A required session now forces TLS 1.3 with a post-quantum key exchange, checks the result again after the handshake, and turns the companion reply off for a required client. A provider no longer claims post-quantum support for a server setup that cannot deliver it.
 - **Provider-local observed public address.** The miner now publishes `URNETWORK_PUBLIC_IP` (when set) to the provider-local dial guard at startup so destinations resolving to a provider's NAT gateway address are refused alongside host interface addresses.
 - **DTLS library 3.1.14.** The WebRTC path now uses `pion/dtls` 3.1.14. The library release fixes security issues in session resumption, cookie checks and certificate checks.
 - **Contract MAC cutover** (connect pin). A stored contract used to carry a tag that an attacker without the provide secret could forge when the key-only form `HMAC(key, "")` was accepted. The verifier now rejects that legacy form once `NetworkEventTimeChangeHmac` (`2026-09-01`) has passed. Contracts signed with the current format are unaffected.
