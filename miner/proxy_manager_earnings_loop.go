@@ -58,12 +58,17 @@ func publishProxyEarnBandwidth(key string, bw *bandwidth.ProxyBandwidth) {
 	proxyEarnBandwidthRegistry.byKey[key] = bw
 }
 
-// unpublishProxyEarnBandwidth withdraws a slot's counters when it exits, so an
-// offline identity leaves the live snapshot (the tracker prunes it; the
-// earnings record survives in the store, which is the point of the store).
+// unpublishProxyEarnBandwidth folds a slot's final lifetime counters and
+// withdraws its counters when it exits, so an offline identity leaves the live
+// snapshot without losing bytes moved after the previous fold (the tracker
+// prunes it; the earnings record survives in the store, which is the point of
+// the store).
 func unpublishProxyEarnBandwidth(key string) {
 	if key == "" {
 		return
+	}
+	if bw := proxyEarnBandwidthFor(key); bw != nil {
+		foldLifetimeSlotTraffic(key, bw, time.Now())
 	}
 	proxyEarnBandwidthRegistry.Lock()
 	defer proxyEarnBandwidthRegistry.Unlock()

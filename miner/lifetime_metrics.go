@@ -790,6 +790,36 @@ func (f *lifetimeBillableFlip) foldTraffic(bw map[string]*bandwidth.ProxyBandwid
 	return billableSum, movedSum
 }
 
+// foldSingle folds one identity's current counters against its baseline without
+// expiring other identities. Used when a slot tears down before unpublishing so
+// final bytes are captured once under lifetimeFoldMu.
+func (f *lifetimeBillableFlip) foldSingle(key string, p *bandwidth.ProxyBandwidth, now time.Time) (billableDelta, movedDelta uint64) {
+	if key == "" || p == nil {
+		return 0, 0
+	}
+	cur := lifetimeTrafficBaseline{
+		billable: p.BillableRx.Load() + p.BillableTx.Load(),
+		moved:    p.TotalRx.Load() + p.TotalTx.Load(),
+	}
+	base, seen := f.prev[key]
+	if !seen {
+		if dep, was := f.departed[key]; was && now.Sub(dep.left) < lifetimeDepartedTTL {
+			base, seen = dep.baseline, true
+		}
+	}
+	delete(f.departed, key)
+	if seen {
+		if cur.billable >= base.billable {
+			billableDelta = cur.billable - base.billable
+		}
+		if cur.moved >= base.moved {
+			movedDelta = cur.moved - base.moved
+		}
+	}
+	f.prev[key] = cur
+	return billableDelta, movedDelta
+}
+
 // reanchor resets baselines to current live counters without emitting a delta,
 // used right after ResetTraffic so pre-reset bytes are not folded on the next tick.
 func (f *lifetimeBillableFlip) reanchor(bw map[string]*bandwidth.ProxyBandwidth, now time.Time) {
@@ -875,6 +905,21 @@ func reanchorLifetimeTrafficBaselines(now time.Time) {
 	lifetimeFoldMu.Lock()
 	defer lifetimeFoldMu.Unlock()
 	reanchorLifetimeTrafficBaselinesLocked(now)
+}
+
+// foldLifetimeSlotTraffic folds a single slot's final traffic delta under
+// lifetimeFoldMu before the slot unpublishes its bandwidth pointer, preventing
+// both lost post-release bytes and double-counting with periodic folds.
+func foldLifetimeSlotTraffic(key string, bw *bandwidth.ProxyBandwidth, now time.Time) {
+	if key == "" || bw == nil || lifetimeStore == nil {
+		return
+	}
+	lifetimeFoldMu.Lock()
+	defer lifetimeFoldMu.Unlock()
+	billable, moved := lifetimeBillableBaselines.foldSingle(key, bw, now)
+	if billable != 0 || moved != 0 {
+		lifetimeStore.AddTraffic(billable, moved)
+	}
 }
 
 // foldLifetimeCountersNow folds any live counter growth since the last tick

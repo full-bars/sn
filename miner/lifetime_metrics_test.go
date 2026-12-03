@@ -402,3 +402,38 @@ func TestLifetimePendingDeltasDoNotLeakIntoMigrationBase(t *testing.T) {
 		}
 	})
 }
+
+func TestLifetimeSlotTeardownFoldsFinalCountersBeforeUnpublish(t *testing.T) {
+	testExtenderState(t)
+	resetLifetimeFoldState(t)
+	resetProxyEarnBandwidthForTest()
+	t.Cleanup(resetProxyEarnBandwidthForTest)
+
+	key := "203.0.113.88:1080"
+	bw := &bandwidth.ProxyBandwidth{}
+	bw.BillableRx.Store(100)
+	bw.TotalRx.Store(300)
+	publishProxyEarnBandwidth(key, bw)
+
+	now := time.Date(2026, 12, 2, 19, 0, 0, 0, time.UTC)
+	// Initial fold establishes baseline.
+	foldLifetimeCountersNow(now)
+
+	// Pre-release fold captures first increment.
+	bw.BillableRx.Store(250) // +150
+	bw.TotalRx.Store(700)    // +400
+	foldLifetimeCountersNow(now.Add(time.Second))
+
+	// Proxy moves more bytes after pre-release fold and then tears down before drain-end fold.
+	bw.BillableRx.Store(375) // +125
+	bw.TotalRx.Store(1050)   // +350
+	unpublishProxyEarnBandwidth(key)
+
+	// Drain-end fold runs after teardown unpublished the slot.
+	foldLifetimeCountersNow(now.Add(2 * time.Second))
+
+	bill, moved := lifetimeStore.TrafficTotals()
+	if bill != 275 || moved != 750 {
+		t.Fatalf("totals after slot teardown + drain-end fold = %d/%d, want 275/750", bill, moved)
+	}
+}

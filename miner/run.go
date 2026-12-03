@@ -1673,17 +1673,17 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		// One strategy per slot, built where the slot's settings are assembled,
 		// so the measured transport order and the dial actually taken are the
 		// same dialer set.
-		clientStrategy := connect.NewClientStrategy(proxyCtx, clientStrategySettings)
-		defer clientStrategy.Close()
 		if proxySettings != nil {
 			// Publish the same counter for the earnings recording loop
 			// (proxy_manager_earnings_loop.go), which folds it into the earned
-			// history and the earn tracker once a minute. Withdrawn when the
-			// slot exits: an offline identity leaves the live snapshot, while
-			// its earnings record survives in the store.
+			// history and the earn tracker once a minute. Registered before
+			// clientStrategy so teardown closes all slot transports before
+			// unpublish folds final lifetime counters and withdraws the slot.
 			publishProxyEarnBandwidth(proxySettings.Key(), bw)
 			defer unpublishProxyEarnBandwidth(proxySettings.Key())
 		}
+		clientStrategy := connect.NewClientStrategy(proxyCtx, clientStrategySettings)
+		defer clientStrategy.Close()
 		networkSpace := sdk.NewNetworkSpaceWithUrls(proxyCtx, self.apiUrl, self.connectUrl, clientStrategySettings)
 		defer networkSpace.Close()
 		api := networkSpace.GetApi()
