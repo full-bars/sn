@@ -1,0 +1,345 @@
+package miner
+
+// lifetime_journal.go holds the bbolt record schema for lifetime traffic and
+// operational counters, plus the ephemeral idempotent handoff delta files used
+// ONLY when a draining hotswap parent has already released provider_state.db
+// to its successor (errProviderStoreReleased).
+//
+// Authoritative persistence lives exclusively in provider_state.db (bbolt).
+// Outside hotswap drain, no delta files are written; on startup and after
+// drain, any pending handoff delta files (or draft delta files left on disk
+// from an older build) are replayed transactionally into bbolt and deleted.
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+const (
+	lifetimeRecordKey            = providerStoreKeyLifetimeMetrics
+	lifetimeJournalPrefix        = "lifetime-delta-"
+	lifetimeClientsJournalPrefix = "lifetime-clients-delta-"
+
+	// lifetimeAppliedTTL bounds how long a replayed handoff delta ID is kept
+	// for deduplication. It outlives any hotswap drain (60s) and crash-before-
+	// delete window while keeping the bbolt record strictly bounded.
+	lifetimeAppliedTTL = 24 * time.Hour
+	lifetimeAppliedMax = 256
+)
+
+type lifetimeTotals struct {
+	PQEOpens      uint64 `json:"pqe_opens"`
+	ClasOpens     uint64 `json:"clas_opens"`
+	ContractsUp   uint64 `json:"contracts_acquired"`
+	ContractsDeny uint64 `json:"contracts_denied"`
+	ProxiesRecov  uint64 `json:"proxies_recovered"`
+	ProxiesLost   uint64 `json:"proxies_lost"`
+	BillableBytes uint64 `json:"billable_bytes"`
+	MovedBytes    uint64 `json:"moved_bytes"`
+}
+
+func (t *lifetimeTotals) add(d lifetimeTotals) {
+	t.PQEOpens += d.PQEOpens
+	t.ClasOpens += d.ClasOpens
+	t.ContractsUp += d.ContractsUp
+	t.ContractsDeny += d.ContractsDeny
+	t.ProxiesRecov += d.ProxiesRecov
+	t.ProxiesLost += d.ProxiesLost
+	t.BillableBytes += d.BillableBytes
+	t.MovedBytes += d.MovedBytes
+}
+
+func (t *lifetimeTotals) addOperationalOnly(d lifetimeTotals) {
+	t.PQEOpens += d.PQEOpens
+	t.ClasOpens += d.ClasOpens
+	t.ContractsUp += d.ContractsUp
+	t.ContractsDeny += d.ContractsDeny
+	t.ProxiesRecov += d.ProxiesRecov
+	t.ProxiesLost += d.ProxiesLost
+}
+
+// lifetimeAppliedMap tracks replayed handoff delta IDs -> applied unix time.
+// It also decodes the legacy map[string]bool shape from early draft builds.
+type lifetimeAppliedMap map[string]int64
+
+func (m *lifetimeAppliedMap) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*m = nil
+		return nil
+	}
+	var tsMap map[string]int64
+	if err := json.Unmarshal(data, &tsMap); err == nil {
+		*m = tsMap
+		return nil
+	}
+	var boolMap map[string]bool
+	if err := json.Unmarshal(data, &boolMap); err == nil {
+		out := make(lifetimeAppliedMap, len(boolMap))
+		for k, v := range boolMap {
+			if v {
+				out[k] = 1
+			}
+		}
+		*m = out
+		return nil
+	}
+	return errors.New("invalid applied id map")
+}
+
+func pruneLifetimeApplied(applied lifetimeAppliedMap, now time.Time) lifetimeAppliedMap {
+	if len(applied) == 0 {
+		return nil
+	}
+	nowUnix := now.Unix()
+	cutoff := now.Add(-lifetimeAppliedTTL).Unix()
+	for id, ts := range applied {
+		if ts <= 1 {
+			// Legacy boolean marker: stamp once so it expires after TTL.
+			applied[id] = nowUnix
+			continue
+		}
+		if ts < cutoff {
+			delete(applied, id)
+		}
+	}
+	if len(applied) <= lifetimeAppliedMax {
+		if len(applied) == 0 {
+			return nil
+		}
+		return applied
+	}
+	type item struct {
+		id string
+		ts int64
+	}
+	items := make([]item, 0, len(applied))
+	for id, ts := range applied {
+		items = append(items, item{id: id, ts: ts})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].ts != items[j].ts {
+			return items[i].ts < items[j].ts
+		}
+		return items[i].id < items[j].id
+	})
+	drop := len(items) - lifetimeAppliedMax
+	for i := 0; i < drop; i++ {
+		delete(applied, items[i].id)
+	}
+	return applied
+}
+
+type lifetimeRecord struct {
+	lifetimeTotals
+	Since        time.Time          `json:"since"`
+	SinceApprox  bool               `json:"since_approx,omitempty"`
+	TrafficEpoch uint64             `json:"traffic_epoch,omitempty"`
+	Applied      lifetimeAppliedMap `json:"applied,omitempty"`
+}
+
+type lifetimeJournal struct {
+	Version      int            `json:"version"`
+	ID           string         `json:"id"`
+	TrafficEpoch uint64         `json:"traffic_epoch,omitempty"`
+	Delta        lifetimeTotals `json:"delta"`
+}
+
+func validHandoffID(id string) bool {
+	if len(id) != 32 {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil
+}
+
+func newHandoffID() (string, error) {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(id[:]), nil
+}
+
+// updateLifetimeRecord updates state/lifetime_metrics in bbolt. If the stored
+// value is corrupt JSON (providerStoreDecodeError), it warns once through
+// warnCorrupt and resets the record to zero inside the same write path so a
+// corrupt record never blocks startup or future commits.
+func updateLifetimeRecord(store *providerStore, out *lifetimeRecord, warnCorrupt func(error), mutate func(found bool) error) error {
+	*out = lifetimeRecord{}
+	err := store.updateJSON(providerStoreBucketState, lifetimeRecordKey, out, mutate)
+	var decodeErr *providerStoreDecodeError
+	if !errors.As(err, &decodeErr) {
+		return err
+	}
+	if warnCorrupt != nil {
+		warnCorrupt(err)
+	}
+	if delErr := store.delete(providerStoreBucketState, lifetimeRecordKey); delErr != nil {
+		return delErr
+	}
+	*out = lifetimeRecord{}
+	return store.updateJSON(providerStoreBucketState, lifetimeRecordKey, out, mutate)
+}
+
+// applyLifetimeJournal commits the delta and its deduplication marker in one
+// transaction. A crash before deleting the handoff file replays as a no-op.
+// Stale pre-reset traffic deltas (TrafficEpoch mismatch) are skipped while
+// preserving operational counters and recording the dedup ID.
+func applyLifetimeJournal(store *providerStore, j lifetimeJournal, now time.Time, warnCorrupt func(error)) error {
+	if j.Version != 1 || !validHandoffID(j.ID) {
+		return errors.New("invalid lifetime handoff delta")
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	var record lifetimeRecord
+	return updateLifetimeRecord(store, &record, warnCorrupt, func(found bool) error {
+		if !found && record.Since.IsZero() {
+			record.Since = now.UTC()
+		}
+		if record.Applied == nil {
+			record.Applied = make(lifetimeAppliedMap)
+		}
+		if _, already := record.Applied[j.ID]; already {
+			return nil
+		}
+		if j.TrafficEpoch == record.TrafficEpoch {
+			record.lifetimeTotals.add(j.Delta)
+		} else {
+			record.lifetimeTotals.addOperationalOnly(j.Delta)
+		}
+		record.Applied[j.ID] = now.Unix()
+		record.Applied = pruneLifetimeApplied(record.Applied, now)
+		return nil
+	})
+}
+
+func newLifetimeJournal(delta lifetimeTotals, trafficEpoch uint64) (lifetimeJournal, error) {
+	id, err := newHandoffID()
+	if err != nil {
+		return lifetimeJournal{}, err
+	}
+	return lifetimeJournal{
+		Version:      1,
+		ID:           id,
+		TrafficEpoch: trafficEpoch,
+		Delta:        delta,
+	}, nil
+}
+
+// publishHandoffFile atomically publishes payload to filepath.Join(dir, name)
+// using a synced temp file and durable rename. Callers retain the same
+// immutable ID across retries in case rename succeeded before a dir-sync error.
+func publishHandoffFile(dir, prefix, id string, payload any) (string, error) {
+	if !validHandoffID(id) {
+		return "", errors.New("invalid handoff delta id")
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp(dir, ".tmp-"+prefix)
+	if err != nil {
+		return "", err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	name := filepath.Join(dir, prefix+id+".json")
+	if err == nil {
+		err = providerStoreDurableRename(f.Name(), name)
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+		return "", err
+	}
+	return name, nil
+}
+
+// publishLifetimeJournal publishes an immutable traffic handoff delta file.
+func publishLifetimeJournal(dir string, j lifetimeJournal) (string, error) {
+	if j.Version != 1 || !validHandoffID(j.ID) {
+		return "", errors.New("invalid lifetime handoff delta")
+	}
+	return publishHandoffFile(dir, lifetimeJournalPrefix, j.ID, j)
+}
+
+// quarantineCorruptLifetimeFile moves an unreadable or invalid handoff delta
+// file aside so it is preserved for inspection without blocking future bbolt
+// commits or hotswaps.
+func quarantineCorruptLifetimeFile(path string, warn func(string, ...any), reason error) {
+	dst := path + ".corrupt"
+	if renameErr := os.Rename(path, dst); renameErr != nil {
+		if warn != nil {
+			warn("corrupt lifetime handoff file %s (%v); could not quarantine: %v", filepath.Base(path), reason, renameErr)
+		}
+		return
+	}
+	if warn != nil {
+		warn("corrupt lifetime handoff file %s (%v); moved to %s", filepath.Base(path), reason, filepath.Base(dst))
+	}
+}
+
+// replayLifetimeJournals replays any pending traffic handoff delta files (and
+// migrates any draft lifetime-delta-*.json files) into bbolt. Corrupt files
+// are quarantined with a single warning rather than blocking valid commits.
+func replayLifetimeJournals(store *providerStore, dir string, now time.Time, warn func(string, ...any), warnCorrupt func(error)) error {
+	if dir == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasPrefix(name, lifetimeJournalPrefix) || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		path := filepath.Join(dir, name)
+		data, readErr := os.ReadFile(path)
+		if errors.Is(readErr, os.ErrNotExist) {
+			continue
+		}
+		if readErr != nil {
+			failures = append(failures, readErr)
+			continue
+		}
+		var j lifetimeJournal
+		parseErr := json.Unmarshal(data, &j)
+		if parseErr == nil && (j.Version != 1 || !validHandoffID(j.ID) || name != lifetimeJournalPrefix+j.ID+".json") {
+			parseErr = errors.New("invalid handoff delta envelope or filename mismatch")
+		}
+		if parseErr != nil {
+			quarantineCorruptLifetimeFile(path, warn, parseErr)
+			continue
+		}
+		if applyErr := applyLifetimeJournal(store, j, now, warnCorrupt); applyErr != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", name, applyErr))
+			continue
+		}
+		if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			failures = append(failures, rmErr)
+		}
+	}
+	return errors.Join(failures...)
+}
