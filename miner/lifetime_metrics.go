@@ -51,15 +51,17 @@ type lifetimeMetrics struct {
 	SinceApprox  bool      `json:"since_approx,omitempty"`
 	TrafficEpoch uint64    `json:"traffic_epoch,omitempty"`
 
-	path           string
-	useProcessDir  bool
-	dirty          bool
-	lastFlush      time.Time
-	flushEvery     time.Duration
-	initialized    bool
-	cleanupPending bool
-	pending        lifetimeTotals
-	journal        *lifetimeJournal
+	path            string
+	useProcessDir   bool
+	dirty           bool
+	lastFlush       time.Time
+	flushEvery      time.Duration
+	initialized     bool
+	loaded          bool
+	recoveryPending bool
+	cleanupPending  bool
+	pending         lifetimeTotals
+	journal         *lifetimeJournal
 
 	// Injectable hooks for deterministic and concurrent hotswap testing.
 	openStore            func() (*providerStore, error)
@@ -303,18 +305,19 @@ func (lm *lifetimeMetrics) AddAll(pqeOpens, clasOpens, contractsUp, contractsDen
 }
 
 // MaybeFlush writes the store to disk if it is dirty and the flush throttle has
-// elapsed. Returns whether a write happened.
+// elapsed, or retries incomplete startup recovery or pending journal cleanup.
+// Returns whether a write or recovery pass succeeded.
 func (lm *lifetimeMetrics) MaybeFlush(now time.Time) bool {
 	lm.mu.Lock()
 	defer lm.mu.Unlock()
-	if lm.effectivePathLocked() == "" || (!lm.dirty && !lm.cleanupPending) {
+	if lm.effectivePathLocked() == "" || (!lm.dirty && !lm.recoveryPending && !lm.cleanupPending) {
 		return false
 	}
-	if !lm.lastFlush.IsZero() && now.Sub(lm.lastFlush) < lm.flushEvery {
+	if !lm.recoveryPending && !lm.lastFlush.IsZero() && now.Sub(lm.lastFlush) < lm.flushEvery {
 		return false
 	}
 	if err := lm.writeLocked(); err != nil {
-		return false // keep dirty; retry next tick
+		return false // keep dirty/recoveryPending; retry next tick
 	}
 	lm.dirty = false
 	lm.lastFlush = now
@@ -325,8 +328,9 @@ func (lm *lifetimeMetrics) MaybeFlush(now time.Time) bool {
 func (lm *lifetimeMetrics) initialize() {
 	lm.mu.Lock()
 	defer lm.mu.Unlock()
-	if lm.effectivePathLocked() != "" && !lm.initialized {
+	if lm.effectivePathLocked() != "" && (!lm.initialized || !lm.loaded || lm.recoveryPending) {
 		if err := lm.writeLocked(); err != nil {
+			lm.recoveryPending = true
 			lm.warnStoreErrLocked(err)
 		}
 	}
@@ -337,6 +341,7 @@ func (lm *lifetimeMetrics) refresh() {
 	defer lm.mu.Unlock()
 	if lm.effectivePathLocked() != "" {
 		if err := lm.writeLocked(); err != nil && !errors.Is(err, errProviderStoreReleased) {
+			lm.recoveryPending = true
 			lm.warnStoreErrLocked(err)
 		}
 	}
@@ -368,7 +373,7 @@ func (lm *lifetimeMetrics) prepareHandoff() error {
 func (lm *lifetimeMetrics) Flush() {
 	lm.mu.Lock()
 	defer lm.mu.Unlock()
-	if (!lm.dirty && !lm.cleanupPending && lm.pending == (lifetimeTotals{}) && lm.journal == nil) || lm.effectivePathLocked() == "" {
+	if (!lm.dirty && !lm.recoveryPending && !lm.cleanupPending && lm.pending == (lifetimeTotals{}) && lm.journal == nil) || lm.effectivePathLocked() == "" {
 		return
 	}
 	if err := lm.writeLocked(); err == nil {
@@ -438,6 +443,8 @@ func (lm *lifetimeMetrics) ResetTraffic() error {
 	lm.pending = lifetimeTotals{}
 	lm.journal = nil
 	lm.initialized = true
+	lm.loaded = true
+	lm.recoveryPending = false
 	lm.dirty = false
 	lm.lastFlush = now
 	lm.syncFromRecordLocked(record)
@@ -584,6 +591,8 @@ func (lm *lifetimeMetrics) writeLocked() error {
 	}
 	lm.pending = lifetimeTotals{}
 	lm.initialized = true
+	lm.loaded = true
+	lm.recoveryPending = false
 	lm.syncFromRecordLocked(record)
 	return nil
 }

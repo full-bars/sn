@@ -768,3 +768,101 @@ func TestLifetimeClientsCommitProceedsWhenAppliedJournalUnlinkFails(t *testing.T
 		t.Fatalf("expected client journal to be removed on cleanup retry, stat err=%v", err)
 	}
 }
+
+func TestLifetimeClientsRetryRecoveryOnIdleSuccessor(t *testing.T) {
+	testExtenderState(t)
+	dir := filepath.Dir(lifetimeMetricsPath())
+	now := time.Date(2026, 12, 2, 15, 0, 0, 0, time.UTC)
+
+	first := newClientIdentityTracker(dir)
+	first.now = func() time.Time { return now }
+	first.Observe("pre-client", now)
+	first.Flush()
+
+	drain := newClientIdentityTracker("")
+	drain.Observe("drain-client", now.Add(time.Second))
+	j, err := newLifetimeClientsJournal(drain.collectDirty(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jPath, err := publishLifetimeClientsJournal(dir, j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origRead := lifetimeJournalReadFile
+	t.Cleanup(func() { lifetimeJournalReadFile = origRead })
+	failRead := true
+	lifetimeJournalReadFile = func(p string) ([]byte, error) {
+		if failRead && p == jPath {
+			return nil, errors.New("simulated transient read failure")
+		}
+		return origRead(p)
+	}
+
+	successor := newClientIdentityTracker(dir)
+	successor.now = func() time.Time { return now.Add(2 * time.Second) }
+	successor.initialize()
+	if got := successor.Snapshot(now.Add(2 * time.Second)).Lifetime; got != 1 {
+		t.Fatalf("initial snapshot before journal becomes readable = %d, want 1", got)
+	}
+
+	// File becomes readable while successor remains completely idle.
+	failRead = false
+	if !successor.MaybeFlush(now.Add(20 * time.Second)) {
+		t.Fatal("idle successor must retry unfinished client journal replay")
+	}
+	if got := successor.Snapshot(now.Add(20 * time.Second)).Lifetime; got != 2 {
+		t.Fatalf("after idle replay retry: lifetime=%d, want 2", got)
+	}
+	if successor.MaybeFlush(now.Add(2 * time.Minute)) {
+		t.Fatal("idle successor must stop flushing once replay succeeded")
+	}
+}
+
+func TestLifetimeMetricsRetryStartupRecoveryWhenIdle(t *testing.T) {
+	testExtenderState(t)
+	legacyPath := lifetimeMetricsPath()
+	dir := filepath.Dir(legacyPath)
+	now := time.Date(2026, 12, 2, 16, 0, 0, 0, time.UTC)
+
+	first := loadLifetimeMetrics(legacyPath)
+	first.now = func() time.Time { return now }
+	first.AddAll(5, 0, 0, 0, 0, 0, 500, 1200)
+	first.Flush()
+
+	j, err := newLifetimeJournal(lifetimeTotals{PQEOpens: 2, BillableBytes: 100, MovedBytes: 300}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jPath, err := publishLifetimeJournal(dir, j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origRead := lifetimeJournalReadFile
+	t.Cleanup(func() { lifetimeJournalReadFile = origRead })
+	failRead := true
+	lifetimeJournalReadFile = func(p string) ([]byte, error) {
+		if failRead && p == jPath {
+			return nil, errors.New("simulated transient read failure")
+		}
+		return origRead(p)
+	}
+
+	successor := loadLifetimeMetrics(legacyPath)
+	successor.now = func() time.Time { return now.Add(2 * time.Second) }
+	successor.initialize()
+
+	// File becomes readable while successor stays idle (no counter deltas added).
+	failRead = false
+	if !successor.MaybeFlush(now.Add(10 * time.Second)) {
+		t.Fatal("idle successor must retry incomplete startup recovery on next collector tick")
+	}
+	pqe, _, _, _, _, _, bill := successor.Snapshot()
+	_, moved := successor.TrafficTotals()
+	if pqe != 7 || bill != 600 || moved != 1500 {
+		t.Fatalf("after startup recovery retry: pqe=%d bill=%d moved=%d, want 7/600/1500", pqe, bill, moved)
+	}
+	if successor.MaybeFlush(now.Add(10 * time.Minute)) {
+		t.Fatal("idle successor must stop flushing once startup recovery completed")
+	}
+}

@@ -98,6 +98,7 @@ type clientIdentityTracker struct {
 	flushEvery     time.Duration
 	lastFlush      time.Time
 	initialized    bool
+	replayDone     bool
 	metaPersisted  bool
 	cleanupPending bool
 	pendingFile    *lifetimeClientsJournal
@@ -464,7 +465,7 @@ func (c *clientIdentityTracker) initialize() {
 	}
 	c.flushMu.Lock()
 	defer c.flushMu.Unlock()
-	if c.effectiveDir() == "" || c.initialized {
+	if c.effectiveDir() == "" || (c.initialized && c.replayDone) {
 		return
 	}
 	if err := c.writeLocked(); err != nil {
@@ -507,10 +508,11 @@ func (c *clientIdentityTracker) MaybeFlush(now time.Time) bool {
 	if c.effectiveDir() == "" {
 		return false
 	}
-	if !c.hasDirty() && c.pendingFile == nil && c.initialized && !c.cleanupPending {
+	needsRecovery := !c.initialized || !c.replayDone
+	if !c.hasDirty() && c.pendingFile == nil && !needsRecovery && !c.cleanupPending {
 		return false
 	}
-	if !c.lastFlush.IsZero() && now.Sub(c.lastFlush) < c.flushEvery {
+	if !needsRecovery && !c.lastFlush.IsZero() && now.Sub(c.lastFlush) < c.flushEvery {
 		return false
 	}
 	if err := c.writeLocked(); err != nil {
@@ -529,7 +531,7 @@ func (c *clientIdentityTracker) Flush() {
 	if c.effectiveDir() == "" {
 		return
 	}
-	if !c.hasDirty() && c.pendingFile == nil && c.initialized && !c.cleanupPending {
+	if !c.hasDirty() && c.pendingFile == nil && c.initialized && c.replayDone && !c.cleanupPending {
 		return
 	}
 	if err := c.writeLocked(); err != nil {
@@ -797,7 +799,7 @@ func (c *clientIdentityTracker) replayClientJournalsLocked(store *providerStore,
 			continue
 		}
 		path := filepath.Join(dir, name)
-		data, readErr := os.ReadFile(path)
+		data, readErr := lifetimeJournalReadFile(path)
 		if errors.Is(readErr, os.ErrNotExist) {
 			continue
 		}
@@ -877,8 +879,10 @@ func (c *clientIdentityTracker) writeLocked() error {
 		c.cleanupPending = false
 	}
 	if applyErr != nil {
+		c.replayDone = false
 		return applyErr
 	}
+	c.replayDone = true
 	if c.pendingFile != nil {
 		pinned, canPrune := presentHandoffIDs(dir, lifetimeClientsJournalPrefix)
 		replayed, err := c.applyClientJournalLocked(store, *c.pendingFile, now, pinned, canPrune)

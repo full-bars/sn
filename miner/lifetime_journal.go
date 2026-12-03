@@ -38,9 +38,12 @@ const (
 	lifetimeAppliedMax         = 256
 )
 
-// lifetimeJournalRemove removes an already-applied handoff delta file. It is a
-// package variable so tests can inject deterministic unlink failures.
-var lifetimeJournalRemove = os.Remove
+// lifetimeJournalRemove and lifetimeJournalReadFile are package variables so
+// tests can inject deterministic file I/O failures without relying on OS permissions.
+var (
+	lifetimeJournalRemove   = os.Remove
+	lifetimeJournalReadFile = os.ReadFile
+)
 
 type lifetimeTotals struct {
 	PQEOpens      uint64 `json:"pqe_opens"`
@@ -404,7 +407,7 @@ func replayLifetimeJournals(store *providerStore, dir string, now time.Time, war
 			continue
 		}
 		path := filepath.Join(dir, name)
-		data, readErr := os.ReadFile(path)
+		data, readErr := lifetimeJournalReadFile(path)
 		if errors.Is(readErr, os.ErrNotExist) {
 			continue
 		}
