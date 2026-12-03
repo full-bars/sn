@@ -46,7 +46,12 @@ func TestLifetimeParentDrainWaitsForDurability(t *testing.T) {
 	exitFunc = func(code int) { exited <- code }
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	handoffDrainParent(ctx, func() {}, &HotswapParentSession{}, os.Getpid())
+	done := handoffDrainParent(ctx, func() {}, &HotswapParentSession{}, os.Getpid())
+	t.Cleanup(func() {
+		allow.Store(true)
+		<-done
+		lifetimeStore.openStore, uniqueClients.openStore, providerStoreDurableRename, exitFunc = origOpen, origClientOpen, origRename, origExit
+	})
 	deadline := time.After(3 * time.Second)
 	for attempts.Load() == 0 {
 		select {
@@ -72,7 +77,6 @@ func TestLifetimeParentDrainWaitsForDurability(t *testing.T) {
 			t.Fatal("drain did not finish after recovery")
 		}
 	}
-	lifetimeStore.openStore, uniqueClients.openStore, providerStoreDurableRename, exitFunc = origOpen, origClientOpen, origRename, origExit
 	if premature {
 		t.Fatal("parent exited while store and journal were unavailable")
 	}

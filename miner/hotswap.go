@@ -463,15 +463,17 @@ func monitorCandidateExit(name string, wait func() error) <-chan error {
 // both the Windows baton handoff and the Unix systemd handoff. It monitors the
 // candidate's liveness during the drain window, flushes retention events, and
 // exits cleanly (or non-zero if the candidate dies prematurely).
-func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session *HotswapParentSession, parentPID int) {
+func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session *HotswapParentSession, parentPID int) <-chan struct{} {
 	isHotSwapDraining.Store(true)
 	drainDone := beginHotSwapDrain()
+	workerDone := make(chan struct{})
 	// From here this parent's closing transports produce only stale IPv6
 	// evidence, and the successor owns v6-ledger.json: write once and stop.
 	stopV6LedgerWritesForDrain()
 	hotswapLog("♻️⚡ [hotswap] Parent PID %d entering graceful stream drain (max %s)...\n", parentPID, HotSwapDrainTimeout)
 
 	go func() {
+		defer close(workerDone)
 		// This goroutine owns the parent's exit. By the time it runs the
 		// coordinator session is already yielded, so a panic anywhere below
 		// that escaped would either take the process down mid-drain or (if it
@@ -557,6 +559,7 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		hotswapLog("♻️⚡ [hotswap] Graceful drain complete -> parent PID %d exiting cleanly.\n", parentPID)
 		exitFunc(0)
 	}()
+	return workerDone
 }
 
 // hotSwapExecutablePath returns the binary a handoff should launch: the path
