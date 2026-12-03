@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -605,5 +606,24 @@ func TestFetchFailureResolutionReasonUsesTheRedactedLabel(t *testing.T) {
 	}
 	if strings.Contains(reason, "SECRET") {
 		t.Fatalf("the resolution reason leaks the URL's token: %q", reason)
+	}
+}
+
+func TestNotifyProxyReloadReportsWriteFailureDuringDebounce(t *testing.T) {
+	withTempHome(t)
+	lastReloadTriggerTime.Lock()
+	lastReloadTriggerTime.ts = time.Now()
+	lastReloadTriggerTime.pending = true
+	lastReloadTriggerTime.Unlock()
+	writeReloadTriggerDebounce = time.Hour
+	path, err := proxyReloadPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(path+".tmp", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := notifyProxyReload(); err == nil {
+		t.Fatal("reload write failure was hidden by debounce")
 	}
 }
