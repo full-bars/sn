@@ -1375,3 +1375,34 @@ func TestLifetimeDirectPendingTrafficAcrossReset(t *testing.T) {
 		t.Fatalf("pending traffic = %d/%d, want 60/80", bill, moved)
 	}
 }
+
+func TestLifetimeLegacyReadFailureRetriesMigration(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lifetime_metrics.json")
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := openProviderStore(filepath.Join(dir, providerStoreFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	lm := newProcessLifetimeMetrics()
+	if err := lm.initBboltLocked(store, path, time.Now()); err == nil {
+		t.Fatal("unreadable legacy file initialized the database")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"billable_bytes":123}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := lm.initBboltLocked(store, path, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var record lifetimeRecord
+	found, err := store.load(providerStoreBucketState, lifetimeRecordKey, &record)
+	if err != nil || !found || record.BillableBytes != 123 {
+		t.Fatalf("migrated record = %+v, found=%v, err=%v", record, found, err)
+	}
+}

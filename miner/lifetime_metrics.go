@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/bits"
 	"os"
 	"path/filepath"
@@ -186,16 +187,16 @@ type legacyLifetimeData struct {
 // readLegacyFileLocked decodes a legacy lifetime_metrics.json into a standalone
 // migration value without mutating in-memory counters or pending deltas.
 // Missing or corrupt files return found=false; corruption logs once at warn level.
-func (lm *lifetimeMetrics) readLegacyFileLocked(path string) legacyLifetimeData {
+func (lm *lifetimeMetrics) readLegacyFileLocked(path string) (legacyLifetimeData, error) {
 	if path == "" {
-		return legacyLifetimeData{}
+		return legacyLifetimeData{}, nil
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
-			lm.warnCorruptLegacyLocked(path, err)
+			return legacyLifetimeData{}, err
 		}
-		return legacyLifetimeData{}
+		return legacyLifetimeData{}, nil
 	}
 	var persisted struct {
 		PQEOpens      uint64 `json:"pqe_opens"`
@@ -212,7 +213,7 @@ func (lm *lifetimeMetrics) readLegacyFileLocked(path string) legacyLifetimeData 
 	}
 	if err := json.Unmarshal(data, &persisted); err != nil {
 		lm.warnCorruptLegacyLocked(path, err)
-		return legacyLifetimeData{}
+		return legacyLifetimeData{}, nil
 	}
 	out := legacyLifetimeData{
 		found: true,
@@ -236,14 +237,14 @@ func (lm *lifetimeMetrics) readLegacyFileLocked(path string) legacyLifetimeData 
 		out.savedAt = savedAt
 		out.hasSavedAt = true
 	}
-	return out
+	return out, nil
 }
 
 // loadLegacyFileLocked imports a legacy lifetime_metrics.json into memory as a
 // candidate migration base before bbolt is checked. Missing or corrupt files
 // degrade to zero; corruption logs once at warn level.
 func (lm *lifetimeMetrics) loadLegacyFileLocked(path string) {
-	legacy := lm.readLegacyFileLocked(path)
+	legacy, _ := lm.readLegacyFileLocked(path)
 	if !legacy.found {
 		return
 	}
@@ -590,28 +591,31 @@ func (lm *lifetimeMetrics) initBboltLocked(store *providerStore, path string, no
 	migrationBase := lm.legacyBase
 	migrationSince := lm.Since
 	migrationApprox := lm.SinceApprox
-	if lm.useProcessDir {
-		legacy := lm.readLegacyFileLocked(path)
-		if legacy.found {
-			migrationBase = legacy.totals
-			if legacy.hasSince {
-				migrationSince = legacy.since
-				migrationApprox = legacy.sinceApprox
-			} else {
-				migrationSince = now.UTC()
-				migrationApprox = true
-			}
-		} else {
-			migrationBase = lifetimeTotals{}
-		}
-	}
-	if migrationSince.IsZero() {
-		migrationSince = now.UTC()
-	}
 	var base lifetimeRecord
 	err := updateLifetimeRecord(store, &base, lm.warnCorruptRecordLocked, func(found bool) error {
 		if found {
 			return nil
+		}
+		if lm.useProcessDir {
+			legacy, err := lm.readLegacyFileLocked(path)
+			if err != nil {
+				return fmt.Errorf("read legacy lifetime metrics: %w", err)
+			}
+			if legacy.found {
+				migrationBase = legacy.totals
+				if legacy.hasSince {
+					migrationSince = legacy.since
+					migrationApprox = legacy.sinceApprox
+				} else {
+					migrationSince = now.UTC()
+					migrationApprox = true
+				}
+			} else {
+				migrationBase = lifetimeTotals{}
+			}
+		}
+		if migrationSince.IsZero() {
+			migrationSince = now.UTC()
 		}
 		base.lifetimeTotals = migrationBase
 		base.Since = migrationSince
