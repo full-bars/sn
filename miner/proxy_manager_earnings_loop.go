@@ -64,9 +64,18 @@ func publishProxyEarnBandwidth(key string, bw *bandwidth.ProxyBandwidth) {
 		}
 		retireProxyLifetimeLocked(key, old)
 	}
-	lifetimeBillableBaselines.prev[key] = lifetimeTrafficBaseline{
-		billable: bw.BillableRx.Load() + bw.BillableTx.Load(),
-		moved:    bw.TotalRx.Load() + bw.TotalTx.Load(),
+	if base, retired := lifetimeBillableBaselines.retired[bw]; retired {
+		lifetimeBillableBaselines.prev[key] = base
+		billable, moved := lifetimeBillableBaselines.foldSingle(key, bw, time.Now())
+		if lifetimeStore != nil && (billable != 0 || moved != 0) {
+			lifetimeStore.AddTraffic(billable, moved)
+		}
+		delete(lifetimeBillableBaselines.retired, bw)
+	} else {
+		lifetimeBillableBaselines.prev[key] = lifetimeTrafficBaseline{
+			billable: bw.BillableRx.Load() + bw.BillableTx.Load(),
+			moved:    bw.TotalRx.Load() + bw.TotalTx.Load(),
+		}
 	}
 	delete(lifetimeBillableBaselines.departed, key)
 	proxyEarnBandwidthRegistry.byKey[key] = bw
