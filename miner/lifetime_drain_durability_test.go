@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -170,13 +172,18 @@ func TestLifetimeParentDrainCleanupOnTimeoutPaths(t *testing.T) {
 			} else {
 				// Wait for the first journal failure, enable recovery, and simulate
 				// the second wait timing out while recovery is still in flight.
+				failTimeout := func(message string) {
+					cleanup()
+					if os.Getenv("SN_DRAIN_TEST_FORCE_TIMEOUT") == "1" {
+						time.Sleep(100 * time.Millisecond)
+					}
+					t.Fatal(message)
+				}
 				deadline := time.After(3 * time.Second)
 				for attempts.Load() == 0 {
 					select {
 					case <-deadline:
-						close(holdRecovery)
-						cleanup()
-						t.Fatal("journal failure not reached")
+						failTimeout("journal failure not reached")
 					case <-time.After(5 * time.Millisecond):
 					}
 				}
@@ -184,11 +191,12 @@ func TestLifetimeParentDrainCleanupOnTimeoutPaths(t *testing.T) {
 				select {
 				case <-recoveryEntered:
 				case <-time.After(3 * time.Second):
-					close(holdRecovery)
-					cleanup()
-					t.Fatal("recovery did not start")
+					failTimeout("recovery did not start")
 				}
 				// Second wait times out while holdRecovery blocks the drain worker.
+				if os.Getenv("SN_DRAIN_TEST_FORCE_TIMEOUT") == "1" {
+					failTimeout("forced timeout")
+				}
 				cleanup()
 			}
 
@@ -210,5 +218,16 @@ func TestLifetimeParentDrainCleanupOnTimeoutPaths(t *testing.T) {
 				t.Fatal("exitFunc was not restored after drain joined")
 			}
 		})
+	}
+}
+
+// A forced timeout exercises the same failure path without leaving a panic
+// from a second channel close in the package test process.
+func TestLifetimeParentDrainTimeoutCleanupDoesNotPanic(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestLifetimeParentDrainCleanupOnTimeoutPaths/second_wait_timeout$", "-test.timeout=15s")
+	cmd.Env = append(os.Environ(), "SN_DRAIN_TEST_FORCE_TIMEOUT=1")
+	output, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(output), "forced timeout") || strings.Contains(string(output), "panic:") {
+		t.Fatalf("timeout subprocess: err=%v output=%s", err, output)
 	}
 }
