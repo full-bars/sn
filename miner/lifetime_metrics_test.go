@@ -58,17 +58,22 @@ func TestLifetimeLegacyStoreWithoutStartIsApproximateAndPinned(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := loadLifetimeMetrics(path)
-	if _, approx := store.Started(); !approx {
-		t.Fatal("a store with no recorded start must report an approximate one")
+	pinnedSince, approx := store.Started()
+	if pinnedSince.IsZero() || !approx {
+		t.Fatalf("a store with no recorded start must report a nonzero approximate start, got %v approx=%v", pinnedSince, approx)
 	}
 	if !store.MaybeFlush(time.Now()) {
 		t.Fatal("the pinned start must be persisted on the first flush")
 	}
+	// Remove the legacy fixture so reload can only satisfy the assertion from bbolt.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
 	again := loadLifetimeMetrics(path)
 	again.initialize()
 	since, approx := again.Started()
-	if since.IsZero() || !approx {
-		t.Fatalf("reloaded start = %v approx=%v, want a pinned approximate start", since, approx)
+	if !approx || !since.Equal(pinnedSince) {
+		t.Fatalf("reloaded start = %v approx=%v, want %v approx=true", since, approx, pinnedSince)
 	}
 }
 
