@@ -459,6 +459,10 @@ func monitorCandidateExit(name string, wait func() error) <-chan error {
 	return ch
 }
 
+// monitorCandidateExitFunc is monitorCandidateExit, replaceable by a test that
+// has to decide exactly when the candidate's exit becomes visible.
+var monitorCandidateExitFunc = monitorCandidateExit
+
 // handoffDrainParent runs the common graceful-drain-then-exit logic shared by
 // both the Windows baton handoff and the Unix systemd handoff. It monitors the
 // candidate's liveness during the drain window, flushes retention events, and
@@ -502,7 +506,7 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		// intended behaviour when there is no candidate process to outlive.
 		var childWaitCh <-chan error
 		if session.hasChildProcess() {
-			childWaitCh = monitorCandidateExit("hotswap-candidate-wait", session.Wait)
+			childWaitCh = monitorCandidateExitFunc("hotswap-candidate-wait", session.Wait)
 		}
 
 		candidateDied := false
@@ -546,6 +550,18 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		// Release a run that unwound its slots at the yield; it must not exit
 		// before the drain window has elapsed.
 		finishHotSwapDrain(drainDone)
+		// The drain select above read the candidate's result once. The final
+		// flush retries, so the candidate can exit after that read and before
+		// this decision: the flush then succeeds and the parent would take the
+		// clean-exit path with nothing serving. Read the result again.
+		if !candidateDied && childWaitCh != nil {
+			select {
+			case <-childWaitCh:
+				hotswapLog("⚠️ [hotswap] Candidate process exited during the final flush retries!\n")
+				candidateDied = true
+			default:
+			}
+		}
 		if candidateDied {
 			// The candidate already holds MainPID/traffic ownership; it died before
 			// taking over, so no process is left serving. Exit non-zero so systemd
