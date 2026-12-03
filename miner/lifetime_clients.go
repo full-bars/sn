@@ -84,6 +84,10 @@ type clientIdentityTracker struct {
 	gen       atomic.Uint64
 	published atomic.Pointer[clientIdentitySnapshotCache]
 
+	// resetMu coordinates Observe and Snapshot (RLock) against Reset (Lock)
+	// so throttle keys, digests and reset metadata flip atomically.
+	resetMu sync.RWMutex
+
 	metaMu     sync.RWMutex
 	since      time.Time
 	resetEpoch uint64
@@ -214,8 +218,19 @@ func (c *clientIdentityTracker) Observe(clientID string, at time.Time) {
 	if norm == "" {
 		return
 	}
+
+	c.resetMu.RLock()
+	defer c.resetMu.RUnlock()
+
 	if at.IsZero() {
 		at = c.clockNow()
+	}
+	c.metaMu.RLock()
+	resetEpoch := c.resetEpoch
+	since := c.since
+	c.metaMu.RUnlock()
+	if resetEpoch > 0 && !since.IsZero() && at.Before(since) {
+		return
 	}
 	atUnix := at.Unix()
 
@@ -281,6 +296,10 @@ func (c *clientIdentityTracker) Snapshot(now time.Time) snapshotUniqueClients {
 		now = c.clockNow()
 	}
 	nowSec := now.Unix()
+
+	c.resetMu.RLock()
+	defer c.resetMu.RUnlock()
+
 	gen := c.gen.Load()
 	if cached := c.published.Load(); cached != nil && cached.gen == gen && cached.sec == nowSec {
 		return cached.snap
@@ -320,11 +339,13 @@ func (c *clientIdentityTracker) Snapshot(now time.Time) snapshotUniqueClients {
 		Day:      day,
 		Since:    since,
 	}
-	c.published.Store(&clientIdentitySnapshotCache{
-		gen:  gen,
-		sec:  nowSec,
-		snap: snap,
-	})
+	if c.gen.Load() == gen {
+		c.published.Store(&clientIdentitySnapshotCache{
+			gen:  gen,
+			sec:  nowSec,
+			snap: snap,
+		})
+	}
 	return snap
 }
 
@@ -432,6 +453,7 @@ func (c *clientIdentityTracker) setMeta(since time.Time, epoch uint64) {
 	}
 	c.resetEpoch = epoch
 	c.metaMu.Unlock()
+	c.gen.Add(1)
 	c.published.Store(nil)
 }
 
@@ -934,19 +956,28 @@ func (c *clientIdentityTracker) Reset(now time.Time) error {
 	if c == nil {
 		return nil
 	}
+	c.flushMu.Lock()
+	defer c.flushMu.Unlock()
 	if now.IsZero() {
 		now = c.clockNow()
 	}
-	c.flushMu.Lock()
-	defer c.flushMu.Unlock()
 
 	dir := c.effectiveDir()
 	if dir == "" {
+		c.resetMu.Lock()
 		c.clearAllShards()
 		c.metaMu.Lock()
+		nextSince := now.UTC()
+		if c.resetEpoch > 0 && !c.since.IsZero() && nextSince.Before(c.since) {
+			nextSince = c.since
+		}
 		c.resetEpoch++
-		c.since = now.UTC()
+		c.since = nextSince
 		c.metaMu.Unlock()
+		c.gen.Add(1)
+		c.published.Store(nil)
+		c.resetMu.Unlock()
+		c.pendingFile = nil
 		return nil
 	}
 
@@ -974,9 +1005,13 @@ func (c *clientIdentityTracker) Reset(now time.Time) error {
 		if _, err := tx.CreateBucket([]byte(providerStoreBucketLifetimeClients)); err != nil {
 			return err
 		}
+		nextSince := now.UTC()
+		if prev.ResetEpoch > 0 && !prev.Since.IsZero() && nextSince.Before(prev.Since) {
+			nextSince = prev.Since
+		}
 		nextMeta = lifetimeClientsMeta{
 			Version:    1,
-			Since:      now.UTC(),
+			Since:      nextSince,
 			ResetEpoch: prev.ResetEpoch + 1,
 			Applied:    pruneLifetimeApplied(prev.Applied, now),
 		}
@@ -989,9 +1024,11 @@ func (c *clientIdentityTracker) Reset(now time.Time) error {
 	if err != nil {
 		return err
 	}
+	c.resetMu.Lock()
 	c.clearAllShards()
-	c.pendingFile = nil
 	c.setMeta(nextMeta.Since, nextMeta.ResetEpoch)
+	c.resetMu.Unlock()
+	c.pendingFile = nil
 	c.initialized = true
 	c.metaPersisted = true
 	c.lastFlush = now
@@ -1040,5 +1077,5 @@ func resetUniqueClients() error {
 	if uniqueClients == nil {
 		return nil
 	}
-	return uniqueClients.Reset(time.Now())
+	return uniqueClients.Reset(time.Time{})
 }

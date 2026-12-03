@@ -2,9 +2,13 @@ package miner
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -329,5 +333,149 @@ func TestUniqueClientsRejectsRetiredSlotAndClosedContractDetails(t *testing.T) {
 	})
 	if got := uniqueClients.Snapshot(time.Now()).Lifetime; got != 1 {
 		t.Fatalf("first-seen tombstone on active slot not recorded: lifetime=%d, want 1", got)
+	}
+}
+
+func TestUniqueClientsSnapshotResetConsistency(t *testing.T) {
+	t0 := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Hour)
+
+	for iter := 0; iter < 500; iter++ {
+		tr := newClientIdentityTracker("")
+		if err := tr.Reset(t0); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 64; i++ {
+			tr.Observe(fmt.Sprintf("client-pre-%03d", i), t0)
+		}
+		// Warm the snapshot cache before Reset so stale cache invalidation is exercised too.
+		if pre := tr.Snapshot(t0); pre.Lifetime != 64 || !pre.Since.Equal(t0) {
+			t.Fatalf("pre snapshot = %+v, want Lifetime=64 Since=%v", pre, t0)
+		}
+
+		var wg sync.WaitGroup
+		var stop atomic.Bool
+		var mixed atomic.Bool
+		var mixedMsg atomic.Value
+		ready := make(chan struct{})
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			close(ready)
+			for !stop.Load() {
+				snap := tr.Snapshot(t1)
+				if snap.Lifetime > 0 && snap.Since.Equal(t1) {
+					mixed.Store(true)
+					mixedMsg.Store(fmt.Sprintf("pre-reset count %d mixed with post-reset Since %v", snap.Lifetime, snap.Since))
+					return
+				}
+				if snap.Lifetime == 0 && snap.Since.Equal(t0) {
+					mixed.Store(true)
+					mixedMsg.Store(fmt.Sprintf("post-reset count 0 mixed with pre-reset Since %v", snap.Since))
+					return
+				}
+			}
+		}()
+
+		<-ready
+		if err := tr.Reset(t1); err != nil {
+			stop.Store(true)
+			wg.Wait()
+			t.Fatal(err)
+		}
+		stop.Store(true)
+		wg.Wait()
+
+		if mixed.Load() {
+			t.Fatalf("iter %d: %v", iter, mixedMsg.Load())
+		}
+		post := tr.Snapshot(t1)
+		if post.Lifetime != 0 || !post.Since.Equal(t1) {
+			t.Fatalf("iter %d: post snapshot = %+v, want Lifetime=0 Since=%v", iter, post, t1)
+		}
+	}
+}
+
+func TestUniqueClientsResetClearsThrottleAndDigestTogether(t *testing.T) {
+	// Pick a client ID whose key-cache shard precedes its digest shard so an
+	// unsynchronized clearAllShards sweeps keys before seen.
+	var targetID string
+	for i := 0; i < 10000; i++ {
+		cand := fmt.Sprintf("client-overlap-%05d", i)
+		sum := sha256.Sum256([]byte(cand))
+		if keyCacheShardIndex(cand) < 16 && sum[0] > 240 {
+			targetID = cand
+			break
+		}
+	}
+	if targetID == "" {
+		t.Fatal("failed to find client ID with key shard < digest shard")
+	}
+
+	now := time.Date(2026, 12, 2, 11, 0, 0, 0, time.UTC)
+	tr := newClientIdentityTracker("")
+
+	for iter := 0; iter < 500; iter++ {
+		var stop atomic.Bool
+		var wg sync.WaitGroup
+		ready := make(chan struct{})
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			close(ready)
+			for !stop.Load() {
+				tr.Observe(targetID, now)
+			}
+		}()
+		<-ready
+		if err := tr.Reset(now); err != nil {
+			stop.Store(true)
+			wg.Wait()
+			t.Fatal(err)
+		}
+		stop.Store(true)
+		wg.Wait()
+
+		// First report after reset in the same second MUST be counted.
+		tr.Observe(targetID, now)
+		if got := tr.Snapshot(now).Lifetime; got != 1 {
+			t.Fatalf("iter %d: post-reset same-second observation dropped (lifetime=%d, want 1)", iter, got)
+		}
+	}
+}
+
+func TestUniqueClientsRejectsPreResetObservationAndOlderResetBoundary(t *testing.T) {
+	testExtenderState(t)
+	dir := filepath.Dir(lifetimeMetricsPath())
+	t1 := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	t2 := t1.Add(30 * time.Second)
+
+	tr := newClientIdentityTracker(dir)
+	tr.now = func() time.Time { return t2 }
+	tr.Observe("before-reset", t1)
+	tr.Flush()
+
+	if err := tr.Reset(t2); err != nil {
+		t.Fatal(err)
+	}
+	// Pre-reset observation arriving after reset completed must be ignored.
+	tr.Observe("stale-pre-reset", t1)
+	if got := tr.Snapshot(t2).Lifetime; got != 0 {
+		t.Fatalf("pre-reset observation recorded after reset: lifetime=%d, want 0", got)
+	}
+
+	// An older reset timestamp must not move the reset boundary backwards.
+	if err := tr.Reset(t1); err != nil {
+		t.Fatal(err)
+	}
+	if got := tr.Snapshot(t2).Since; !got.Equal(t2) {
+		t.Fatalf("older reset regressed boundary: since=%v, want %v", got, t2)
+	}
+
+	// Same-second observation at the reset boundary remains eligible.
+	tr.Observe("post-reset-at-boundary", t2)
+	if got := tr.Snapshot(t2).Lifetime; got != 1 {
+		t.Fatalf("observation at reset boundary not recorded: lifetime=%d, want 1", got)
 	}
 }
