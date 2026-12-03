@@ -1,6 +1,7 @@
 package miner
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -332,4 +333,67 @@ func TestLifetimeMovedBytesAndDirectSlotFold(t *testing.T) {
 	if gotBill != 200 || gotMoved != 500 {
 		t.Fatalf("reloaded = %d/%d, want 200/500", gotBill, gotMoved)
 	}
+}
+
+func TestLifetimePendingDeltasDoNotLeakIntoMigrationBase(t *testing.T) {
+	t.Run("no_legacy_file", func(t *testing.T) {
+		testExtenderState(t)
+		lm := newProcessLifetimeMetrics()
+		failOpen := true
+		lm.openStore = func() (*providerStore, error) {
+			if failOpen {
+				return nil, errors.New("transient open error")
+			}
+			return openProviderStoreForProcess()
+		}
+
+		// Startup open fails, then traffic arrives before initialization retries.
+		lm.initialize()
+		lm.AddAll(2, 1, 3, 0, 1, 0, 100, 250)
+
+		failOpen = false
+		lm.Flush()
+
+		pqe, clas, up, _, rec, _, bill := lm.Snapshot()
+		_, moved := lm.TrafficTotals()
+		if pqe != 2 || clas != 1 || up != 3 || rec != 1 || bill != 100 || moved != 250 {
+			t.Fatalf("committed totals = pqe:%d clas:%d up:%d rec:%d bill:%d moved:%d, want 2/1/3/1/100/250",
+				pqe, clas, up, rec, bill, moved)
+		}
+
+		reloaded := loadLifetimeMetrics(lifetimeMetricsPath())
+		reloaded.initialize()
+		rbill, rmoved := reloaded.TrafficTotals()
+		if rbill != 100 || rmoved != 250 {
+			t.Fatalf("reloaded totals = %d/%d, want 100/250", rbill, rmoved)
+		}
+	})
+
+	t.Run("with_legacy_file", func(t *testing.T) {
+		testExtenderState(t)
+		legacyPath := lifetimeMetricsPath()
+		if err := os.WriteFile(legacyPath, []byte(`{"pqe_opens":10,"billable_bytes":1000,"moved_bytes":2000,"since":"2026-11-01T00:00:00Z"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		lm := newProcessLifetimeMetrics()
+		failOpen := true
+		lm.openStore = func() (*providerStore, error) {
+			if failOpen {
+				return nil, errors.New("transient open error")
+			}
+			return openProviderStoreForProcess()
+		}
+
+		lm.initialize()
+		lm.AddAll(2, 0, 0, 0, 0, 0, 100, 250)
+
+		failOpen = false
+		lm.Flush()
+
+		pqe, _, _, _, _, _, bill := lm.Snapshot()
+		_, moved := lm.TrafficTotals()
+		if pqe != 12 || bill != 1100 || moved != 2250 {
+			t.Fatalf("migrated + pending = pqe:%d bill:%d moved:%d, want 12/1100/2250", pqe, bill, moved)
+		}
+	})
 }

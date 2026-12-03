@@ -60,6 +60,7 @@ type lifetimeMetrics struct {
 	loaded          bool
 	recoveryPending bool
 	cleanupPending  bool
+	legacyBase      lifetimeTotals
 	pending         lifetimeTotals
 	journal         *lifetimeJournal
 
@@ -169,19 +170,29 @@ func (lm *lifetimeMetrics) warnHandoffLocked(format string, args ...any) {
 	tlog("⚠️ [lifetime] "+format+"\n", args...)
 }
 
-// loadLegacyFileLocked imports a legacy lifetime_metrics.json into memory as a
-// candidate migration base before bbolt is checked. Missing or corrupt files
-// degrade to zero; corruption logs once at warn level.
-func (lm *lifetimeMetrics) loadLegacyFileLocked(path string) {
+type legacyLifetimeData struct {
+	found       bool
+	totals      lifetimeTotals
+	since       time.Time
+	hasSince    bool
+	sinceApprox bool
+	savedAt     time.Time
+	hasSavedAt  bool
+}
+
+// readLegacyFileLocked decodes a legacy lifetime_metrics.json into a standalone
+// migration value without mutating in-memory counters or pending deltas.
+// Missing or corrupt files return found=false; corruption logs once at warn level.
+func (lm *lifetimeMetrics) readLegacyFileLocked(path string) legacyLifetimeData {
 	if path == "" {
-		return
+		return legacyLifetimeData{}
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			lm.warnCorruptLegacyLocked(path, err)
 		}
-		return
+		return legacyLifetimeData{}
 	}
 	var persisted struct {
 		PQEOpens      uint64 `json:"pqe_opens"`
@@ -198,22 +209,56 @@ func (lm *lifetimeMetrics) loadLegacyFileLocked(path string) {
 	}
 	if err := json.Unmarshal(data, &persisted); err != nil {
 		lm.warnCorruptLegacyLocked(path, err)
+		return legacyLifetimeData{}
+	}
+	out := legacyLifetimeData{
+		found: true,
+		totals: lifetimeTotals{
+			PQEOpens:      persisted.PQEOpens,
+			ClasOpens:     persisted.ClasOpens,
+			ContractsUp:   persisted.ContractsUp,
+			ContractsDeny: persisted.ContractsDeny,
+			ProxiesRecov:  persisted.ProxiesRecov,
+			ProxiesLost:   persisted.ProxiesLost,
+			BillableBytes: persisted.BillableBytes,
+			MovedBytes:    persisted.MovedBytes,
+		},
+		sinceApprox: persisted.SinceApprox,
+	}
+	if since, perr := time.Parse(time.RFC3339, persisted.Since); perr == nil && !since.IsZero() {
+		out.since = since
+		out.hasSince = true
+	}
+	if savedAt, perr := time.Parse(time.RFC3339, persisted.SavedAt); perr == nil {
+		out.savedAt = savedAt
+		out.hasSavedAt = true
+	}
+	return out
+}
+
+// loadLegacyFileLocked imports a legacy lifetime_metrics.json into memory as a
+// candidate migration base before bbolt is checked. Missing or corrupt files
+// degrade to zero; corruption logs once at warn level.
+func (lm *lifetimeMetrics) loadLegacyFileLocked(path string) {
+	legacy := lm.readLegacyFileLocked(path)
+	if !legacy.found {
 		return
 	}
-	lm.PQEOpens = persisted.PQEOpens
-	lm.ClasOpens = persisted.ClasOpens
-	lm.ContractsUp = persisted.ContractsUp
-	lm.ContractsDeny = persisted.ContractsDeny
-	lm.ProxiesRecov = persisted.ProxiesRecov
-	lm.ProxiesLost = persisted.ProxiesLost
-	lm.BillableBytes = persisted.BillableBytes
-	lm.MovedBytes = persisted.MovedBytes
+	lm.legacyBase = legacy.totals
+	lm.PQEOpens = legacy.totals.PQEOpens
+	lm.ClasOpens = legacy.totals.ClasOpens
+	lm.ContractsUp = legacy.totals.ContractsUp
+	lm.ContractsDeny = legacy.totals.ContractsDeny
+	lm.ProxiesRecov = legacy.totals.ProxiesRecov
+	lm.ProxiesLost = legacy.totals.ProxiesLost
+	lm.BillableBytes = legacy.totals.BillableBytes
+	lm.MovedBytes = legacy.totals.MovedBytes
 	// A store written before the field existed keeps its real totals but has no
 	// recorded start: pin the start to now and say so, rather than claiming a
 	// date the numbers do not cover.
-	if since, perr := time.Parse(time.RFC3339, persisted.Since); perr == nil && !since.IsZero() {
-		lm.Since = since
-		lm.SinceApprox = persisted.SinceApprox
+	if legacy.hasSince {
+		lm.Since = legacy.since
+		lm.SinceApprox = legacy.sinceApprox
 	} else {
 		lm.SinceApprox = true
 		// Persist the pinned start even if no counter ever moves: otherwise an
@@ -224,8 +269,8 @@ func (lm *lifetimeMetrics) loadLegacyFileLocked(path string) {
 	// Anchor the flush throttle to the last real save (not boot time), so a
 	// quick restart does not delay the first persistence of new deltas by a
 	// full throttle window after an already-stale file.
-	if savedAt, perr := time.Parse(time.RFC3339, persisted.SavedAt); perr == nil {
-		lm.lastFlush = savedAt
+	if legacy.hasSavedAt {
+		lm.lastFlush = legacy.savedAt
 	}
 }
 
@@ -471,41 +516,38 @@ func (lm *lifetimeMetrics) syncFromRecordLocked(record lifetimeRecord) {
 }
 
 func (lm *lifetimeMetrics) initBboltLocked(store *providerStore, path string, now time.Time) error {
-	// If this is the process-wide store, import any legacy JSON file once now
-	// (when bbolt has no record yet) rather than at package init.
+	// Resolve the one-time legacy migration base into a separate value so
+	// in-memory pending deltas never leak into the initial bbolt base and
+	// failed init attempts stay idempotent.
+	migrationBase := lm.legacyBase
+	migrationSince := lm.Since
+	migrationApprox := lm.SinceApprox
 	if lm.useProcessDir {
-		pending := lm.pending
-		lm.loadLegacyFileLocked(path)
-		lm.PQEOpens += pending.PQEOpens
-		lm.ClasOpens += pending.ClasOpens
-		lm.ContractsUp += pending.ContractsUp
-		lm.ContractsDeny += pending.ContractsDeny
-		lm.ProxiesRecov += pending.ProxiesRecov
-		lm.ProxiesLost += pending.ProxiesLost
-		lm.BillableBytes += pending.BillableBytes
-		lm.MovedBytes += pending.MovedBytes
+		legacy := lm.readLegacyFileLocked(path)
+		if legacy.found {
+			migrationBase = legacy.totals
+			if legacy.hasSince {
+				migrationSince = legacy.since
+				migrationApprox = legacy.sinceApprox
+			} else {
+				migrationSince = now.UTC()
+				migrationApprox = true
+			}
+		} else {
+			migrationBase = lifetimeTotals{}
+		}
+	}
+	if migrationSince.IsZero() {
+		migrationSince = now.UTC()
 	}
 	var base lifetimeRecord
 	err := updateLifetimeRecord(store, &base, lm.warnCorruptRecordLocked, func(found bool) error {
 		if found {
 			return nil
 		}
-		base.lifetimeTotals = lifetimeTotals{
-			PQEOpens:      lm.PQEOpens - lm.pending.PQEOpens,
-			ClasOpens:     lm.ClasOpens - lm.pending.ClasOpens,
-			ContractsUp:   lm.ContractsUp - lm.pending.ContractsUp,
-			ContractsDeny: lm.ContractsDeny - lm.pending.ContractsDeny,
-			ProxiesRecov:  lm.ProxiesRecov - lm.pending.ProxiesRecov,
-			ProxiesLost:   lm.ProxiesLost - lm.pending.ProxiesLost,
-			BillableBytes: lm.BillableBytes - lm.pending.BillableBytes,
-			MovedBytes:    lm.MovedBytes - lm.pending.MovedBytes,
-		}
-		if lm.Since.IsZero() {
-			base.Since = now.UTC()
-		} else {
-			base.Since = lm.Since
-		}
-		base.SinceApprox = lm.SinceApprox
+		base.lifetimeTotals = migrationBase
+		base.Since = migrationSince
+		base.SinceApprox = migrationApprox
 		base.TrafficEpoch = lm.TrafficEpoch
 		return nil
 	})
