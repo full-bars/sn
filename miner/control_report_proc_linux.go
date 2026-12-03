@@ -27,7 +27,7 @@ func collectMinerPlatformResources(r *snapshotResources) {
 		status, _ := os.ReadFile("/proc/self/status")
 		minerProcResources.threads = minerProcField(status, "Threads:", 1)
 		cgroups, _ := os.ReadFile("/proc/self/cgroup")
-		minerProcResources.tasksMax = minerPidsLimit(cgroups, []string{"/sys/fs/cgroup", "/sys/fs/cgroup/pids"})
+		minerProcResources.tasksMax = minerPidsLimit(cgroups, "/sys/fs/cgroup", "/sys/fs/cgroup/pids")
 		mem, _ := os.ReadFile("/proc/meminfo")
 		minerProcResources.swapUsed, minerProcResources.swapTotal = minerSwap(mem)
 		minerProcResources.at = now
@@ -63,7 +63,7 @@ func minerSwap(mem []byte) (used, total *uint64) {
 }
 
 // minerPidsLimit finds the tightest finite limit in the process's cgroup and ancestors.
-func minerPidsLimit(cgroups []byte, roots []string) *uint64 {
+func minerPidsLimit(cgroups []byte, unifiedRoot, pidsRoot string) *uint64 {
 	var limit *uint64
 	for _, line := range strings.Split(string(cgroups), "\n") {
 		parts := strings.SplitN(line, ":", 3)
@@ -71,18 +71,20 @@ func minerPidsLimit(cgroups []byte, roots []string) *uint64 {
 			continue
 		}
 		group := strings.TrimPrefix(filepath.Clean("/"+parts[2]), "/")
-		for _, root := range roots {
-			root = filepath.Clean(root)
-			for dir := filepath.Join(root, group); ; dir = filepath.Dir(dir) {
-				if raw, err := os.ReadFile(filepath.Join(dir, "pids.max")); err == nil {
-					if v, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64); err == nil && v > 0 && (limit == nil || v < *limit) {
-						value := v
-						limit = &value
-					}
+		root := unifiedRoot
+		if parts[1] != "" {
+			root = pidsRoot
+		}
+		root = filepath.Clean(root)
+		for dir := filepath.Join(root, group); ; dir = filepath.Dir(dir) {
+			if raw, err := os.ReadFile(filepath.Join(dir, "pids.max")); err == nil {
+				if v, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64); err == nil && v > 0 && (limit == nil || v < *limit) {
+					value := v
+					limit = &value
 				}
-				if dir == root {
-					break
-				}
+			}
+			if dir == root {
+				break
 			}
 		}
 	}
