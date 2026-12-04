@@ -13,20 +13,27 @@ negotiation until STARTTLS → ClientHello. Per-flow state bounded at 1024 flows
 
 **1. Destination rules (`ip_security_public.go`, `ip_security_local.go`)**: only
 public unicast destinations pass. In the provider role the destination must also
-be not local to the provider host: every public interface address and the prefix
-around each IPv6 one (default `/56`), the public addresses the platform observes
-for this host, the addresses in `URNETWORK_PUBLIC_IP`, and the service anycast
-addresses (`192.0.0.9`, `192.0.0.10`, `2001:1::1`, `2001:1::2`, `2001:1::3`). A
-local destination is an `incident` with reason `provider-local`. Before the first
-interface read succeeds the guard fails closed with a `drop` and reason
-`provider-local-unknown`, because the consumer did nothing wrong. Same-network
-(`ProvideMode_Network`) traffic bypasses the destination rules.
+be not local to the provider host: the public IPv4 address of each interface as
+that address alone, the `/64` around each public IPv6 interface address whatever
+prefix the interface reports, the public addresses the platform observes for this
+host and the addresses in `URNETWORK_PUBLIC_IP` (an IPv4 one as itself, an IPv6
+one as its `/64`), and the service anycast addresses (`192.0.0.9`, `192.0.0.10`,
+`2001:1::1`, `2001:1::2`, `2001:1::3`). A local destination is a `drop` with
+reason `provider-local`, and the consumer is not reported for abuse. Until the
+first interface read succeeds the guard allows every other public destination,
+because the consumer did nothing wrong; the anycast and published addresses are
+local from the start. Same-network (`ProvideMode_Network`) traffic bypasses the
+destination rules. Refusals by the other layers still report as incidents.
+
+These widths are narrower than upstream's rule, and they are a temporary choice
+while the long term design is undecided. Do not take upstream's wider rule in a
+sync.
 
 The rule is applied twice: when the packet arrives, and again at the NAT socket
 (`ip_security_nat_dial.go`), because a host address can change in between. The
 extender role judges its forward dials with the same rule through the dialer's
 control (`ip_security_dial.go`), so a forwarded name that resolves to this host or
-its LAN is refused before a socket connects.
+at a non-public address is refused before a socket connects.
 
 **2. CFAA endpoint reputation (`ip_security_cfaa.go`)**: packed, sorted,
 non-overlapping blocklist of abused IP ranges, generated at build time from
