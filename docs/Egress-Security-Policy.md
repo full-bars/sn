@@ -33,7 +33,7 @@ The rule is applied twice: when the packet arrives, and again at the NAT socket
 (`ip_security_nat_dial.go`), because a host address can change in between. The
 extender role judges its forward dials with the same rule through the dialer's
 control (`ip_security_dial.go`), so a forwarded name that resolves to this host or
-its LAN is refused before a socket connects.
+at a non-public address is refused before a socket connects.
 
 **2. CFAA endpoint reputation (`ip_security_cfaa.go`)**: packed, sorted,
 non-overlapping blocklist of abused IP ranges, generated at build time from
