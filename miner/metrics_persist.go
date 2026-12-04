@@ -228,6 +228,9 @@ type metricsCounterStore struct {
 	// excludedRetired is the retired history that this live slot never held.
 	// The remainder of retiredByProxy is already in the live counter.
 	excludedRetired map[int]minerMetricsProxyCounters
+	// expiredOverlap is the part of an expired record that a live slot still
+	// holds in its counters.
+	expiredOverlap map[int]minerMetricsProxyCounters
 
 	// retiredV6Seen is the IPv6 bytes the records of each registry index
 	// carried when they left, keyed by index. The base totals outlive a
@@ -268,6 +271,7 @@ func newMetricsCounterStore(path string) *metricsCounterStore {
 		base:            map[int]minerMetricsProxyCounters{},
 		applied:         map[int]minerMetricsProxyCounters{},
 		excludedRetired: map[int]minerMetricsProxyCounters{},
+		expiredOverlap:  map[int]minerMetricsProxyCounters{},
 	}
 }
 
@@ -607,7 +611,8 @@ func (s *metricsCounterStore) flush() error {
 		if priorErr == nil {
 			old = addMetricsProxyCounters(old, proxyCountersDelta(counters, s.applied[index]))
 		} else {
-			old = maxMinerProxyCounters(old, counters)
+			// Retired already holds part of this slot's counters.
+			old = maxMinerProxyCounters(old, proxyCountersDelta(counters, s.liveRetirementOverlap(index)))
 		}
 		old.LastSeen = max(old.LastSeen, now.Unix())
 		merged[index] = old
@@ -693,12 +698,15 @@ func (s *metricsCounterStore) flushFinal() error {
 // setRetiredByProxyLocked adopts the stored records. A slot whose record has
 // expired starts its exclusion over, or it would hide a later retirement.
 func (s *metricsCounterStore) setRetiredByProxyLocked(records map[int]minerMetricsProxyCounters) {
-	s.retiredByProxy = records
-	for index := range s.excludedRetired {
+	for index := range s.retiredByProxy {
 		if _, ok := records[index]; !ok {
+			if held := s.liveRetirementOverlap(index); held != (minerMetricsProxyCounters{}) {
+				s.expiredOverlap[index] = held
+			}
 			delete(s.excludedRetired, index)
 		}
 	}
+	s.retiredByProxy = records
 }
 
 // proxySeed returns the stored totals a registry entry for index starts from.
@@ -710,6 +718,7 @@ func (s *metricsCounterStore) proxySeed(index int) (minerMetricsProxyCounters, b
 	// stays entirely in Retired, even if its predecessor had held some live.
 	s.applied[index] = counters
 	s.excludedRetired[index] = s.retiredByProxy[index]
+	delete(s.expiredOverlap, index)
 	return counters, ok
 }
 
@@ -718,7 +727,13 @@ func (s *metricsCounterStore) proxySeed(index int) (minerMetricsProxyCounters, b
 func (s *metricsCounterStore) liveRetirementOverlap(index int) minerMetricsProxyCounters {
 	excluded := s.retirementOffset(index)
 	s.excludedRetired[index] = excluded
-	return proxyCountersDelta(s.retiredByProxy[index], excluded)
+	return s.retiredOverlap(index)
+}
+
+// retiredOverlap is the retired history a live slot at index holds.
+func (s *metricsCounterStore) retiredOverlap(index int) minerMetricsProxyCounters {
+	return addMetricsProxyCounters(s.expiredOverlap[index],
+		proxyCountersDelta(s.retiredByProxy[index], s.retirementOffset(index)))
 }
 
 func (s *metricsCounterStore) retirementOffset(index int) minerMetricsProxyCounters {
@@ -794,7 +809,7 @@ func (s *metricsCounterStore) retiredTotals(live map[int]struct{}) minerMetricsB
 	defer s.mu.Unlock()
 	totals := s.retired
 	for index := range live {
-		overlap := metricsProxyByteTotals(proxyCountersDelta(s.retiredByProxy[index], s.retirementOffset(index)))
+		overlap := metricsProxyByteTotals(s.retiredOverlap(index))
 		totals.TotalRx = subFloor(totals.TotalRx, overlap.TotalRx)
 		totals.TotalTx = subFloor(totals.TotalTx, overlap.TotalTx)
 		totals.BillableRx = subFloor(totals.BillableRx, overlap.BillableRx)

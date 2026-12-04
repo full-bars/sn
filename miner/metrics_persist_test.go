@@ -1033,3 +1033,68 @@ func TestMetricsCounterFinalFlushGivesUp(t *testing.T) {
 		t.Fatalf("waited %s, want %s", waited, metricsCounterFinalLockWait)
 	}
 }
+
+// retiredWhileLive returns a store that still holds slot 7 live after another
+// writer retired it, and that other writer.
+func retiredWhileLive(t *testing.T) (holder, other *testMetricsCounterStore) {
+	t.Helper()
+	holder = newTestMetricsCounterStore(t)
+	other = newTestMetricsCounterStore(t)
+	other.path = holder.path
+	other.store.path = holder.path
+	holder.setProxy(7, minerMetricsProxyCounters{TotalRx: 10})
+	if err := holder.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	other.advance(metricsCounterProxyRetention + time.Second)
+	if err := other.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	holder.advance(metricsCounterProxyRetention + time.Second)
+	if err := holder.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	return holder, other
+}
+
+// Rebuilding a damaged store must not count a live slot's retired bytes twice.
+func TestMetricsCounterRebuildAfterRetirementDoesNotDouble(t *testing.T) {
+	holder, _ := retiredWhileLive(t)
+	if err := os.WriteFile(holder.path, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	file := holder.readFile(t)
+	if got := file.Retired.TotalRx + file.Proxies[7].TotalRx; got != 10 {
+		t.Fatalf("stored total = %d, want 10", got)
+	}
+}
+
+// An expired record must not make a slot that is still live count its retired
+// bytes a second time.
+func TestMetricsCounterExpiredRecordKeepsLiveOverlap(t *testing.T) {
+	holder, other := retiredWhileLive(t)
+	// The first pass retires the entry the holder wrote back, the second
+	// expires its record.
+	for range 2 {
+		other.advance(metricsCounterProxyRetention + time.Second)
+		if err := other.store.flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(other.readFile(t).RetiredByProxy); n != 0 {
+		t.Fatalf("records = %d, want the record expired", n)
+	}
+	holder.advance(2 * metricsCounterProxyRetention)
+	if err := holder.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := holder.store.retiredTotals(map[int]struct{}{7: {}}).TotalRx; got != 0 {
+		t.Fatalf("retired total beside the live slot = %d, want 0", got)
+	}
+	if got := holder.store.retiredTotals(nil).TotalRx; got < 10 {
+		t.Fatalf("retired total = %d, want the aggregate kept", got)
+	}
+}
