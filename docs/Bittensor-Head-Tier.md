@@ -74,7 +74,7 @@ _Live values · last changed 2026-12-04 07:45 UTC · checked hourly_
 
 ## Order of steps
 
-All `fleet` commands below are in the sn `provider` program, which the release download and the container image (`ghcr.io/full-bars/sn:latest`) both carry, and in 3.23-fix and meso-miner `provider` builds. The old `bind-head` and `unbind-head` commands belonged to the archived relay and no longer exist; use `fleet bind`. Run fleet commands on your own computer, not on a mining node. Seed files must be private files (mode `0600`) and never go on a mining node.
+The `fleet` commands below are in the sn `provider` program, which the release download and the container image (`ghcr.io/full-bars/sn:latest`) both carry. The 3.23-fix and meso-miner builds have the fleet commands except `fleet init`. The old `bind-head` and `unbind-head` commands belonged to the archived relay and no longer exist; use `fleet bind`. Run fleet commands on your own computer, not on a mining node. Seed files must be private files (mode `0600`) and never go on a mining node.
 
 0. **Keep the network consent signed.** It covers every node you do not bind, except a node with its own per-provider consent, which wins for that node.
 
@@ -125,7 +125,7 @@ All `fleet` commands below are in the sn `provider` program, which the release d
    provider fleet status --manifest=<path> --client_id=<hex> --substrate=<ws_url> --rpc=<rpc_url> [mainnet flags]
    ```
 
-7. **Rebind before the recorded `valid_to_epoch`,** with a few days of margin. Put the date in your calendar when you bind. An expired binding returns the node to the pool.
+7. **Rebind before the recorded `valid_to_epoch`,** with a few days of margin. Put the date in your calendar when you bind. After a binding expires, the node can return to the pool when it is eligible.
 
 Full flag details are in the miner README (`miner/README.md`) and `provider --help`.
 
@@ -138,7 +138,7 @@ provider fleet revoke --manifest=<path> --client_id=<hex> --client_seed_file=<pa
   --rpc=<rpc_url> --relayer_key_file=<path> [--dry-run] [mainnet flags]
 ```
 
-Or let the binding run out at its `valid_to_epoch`. Either way the node goes back to the pool from the next epoch, and your network consent pays it again, unless the node has its own per-provider consent, which keeps paying to that consent instead. The burn is not refunded.
+Or let the binding run out at its `valid_to_epoch`. The node can return to the pool when it is eligible. A binding active at either epoch boundary can exclude it from that epoch’s pool payout. A per-provider consent takes precedence over the network consent. The burn is not refunded.
 
 ## What can go wrong
 
@@ -151,7 +151,7 @@ Or let the binding run out at its `valid_to_epoch`. Either way the node goes bac
 | `fleet status` says the commitment is untagged | It was published before the `urfleet1` format (2026-10-15) | Run `fleet publish` again. Old mirrored fleets stopped binding at about block 9,360,673. |
 | The manifest is refused | A client key or client id is used twice, or the file is not in canonical form | Give each member its own key, and copy the form `fleet manifest` prints. |
 | Your score is lower than your range count | Another fleet claims some of the same ranges, so they are split | Use ranges only you control. |
-| A node dropped out of the head | Its 12-epoch window lapsed | Bind it again. It earns in the pool until then. |
+| A node dropped out of the head | Its 12-epoch window lapsed | Bind it again. It can return to the pool when eligible. |
 
 ## Timing
 
