@@ -489,6 +489,58 @@ func successorServing() bool {
 
 var successorServingFunc = successorServing
 
+// hotSwapSupervisorWait bounds one probe or one console line of the goroutine
+// that owns the drain's exit. The probe dials a socket on the state filesystem
+// and the console can stop draining, so either can stall.
+var hotSwapSupervisorWait = 2 * time.Second
+
+// servingProbe asks successorServingFunc beside the drain goroutine, with at
+// most one probe out at a time. No answer in time counts as nothing serving.
+type servingProbe struct{ pending chan bool }
+
+func (p *servingProbe) serving() bool {
+	if p.pending == nil {
+		probe := successorServingFunc
+		answer := make(chan bool, 1)
+		goSafe("hotswap-serving-probe", func() {
+			serving := false
+			defer func() { answer <- serving }()
+			serving = probe()
+		})
+		p.pending = answer
+	}
+	select {
+	case serving := <-p.pending:
+		p.pending = nil
+		return serving
+	case <-time.After(hotSwapSupervisorWait):
+		return false
+	}
+}
+
+// supervisorLog prints one line without letting a stuck console hold the
+// drain goroutine.
+func supervisorLog(format string, args ...any) {
+	write := hotSwapSupervisorLogFunc
+	done := make(chan struct{})
+	goSafe("hotswap-supervisor-log", func() {
+		defer close(done)
+		write(format, args...)
+	})
+	select {
+	case <-done:
+	case <-time.After(hotSwapSupervisorWait):
+	}
+}
+
+// hotSwapSupervisorLogFunc prints for the goroutine that owns the drain's exit,
+// and abandonedDrainReportFunc builds its last line. Vars so tests can stall
+// the one and act during the other.
+var (
+	hotSwapSupervisorLogFunc = hotswapLog
+	abandonedDrainReportFunc = abandonedDrainReport
+)
+
 // flushErrorsOnAbandon saves the error counts, with a bound, before a drain
 // that gives up exits. A var so tests can count the call.
 var flushErrorsOnAbandon = flushPersistentErrorsAtExit
@@ -513,7 +565,7 @@ func writeBeforeAbandoning(writes func()) {
 	select {
 	case <-done:
 	case <-time.After(hotSwapAbandonWriteBudget):
-		hotswapLog("⚠️ [hotswap] The last writes did not finish within %s; exiting anyway.\n", hotSwapAbandonWriteBudget)
+		supervisorLog("⚠️ [hotswap] The last writes did not finish within %s; exiting anyway.\n", hotSwapAbandonWriteBudget)
 	}
 }
 
@@ -655,10 +707,18 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		// this goroutine keeps the decision to give up: a save stuck in a write
 		// must not hold the exit.
 		abandon := make(chan struct{})
-		saved := make(chan any, 1)
+		saved := make(chan bool, 1)
 		go func() {
-			// A panic goes back to the drain goroutine, which owns the exit.
-			defer func() { saved <- recover() }()
+			// A panic is reported here, with the stack of the save, and then
+			// ends the drain on the goroutine that owns the exit.
+			panicked := false
+			defer func() { saved <- panicked }()
+			defer func() {
+				if cause := recover(); cause != nil {
+					panicked = true
+					reportRecoveredPanic("hotswap-drain-save", cause)
+				}
+			}()
 			saveBeforeParentExit(abandon)
 		}()
 		// Once the candidate has ended, the parent may be the only process
@@ -675,55 +735,77 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		if candidateDied {
 			exitSeen = nil
 		}
+		probe := &servingProbe{}
+		var counts []<-chan struct{}
+		// exitNow ends a drain that did not finish its saves.
+		exitNow := func(workerEnded bool) {
+			isHotSwapDraining.Store(false)
+			cancel()
+			exitDrain(1)
+			// Only a test's exitFunc returns. The drain then ends with its
+			// workers, never ahead of them.
+			if !workerEnded {
+				<-saved
+			}
+			for _, counted := range counts {
+				<-counted
+			}
+		}
+		// resume reports whether another process serves, which lifts the limit.
+		resume := func() bool {
+			if !probe.serving() {
+				return false
+			}
+			if !giveUpAt.IsZero() {
+				supervisorLog("⚠️ [hotswap] Another process answers the control socket again; retrying without a limit.\n")
+			}
+			giveUpAt = time.Time{}
+			return true
+		}
 		for saving := true; saving; {
 			select {
-			case cause := <-saved:
-				if cause != nil {
-					panic(cause)
+			case panicked := <-saved:
+				if panicked {
+					// The worker has reported it. Nothing more can be saved.
+					exitNow(true)
+					return
 				}
 				saving = false
 				continue
 			case <-exitSeen:
-				hotswapLog("⚠️ [hotswap] Candidate process exited during the final lifetime flush.\n")
+				supervisorLog("⚠️ [hotswap] Candidate process exited during the final lifetime flush.\n")
 				candidateDied, exitSeen = true, nil
 			case <-ticker.C:
 			}
-			if !candidateDied {
-				continue
-			}
-			if successorServingFunc() {
-				if !giveUpAt.IsZero() {
-					hotswapLog("⚠️ [hotswap] Another process answers the control socket again; retrying without a limit.\n")
-				}
-				giveUpAt = time.Time{}
+			if !candidateDied || resume() {
 				continue
 			}
 			if giveUpAt.IsZero() {
-				hotswapLog("⚠️ [hotswap] Nothing answers the control socket; retrying the final lifetime flush for %s.\n", hotSwapDeadCandidateFlushBudget)
+				supervisorLog("⚠️ [hotswap] Nothing answers the control socket; retrying the final lifetime flush for %s.\n", hotSwapDeadCandidateFlushBudget)
 				giveUpAt = time.Now().Add(hotSwapDeadCandidateFlushBudget)
 				continue
 			}
 			if time.Now().Before(giveUpAt) {
 				continue
 			}
+			// The count takes a moment and the worker keeps retrying meanwhile,
+			// so look again before giving up for good.
+			line, counted := abandonedDrainReportFunc()
+			counts = append(counts, counted)
+			if len(saved) > 0 || resume() {
+				continue
+			}
 			close(abandon)
 			// What could not be saved is only in this process and is lost with
-			// it, so say how much.
-			line, counted := abandonedDrainReport()
-			// A full disk can also swallow the events.log line.
-			hotswapLog("❌ [hotswap] %s\n", line)
+			// it, so say how much. A full disk can also swallow the events.log
+			// line.
+			supervisorLog("❌ [hotswap] %s\n", line)
 			writeBeforeAbandoning(func() {
 				critLog("%s", line)
 				flushErrorsOnAbandon()
 				stopMetricsOnAbandon()
 			})
-			isHotSwapDraining.Store(false)
-			cancel()
-			exitDrain(1)
-			// Only a test's exitFunc returns. The drain then ends with its
-			// workers, never ahead of them.
-			<-saved
-			<-counted
+			exitNow(false)
 			return
 		}
 		isHotSwapDraining.Store(false)

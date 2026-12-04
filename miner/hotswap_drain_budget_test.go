@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,11 +19,12 @@ import (
 // reaches the budget in milliseconds instead of a production interval.
 func shortenHotSwapFinalFlush(t *testing.T, budget time.Duration) {
 	t.Helper()
-	origRetry, origBudget := hotSwapFinalFlushRetry, hotSwapDeadCandidateFlushBudget
+	origRetry, origBudget, origWait := hotSwapFinalFlushRetry, hotSwapDeadCandidateFlushBudget, hotSwapSupervisorWait
+	hotSwapSupervisorWait = 200 * time.Millisecond
 	hotSwapFinalFlushRetry = 5 * time.Millisecond
 	hotSwapDeadCandidateFlushBudget = budget
 	t.Cleanup(func() {
-		hotSwapFinalFlushRetry, hotSwapDeadCandidateFlushBudget = origRetry, origBudget
+		hotSwapFinalFlushRetry, hotSwapDeadCandidateFlushBudget, hotSwapSupervisorWait = origRetry, origBudget, origWait
 	})
 }
 
@@ -560,4 +562,77 @@ func TestHandoffDrainParentWaitsForAHungSaveWhileAnotherProcessServes(t *testing
 	requireStillRetrying(t, exited)
 	serving.Store(false)
 	requireExit(t, exited, "the budget did not start when the serving process stopped")
+}
+
+// stallUntilCleanup returns a channel that closes when the test ends.
+func stallUntilCleanup(t *testing.T) <-chan struct{} {
+	t.Helper()
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	return release
+}
+
+// The probe dials a socket on the state filesystem, so it can stall with it.
+func TestHandoffDrainParentExitsWhenTheProbeStalls(t *testing.T) {
+	release := stallUntilCleanup(t)
+	var serving atomic.Bool
+	exited, _ := drainWithExitedCandidate(t, nil, &serving, func() {
+		successorServingFunc = func() bool { <-release; return false }
+	})
+	requireExit(t, exited, "a stalled probe kept the parent alive")
+}
+
+// A stuck console must not hold the exit either.
+func TestHandoffDrainParentExitsWhenTheConsoleStalls(t *testing.T) {
+	release := stallUntilCleanup(t)
+	orig := hotSwapSupervisorLogFunc
+	t.Cleanup(func() { hotSwapSupervisorLogFunc = orig })
+	hotSwapSupervisorLogFunc = func(string, ...any) { <-release }
+	var serving atomic.Bool
+	exited, _ := drainWithExitedCandidate(t, nil, &serving)
+	requireExit(t, exited, "a stuck console kept the parent alive")
+}
+
+// A provider that starts answering while the drain prepares to give up keeps
+// the parent's save alive.
+func TestHandoffDrainParentLooksAgainBeforeGivingUp(t *testing.T) {
+	var serving atomic.Bool
+	var built atomic.Int32
+	orig := abandonedDrainReportFunc
+	t.Cleanup(func() { abandonedDrainReportFunc = orig })
+	abandonedDrainReportFunc = func() (string, <-chan struct{}) {
+		line, done := orig()
+		if built.Add(1) == 1 {
+			serving.Store(true)
+		}
+		return line, done
+	}
+	exited, allow := drainWithExitedCandidate(t, nil, &serving)
+	requireStillRetrying(t, exited)
+	allow.Store(true)
+	requireExit(t, exited, "the parent did not finish once its save succeeded")
+	if billed, moved, clients := handoffLifetimeBacklog(); billed != 0 || moved != 0 || clients != 0 {
+		t.Fatalf("the save was dropped: %d billable, %d moved, %d clients left", billed, moved, clients)
+	}
+}
+
+// A panic in a save is reported with the stack of the save, and ends the drain.
+func TestHandoffDrainParentReportsTheStackOfAPanickingSave(t *testing.T) {
+	var serving atomic.Bool
+	var exited <-chan int
+	logged := captureImportantLog(t, func() {
+		exited, _ = drainWithExitedCandidate(t, nil, &serving, func() {
+			orig := lifetimeStore.openStore
+			t.Cleanup(func() { lifetimeStore.openStore = orig })
+			var once sync.Once
+			lifetimeStore.openStore = func() (*providerStore, error) {
+				once.Do(func() { panic("store exploded") })
+				return orig()
+			}
+		})
+		requireExit(t, exited, "a panicking save kept the parent alive")
+	})
+	if !strings.Contains(logged, "store exploded") || !strings.Contains(logged, "saveBeforeParentExit") {
+		t.Fatalf("the report lost the panic or the stack of the save, got: %s", logged)
+	}
 }
