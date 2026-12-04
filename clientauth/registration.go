@@ -46,9 +46,15 @@ type RegistrationScope struct {
 // closed code observable never grants replacement registration authority.
 // ExpectedClientId names the client a caller required when the refusal is about
 // an identity this custody could not present; it is empty otherwise.
+// Message is the server's own sentence for the refusal when it sent one. It
+// names which limit was reached (a plan's concurrent clients, or the network's
+// client allowance), which the closed code alone cannot say, and it is never a
+// credential. It stays out of Error() so the closed code remains the stable
+// part of the message.
 type RegistrationRefusedError struct {
 	Code             string
 	ExpectedClientId string
+	Message          string
 }
 
 func (self *RegistrationRefusedError) Error() string {
@@ -56,6 +62,24 @@ func (self *RegistrationRefusedError) Error() string {
 		return "client registration requires recovery: " + self.Code + " (expected client " + self.ExpectedClientId + ")"
 	}
 	return "client registration requires recovery: " + self.Code
+}
+
+// IsClientLimitRefused reports whether the server refused the registration
+// because the network has no room for another client. The refusal allocates
+// nothing, so it carries no bound identity.
+func IsClientLimitRefused(err error) bool {
+	var refused *RegistrationRefusedError
+	return errors.As(err, &refused) && refused.Code == "client_limit"
+}
+
+// RegistrationRefusalMessage returns the server's own sentence for a
+// registration refusal, or "" when it did not send one.
+func RegistrationRefusalMessage(err error) string {
+	var refused *RegistrationRefusedError
+	if errors.As(err, &refused) {
+		return refused.Message
+	}
+	return ""
 }
 
 // RetainedClientIdentity is a caller's demand that this attempt present one
@@ -176,8 +200,24 @@ func loadOrRegisterClientJwt(ctx context.Context, api *sdk.Api, networkPath, cli
 
 // A provider supplies its key owner's physical directory. Historical callers
 // retain their existing independent custody through the nil-directory wrapper.
+//
+// A provider install whose durable registration is refused for the network's
+// client allowance falls back to the legacy provide-intent mint. The versioned
+// request has a closed field set (the server rejects anything else), so it
+// cannot declare provide intent, and the server therefore judges the install as
+// an ordinary device. A provider install is exempt from both the top-level
+// client cap and the concurrent creation gate when it declares intent
+// (server model/network_client_model.go), which is what every 3.23-derived
+// provider already sends. The refusal binds nothing — the server allocated no
+// client — so creating through the exempt route cannot produce a second client
+// for the slot. Only a provider slot with creation authority and no retained
+// identity may take this route; every other refusal stays with its caller.
 func loadOrRegisterClientJwtInDirectory(ctx context.Context, api *sdk.Api, networkPath, clientPath, description string, scope RegistrationScope, allowCreate bool, retained *RetainedClientIdentity, hooks registrationHooks, directory *registrationStore) (_ string, _ connect.Id, returnErr error) {
-	return loadOrRegisterClientJwtWithCustody(ctx, api, networkPath, clientPath, description, scope, allowCreate, retained, hooks, directory, nil)
+	token, id, err := loadOrRegisterClientJwtWithCustody(ctx, api, networkPath, clientPath, description, scope, allowCreate, retained, hooks, directory, nil)
+	if err == nil || directory == nil || retained != nil || !allowCreate || scope.ClientRole != "provider-v1" || !IsClientLimitRefused(err) {
+		return token, id, err
+	}
+	return registerFreshClientJwtWithCustody(ctx, api, networkPath, clientPath, description, scope, allowCreate, directory)
 }
 
 // Measurement custody may borrow its separately owned, read-only bootstrap
@@ -534,7 +574,7 @@ func loadOrRegisterClientJwtWithCustody(ctx context.Context, api *sdk.Api, netwo
 		return "", connect.Id{}, networkCredentialRejection(err)
 	}
 	if result.Error != nil {
-		return "", connect.Id{}, &RegistrationRefusedError{Code: result.Error.Code}
+		return "", connect.Id{}, &RegistrationRefusedError{Code: result.Error.Code, Message: result.Error.Message}
 	}
 	clientId, deviceId := result.ClientId.String(), result.DeviceId.String()
 	if err := validateRegistrationCredential(record, result.ByClientJwt, clientId, deviceId); err != nil {

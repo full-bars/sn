@@ -69,6 +69,14 @@ type freshRegistrationFixture struct {
 	allocations     int
 	refreshed       []string
 	legacyRequest   *sdk.AuthNetworkClientArgs
+	// versionedRefusal makes the versioned route answer with a completed
+	// application refusal (the shape the server uses for a client allowance),
+	// so the durable path sees the same answer a saturated network sends.
+	versionedRefusal *sdk.RegisterNetworkClientError
+	// legacyRefusal makes the fallback's own create answer with the plan's
+	// concurrent-client refusal, so a fallback that cannot allocate keeps the
+	// server's sentence.
+	legacyRefusal *sdk.AuthNetworkClientError
 }
 
 func newFreshRegistrationFixture(t *testing.T) *freshRegistrationFixture {
@@ -119,11 +127,18 @@ func (self *freshRegistrationFixture) serveHttp(w http.ResponseWriter, r *http.R
 		}
 		self.stateLock.Lock()
 		self.versionedPosts++
-		if self.versionedClient == "" {
+		refusal := self.versionedRefusal
+		if refusal == nil && self.versionedClient == "" {
 			self.versionedClient = self.allocateLocked()
 		}
 		client := self.versionedClient
 		self.stateLock.Unlock()
+		if refusal != nil {
+			digest := sha256.Sum256(body)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"schema": sdk.NetworkClientRegistrationSchema, "registration_id": request.RegistrationId, "request_sha256": hex.EncodeToString(digest[:]), "error": refusal})
+			return
+		}
 		digest := sha256.Sum256(body)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"schema": sdk.NetworkClientRegistrationSchema, "registration_id": request.RegistrationId, "request_sha256": hex.EncodeToString(digest[:]), "client_id": client, "device_id": testDeviceId, "by_client_jwt": freshRegistrationToken(self.test, client, "registered")})
@@ -137,8 +152,17 @@ func (self *freshRegistrationFixture) serveHttp(w http.ResponseWriter, r *http.R
 		self.stateLock.Lock()
 		self.legacyPosts++
 		self.legacyRequest = &request
-		client := self.allocateLocked()
+		legacyRefusal := self.legacyRefusal
+		client := ""
+		if legacyRefusal == nil {
+			client = self.allocateLocked()
+		}
 		self.stateLock.Unlock()
+		if legacyRefusal != nil {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": legacyRefusal})
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"by_client_jwt": freshRegistrationToken(self.test, client, "legacy"), "client_id": client})
 	case "/auth/refresh":

@@ -114,7 +114,7 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 		if result.Error.ClientLimitExceeded {
 			code = "client_limit"
 		}
-		return "", connect.Id{}, &RegistrationRefusedError{Code: code}
+		return "", connect.Id{}, &RegistrationRefusedError{Code: code, Message: result.Error.Message}
 	}
 	if result.ByClientJwt == "" {
 		return "", connect.Id{}, errors.New("fresh registration returned an empty client JWT")
