@@ -17,6 +17,8 @@ the matching add: the removal also passes when the watcher applied the change
 and the churn slot is logged as stopped between that add and START. That case prints a
 warning, as it did not exercise a live removal.
 
+A churn proxy slot refused with client_limit fails the check at once.
+
 CHURN_RELOAD_TIMEOUT and CHURN_RELOAD_INTERVAL (seconds) tune the poll.
 """
 import os
@@ -25,6 +27,7 @@ import sys
 import time
 
 COMPLETE = re.compile(r'reload complete: [^\n]*')
+REFUSED = 'client registration requires recovery: client_limit'
 
 
 def read_from(path, offset, end=None):
@@ -70,7 +73,12 @@ def main(argv):
     timeout = float(os.environ.get('CHURN_RELOAD_TIMEOUT', '60'))
     interval = float(os.environ.get('CHURN_RELOAD_INTERVAL', '2'))
     deadline = time.monotonic() + timeout
+    since = start if add_start is None else min(start, add_start)
     while True:
+        # A slot the account refused never ran, so its add and removal
+        # exercise nothing and the resource bounds after them prove nothing.
+        if re.search(re.escape(proxy) + r' [^\n]*' + REFUSED, read_from(path, since)):
+            sys.exit('The account refused a client for the churn proxy (client_limit). This run proves nothing.')
         passed, message = verdict(path, start, expected, proxy, add_start)
         if passed:
             print(message)
@@ -78,7 +86,6 @@ def main(argv):
         if time.monotonic() >= deadline:
             break
         time.sleep(interval)
-    since = start if add_start is None else min(start, add_start)
     print('provider [proxy] lines since the change:\n' + diagnostics(path, since), file=sys.stderr)
     sys.exit('No live reload ' + expected + ' a slot within ' + str(int(timeout)) + 's')
 
