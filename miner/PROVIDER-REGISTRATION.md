@@ -107,6 +107,8 @@ outcome leaves it, and every later start refuses to create a client for the slot
 replay of an operation that never bound a client. The operator checks the
 network's client list for a client this provider key registered and deletes the
 marker only when none exists.
+A start with hot restart off is the exception: it asks for a new client by
+design, so it neither reads nor writes this marker.
 
 The shared key owner remains held until every device and API callback joins.
 Registration stores are opened relative to that owner's directory descriptor;
