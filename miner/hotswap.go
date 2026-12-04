@@ -789,10 +789,11 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 				continue
 			}
 			// The count takes a moment and the worker keeps retrying meanwhile,
-			// so look again before giving up for good.
+			// so look again before giving up for good. The save is checked last:
+			// it can finish while the probe waits.
 			line, counted := abandonedDrainReportFunc()
 			counts = append(counts, counted)
-			if len(saved) > 0 || resume() {
+			if resume() || len(saved) > 0 {
 				continue
 			}
 			close(abandon)

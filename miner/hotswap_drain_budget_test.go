@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -634,5 +635,47 @@ func TestHandoffDrainParentReportsTheStackOfAPanickingSave(t *testing.T) {
 	})
 	if !strings.Contains(logged, "store exploded") || !strings.Contains(logged, "saveBeforeParentExit") {
 		t.Fatalf("the report lost the panic or the stack of the save, got: %s", logged)
+	}
+}
+
+// A save that finishes while the drain takes its last look was not lost, so it
+// must not be reported as lost.
+func TestHandoffDrainParentDoesNotReportASaveThatFinishedDuringTheLastLook(t *testing.T) {
+	var built atomic.Bool
+	var allow *atomic.Bool
+	var ready atomic.Bool
+	origReport := abandonedDrainReportFunc
+	t.Cleanup(func() { abandonedDrainReportFunc = origReport })
+	abandonedDrainReportFunc = func() (string, <-chan struct{}) {
+		built.Store(true)
+		return origReport()
+	}
+	var mu sync.Mutex
+	var lines []string
+	origLog := hotSwapSupervisorLogFunc
+	t.Cleanup(func() { hotSwapSupervisorLogFunc = origLog })
+	hotSwapSupervisorLogFunc = func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		lines = append(lines, fmt.Sprintf(format, args...))
+	}
+	var serving atomic.Bool
+	exited, allowed := drainWithExitedCandidate(t, nil, &serving, func() {
+		successorServingFunc = func() bool {
+			if built.Load() && ready.Load() {
+				allow.Store(true)
+				// Long enough for the retrying save, short of the probe wait.
+				time.Sleep(100 * time.Millisecond)
+			}
+			return false
+		}
+	})
+	allow = allowed
+	ready.Store(true)
+	requireExit(t, exited, "the parent did not finish after its save succeeded")
+	mu.Lock()
+	defer mu.Unlock()
+	if all := strings.Join(lines, ""); strings.Contains(all, "FATAL") {
+		t.Fatalf("a finished save was reported as lost: %s", all)
 	}
 }
