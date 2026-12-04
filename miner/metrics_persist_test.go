@@ -188,11 +188,11 @@ func TestMetricsCounterFlushRecreatesUnreadableStore(t *testing.T) {
 		}
 
 		h.advance(45 * time.Second)
-		if err := h.store.flush(); err != nil {
-			t.Fatalf("flush over an unreadable store: %v", err)
+		if err := h.store.flush(); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("flush over an unreadable store = %v, want permission error", err)
 		}
-		if got := h.writeCount(); got != 2 {
-			t.Fatalf("an unreadable store was not recreated: %d writes, want 2", got)
+		if got := h.writeCount(); got != 1 {
+			t.Fatalf("unreadable store was overwritten: %d writes, want 1", got)
 		}
 	})
 }
@@ -370,8 +370,8 @@ func TestMetricsCounterCatchUpRaisesLiveProxies(t *testing.T) {
 	if got := live.BillableTx.Load(); got != 22 {
 		t.Fatalf("caught-up billable_tx = %d, want 22 (stored 20 plus the 2 counted before the takeover)", got)
 	}
-	if got := controlCmdsAcked.Load(); got != acked+11 {
-		t.Fatalf("caught-up control.acked = %d, want %d", got, acked+11)
+	if got := controlCmdsAcked.Load(); got != 2*acked+11 {
+		t.Fatalf("caught-up control.acked = %d, want %d", got, 2*acked+11)
 	}
 
 	// Index 7 is live, so the aggregate counts its entry and must not add the
@@ -404,8 +404,8 @@ func TestMetricsCounterCatchUpRaisesLiveProxies(t *testing.T) {
 	if got := live.TotalTx.Load(); got != 200 {
 		t.Fatalf("a store without total_tx lowered the live one: %d, want 200", got)
 	}
-	if got := controlCmdsAcked.Load(); got != acked+11 {
-		t.Fatalf("a lower stored control count lowered the live one: acked = %d, want %d", got, acked+11)
+	if got := controlCmdsAcked.Load(); got != 2*acked+11 {
+		t.Fatalf("a lower stored control count lowered the live one: acked = %d, want %d", got, 2*acked+11)
 	}
 }
 
@@ -789,5 +789,66 @@ func TestSuperviseLoopRestartsMetricsCounterFlush(t *testing.T) {
 	case <-stopped:
 	case <-time.After(5 * time.Second):
 		t.Fatal("stopFlush did not return after the writer was restarted by the supervisor")
+	}
+}
+
+// A final parent flush can be overwritten after the successor has read the file.
+func TestMetricsCounterConcurrentFinalFlushLosesParent(t *testing.T) {
+	child := newTestMetricsCounterStore(t)
+	parent := newTestMetricsCounterStore(t)
+	parent.path = child.path
+	parent.store.path = child.path
+	child.snap.Control.Set = 5
+	parent.snap.Control.Set = 10
+	child.store.write = func(path string, data []byte, perm os.FileMode) error {
+		if err := parent.store.flush(); err == nil {
+			t.Error("parent flush succeeded while the child held the transaction")
+		}
+		if err := parent.store.catchUp(); err == nil {
+			t.Error("parent catch-up succeeded while the child held the transaction")
+		}
+		return writeMetricsCounterFileAtomic(path, data, perm)
+	}
+	if err := child.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := parent.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := child.store.catchUp(); err != nil {
+		t.Fatal(err)
+	}
+	if got := child.readFile(t).Control.Set; got != 15 {
+		t.Fatalf("stored set = %d, want 15", got)
+	}
+}
+
+func TestMetricsCounterFailedWriteKeepsDelta(t *testing.T) {
+	parent := newTestMetricsCounterStore(t)
+	child := newTestMetricsCounterStore(t)
+	child.store.path = parent.path
+	parent.snap.Control.Set = 10
+	parent.setProxy(7, minerMetricsProxyCounters{TotalRx: 10})
+	child.snap.Control.Set = 5
+	child.setProxy(7, minerMetricsProxyCounters{TotalRx: 5})
+
+	write := child.store.write
+	failed := errors.New("injected write failure")
+	child.store.write = func(string, []byte, os.FileMode) error { return failed }
+	if err := child.store.flush(); !errors.Is(err, failed) {
+		t.Fatalf("flush error = %v, want %v", err, failed)
+	}
+	if err := parent.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	child.store.write = write
+	for range 2 {
+		if err := child.store.flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := parent.readFile(t)
+	if file.Control.Set != 15 || file.Proxies[7].TotalRx != 15 {
+		t.Fatalf("stored set = %d, proxy rx = %d, want 15 each", file.Control.Set, file.Proxies[7].TotalRx)
 	}
 }

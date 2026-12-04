@@ -82,7 +82,10 @@ const (
 	metricsCounterUnchangedRewriteAge = 24 * time.Hour
 )
 
-var errMetricsCountersNewer = errors.New("metrics counters: store written by a newer version")
+var (
+	errMetricsCountersNewer   = errors.New("metrics counters: store written by a newer version")
+	errMetricsCountersInvalid = errors.New("metrics counters: invalid store")
+)
 
 // minerMetricsProxyCounters is one registry index's cumulative byte totals.
 // LastSeen is restamped on every flush for a live entry, which is why the
@@ -233,11 +236,6 @@ type metricsCounterStore struct {
 	// next catch-up add this process's own bytes a second time.
 	foreign        map[int]minerMetricsProxyCounters
 	appliedControl minerMetricsControlCounters
-	// controlAppliedSet marks appliedControl as initialised. The control
-	// counters are process-global and already hold this process's own commands,
-	// unlike a proxy slot that starts at zero, so the baseline is taken from
-	// the live counter at the first catch-up rather than assumed to be zero.
-	controlAppliedSet bool
 
 	// flushMu serialises flushes inside this process, so the periodic writer
 	// and a shutdown flush cannot interleave their read-merge-write sequences.
@@ -292,13 +290,13 @@ func (s *metricsCounterStore) load() (minerMetricsCountersFile, error) {
 		return file, err
 	}
 	if err := json.Unmarshal(raw, &file); err != nil {
-		return file, fmt.Errorf("parse %s: %w", path, err)
+		return file, fmt.Errorf("%w: parse %s: %v", errMetricsCountersInvalid, path, err)
 	}
 	if file.Version > metricsCounterStoreVersion {
 		return file, errMetricsCountersNewer
 	}
 	if file.Version < 1 {
-		return file, fmt.Errorf("parse %s: unknown version %d", path, file.Version)
+		return file, fmt.Errorf("%w: parse %s: unknown version %d", errMetricsCountersInvalid, path, file.Version)
 	}
 	return file, nil
 }
@@ -343,7 +341,6 @@ func (s *metricsCounterStore) restore() error {
 	// stored value to them, so the baseline a catch-up adds on top is what
 	// restore applied, not the live value it now reads.
 	s.appliedControl = maxMinerControlCounters(s.appliedControl, file.Control)
-	s.controlAppliedSet = true
 	// Latch only after a successful load. Latching before it made a transient
 	// read failure permanent for the life of the process.
 	s.restored = true
@@ -367,15 +364,17 @@ func (s *metricsCounterStore) restore() error {
 // adding it, so a catch-up that runs after another writer flushed again, or
 // runs twice over the same store, cannot double count.
 func (s *metricsCounterStore) catchUp() error {
-	if s.storePath() == "" {
+	path := s.storePath()
+	if path == "" {
 		return nil
 	}
-	// Serialise against flush, and read inside it: a load taken before the lock
-	// can be a view the interleaving flush has already replaced. flush also
-	// rewrites base with this process's live totals, so the stored source for a
-	// catch-up is foreign, which only ever mirrors the file.
 	s.flushMu.Lock()
 	defer s.flushMu.Unlock()
+	release, err := tryFileLock(path)
+	if err != nil {
+		return err
+	}
+	defer release()
 
 	file, err := s.load()
 	if err != nil {
@@ -409,12 +408,7 @@ func (s *metricsCounterStore) catchUp() error {
 		applied[index] = counters
 	}
 	appliedControl := s.appliedControl
-	controlAppliedSet := s.controlAppliedSet
 	s.mu.Unlock()
-
-	if !controlAppliedSet {
-		appliedControl = readMinerControlCounters()
-	}
 
 	// Add the part of the stored total this process has not folded in yet.
 	// Every live slot counts from zero at registration, so stored + own is the
@@ -459,7 +453,6 @@ func (s *metricsCounterStore) catchUp() error {
 		s.applied[index] = maxMinerProxyCounters(s.applied[index], counters)
 	}
 	s.appliedControl = maxMinerControlCounters(appliedControl, file.Control)
-	s.controlAppliedSet = true
 	s.mu.Unlock()
 	return nil
 }
@@ -537,17 +530,6 @@ func subFloor(v, applied uint64) uint64 {
 
 // controlCountersDelta is addCounterDelta for the control counters, which are
 // added through a signed atomic.
-// readMinerControlCounters snapshots the live control counters, which are the
-// baseline a catch-up adds the stored remainder to.
-func readMinerControlCounters() minerMetricsControlCounters {
-	return minerMetricsControlCounters{
-		Acked: uint64(controlCmdsAcked.Load()),
-		Set:   uint64(controlCmdsSet.Load()),
-		Get:   uint64(controlCmdsGet.Load()),
-		Clear: uint64(controlCmdsClear.Load()),
-	}
-}
-
 func controlCountersDelta(stored, applied minerMetricsControlCounters) minerMetricsControlCounters {
 	return minerMetricsControlCounters{
 		Acked: subFloor(stored.Acked, applied.Acked),
@@ -597,14 +579,8 @@ func raiseInt64(v *atomic.Int64, want uint64) {
 // as the int64 the control counters use.
 const maxInt64Value uint64 = 1<<63 - 1
 
-// flush writes the merged totals to the store atomically, unless the store
-// already says the same thing.
-//
-// The write merges with whatever is already on disk using max() per series.
-// That is the multi-process guard: during a hotswap the draining parent and the
-// promoted child both flush to the same path, and a plain overwrite would let
-// the process that loaded the older snapshot push the file backwards. With the
-// merge no writer can lower a series, so the file only moves forward.
+// flush adds this process's unsaved deltas to the latest durable totals.
+// The sidecar stays in place across atomic replacement of the counter file.
 func (s *metricsCounterStore) flush() error {
 	s.flushMu.Lock()
 	defer s.flushMu.Unlock()
@@ -613,77 +589,84 @@ func (s *metricsCounterStore) flush() error {
 	if path == "" {
 		return nil
 	}
-	now := s.now()
-	snap := s.snapshot()
-	if snap.Proxies == nil {
-		snap.Proxies = map[int]minerMetricsProxyCounters{}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
 	}
-	live := make(map[int]struct{}, len(snap.Proxies))
-	for index, counters := range snap.Proxies {
-		counters.LastSeen = now.Unix()
-		snap.Proxies[index] = counters
-		live[index] = struct{}{}
+	release, err := tryFileLock(path)
+	if err != nil {
+		return err
 	}
+	defer release()
 
 	prior, priorErr := s.load()
-	if priorErr != nil && errors.Is(priorErr, errMetricsCountersNewer) {
-		// A newer build wrote this store. Its fields are unknown to us, so
-		// rewriting it in this build's schema would destroy them; leave it
-		// alone and keep running from zero rather than corrupt newer state.
+	if priorErr != nil && !errors.Is(priorErr, fs.ErrNotExist) && !errors.Is(priorErr, errMetricsCountersInvalid) {
 		return priorErr
 	}
-	merged := s.baseSnapshot()
-	if priorErr == nil {
-		merged = mergeMetricsProxyCounters(merged, prior.Proxies)
+	now := s.now()
+	snap := s.snapshot()
+	live := make(map[int]struct{}, len(snap.Proxies))
+	s.mu.Lock()
+	merged := mergeMetricsProxyCounters(s.base, prior.Proxies)
+	control := prior.Control
+	retired := maxMinerMetricsByteTotals(s.retired, prior.Retired)
+	for index, counters := range snap.Proxies {
+		old := merged[index]
+		if priorErr == nil {
+			baseline := s.applied[index]
+			old.TotalRx += subFloor(counters.TotalRx, baseline.TotalRx)
+			old.TotalTx += subFloor(counters.TotalTx, baseline.TotalTx)
+			old.BillableRx += subFloor(counters.BillableRx, baseline.BillableRx)
+			old.BillableTx += subFloor(counters.BillableTx, baseline.BillableTx)
+			old.ContractUsedIngress += subFloor(counters.ContractUsedIngress, baseline.ContractUsedIngress)
+			old.ContractUsedEgress += subFloor(counters.ContractUsedEgress, baseline.ContractUsedEgress)
+		} else {
+			old = maxMinerProxyCounters(old, counters)
+		}
+		old.LastSeen = now.Unix()
+		merged[index] = old
+		live[index] = struct{}{}
 	}
-	merged = mergeMetricsProxyCounters(merged, snap.Proxies)
+	if priorErr == nil {
+		delta := controlCountersDelta(snap.Control, s.appliedControl)
+		control.Acked += delta.Acked
+		control.Set += delta.Set
+		control.Get += delta.Get
+		control.Clear += delta.Clear
+	} else {
+		control = snap.Control
+	}
+	s.mu.Unlock()
+
 	proxies := pruneMetricsProxyCounters(merged, live, now)
-
-	// Anything the prune drops leaves base for good, so its totals move into
-	// the retired accumulator before base is replaced below.
-	retired := s.retireDropped(merged, proxies)
-
-	// Keep the merged map in memory too, pruned the same way: a proxy that
-	// unregisters right after this flush must not seed its replacement below
-	// the total just written, and the base must not grow for the life of a
-	// churning node.
-	s.setBase(proxies)
-
-	// The file now holds this process's own totals, so the applied baseline has
-	// to advance to exactly what was written. Without this the next catch-up
-	// reads the file it just wrote, finds the whole value "new", and adds this
-	// process's own bytes a second time.
-	s.recordApplied(proxies)
-	// The control totals have the same reading problem: this process's own
-	// commands are now in the store, and a catch-up may import only what a
-	// foreign writer added. Advance the baseline to the counts this process
-	// wrote, not to the merged value: a higher count another writer stored is
-	// exactly the parent activity the catch-up must import.
-	s.recordAppliedControl(snap.Control)
-
-	// A process that restored, or that flushed before catching up, can hold
-	// LOWER control totals than the store. Merge rather than assign, or the
-	// stored command counts move backwards.
-	control := snap.Control
-	if priorErr == nil {
-		control = maxMinerControlCounters(control, prior.Control)
-	}
 	file := minerMetricsCountersFile{
 		Version: metricsCounterStoreVersion,
 		SavedAt: now.UTC(),
 		PID:     os.Getpid(),
 		Proxies: proxies,
 		Control: control,
-		Retired: retired,
+		Retired: addMinerMetricsByteTotals(retired, droppedMetricsProxyTotals(merged, proxies)),
 	}
-	if priorErr == nil && metricsCountersUnchanged(file, prior, now) {
-		return nil
+	if priorErr != nil || !metricsCountersUnchanged(file, prior, now) {
+		blob, err := json.MarshalIndent(file, "", "  ")
+		if err != nil {
+			return fmt.Errorf("marshal: %w", err)
+		}
+		if err := s.write(path, append(blob, '\n'), 0o600); err != nil {
+			return err
+		}
 	}
-	blob, err := json.MarshalIndent(file, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal: %w", err)
+
+	// Record only the sampled local counts. Any part of the merged store
+	// beyond these baselines still needs to reach a live counter at catch-up.
+	s.mu.Lock()
+	s.base = proxies
+	s.retired = file.Retired
+	for index, counters := range snap.Proxies {
+		s.applied[index] = maxMinerProxyCounters(s.applied[index], counters)
 	}
-	return s.write(path, append(blob, '\n'), 0o600)
+	s.appliedControl = maxMinerControlCounters(s.appliedControl, snap.Control)
+	s.mu.Unlock()
+	return nil
 }
 
 // proxySeed returns the stored totals a registry entry for index starts from.
@@ -701,29 +684,6 @@ func (s *metricsCounterStore) proxySeed(index int) (minerMetricsProxyCounters, b
 		s.applied[index] = maxMinerProxyCounters(s.applied[index], counters)
 	}
 	return counters, ok
-}
-
-// recordApplied marks written totals as already folded into the live counters.
-func (s *metricsCounterStore) recordApplied(written map[int]minerMetricsProxyCounters) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for index, counters := range written {
-		if s.applied == nil {
-			s.applied = map[int]minerMetricsProxyCounters{}
-		}
-		s.applied[index] = maxMinerProxyCounters(s.applied[index], counters)
-	}
-}
-
-// recordAppliedControl marks the control counts this process wrote as already
-// folded into its live counters, the control counterpart of recordApplied.
-// Without it the next catch-up read the counts this process had just flushed
-// as foreign activity and added them again, once per reconcile tick.
-func (s *metricsCounterStore) recordAppliedControl(written minerMetricsControlCounters) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.appliedControl = maxMinerControlCounters(s.appliedControl, written)
-	s.controlAppliedSet = true
 }
 
 // maxMinerProxyCounters keeps the larger of two per-index totals.
@@ -765,10 +725,8 @@ func maxMinerMetricsByteTotals(a, b minerMetricsByteTotals) minerMetricsByteTota
 	}
 }
 
-// retireDropped folds the totals of entries a prune removed from base into the
-// retired accumulator and returns it. Every writer derives the same set from
-// its own view, so callers merge the persisted accumulator with max.
-func (s *metricsCounterStore) retireDropped(merged, kept map[int]minerMetricsProxyCounters) minerMetricsByteTotals {
+// droppedMetricsProxyTotals sums the totals of the entries removed by pruning.
+func droppedMetricsProxyTotals(merged, kept map[int]minerMetricsProxyCounters) minerMetricsByteTotals {
 	var dropped minerMetricsByteTotals
 	for index, counters := range merged {
 		if _, ok := kept[index]; ok {
@@ -781,10 +739,7 @@ func (s *metricsCounterStore) retireDropped(merged, kept map[int]minerMetricsPro
 		dropped.ContractUsedIngress += counters.ContractUsedIngress
 		dropped.ContractUsedEgress += counters.ContractUsedEgress
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.retired = addMinerMetricsByteTotals(s.retired, dropped)
-	return s.retired
+	return dropped
 }
 
 // catchUpLiveSnapshot is the live-registry read catchUp uses. It is a variable
@@ -934,16 +889,6 @@ func subMinerMetricsV6Totals(hi, lo minerMetricsV6Totals) minerMetricsV6Totals {
 		BillableRx: diff(hi.BillableRx, lo.BillableRx),
 		BillableTx: diff(hi.BillableTx, lo.BillableTx),
 	}
-}
-
-func (s *metricsCounterStore) baseSnapshot() map[int]minerMetricsProxyCounters {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make(map[int]minerMetricsProxyCounters, len(s.base))
-	for index, counters := range s.base {
-		out[index] = counters
-	}
-	return out
 }
 
 func (s *metricsCounterStore) setBase(base map[int]minerMetricsProxyCounters) {
@@ -1322,7 +1267,9 @@ func flushMetricsCounters() {
 // totals, for the clean-shutdown path.
 func stopMetricsCounterPersistence() {
 	metricsCounters.stopFlush()
-	flushMetricsCounters()
+	if err := metricsCounters.flush(); err != nil && !errors.Is(err, errMetricsCountersNewer) {
+		tlog("[metrics] final counter flush failed, pending counts may be lost: %v\n", err)
+	}
 }
 
 // catchUpMetricsCounters catches this process up to whatever another writer has
