@@ -186,7 +186,7 @@ Fleet commands authenticate the native runtime before they sign or decode anythi
 - Testnet (chain 945): the release runtime artifact is the default. `--provisional-runtime-compatibility=<profile>` with `--runtime-observation-dir=<path>` selects the explicit consumed-runtime profile (`urnetwork-subtensor-consumed-interface-v1`), with an absolute observation directory that receives the observations. The flags are presence-paired: giving one without a valid value for the other is refused.
 
 > [!WARNING]
-> Mainnet writes are refused without both mainnet authority flags and matching bytes, and the provisional testnet flags cannot be combined with them. The reviewed documents for runtime 491 and runtime 497 are in `mainnet/fleet-runtime-authority/` with their SHA-256 values. A chain on a runtime with no published document refuses the write until a review approves one.
+> Mainnet writes are refused without both mainnet authority flags and matching bytes, and the provisional testnet flags cannot be combined with them. The reviewed documents for runtime 491, runtime 497 and runtime 498 are in `mainnet/fleet-runtime-authority/` with their SHA-256 values. A chain on a runtime with no published document refuses mainnet writes and status until a review approves one.
 
 ## Durable volumes for fleet writes
 
