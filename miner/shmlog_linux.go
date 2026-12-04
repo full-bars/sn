@@ -355,12 +355,12 @@ func initSHMLogger() {
 						}
 						if err != nil {
 							fImpMu.Unlock()
-							reportTrimFailure(&impTrimWarned, &impTrimWarnTime, impPath, err)
+							reportTrimFailure(os.Stderr, &impTrimWarned, &impTrimWarnTime, impPath, err)
 							continue
 						}
 					} else if err := rotateImportantLog(&fImp, impPath, impMax); err != nil {
 						fImpMu.Unlock()
-						reportTrimFailure(&impTrimWarned, &impTrimWarnTime, impPath, err)
+						reportTrimFailure(os.Stderr, &impTrimWarned, &impTrimWarnTime, impPath, err)
 						continue
 					}
 					fImpMu.Unlock()
@@ -393,7 +393,7 @@ func initSHMLogger() {
 					nil,
 				)
 				if err != nil {
-					reportTrimFailure(&mainTrimWarned, &mainTrimWarnTime, shmLogPath, err)
+					reportTrimFailure(os.Stderr, &mainTrimWarned, &mainTrimWarnTime, shmLogPath, err)
 				}
 			}
 		}()
@@ -406,7 +406,7 @@ func initSHMLogger() {
 				if impEnabled && impPath != shmImportantLogPath {
 					changed, err := followImportantLogPath(impPath, &fImp, &fImpMu)
 					if err != nil {
-						reportTrimFailure(&impTrimWarned, &impTrimWarnTime, impPath, err)
+						reportTrimFailure(os.Stderr, &impTrimWarned, &impTrimWarnTime, impPath, err)
 					} else if changed && (impReopenNotice.IsZero() || time.Since(impReopenNotice) >= 5*time.Minute) {
 						impReopenNotice = time.Now()
 						fmt.Fprintf(os.Stderr, "[ramlogs] log file at %s was replaced or removed; reopened\n", impPath)
