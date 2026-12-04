@@ -489,6 +489,10 @@ func successorServing() bool {
 
 var successorServingFunc = successorServing
 
+// flushErrorsOnAbandon saves the error counts, with a bound, before a drain
+// that gives up exits. A var so tests can count the call.
+var flushErrorsOnAbandon = flushPersistentErrorsAtExit
+
 // handoffDrainParent runs the common graceful-drain-then-exit logic shared by
 // both the Windows baton handoff and the Unix systemd handoff. It monitors the
 // candidate's liveness during the drain window, flushes retention events, and
@@ -596,7 +600,10 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 				}
 				if !flushDeadline.IsZero() && !time.Now().Before(flushDeadline) {
 					billed, moved, clientRecords := handoffLifetimeBacklog()
-					critLog("FATAL: no serving candidate and the final lifetime handoff flush failed for %s; giving up with %d billable bytes, %d moved bytes and %d client records not saved; exiting non-zero for supervisor restart", hotSwapDeadCandidateFlushBudget, billed, moved, clientRecords)
+					const giveUp = "FATAL: no serving candidate and the final lifetime handoff flush failed for %s; giving up with %d billable bytes, %d moved bytes and %d client records not saved; exiting non-zero for supervisor restart"
+					// A full disk can also swallow the events.log line.
+					hotswapLog("❌ [hotswap] "+giveUp+"\n", hotSwapDeadCandidateFlushBudget, billed, moved, clientRecords)
+					critLog(giveUp, hotSwapDeadCandidateFlushBudget, billed, moved, clientRecords)
 					flushAbandoned = true
 					break
 				}
@@ -618,6 +625,7 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		if flushAbandoned {
 			// What could not be saved is only in this process and is lost with
 			// it. The log line above says how much.
+			flushErrorsOnAbandon()
 			stopMetricsCounterPersistence()
 			isHotSwapDraining.Store(false)
 			cancel()

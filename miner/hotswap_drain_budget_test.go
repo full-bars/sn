@@ -108,17 +108,30 @@ func TestHandoffDrainParentGivesUpOnDeadCandidateWhenPersistenceNeverRecovers(t 
 	lifetimeStore.AddTraffic(500, 1200)
 	uniqueClients.Observe("dead-candidate-client", time.Now())
 
+	var errorFlushes atomic.Int32
+	origErrorFlush := flushErrorsOnAbandon
+	flushErrorsOnAbandon = func() { errorFlushes.Add(1) }
+	t.Cleanup(func() { flushErrorsOnAbandon = origErrorFlush })
+
 	var allow atomic.Bool
 	failHandoffPersistence(t, &allow)
-	exited, _ := drainDeadCandidate(t, &allow)
-
-	select {
-	case code := <-exited:
-		if code != 1 {
-			t.Fatalf("exit code = %d, want 1 so the service manager restarts", code)
+	console := captureStdout(t, func() {
+		exited, _ := drainDeadCandidate(t, &allow)
+		select {
+		case code := <-exited:
+			if code != 1 {
+				t.Errorf("exit code = %d, want 1 so the service manager restarts", code)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("the parent retried a failing final flush forever with nothing serving")
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the parent retried a failing final flush forever with nothing serving")
+	})
+	// A full disk can lose the events.log line, so the console says it too.
+	if !strings.Contains(console, "500 billable bytes") {
+		t.Fatalf("the console did not report the unsaved counts, got: %s", console)
+	}
+	if errorFlushes.Load() != 1 {
+		t.Fatalf("error counts flushed %d times before giving up, want 1", errorFlushes.Load())
 	}
 
 	logPath, err := critLogPath()
