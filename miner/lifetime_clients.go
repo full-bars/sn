@@ -326,8 +326,11 @@ func (c *clientIdentityTracker) recordDigest(digest [32]byte, atUnix int64, mark
 	}
 	// A stamp below the high-water cutoff is outside the day window already,
 	// so it must not enter the map Snapshot counts from.
+	// It still replaces any ahead stamp the map holds for this client.
 	if atUnix >= s.recentFloor {
 		s.recent[digest] = atUnix
+	} else {
+		delete(s.recent, digest)
 	}
 	if markDirty {
 		if s.dirty == nil {

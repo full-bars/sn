@@ -635,3 +635,21 @@ func TestUniqueClientsSnapshotSurvivesAClockStepBack(t *testing.T) {
 		t.Fatalf("a day later: %+v, want lifetime=2 day=0 hour=0", snap)
 	}
 }
+
+// A corrected sighting older than the eviction floor replaces the ahead one, so
+// the ahead stamp must leave the rolling windows too.
+func TestUniqueClientsCorrectedSightingBelowTheFloorDropsTheAheadStamp(t *testing.T) {
+	t0 := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	ahead := t0.Add(36 * time.Hour)
+	tr := newClientIdentityTracker("")
+	tr.now = func() time.Time { return t0 }
+	const id = "11111111-1111-1111-1111-111111111111"
+	tr.Observe(id, ahead)
+	if snap := tr.Snapshot(ahead); snap.Day != 1 {
+		t.Fatalf("during the step: %+v, want day=1", snap)
+	}
+	tr.Observe(id, t0)
+	if snap := tr.Snapshot(ahead); snap.Lifetime != 1 || snap.Day != 0 || snap.Hour != 0 {
+		t.Fatalf("after the correction: %+v, want lifetime=1 day=0 hour=0", snap)
+	}
+}
