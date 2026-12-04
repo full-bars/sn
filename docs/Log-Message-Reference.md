@@ -212,14 +212,18 @@ All nonzero exit codes write `FATAL [exit N]: ...` to stderr and the shm log.
 | Code | Meaning |
 |------|---------|
 | 0 | Clean shutdown |
+| 1 | Generic failure. Also a startup refusal, no slot authenticated, a shutdown drain timeout, or a CLI error |
+| 2 | Hot-swap child pre-flight failure, CLI usage error, or a panic |
+| 3 | The device needs setup (sign in or register). The Windows service and the shipped unit's `RestartPreventExitStatus=3` stop restarting on it |
 | 10-17 | Auth failures: no home (10), login request failed (11), credentials rejected (12), account verification required (13), auth code request failed (14), auth code rejected or reused (15), state dir creation failed (16), JWT write failed (17) |
 | 20 | Proxy file could not be read |
 | 21 | Proxy file contained no valid entries |
 | 40 | Ramlog file not found (is `URNETWORK_RAMLOGS=1` set?) |
 | 50-56 | Proxy refresh failures: state file missing, provider not running, warmup threshold, proxy lock, source read, trigger path, trigger write |
 | 60-62 | Proxy remove-dead failures: provider not running, dead-confirmation threshold, source update |
-| 70-76 | URL-source and direct-providing failures: missing URL (70), proxy lock (71, 75), direct providing enable/disable (72), proxy_url.json write (73-74), proxy_url.json read (76) |
-| 72 | Could not enable or disable direct providing |
+| 70-74, 76, 83 | One-shot proxy subcommands, per command: add-source (70 no URL, 71 lock, 72 read, 73 write), trim (70 state, 71 trim cap clear, 72 trim cap write), direct (72 toggle), remove-source (74 write, 76 read, 83 lock) |
+| 75 | Planned restart or rejected network sign-in, provider runtime only. systemd, the container start script and `provide --all-operators` read it |
+| 77 | `proxy clear` could not clear the proxy stores |
 | 78 | JWT expired or invalid; startup scripts intercept this code to re-authenticate |
 | 79 | Authentication stopped after 30 failed logins over at least 2 hours; fix the credentials and restart. The shipped units set `RestartPreventExitStatus=79`, so systemd does not restart it |
 | 80-82 | Proxy paste failures: input file, temp file, executable path |
