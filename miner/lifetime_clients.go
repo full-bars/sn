@@ -474,6 +474,28 @@ func (c *clientIdentityTracker) hasDirty() bool {
 	return false
 }
 
+// pendingClientCount reports how many client records still wait for
+// persistence: dirty entries in the shards plus any entries captured in an
+// unpublished handoff journal. Counts only, so it is safe in a log line.
+func (c *clientIdentityTracker) pendingClientCount() int {
+	if c == nil {
+		return 0
+	}
+	c.flushMu.Lock()
+	defer c.flushMu.Unlock()
+	n := 0
+	for i := range c.shards {
+		s := &c.shards[i]
+		s.mu.Lock()
+		n += len(s.dirty)
+		s.mu.Unlock()
+	}
+	if c.pendingFile != nil {
+		n += len(c.pendingFile.Clients)
+	}
+	return n
+}
+
 func (c *clientIdentityTracker) mergeLoaded(entries map[[32]byte]int64, now time.Time) {
 	if len(entries) == 0 {
 		return

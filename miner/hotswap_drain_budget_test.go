@@ -1,0 +1,325 @@
+package miner
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// shortenHotSwapFinalFlush shortens the bounded final-flush retry so a test
+// reaches the budget in milliseconds instead of a production interval.
+func shortenHotSwapFinalFlush(t *testing.T, budget time.Duration) {
+	t.Helper()
+	origRetry, origBudget := hotSwapFinalFlushRetry, hotSwapDeadCandidateFlushBudget
+	hotSwapFinalFlushRetry = 5 * time.Millisecond
+	hotSwapDeadCandidateFlushBudget = budget
+	t.Cleanup(func() {
+		hotSwapFinalFlushRetry, hotSwapDeadCandidateFlushBudget = origRetry, origBudget
+	})
+}
+
+// failHandoffPersistence makes both final flush paths fail until allow is set,
+// and returns the number of journal write attempts seen.
+func failHandoffPersistence(t *testing.T, allow *atomic.Bool) *atomic.Int32 {
+	t.Helper()
+	attempts := &atomic.Int32{}
+	origOpen, origClientOpen, origRename := lifetimeStore.openStore, uniqueClients.openStore, providerStoreDurableRename
+	t.Cleanup(func() {
+		lifetimeStore.openStore, uniqueClients.openStore, providerStoreDurableRename = origOpen, origClientOpen, origRename
+	})
+	lifetimeStore.openStore = func() (*providerStore, error) {
+		if !allow.Load() {
+			return nil, errors.New("store unavailable")
+		}
+		return origOpen()
+	}
+	uniqueClients.openStore = func() (*providerStore, error) {
+		if !allow.Load() {
+			return nil, errors.New("store unavailable")
+		}
+		return origClientOpen()
+	}
+	providerStoreDurableRename = func(from, to string) error {
+		if !allow.Load() {
+			attempts.Add(1)
+			return errors.New("journal unavailable")
+		}
+		return origRename(from, to)
+	}
+	return attempts
+}
+
+// drainDeadCandidate starts a drain whose candidate has already exited and
+// returns the exit-code channel and the drain's completion latch. Its cleanup
+// releases persistence and joins the drain, so a regression fails the test
+// instead of leaving a retrying goroutine behind for the next one.
+func drainDeadCandidate(t *testing.T, allow *atomic.Bool) (<-chan int, <-chan struct{}) {
+	t.Helper()
+	exits := make(chan error, 1)
+	exits <- errors.New("candidate exited")
+	origMonitor := monitorCandidateExitFunc
+	monitorCandidateExitFunc = func(string, func() error) <-chan error { return exits }
+	t.Cleanup(func() { monitorCandidateExitFunc = origMonitor })
+
+	origExit := exitFunc
+	t.Cleanup(func() { exitFunc = origExit })
+	exited := make(chan int, 1)
+	exitFunc = func(code int) { exited <- code }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // the dead candidate is already visible; skip the drain window
+	done := handoffDrainParent(ctx, func() {}, &HotswapParentSession{childCmd: &exec.Cmd{}}, os.Getpid())
+	t.Cleanup(func() {
+		allow.Store(true)
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			// exitFunc stays the stub: the drain is still running and will call it.
+			t.Errorf("the drain goroutine did not finish")
+		}
+	})
+	return exited, done
+}
+
+// The drain has already yielded the coordinator session, so a dead candidate
+// plus a persistence layer that never recovers used to leave the parent
+// retrying forever: nothing served and no supervisor restart ever came. The
+// retry is bounded, and the give-up line says how much was not saved.
+func TestHandoffDrainParentGivesUpOnDeadCandidateWhenPersistenceNeverRecovers(t *testing.T) {
+	testExtenderState(t)
+	resetLifetimeFoldState(t)
+	resetRetentionEventWriterForTest(t)
+	ResetHotSwapStateForTest()
+	t.Cleanup(ResetHotSwapStateForTest)
+	shortenLifetimeHandoffFlush(t)
+	shortenHotSwapFinalFlush(t, 200*time.Millisecond)
+	lifetimeStore.initialize()
+	uniqueClients.initialize()
+	lifetimeStore.AddTraffic(500, 1200)
+	uniqueClients.Observe("dead-candidate-client", time.Now())
+
+	var allow atomic.Bool
+	failHandoffPersistence(t, &allow)
+	exited, _ := drainDeadCandidate(t, &allow)
+
+	select {
+	case code := <-exited:
+		if code != 1 {
+			t.Fatalf("exit code = %d, want 1 so the service manager restarts", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the parent retried a failing final flush forever with nothing serving")
+	}
+
+	logPath, err := critLogPath()
+	if err != nil {
+		t.Fatalf("resolve the critical log: %v", err)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read the critical log: %v", err)
+	}
+	line := string(raw)
+	for _, want := range []string{"giving up with", "500 billable bytes", "1200 moved bytes", "1 client records not saved"} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("give-up line is missing %q, got: %s", want, line)
+		}
+	}
+}
+
+// A candidate that dies during the retries turns the unbounded retry into a
+// bounded one at that moment: it used to keep retrying forever too.
+func TestHandoffDrainParentBoundsRetriesWhenTheCandidateDiesDuringThem(t *testing.T) {
+	testExtenderState(t)
+	resetLifetimeFoldState(t)
+	resetRetentionEventWriterForTest(t)
+	ResetHotSwapStateForTest()
+	t.Cleanup(ResetHotSwapStateForTest)
+	shortenLifetimeHandoffFlush(t)
+	shortenHotSwapFinalFlush(t, 200*time.Millisecond)
+	lifetimeStore.initialize()
+	uniqueClients.initialize()
+	lifetimeStore.AddTraffic(500, 1200)
+
+	// The candidate is alive when the drain starts and exits later, on this
+	// test's cue.
+	exits := make(chan error, 1)
+	origMonitor := monitorCandidateExitFunc
+	monitorCandidateExitFunc = func(string, func() error) <-chan error { return exits }
+	t.Cleanup(func() { monitorCandidateExitFunc = origMonitor })
+
+	origExit := exitFunc
+	t.Cleanup(func() { exitFunc = origExit })
+	exited := make(chan int, 1)
+	exitFunc = func(code int) { exited <- code }
+
+	var allow atomic.Bool
+	attempts := failHandoffPersistence(t, &allow)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	done := handoffDrainParent(ctx, func() {}, &HotswapParentSession{childCmd: &exec.Cmd{}}, os.Getpid())
+	t.Cleanup(func() {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Errorf("the drain goroutine did not finish")
+		}
+	})
+
+	deadline := time.After(5 * time.Second)
+	for attempts.Load() == 0 {
+		select {
+		case <-deadline:
+			allow.Store(true)
+			t.Fatal("the final flush did not start retrying")
+		case <-time.After(2 * time.Millisecond):
+		}
+	}
+	exits <- errors.New("candidate exited")
+
+	select {
+	case code := <-exited:
+		if code != 1 {
+			t.Fatalf("exit code = %d, want 1 so the service manager restarts", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the parent retried a failing final flush forever after the candidate died")
+	}
+}
+
+// Recovery inside the budget must keep everything the parent had. The exit
+// stays the one a dead candidate always produced.
+func TestHandoffDrainParentSavesWhenPersistenceRecoversInsideTheDeadCandidateBudget(t *testing.T) {
+	testExtenderState(t)
+	resetLifetimeFoldState(t)
+	resetRetentionEventWriterForTest(t)
+	ResetHotSwapStateForTest()
+	t.Cleanup(ResetHotSwapStateForTest)
+	shortenLifetimeHandoffFlush(t)
+	shortenHotSwapFinalFlush(t, 5*time.Second)
+	lifetimeStore.initialize()
+	uniqueClients.initialize()
+	lifetimeStore.AddTraffic(500, 1200)
+	uniqueClients.Observe("recovered-client", time.Now())
+
+	var allow atomic.Bool
+	attempts := failHandoffPersistence(t, &allow)
+	exited, done := drainDeadCandidate(t, &allow)
+
+	deadline := time.After(5 * time.Second)
+	for attempts.Load() == 0 {
+		select {
+		case <-deadline:
+			allow.Store(true)
+			t.Fatal("the final flush never failed once")
+		case <-time.After(2 * time.Millisecond):
+		}
+	}
+	// The store comes back well inside the budget.
+	allow.Store(true)
+
+	select {
+	case code := <-exited:
+		if code != 1 {
+			t.Fatalf("exit code = %d, want the dead-candidate exit 1", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the drain never exited after persistence recovered")
+	}
+	<-done
+
+	reloaded := loadLifetimeMetrics(lifetimeMetricsPath())
+	reloaded.initialize()
+	if bill, moved := reloaded.TrafficTotals(); bill != 500 || moved != 1200 {
+		t.Fatalf("persisted traffic = %d/%d, want 500/1200", bill, moved)
+	}
+	clients := newClientIdentityTracker(filepath.Dir(lifetimeMetricsPath()))
+	clients.initialize()
+	if got := clients.Snapshot(time.Now()).Lifetime; got != 1 {
+		t.Fatalf("persisted clients = %d, want 1", got)
+	}
+	if logPath, err := critLogPath(); err == nil {
+		if raw, rerr := os.ReadFile(logPath); rerr == nil && strings.Contains(string(raw), "giving up with") {
+			t.Fatalf("the drain gave up although persistence recovered inside the budget: %s", raw)
+		}
+	}
+}
+
+// A healthy successor keeps serving through the retries, so the retry stays
+// unbounded: the budget must not end a drain that still has a serving process.
+func TestHandoffDrainParentKeepsRetryingWhileTheSuccessorServes(t *testing.T) {
+	testExtenderState(t)
+	resetLifetimeFoldState(t)
+	resetRetentionEventWriterForTest(t)
+	ResetHotSwapStateForTest()
+	t.Cleanup(ResetHotSwapStateForTest)
+	shortenLifetimeHandoffFlush(t)
+	// Far shorter than the failure window below: only the dead-candidate
+	// guard keeps this drain alive past it.
+	shortenHotSwapFinalFlush(t, 40*time.Millisecond)
+	lifetimeStore.initialize()
+	uniqueClients.initialize()
+	lifetimeStore.AddTraffic(500, 1200)
+	uniqueClients.Observe("successor-client", time.Now())
+
+	var allow atomic.Bool
+	attempts := failHandoffPersistence(t, &allow)
+
+	origExit := exitFunc
+	t.Cleanup(func() { exitFunc = origExit })
+	exited := make(chan int, 1)
+	exitFunc = func(code int) { exited <- code }
+
+	// No child command: nothing has died, so the successor keeps serving.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	done := handoffDrainParent(ctx, func() {}, &HotswapParentSession{}, os.Getpid())
+	t.Cleanup(func() {
+		allow.Store(true)
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Errorf("the drain goroutine did not finish")
+		}
+	})
+
+	deadline := time.After(5 * time.Second)
+	for attempts.Load() == 0 {
+		select {
+		case <-deadline:
+			allow.Store(true)
+			t.Fatal("the final flush never failed once")
+		case <-time.After(2 * time.Millisecond):
+		}
+	}
+	select {
+	case code := <-exited:
+		allow.Store(true)
+		t.Fatalf("the parent exited %d while a candidate was still serving", code)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	allow.Store(true)
+	select {
+	case code := <-exited:
+		if code != 0 {
+			t.Fatalf("exit code = %d, want the clean exit of a healthy handoff", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the drain never exited after persistence recovered")
+	}
+	<-done
+
+	reloaded := loadLifetimeMetrics(lifetimeMetricsPath())
+	reloaded.initialize()
+	if bill, moved := reloaded.TrafficTotals(); bill != 500 || moved != 1200 {
+		t.Fatalf("persisted traffic = %d/%d, want 500/1200", bill, moved)
+	}
+}

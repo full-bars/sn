@@ -485,6 +485,37 @@ func (lm *lifetimeMetrics) flushForHandoffFallback() error {
 	return nil
 }
 
+// pendingHandoffTraffic reports the traffic a failed final handoff flush
+// leaves behind: the totals still waiting for bbolt plus the totals captured
+// in an unpublished handoff journal. Counts only, so it is safe in a log line.
+func (lm *lifetimeMetrics) pendingHandoffTraffic() (pendingBillable, pendingMoved uint64) {
+	if lm == nil {
+		return 0, 0
+	}
+	lm.mu.Lock()
+	defer lm.mu.Unlock()
+	pendingBillable = lm.pending.BillableBytes
+	pendingMoved = lm.pending.MovedBytes
+	if lm.journal != nil {
+		pendingBillable += lm.journal.Delta.BillableBytes
+		pendingMoved += lm.journal.Delta.MovedBytes
+	}
+	return pendingBillable, pendingMoved
+}
+
+// handoffLifetimeBacklog reports what a drain that gives up could not save:
+// traffic bytes still pending across both persistence paths and the number of
+// client records still waiting. Counts only, never an identity.
+func handoffLifetimeBacklog() (billableBytes, movedBytes uint64, clientRecords int) {
+	if lifetimeStore != nil {
+		billableBytes, movedBytes = lifetimeStore.pendingHandoffTraffic()
+	}
+	if uniqueClients != nil {
+		clientRecords = uniqueClients.pendingClientCount()
+	}
+	return billableBytes, movedBytes, clientRecords
+}
+
 // ResetTraffic zeroes lifetime billed and moved totals and advances the traffic
 // reset epoch in bbolt. Untaken handoff traffic is attributed to the new
 // epoch. Operational counters (sessions, contracts, proxy transitions) stay.

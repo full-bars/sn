@@ -463,6 +463,20 @@ func monitorCandidateExit(name string, wait func() error) <-chan error {
 // has to decide exactly when the candidate's exit becomes visible.
 var monitorCandidateExitFunc = monitorCandidateExit
 
+// Bounded retry knobs for the parent's final lifetime flush once the drain has
+// no serving candidate. Package vars so tests can shorten them.
+var (
+	// hotSwapFinalFlushRetry is the pause between final handoff flush attempts.
+	hotSwapFinalFlushRetry = time.Second
+	// hotSwapDeadCandidateFlushBudget bounds those retries when the candidate
+	// is dead. Past it the parent logs what it could not save and exits
+	// non-zero, so the service manager restarts instead of a parent that
+	// already yielded the coordinator session lingering with nothing serving.
+	// With a live successor the retries stay unbounded: it is serving while
+	// the parent keeps trying.
+	hotSwapDeadCandidateFlushBudget = 30 * time.Second
+)
+
 // handoffDrainParent runs the common graceful-drain-then-exit logic shared by
 // both the Windows baton handoff and the Unix systemd handoff. It monitors the
 // candidate's liveness during the drain window, flushes retention events, and
@@ -537,13 +551,59 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		// disk. The successor merges audit.json after takeover, so this is
 		// what carries the parent's final entries forward.
 		forceAuditPersist()
+		// A candidate that exited before the drain timer leaves nothing
+		// serving, and the parent has already yielded its coordinator
+		// session. Retrying a failing persistence layer forever then keeps a
+		// parent alive that no supervisor restarts. Bound those retries while
+		// the candidate is dead; with a live successor keep retrying for as
+		// long as it takes, since it is still serving.
+		flushDeadline := time.Time{}
+		if candidateDied {
+			flushDeadline = time.Now().Add(hotSwapDeadCandidateFlushBudget)
+		}
+		flushAbandoned := false
 		for {
+			// The candidate can also exit during the retries. From the moment
+			// its exit is seen nothing serves, so the same budget applies.
+			if !candidateDied && childWaitCh != nil {
+				select {
+				case <-childWaitCh:
+					hotswapLog("⚠️ [hotswap] Candidate process exited during the final lifetime flush; nothing is serving while it retries.\n")
+					candidateDied = true
+					flushDeadline = time.Now().Add(hotSwapDeadCandidateFlushBudget)
+				default:
+				}
+			}
 			if err := flushLifetimeForHandoff(); err != nil {
+				if !flushDeadline.IsZero() && !time.Now().Before(flushDeadline) {
+					billed, moved, clientRecords := handoffLifetimeBacklog()
+					critLog("FATAL: no serving candidate and the final lifetime handoff flush failed for %s; giving up with %d billable bytes, %d moved bytes and %d client records not saved; exiting non-zero for supervisor restart", hotSwapDeadCandidateFlushBudget, billed, moved, clientRecords)
+					flushAbandoned = true
+					break
+				}
 				hotswapLog("⚠️ [hotswap] Final lifetime flush failed; keeping parent alive and retrying: %v\n", err)
-				time.Sleep(time.Second)
+				wait := hotSwapFinalFlushRetry
+				if !flushDeadline.IsZero() {
+					if rem := time.Until(flushDeadline); rem < wait {
+						if rem < 0 {
+							rem = 0
+						}
+						wait = rem
+					}
+				}
+				time.Sleep(wait)
 				continue
 			}
 			break
+		}
+		if flushAbandoned {
+			// The unsaved state stays on disk for the successor that the
+			// supervisor starts; this parent has nothing left to try.
+			stopMetricsCounterPersistence()
+			isHotSwapDraining.Store(false)
+			cancel()
+			exitDrain(1)
+			return
 		}
 		// This exit skips finishControlRun, so the error counts are written
 		// here too; the successor's counters would otherwise restart from the
