@@ -175,6 +175,184 @@ The provider limits how often it asks the network to activate: five activation p
 
 Expected result: the role comes back on its own when the time shown has passed, without a restart.
 
+## Docker
+
+The run examples in [Docker Deployment](/full-bars/sn/wiki/Docker-Deployment) publish no ports, so the extender is unreachable from outside until you publish TCP 443 or use host networking. A `[extender] bound ...` line proves only that the process bound the port inside the container. The `is now activated` line proves the network can reach it.
+
+### Check the host first
+
+Before you configure Docker for IPv6, verify that the host itself has working IPv6:
+
+```sh
+ip -6 addr show scope global
+ip -6 route show default
+curl -6 -fsS https://api.bringyour.com/hello
+```
+
+- `ip -6 addr show scope global` must show at least one global `inet6` address, not only `fe80::` link-local.
+- `ip -6 route show default` must print a default route.
+- `curl -6 -fsS https://api.bringyour.com/hello` must answer.
+
+If any of these fail, fix the host's IPv6 networking first. Docker cannot route IPv6 out when the host has no IPv6 route.
+
+### Three ways to run the container
+
+**1. Host networking (simplest, IPv4 and IPv6).** The container uses the host's addresses and ports directly, with no Docker NAT or port mapping.
+
+```sh
+docker run -d --name=urnetwork --pull=always --restart=unless-stopped \
+  --network host --cap-add=NET_ADMIN --cap-add=NET_RAW \
+  -e AUTH=authcode -e URNETWORK_AUTH_CODE='YOUR_AUTH_CODE_HERE' -e HOST_HOSTNAME=$(hostname) \
+  -v urnetwork_data:/root/.urnetwork \
+  ghcr.io/full-bars/sn:latest
+```
+
+Compose form:
+
+```yaml
+services:
+  urnetwork:
+    image: ghcr.io/full-bars/sn:latest
+    restart: unless-stopped
+    network_mode: host
+    cap_add: [NET_ADMIN, NET_RAW]
+    environment:
+      AUTH: authcode
+      URNETWORK_AUTH_CODE: "YOUR_AUTH_CODE_HERE"
+      HOST_HOSTNAME: my-host
+    volumes:
+      - urnetwork_data:/root/.urnetwork
+volumes:
+  urnetwork_data:
+```
+
+**2. Published ports on the default bridge.** Without IPv6 enabled in the daemon config, the default Docker bridge has no IPv6 and only IPv4 activates. To enable IPv6 on the default bridge, edit `/etc/docker/daemon.json` and restart Docker:
+
+```json
+{
+  "ipv6": true,
+  "fixed-cidr-v6": "fd00:d0c:1::/64"
+}
+```
+
+`fd00:d0c:1::/64` is an example of a private (ULA) subnet. A routed prefix of your own also works. In current Docker Engine (27 and later), `ip6tables` is enabled by default and `"experimental": true` is no longer needed. Restart Docker after saving:
+
+```sh
+sudo systemctl restart docker
+```
+
+Then run the container with published ports:
+
+```sh
+docker run -d --name=urnetwork --pull=always --restart=unless-stopped \
+  --cap-add=NET_ADMIN --cap-add=NET_RAW --sysctl net.ipv4.ip_forward=1 \
+  -p 443:443 -p 443:443/udp -p 4053:4053/udp \
+  -e AUTH=authcode -e URNETWORK_AUTH_CODE='YOUR_AUTH_CODE_HERE' -e HOST_HOSTNAME=$(hostname) \
+  -v urnetwork_data:/root/.urnetwork \
+  ghcr.io/full-bars/sn:latest
+```
+
+Compose form. Compose normally creates its own network, which the daemon setting above does not change, so this example sets `network_mode: bridge` to use the default bridge. It gets IPv4 and IPv6, or IPv4 only if daemon IPv6 is off:
+
+```yaml
+services:
+  urnetwork:
+    image: ghcr.io/full-bars/sn:latest
+    restart: unless-stopped
+    network_mode: bridge
+    cap_add: [NET_ADMIN, NET_RAW]
+    sysctls:
+      net.ipv4.ip_forward: "1"
+    ports:
+      - "443:443"
+      - "443:443/udp"
+      - "4053:4053/udp"
+    environment:
+      AUTH: authcode
+      URNETWORK_AUTH_CODE: "YOUR_AUTH_CODE_HERE"
+      HOST_HOSTNAME: my-host
+    volumes:
+      - urnetwork_data:/root/.urnetwork
+volumes:
+  urnetwork_data:
+```
+
+**3. User-defined IPv6 network.** You can enable IPv6 on a custom bridge network without changing `/etc/docker/daemon.json`. Create the network with `--ipv6`. Docker then picks a private `/64` subnet, or you can pass your own with `--subnet`:
+
+```sh
+docker network create --ipv6 urnet-v6
+docker run -d --name=urnetwork --pull=always --restart=unless-stopped \
+  --network urnet-v6 --cap-add=NET_ADMIN --cap-add=NET_RAW --sysctl net.ipv4.ip_forward=1 \
+  -p 443:443 -p 443:443/udp -p 4053:4053/udp \
+  -e AUTH=authcode -e URNETWORK_AUTH_CODE='YOUR_AUTH_CODE_HERE' -e HOST_HOSTNAME=$(hostname) \
+  -v urnetwork_data:/root/.urnetwork \
+  ghcr.io/full-bars/sn:latest
+```
+
+Compose form with `enable_ipv6: true`:
+
+```yaml
+services:
+  urnetwork:
+    image: ghcr.io/full-bars/sn:latest
+    restart: unless-stopped
+    networks:
+      - urnet-v6
+    cap_add: [NET_ADMIN, NET_RAW]
+    sysctls:
+      net.ipv4.ip_forward: "1"
+    ports:
+      - "443:443"
+      - "443:443/udp"
+      - "4053:4053/udp"
+    environment:
+      AUTH: authcode
+      URNETWORK_AUTH_CODE: "YOUR_AUTH_CODE_HERE"
+      HOST_HOSTNAME: my-host
+    volumes:
+      - urnetwork_data:/root/.urnetwork
+networks:
+  urnet-v6:
+    enable_ipv6: true
+volumes:
+  urnetwork_data:
+```
+
+### Check IPv6 inside the container and in the logs
+
+The image includes `ip` and `curl`. Check that the container has a non-link-local IPv6 address, a default IPv6 route, and can reach the platform over IPv6:
+
+```sh
+docker exec urnetwork ip -6 addr show
+docker exec urnetwork ip -6 route show default
+docker exec urnetwork curl -6 -fsS https://api.bringyour.com/hello
+```
+
+Then check the extender lines with `docker logs urnetwork | grep 🌉`. With `URNETWORK_RAMLOGS=1` the long-running provider writes to `/dev/shm/urnetwork.log` inside the container instead, so read that file with `docker exec`. Look for these lines from the [log message reference](/full-bars/sn/wiki/Log-Message-Reference):
+
+- Carrier bound:
+  `🌉 [extender] bound transport=tcp port=443 carrier=tcp`
+- IPv6 activation succeeded:
+  `🌉✅ [extender] IPv6 is now activated on try 1. The platform can reach this host over IPv6.`
+- IPv6 activation failed:
+  `🌉❌ [extender] IPv6 activation try 1 failed after 1.1s: <reason>`
+  `🌉❌ [extender] IPv6 failed for the first time. Check that inbound TCP 443 reaches this host and that it has a public IPv6 address.`
+- While a family is not activated, a summary repeats about every five minutes:
+  `🌉 [extender] IPv4 ✅ IPv6 ❌  IPv6 not activated: 3 tries, 0 worked, 3 failed; next try in 10m at 17:23 UTC; last failure 2m ago: <reason>`
+
+### Firewall and common failure causes
+
+- **Host firewall and cloud security groups.** Docker's `ip6tables` rules handle container NAT and port forwarding, not your cloud security group or host firewall input policy. Allow inbound TCP 443 (and optionally UDP 443 and UDP 4053) from `::/0` on the host firewall and in any cloud firewall panel.
+- **No IPv6 on the container interface.** `ip -6 addr show` inside the container shows only `::1` and `fe80::`. Check that `--network host`, the `daemon.json` IPv6 settings (after restarting Docker), or `--network urnet-v6` (`enable_ipv6: true` in Compose) is active.
+- **No default IPv6 route or host IPv6 broken.** `curl -6 -fsS https://api.bringyour.com/hello` fails inside the container. Test the same command on the host first.
+- **`ip6tables` disabled or module missing.** If `ip6tables: false` is set in `/etc/docker/daemon.json`, Docker does not add IPv6 port-mapping or NAT rules. On hosts using legacy `iptables`, ensure the `ip6_tables` kernel module is loaded.
+
+In every case:
+
+- The auth code is single-use. Keep `/root/.urnetwork` on a persistent volume: after the first start the saved login is used (`-e AUTH=authcode` with no code works), and the volume also keeps the extender identity and listing.
+- The extender role is on by default and needs no environment variable. Turn it off or on with `docker exec urnetwork urnet-tools extender off` or `... on`, and read it with `... extender status`. `urnet-tools extender setup` configures a host install, not a container.
+- The port also has to be open on the host's firewall and forwarded by whatever sits in front of the host.
+
 ## Where the extender will not forward
 
 A client names the destination, and the name resolves on this host. Before any forward socket connects, the role judges the resolved address. A destination that is not public unicast, or that is one of this host's own addresses as the rule defines them, is refused with `refused by the provider security policy: <reason>`. The same rule covers the stream forward and the datagram relay. This stops a client from using the extender to reach the provider's own services or non-public addresses, and it needs no setting.

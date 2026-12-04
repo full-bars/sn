@@ -13,7 +13,7 @@ Authentication is chosen with `AUTH=authcode` (with `AUTHCODE` or `URNETWORK_AUT
 
 ## Extender networking
 
-`extender setup` does not configure containers. Publish TCP 443 and, if wanted, UDP 443 and UDP 4053, and configure the host firewall and any router separately. UDP 53 is optional and user-managed. For Compose IPv6, enable IPv6 on the Compose network and configure routing and port publishing; changing Docker's default bridge alone does not configure a Compose network. See [Extender](/full-bars/sn/wiki/Extender).
+`extender setup` does not configure containers. Publish TCP 443 and, if wanted, UDP 443 and UDP 4053, and configure the host firewall and any router separately. UDP 53 is optional and user-managed. For Compose IPv6, enable IPv6 on the Compose network and configure routing and port publishing; changing Docker's default bridge alone does not configure a Compose network. See [Extender](/full-bars/sn/wiki/Extender) and [IPv6](#ipv6).
 
 With Docker RAM logs, the log follower may replay retained lines after a trim.
 
@@ -577,3 +577,9 @@ services:
 The image's start script (`docker/miner/start_miner.sh`) treats exit 75 as a planned restart: they wait 5 seconds, restart the provider and leave the JWT alone. Without a writable, persistent `~/.urnetwork` the watchdog logs `persist-failed` and never exits. On runtimes that do not create `/.dockerenv` (Podman, Kubernetes) also set `URNETWORK_CONTAINER=1`.
 
 Exit 79 is the terminal stop after repeated authentication failures. The start script keeps the container up but parked: it logs one CRITICAL line and makes no further login attempt until the container is restarted, because a Docker restart policy ignores `RestartPreventExitStatus`. Fix `USER_AUTH`/`PASSWORD` and restart the container.
+
+## IPv6
+
+By default, Docker bridges provide only IPv4, so a container runs IPv4-only unless you use host networking, enable IPv6 on the default bridge, or attach a user-defined IPv6 network. That applies to any provider container, whether or not the extender role is enabled. Compose creates its own network: enable IPv6 on that network with `enable_ipv6: true`, or set `network_mode: bridge` to follow the daemon's default-bridge setting.
+
+See the [Docker IPv6 setup and verification steps](/full-bars/sn/wiki/Extender#docker) in the Extender guide for host checks, `docker run` and Compose examples, container checks, and firewall notes.
