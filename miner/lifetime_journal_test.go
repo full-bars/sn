@@ -578,7 +578,11 @@ func TestLifetimeCorruptRecordsDegradeToZeroAndWarnOnce(t *testing.T) {
 		testExtenderState(t)
 		putOldClientRecords(t, "good-client")
 		if err := providerStoreInstance().update(func(tx *bbolt.Tx) error {
-			return tx.Bucket([]byte(providerStoreBucketLifetimeClients)).Put([]byte("short-key"), []byte("bad"))
+			bucket := tx.Bucket([]byte(providerStoreBucketLifetimeClients))
+			if err := bucket.Put([]byte("short-key"), []byte("bad")); err != nil {
+				return err
+			}
+			return bucket.Put(make([]byte, 32), []byte("bad"))
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -802,8 +806,10 @@ func TestLifetimeClientsRetryRecoveryOnIdleSuccessor(t *testing.T) {
 	first.Observe("pre-client", now)
 	first.Flush()
 
-	drain := newClientIdentityTracker("")
-	drain.Observe("drain-client", now.Add(time.Second))
+	// The successor loads and saves cleanly before the parent's file arrives.
+	successor := testClientsTracker(dir, now.Add(2*time.Second))
+	successor.initialize()
+
 	j, err := testClientsJournal(0, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -822,22 +828,23 @@ func TestLifetimeClientsRetryRecoveryOnIdleSuccessor(t *testing.T) {
 		return origRead(p)
 	}
 
-	successor := newClientIdentityTracker(dir)
-	successor.now = func() time.Time { return now.Add(2 * time.Second) }
-	successor.initialize()
-	if got := successor.Snapshot(now.Add(2 * time.Second)).Lifetime; got != 1 {
-		t.Fatalf("initial snapshot before journal becomes readable = %d, want 1", got)
+	// The first tick sweeps while the file cannot be read.
+	successor.MaybeFlush(now.Add(3 * time.Second))
+	if got := successor.Snapshot(now.Add(3 * time.Second)).Lifetime; got != 1 {
+		t.Fatalf("snapshot before the journal is readable = %d, want 1", got)
 	}
 
-	// File becomes readable while successor remains completely idle.
+	// The file becomes readable while the successor stays idle. The next tick is
+	// no sweep and inside the flush interval, so only the pending replay makes
+	// it write.
 	failRead = false
-	if !successor.MaybeFlush(now.Add(20 * time.Second)) {
+	if !successor.MaybeFlush(now.Add(4 * time.Second)) {
 		t.Fatal("idle successor must retry unfinished client journal replay")
 	}
-	if got := successor.Snapshot(now.Add(20 * time.Second)).Lifetime; got != 2 {
+	if got := successor.Snapshot(now.Add(4 * time.Second)).Lifetime; got != 2 {
 		t.Fatalf("after idle replay retry: lifetime=%d, want 2", got)
 	}
-	if successor.MaybeFlush(now.Add(40 * time.Second)) {
+	if successor.MaybeFlush(now.Add(20 * time.Second)) {
 		t.Fatal("idle successor must stop flushing once replay succeeded")
 	}
 }

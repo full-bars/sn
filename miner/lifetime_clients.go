@@ -583,8 +583,8 @@ func (c *clientIdentityTracker) updateClientsMeta(store *providerStore, now time
 		if old := tx.Bucket([]byte(providerStoreBucketLifetimeClients)); old != nil {
 			if meta.Count == nil && !corrupt {
 				n := uint64(0)
-				if err := old.ForEach(func(k, _ []byte) error {
-					if len(k) == 32 {
+				if err := old.ForEach(func(k, v []byte) error {
+					if len(k) == 32 && len(v) == 8 {
 						n++
 					}
 					return nil
