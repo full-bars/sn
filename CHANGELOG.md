@@ -21,6 +21,12 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 - **A proxy command no longer exits 75.** `proxy remove-source` exited 75 when it could not take the proxy lock. Exit 75 is the supervisor contract for a planned restart or a rejected sign-in, and systemd, the container start scripts and `provide --all-operators` read it. The command exits 83 now, so an operator script can no longer read a lock failure as a restart request. The other proxy subcommand codes keep their per-command meanings, and a test fails if any other exit path uses 3, 75, 78 or 79.
 
+- **A client-limit refusal is named as one.** A registration the server refused because the network's client allowance was full was reported as `startup_recovery_required`, with guidance to restore provider custody, which sends an operator after a key that is intact. It reports `client_limit_refused` now, names which limit was reached and keeps the server's own sentence when it sent one. The record is required, so stderr also carries it when the diagnostic destination is refused.
+
+- **A provider install refused for the client allowance creates with provide intent.** The durable versioned registration cannot declare provide intent, so the server judged a provider install as an ordinary device and refused it when the allowance was full. A refusal binds nothing, so a provider slot with creation authority and no retained identity now falls back once to the legacy provide-intent mint, which the server exempts. The slot still ends with exactly one client.
+
+- **An uncertain fallback allocation blocks a second client.** The legacy route keeps no server registration row, so a reply that never arrived cannot be reconstructed. The automatic fallback publishes `<credential>.registration.allocation` before its request, a completed refusal or a completed mint removes it, and any other outcome leaves it. A later start then reports `client_allocation_unresolved` instead of minting another client, and says to check the network's client list and delete the marker only when no client exists. A start with hot restart off is the exception: it asks for a new client by design and neither reads nor writes the marker. This record is required too, so stderr carries it when the diagnostic destination is refused.
+
 - **Saved miner statistics survive overlapping flushes.** Processes running this build serialize access to the counter store and retry unsaved increments on the next flush. Catch-up counts a proxy's retired traffic once. A save at a handoff or shutdown waits up to 250 ms for the other process.
 
 - **Rolling client counts survive a clock that runs ahead and is corrected.** A snapshot taken while the clock was more than a day ahead evicted every recent client from the hour and day counts, and they stayed out until each was seen again. A snapshot whose window starts before the last eviction now counts from the full last-seen set.
@@ -38,6 +44,15 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 ### Changed
 
 - **Mainnet fleet runtime refusals say which runtime the chain runs and what to do next.** A missing authority document still names both flags. A document for another runtime names the document's runtime next to the chain's, then asks for the document for the chain's runtime without claiming one is published. When the document matches a runtime this build cannot consume, the message asks for a newer build and says a different document will not help. A document whose bytes, digest or fields are wrong stays a file problem.
+
+### CI
+
+- **The CI test account is cleaned daily.** Workflows that start a provider on the shared test account registered one client per container, VM or runner and removed none. A scheduled job removes offline clients older than 48 hours that carry a CI provider registration's description, at most 5000 a day, and refuses to run unless at least 90% of the account's clients look CI-created. A manual dispatch is a dry run unless `apply` is set. The unit tests run before any client is touched, and an API reply that is not a JSON object fails the job with the same short message as any other API failure.
+
+### Documentation
+
+- **The troubleshooting guide is rebuilt around symptoms.** `docs/Troubleshooting.md` opens with a symptom index and then groups the entries by area: install and service, exit codes, containers, login and auth, proxies, memory, CPU and disk, updates and restarts, and the extender. The exit code table is corrected: `remove-source` reports 83 for the lock, 75 belongs to the provider runtime as a planned restart or a rejected sign-in, and the one-shot proxy codes are listed per command.
+- **The Bittensor pages are corrected.** The Quick Start, Head Tier, Hotkey Delegation, Operations, Fleet, Claim Daemons and Glossary pages are checked against the code and the live chain: the wallet consent scope and command forms, the v2 claim daemon's threshold and timing, return-to-pool eligibility, the fleet runtime status lines, and the reviewed authority document a mainnet fleet write needs.
 
 ## [v2026.12.2-1114265350-sn] - 2026-12-02
 

@@ -887,3 +887,43 @@ Both jobs now run from one per-slot sampler loop with a single five-second ticke
 
 - Popups request new proxy details when the proxy group under the pointer changes.
 - Clear rendered-cell hit mappings when proxy data is cleared or the selected provider changes.
+
+## 55. Client-Limit Refusal, Provide-Intent Fallback and the Unresolved Allocation Marker
+
+**Purpose**: Report a registration refused for the network's client allowance as what it is instead of a custody fault, let a refused provider install still create one client, and stop a lost reply from producing a second client.
+
+**Files Modified**: `clientauth/registration.go`, `clientauth/fresh_registration.go`, `clientauth/provider_key.go`, `clientauth/fresh_registration_test.go`, `miner/provider_registration.go`, `miner/provider_diagnostics.go`, `miner/metrics_errors.go`, `miner/network_token_renewal_test.go`, `miner/PROVIDER-REGISTRATION.md`, `CHANGELOG.md`, `releases/next-2026-12.md`.
+
+**Files Added**: `clientauth/provider_registration_client_limit_test.go`, `miner/provider_allocation_unresolved_test.go`.
+
+**Changes**:
+- `RegistrationRefusedError` carries the server's own sentence beside the closed code, and `IsClientLimitRefused` and `RegistrationRefusalMessage` expose it. `Error()` still prints only the closed code.
+- A refusal for the network's client allowance reports `client_limit_refused` with the limit named, instead of `startup_recovery_required` with custody guidance.
+- A provider slot with creation authority and no retained identity whose durable versioned registration is refused with `client_limit` falls back once to the legacy provide-intent mint. The versioned request cannot declare provide intent, so the server judged the install as an ordinary device; the fallback is exempt. A refusal binds nothing, so one slot still ends with one client.
+- The guarded fallback writes `<credential>.registration.allocation` before its request. A completed refusal, a completed mint and a rejected network sign-in remove it; every other outcome leaves it, and later starts refuse to create with `client_allocation_unresolved` instead of minting again. A start with hot restart off neither reads nor writes the marker. A completed mint reports its identity outcome to the observer.
+- `client_limit_refused` and `client_allocation_unresolved` are required diagnostic records: they are written to stderr when the diagnostic destination is refused.
+
+**Impact**: An operator is not sent after an intact key, a provider install is not blocked by the allowance, and a lost allocation reply cannot produce two clients for one slot.
+
+**How to Identify in New Upstream**: Search for `IsClientLimitRefused`, `IsClientAllocationUnresolved`, `unresolvedAllocationName`, `providerClientAllocationUnresolved` and `client_limit_refused`.
+
+**Status**: Shipped, pending next tagged release.
+
+## 56. Proxy Subcommand Exit Codes, Fleet Runtime Refusals and the Troubleshooting Guide
+
+**Purpose**: Keep the supervisor exit contract to the provider runtime, name both runtimes when a mainnet fleet command refuses an authority document for the wrong one, and rebuild the operator documentation around symptoms.
+
+**Files Modified**: `miner/proxy_manager_commands.go`, `miner/fleet_mainnet_runtime.go`, `miner/fleet_runtime_catalog.go`, `miner/fleet_cli_refusal_test.go`, `miner/fleet_mainnet_admission_test.go`, `miner/fleet_runtime_catalog_test.go`, `docs/Troubleshooting.md`, `mainnet/fleet-runtime-authority/README.md`, `miner/FLEET-MAINNET-RUNTIME.md`, `docs/Bittensor-Fleet.md`, `docs/Bittensor-Head-Tier.md`, `docs/Bittensor-Operations.md`, `docs/Bittensor-Quick-Start.md`, `docs/Bittensor-Hotkey-Delegation.md`, `docs/Bittensor-Claim-Daemons.md`, `docs/Bittensor-Glossary.md`, `docs/Log-Message-Reference.md`, `CHANGELOG.md`, `releases/next-2026-12.md`.
+
+**Files Added**: `miner/exit_codes_test.go`.
+
+**Changes**:
+- `proxy remove-source` exits 83, not 75, when it cannot take the proxy lock. 75 and 78 stay the supervisor contract (a planned restart or a rejected sign-in, and an expired or invalid token), and only the provider runtime produces them. A test fails if any other exit path uses 3, 75, 78 or 79.
+- A mainnet fleet command that refuses a runtime authority document for a runtime the document does not name reports the document's runtimes and the chain's runtime, then asks for the document for the chain's runtime with the path and SHA-256 flags. A document that matches the chain but that this build cannot consume asks for a newer build. A document whose bytes, digest or fields are wrong keeps its file error, and a testnet manifest keeps its own words.
+- `docs/Troubleshooting.md` is rebuilt around a symptom index, with the exit code table corrected per command. The Bittensor pages are corrected against the code and the live chain.
+
+**Impact**: An operator script can no longer read a proxy lock failure as a restart request, a mainnet fleet refusal says which runtime to fetch or that a newer build is needed, and troubleshooting starts from the symptom.
+
+**How to Identify in New Upstream**: Search for the `83` in `proxyRemoveSource`, `fleetRuntimeDocumentMismatchError` and `fleetRuntimeBuildUnsupportedError`.
+
+**Status**: Shipped, pending next tagged release.
