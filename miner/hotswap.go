@@ -597,8 +597,8 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 			break
 		}
 		if flushAbandoned {
-			// The unsaved state stays on disk for the successor that the
-			// supervisor starts; this parent has nothing left to try.
+			// What could not be saved is only in this process and is lost with
+			// it. The log line above says how much.
 			stopMetricsCounterPersistence()
 			isHotSwapDraining.Store(false)
 			cancel()
