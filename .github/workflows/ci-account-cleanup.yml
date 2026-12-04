@@ -1,0 +1,40 @@
+name: CI account cleanup
+
+# The workflows that start a provider on the shared test account (GAUNTLET_USER
+# and GAUNTLET_PW) register one client per container, VM or runner and never
+# remove it. That is about 12400 clients a month, and eventually the server
+# refuses new registrations with the client limit. This job removes only the
+# clients that are offline now, older than 48 hours, and carry a CI provider
+# registration's description, at most 5000 a day. It refuses to run at all
+# unless at least 90% of the account's clients look CI-created, so a personal
+# account is never touched by mistake.
+
+on:
+  schedule:
+    - cron: "23 5 * * *" # daily, 05:23 UTC
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Remove the selected clients (default: dry run)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  cleanup:
+    # No gauntlet-auth concurrency group: this job logs in but never mints a
+    # client, so it must not wait behind a multi-hour soak run.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+      - name: Unit tests
+        run: python3 .github/scripts/test_ci_account_cleanup.py
+      - name: Remove stale CI clients
+        env:
+          GAUNTLET_USER: ${{ secrets.GAUNTLET_USER }}
+          GAUNTLET_PW: ${{ secrets.GAUNTLET_PW }}
+        run: |
+          python3 .github/scripts/ci-account-cleanup.py ${{ (github.event_name == 'schedule' || inputs.apply) && '--apply' || '' }}
