@@ -80,11 +80,17 @@ const (
 	// an SD card), but saved_at is what an operator checks for liveness, so an
 	// unchanged store is still refreshed this often.
 	metricsCounterUnchangedRewriteAge = 24 * time.Hour
+
+	// metricsCounterFinalLockWait bounds how long a save with no later tick
+	// waits for the other process to finish its own save.
+	metricsCounterFinalLockWait = 250 * time.Millisecond
+	metricsCounterFinalLockStep = 10 * time.Millisecond
 )
 
 var (
 	errMetricsCountersNewer   = errors.New("metrics counters: store written by a newer version")
 	errMetricsCountersInvalid = errors.New("metrics counters: invalid store")
+	errMetricsCountersBusy    = errors.New("metrics counters: store is locked")
 )
 
 // minerMetricsProxyCounters is one registry index's cumulative byte totals.
@@ -239,6 +245,9 @@ type metricsCounterStore struct {
 	applied        map[int]minerMetricsProxyCounters
 	appliedControl minerMetricsControlCounters
 
+	// wait pauses between final save attempts.
+	wait func(time.Duration)
+
 	// flushMu serialises flushes inside this process, so the periodic writer
 	// and a shutdown flush cannot interleave their read-merge-write sequences.
 	flushMu sync.Mutex
@@ -252,6 +261,7 @@ func newMetricsCounterStore(path string) *metricsCounterStore {
 	return &metricsCounterStore{
 		path:            path,
 		now:             time.Now,
+		wait:            time.Sleep,
 		write:           writeMetricsCounterBytes,
 		snapshot:        metricsCounterLiveSnapshot,
 		addControl:      addMinerControlCounters,
@@ -335,7 +345,7 @@ func (s *metricsCounterStore) restore() error {
 	s.mu.Lock()
 	s.base = file.Proxies
 	s.retired = file.Retired
-	s.retiredByProxy = file.RetiredByProxy
+	s.setRetiredByProxyLocked(file.RetiredByProxy)
 	// The control counters are process-global and restore has just added the
 	// stored value to them, so the baseline a catch-up adds on top is what
 	// restore applied, not the live value it now reads.
@@ -402,7 +412,7 @@ func (s *metricsCounterStore) catchUp() error {
 	s.mu.Lock()
 	s.base = file.Proxies
 	s.retired = file.Retired
-	s.retiredByProxy = file.RetiredByProxy
+	s.setRetiredByProxyLocked(file.RetiredByProxy)
 	for index, bw := range live {
 		if bw == nil {
 			continue
@@ -570,7 +580,7 @@ func (s *metricsCounterStore) flush() error {
 	}
 	release, err := tryFileLock(path)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %v", errMetricsCountersBusy, err)
 	}
 	defer release()
 
@@ -623,21 +633,23 @@ func (s *metricsCounterStore) flush() error {
 		Control: control,
 		Retired: prior.Retired,
 	}
+	// A record's LastSeen is its latest retirement, so the live map's
+	// retention window and cap apply to it too. Retired keeps the bytes.
+	records := make(map[int]minerMetricsProxyCounters, len(prior.RetiredByProxy))
+	for index, counters := range prior.RetiredByProxy {
+		records[index] = counters
+	}
 	for index, counters := range merged {
 		if _, kept := proxies[index]; kept {
 			continue
 		}
-		if file.RetiredByProxy == nil {
-			file.RetiredByProxy = make(map[int]minerMetricsProxyCounters, len(prior.RetiredByProxy)+1)
-			for index, counters := range prior.RetiredByProxy {
-				file.RetiredByProxy[index] = counters
-			}
-		}
-		file.RetiredByProxy[index] = addMetricsProxyCounters(file.RetiredByProxy[index], counters)
+		record := addMetricsProxyCounters(records[index], counters)
+		record.LastSeen = now.Unix()
+		records[index] = record
 		file.Retired = addMinerMetricsByteTotals(file.Retired, metricsProxyByteTotals(counters))
 	}
-	if file.RetiredByProxy == nil {
-		file.RetiredByProxy = prior.RetiredByProxy
+	if records = pruneMetricsProxyCounters(records, live, now); len(records) > 0 {
+		file.RetiredByProxy = records
 	}
 	if priorErr != nil || !metricsCountersUnchanged(file, prior, now) {
 		blob, err := json.MarshalIndent(file, "", "  ")
@@ -654,7 +666,7 @@ func (s *metricsCounterStore) flush() error {
 	s.mu.Lock()
 	s.base = proxies
 	s.retired = file.Retired
-	s.retiredByProxy = file.RetiredByProxy
+	s.setRetiredByProxyLocked(file.RetiredByProxy)
 	for index, counters := range snap.Proxies {
 		s.liveRetirementOverlap(index)
 		s.applied[index] = maxMinerProxyCounters(s.applied[index], counters)
@@ -662,6 +674,31 @@ func (s *metricsCounterStore) flush() error {
 	s.appliedControl = maxMinerControlCounters(s.appliedControl, snap.Control)
 	s.mu.Unlock()
 	return nil
+}
+
+// flushFinal is flush for a handoff or a shutdown, where no later tick will
+// retry. It waits a bounded time for the other process to release the store.
+func (s *metricsCounterStore) flushFinal() error {
+	var waited time.Duration
+	for {
+		err := s.flush()
+		if !errors.Is(err, errMetricsCountersBusy) || waited >= metricsCounterFinalLockWait {
+			return err
+		}
+		s.wait(metricsCounterFinalLockStep)
+		waited += metricsCounterFinalLockStep
+	}
+}
+
+// setRetiredByProxyLocked adopts the stored records. A slot whose record has
+// expired starts its exclusion over, or it would hide a later retirement.
+func (s *metricsCounterStore) setRetiredByProxyLocked(records map[int]minerMetricsProxyCounters) {
+	s.retiredByProxy = records
+	for index := range s.excludedRetired {
+		if _, ok := records[index]; !ok {
+			delete(s.excludedRetired, index)
+		}
+	}
 }
 
 // proxySeed returns the stored totals a registry entry for index starts from.
@@ -1235,7 +1272,7 @@ func startMetricsCounterPersistence() {
 // (the write is serialised and the unchanged check makes a redundant call
 // free).
 func flushMetricsCounters() {
-	if err := metricsCounters.flush(); err != nil {
+	if err := metricsCounters.flushFinal(); err != nil {
 		if !errors.Is(err, errMetricsCountersNewer) {
 			tlog("[metrics] counter flush: %v\n", err)
 		}
@@ -1246,7 +1283,7 @@ func flushMetricsCounters() {
 // totals, for the clean-shutdown path.
 func stopMetricsCounterPersistence() {
 	metricsCounters.stopFlush()
-	if err := metricsCounters.flush(); err != nil && !errors.Is(err, errMetricsCountersNewer) {
+	if err := metricsCounters.flushFinal(); err != nil && !errors.Is(err, errMetricsCountersNewer) {
 		tlog("[metrics] final counter flush failed, pending counts may be lost: %v\n", err)
 	}
 }

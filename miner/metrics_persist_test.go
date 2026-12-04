@@ -939,3 +939,97 @@ func TestMetricsCounterLoadsOldRetirementFormat(t *testing.T) {
 		t.Fatalf("old totals changed: %+v", file)
 	}
 }
+
+// The record of retired proxies follows the same retention window as the live
+// map, so a churning node cannot grow the file without limit. The aggregate
+// keeps the traffic.
+func TestMetricsCounterRetiredRecordExpires(t *testing.T) {
+	h := newTestMetricsCounterStore(t)
+	h.setProxy(7, minerMetricsProxyCounters{TotalRx: 10})
+	if err := h.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	delete(h.snap.Proxies, 7)
+	h.advance(metricsCounterProxyRetention + time.Second)
+	if err := h.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.readFile(t).RetiredByProxy[7].TotalRx; got != 10 {
+		t.Fatalf("retired record rx = %d, want 10", got)
+	}
+	h.advance(metricsCounterProxyRetention + time.Second)
+	if err := h.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	file := h.readFile(t)
+	if len(file.RetiredByProxy) != 0 || file.Retired.TotalRx != 10 {
+		t.Fatalf("records = %d, aggregate rx = %d, want 0 and 10", len(file.RetiredByProxy), file.Retired.TotalRx)
+	}
+	if got := h.store.retiredTotals(nil).TotalRx; got != 10 {
+		t.Fatalf("retired total = %d, want 10", got)
+	}
+}
+
+func TestMetricsCounterRetiredRecordIsCapped(t *testing.T) {
+	h := newTestMetricsCounterStore(t)
+	for index := range metricsCounterProxyMaxEntries + 5 {
+		h.setProxy(index, minerMetricsProxyCounters{TotalRx: 1})
+	}
+	if err := h.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	clear(h.snap.Proxies)
+	h.advance(metricsCounterProxyRetention + time.Second)
+	if err := h.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	file := h.readFile(t)
+	if len(file.RetiredByProxy) != metricsCounterProxyMaxEntries {
+		t.Fatalf("records = %d, want %d", len(file.RetiredByProxy), metricsCounterProxyMaxEntries)
+	}
+	if want := uint64(metricsCounterProxyMaxEntries + 5); file.Retired.TotalRx != want {
+		t.Fatalf("aggregate rx = %d, want %d", file.Retired.TotalRx, want)
+	}
+}
+
+// A final save has no later tick, so it waits out a short save by the other
+// process.
+func TestMetricsCounterFinalFlushWaitsForTheLock(t *testing.T) {
+	h := newTestMetricsCounterStore(t)
+	h.snap.Control.Set = 3
+	release, err := acquireFileLock(h.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waits := 0
+	h.store.wait = func(time.Duration) {
+		waits++
+		if waits == 2 {
+			release()
+		}
+	}
+	if err := h.store.flushFinal(); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.readFile(t).Control.Set; waits != 2 || got != 3 {
+		t.Fatalf("waits = %d, stored set = %d, want 2 and 3", waits, got)
+	}
+}
+
+// A stuck lock holder cannot hold up shutdown.
+func TestMetricsCounterFinalFlushGivesUp(t *testing.T) {
+	h := newTestMetricsCounterStore(t)
+	release, err := acquireFileLock(h.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	var waited time.Duration
+	h.store.wait = func(d time.Duration) { waited += d }
+	if err := h.store.flushFinal(); !errors.Is(err, errMetricsCountersBusy) {
+		t.Fatalf("error = %v, want busy", err)
+	}
+	if waited != metricsCounterFinalLockWait {
+		t.Fatalf("waited %s, want %s", waited, metricsCounterFinalLockWait)
+	}
+}
