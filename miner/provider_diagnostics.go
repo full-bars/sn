@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/urfoundation/sn/clientauth"
 	"github.com/urfoundation/sn/diagnostics"
 )
 
@@ -37,6 +38,7 @@ const (
 	providerStatusFailed
 	providerStatusNotice
 	providerStartupRecoveryRequired
+	providerClientLimitRefused
 	providerWorkCaptureRequired
 	providerContractCaptureRequired
 	providerNetworkSignInRejected
@@ -308,6 +310,8 @@ func (self *providerDiagnostics) observeFile(event providerDiagnosticEvent, prov
 		code = "http_notice"
 	case providerStartupRecoveryRequired:
 		domain, code = "authentication", "startup_recovery_required"
+	case providerClientLimitRefused:
+		domain, code = "authentication", "client_limit_refused"
 	case providerWorkCaptureRequired:
 		code = "whole_work_capture_required"
 	case providerContractCaptureRequired:
@@ -339,6 +343,16 @@ func (self *providerDiagnostics) observeFile(event providerDiagnosticEvent, prov
 	guidance := ""
 	if event == providerStartupRecoveryRequired {
 		guidance = "Check proxy slots and restore original provider custody. Known new work: --allow-client-registration. Verified original legacy key/JWT: --adopt-legacy-provider-key. See miner/PROVIDER-REGISTRATION.md."
+	}
+	// A client-limit refusal is the network's answer, not a custody fault: no
+	// key or credential was lost, and the recovery flags of the custody event
+	// would send the operator after an identity that is intact. The server's
+	// own sentence names which limit it was, so it is carried to the operator.
+	if event == providerClientLimitRefused {
+		guidance = "The network refused a new provider client because its client limit is reached. Remove an unused device or disconnect a client, then start the provider again. The provider's own custody is intact: --allow-client-registration and --adopt-legacy-provider-key do not apply."
+		if message := clientauth.RegistrationRefusalMessage(err); message != "" {
+			guidance = "The network refused a new provider client: " + message + " Remove an unused device or disconnect a client, then start the provider again. The provider's own custody is intact: --allow-client-registration and --adopt-legacy-provider-key do not apply."
+		}
 	}
 	if event == providerWorkCaptureRequired {
 		guidance = "Restore the reviewed whole-work profile, original provider identity and private outbox. Supply --whole-work-capture and --whole-work-capture-sha256. See miner/PROVIDER-WHOLE-WORK.md."

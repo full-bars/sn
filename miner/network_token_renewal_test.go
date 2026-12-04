@@ -642,6 +642,42 @@ func TestProviderAuthenticationRecoveryEventNamesARejectedSignIn(t *testing.T) {
 	}
 }
 
+// A network that refuses a new client is not a custody fault: the event, code
+// and guidance must say so, and the server's own sentence (which names the
+// limit) must reach the operator instead of the custody instructions.
+func TestProviderClientLimitRefusalIsNotReportedAsCustodyRecovery(t *testing.T) {
+	limited := fmt.Errorf("provider client identity requires recovery: %w", &clientauth.RegistrationRefusedError{Code: "client_limit", Message: "Client limit exceeded."})
+	if providerAuthenticationRecoveryEvent(limited) != providerClientLimitRefused {
+		t.Fatal("a client-limit refusal was reported as custody recovery")
+	}
+	sink := &providerDiagnosticRecorder{records: make(chan []byte, 8)}
+	output := newProviderDiagnosticTestOwner(t, sink)
+	var record struct {
+		Domain   string `json:"domain"`
+		Event    string `json:"event"`
+		Guidance string `json:"guidance"`
+	}
+	output.observe(providerClientLimitRefused, 0, false, limited, 0, nil)
+	if err := json.Unmarshal(sink.next(t), &record); err != nil {
+		t.Fatal(err)
+	}
+	if record.Domain != "authentication" || record.Event != "client_limit_refused" {
+		t.Fatalf("client-limit refusal recorded as %s/%s", record.Domain, record.Event)
+	}
+	if !strings.Contains(record.Guidance, "Client limit exceeded.") || strings.Contains(record.Guidance, "restore original provider custody") {
+		t.Fatalf("guidance does not name the limit: %s", record.Guidance)
+	}
+	// A refusal without a server sentence still names the limit and says the
+	// custody is intact, so an operator does not chase a key that was never lost.
+	output.observe(providerClientLimitRefused, 0, false, &clientauth.RegistrationRefusedError{Code: "client_limit"}, 0, nil)
+	if err := json.Unmarshal(sink.next(t), &record); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(record.Guidance, "client limit is reached") || !strings.Contains(record.Guidance, "custody is intact") {
+		t.Fatalf("guidance lost the limit: %s", record.Guidance)
+	}
+}
+
 // An operator child of provide --all-operators --auto-register sets a sign-in
 // the renewal call rejects aside, names the file, and ends: the supervisor
 // signs in again. The rejected token is never sent again.

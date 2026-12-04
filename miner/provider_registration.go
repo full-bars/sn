@@ -162,9 +162,14 @@ func providerRegistrationRetryCause(err error, depth int, budget *minerReadCause
 
 // A registration the server refused for its network sign-in (a 401 on the
 // request that carried the token) needs a new sign-in, not custody recovery.
+// A refusal for the network's client allowance is neither: the platform said
+// no to a new client, and the slot's own custody is untouched.
 func providerAuthenticationRecoveryEvent(err error) providerDiagnosticEvent {
 	if clientauth.IsNetworkCredentialRejected(err) {
 		return providerNetworkSignInRejected
+	}
+	if clientauth.IsClientLimitRefused(err) {
+		return providerClientLimitRefused
 	}
 	return providerStartupRecoveryRequired
 }
