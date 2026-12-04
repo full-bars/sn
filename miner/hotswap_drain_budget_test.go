@@ -486,3 +486,27 @@ func TestSuccessorServingNeedsAnAnsweringControlSocket(t *testing.T) {
 		t.Fatal("an answering control socket was not seen as a serving process")
 	}
 }
+
+// Giving up means the state disk is failing, so none of the last writes may
+// hold the exit: a hung disk would keep the parent alive with nothing serving.
+func TestHandoffDrainParentExitsWhenTheLastWritesHang(t *testing.T) {
+	release := make(chan struct{})
+	finished := make(chan struct{})
+	origStop, origBound := stopMetricsOnAbandon, hotSwapAbandonWriteBudget
+	t.Cleanup(func() { stopMetricsOnAbandon, hotSwapAbandonWriteBudget = origStop, origBound })
+	stopMetricsOnAbandon = func() {
+		defer close(finished)
+		<-release
+	}
+	hotSwapAbandonWriteBudget = 100 * time.Millisecond
+
+	var serving atomic.Bool
+	exited, _ := drainWithExitedCandidate(t, nil, &serving)
+	// Registered last so it runs first: free the hung write before the hooks
+	// and state it uses are restored.
+	t.Cleanup(func() {
+		close(release)
+		<-finished
+	})
+	requireExit(t, exited, "a hung last write kept the parent alive")
+}

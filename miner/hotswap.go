@@ -493,6 +493,30 @@ var successorServingFunc = successorServing
 // that gives up exits. A var so tests can count the call.
 var flushErrorsOnAbandon = flushPersistentErrorsAtExit
 
+// stopMetricsOnAbandon writes the last metrics counters for a drain that gives
+// up. A var so tests can stand in a hung disk.
+var stopMetricsOnAbandon = stopMetricsCounterPersistence
+
+// hotSwapAbandonWriteBudget bounds all the last writes of a drain that gives
+// up. A var so tests can shorten it.
+var hotSwapAbandonWriteBudget = 10 * time.Second
+
+// writeBeforeAbandoning runs the last writes of a drain that gives up and
+// returns when they finish or the budget is spent. The state disk is already
+// failing on this path, so no write here may hold the exit.
+func writeBeforeAbandoning(writes func()) {
+	done := make(chan struct{})
+	goSafe("hotswap-abandon-writes", func() {
+		defer close(done)
+		writes()
+	})
+	select {
+	case <-done:
+	case <-time.After(hotSwapAbandonWriteBudget):
+		hotswapLog("⚠️ [hotswap] The last writes did not finish within %s; exiting anyway.\n", hotSwapAbandonWriteBudget)
+	}
+}
+
 // handoffDrainParent runs the common graceful-drain-then-exit logic shared by
 // both the Windows baton handoff and the Unix systemd handoff. It monitors the
 // candidate's liveness during the drain window, flushes retention events, and
@@ -603,7 +627,11 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 					const giveUp = "FATAL: no serving candidate and the final lifetime handoff flush failed for %s; giving up with %d billable bytes, %d moved bytes and %d client records not saved; exiting non-zero for supervisor restart"
 					// A full disk can also swallow the events.log line.
 					hotswapLog("❌ [hotswap] "+giveUp+"\n", hotSwapDeadCandidateFlushBudget, billed, moved, clientRecords)
-					critLog(giveUp, hotSwapDeadCandidateFlushBudget, billed, moved, clientRecords)
+					writeBeforeAbandoning(func() {
+						critLog(giveUp, hotSwapDeadCandidateFlushBudget, billed, moved, clientRecords)
+						flushErrorsOnAbandon()
+						stopMetricsOnAbandon()
+					})
 					flushAbandoned = true
 					break
 				}
@@ -625,8 +653,6 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		if flushAbandoned {
 			// What could not be saved is only in this process and is lost with
 			// it. The log line above says how much.
-			flushErrorsOnAbandon()
-			stopMetricsCounterPersistence()
 			isHotSwapDraining.Store(false)
 			cancel()
 			exitDrain(1)
