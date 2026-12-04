@@ -77,6 +77,13 @@ type freshRegistrationFixture struct {
 	// concurrent-client refusal, so a fallback that cannot allocate keeps the
 	// server's sentence.
 	legacyRefusal *sdk.AuthNetworkClientError
+	// legacyLostReply makes the fallback's create reach the server and
+	// allocate, then lose its reply: the client exists on the network and
+	// nothing local names it.
+	legacyLostReply bool
+	// legacyMarkerAtRequest records whether the unresolved-allocation marker
+	// was already durable when the legacy request reached the server.
+	legacyMarkerAtRequest bool
 }
 
 func newFreshRegistrationFixture(t *testing.T) *freshRegistrationFixture {
@@ -152,12 +159,29 @@ func (self *freshRegistrationFixture) serveHttp(w http.ResponseWriter, r *http.R
 		self.stateLock.Lock()
 		self.legacyPosts++
 		self.legacyRequest = &request
+		if _, err := os.Stat(self.clientPath + ".registration.allocation"); err == nil {
+			self.legacyMarkerAtRequest = true
+		}
 		legacyRefusal := self.legacyRefusal
+		lostReply := self.legacyLostReply
 		client := ""
 		if legacyRefusal == nil {
 			client = self.allocateLocked()
 		}
 		self.stateLock.Unlock()
+		if lostReply {
+			// The allocation happened; only the reply is lost. The SDK sees a
+			// closed connection, exactly like a dropped response.
+			if hijacker, ok := w.(http.Hijacker); ok {
+				if connection, _, err := hijacker.Hijack(); err == nil {
+					_ = connection.Close()
+					return
+				}
+			}
+			self.test.Error("fresh fixture could not simulate a lost legacy reply")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		if legacyRefusal != nil {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": legacyRefusal})
@@ -193,6 +217,14 @@ func (self *freshRegistrationFixture) refreshedClients() []string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return append([]string(nil), self.refreshed...)
+}
+
+// allocationMarkerAtRequest reports whether the unresolved-allocation marker
+// was durable before the legacy route was asked to allocate.
+func (self *freshRegistrationFixture) allocationMarkerAtRequest() bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.legacyMarkerAtRequest
 }
 
 func (self *freshRegistrationFixture) clientKeyOwner(t *testing.T) *ProviderClientKeyOwner {
@@ -454,7 +486,7 @@ func TestProviderFreshRegistrationRefusesNonProviderScope(t *testing.T) {
 	for name, fault := range faults {
 		scope := fixture.scope
 		fault(&scope)
-		if _, _, err := registerFreshClientJwtWithCustody(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "provider", scope, true, owner.store); err == nil {
+		if _, _, err := registerFreshClientJwtWithCustody(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "provider", scope, true, owner.store, registrationHooks{}, false); err == nil {
 			t.Fatalf("fresh registration accepted the %s scope", name)
 		}
 	}

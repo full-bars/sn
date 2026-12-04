@@ -29,7 +29,14 @@ import (
 // allocate the new identity hot restart off promises. The legacy no-client
 // creation call is the v33 fresh mint, and the new client becomes the slot's
 // adopted custody (an existing-client marker, never a versioned record).
-func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networkPath, clientPath, description string, scope RegistrationScope, allowCreate bool, directory *registrationStore) (_ string, _ connect.Id, returnErr error) {
+//
+// guarded is the automatic provide-intent fallback, not the hot-restart-off
+// contract. A legacy allocation keeps no server registration row, so a reply
+// that never arrives cannot be reconstructed: the guarded call publishes an
+// unresolved-allocation marker before its request, and only a completed refusal
+// or a completed mint removes it. An unknown outcome leaves it for the next
+// start, which refuses to mint another client for the slot.
+func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networkPath, clientPath, description string, scope RegistrationScope, allowCreate bool, directory *registrationStore, hooks registrationHooks, guarded bool) (_ string, _ connect.Id, returnErr error) {
 	if ctx == nil || api == nil || directory == nil {
 		return "", connect.Id{}, errors.New("fresh registration has no operation owner")
 	}
@@ -63,6 +70,7 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 	recordName := clientName + ".registration"
 	anchorName := recordName + ".started"
 	legacyName := recordName + ".existing"
+	unresolvedName := unresolvedAllocationName(clientName)
 
 	// The retained credential is deliberately not read: refreshing it is the
 	// divergence this path exists to remove. The rejection tombstone still is
@@ -72,6 +80,13 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 		return "", connect.Id{}, &RegistrationRefusedError{Code: "client_revoked"}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", connect.Id{}, err
+	}
+	// Whether the slot already held a saved identity decides what a completed
+	// mint reports: a first start or a replacement of identity it could not
+	// present. The marker is read before the mint can overwrite it.
+	_, legacyErr := owner.read(legacyName)
+	if legacyErr != nil && !errors.Is(legacyErr, os.ErrNotExist) {
+		return "", connect.Id{}, legacyErr
 	}
 	raw, err := owner.read(filepath.Base(networkPath))
 	if err != nil {
@@ -92,6 +107,15 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 	if err := owner.check(); err != nil {
 		return "", connect.Id{}, err
 	}
+	// A legacy allocation keeps no server registration row: a reply that never
+	// arrives cannot be reconstructed, so the unresolved state is durable
+	// before the request. Only an answer that proves nothing was allocated, or
+	// a completed mint that publishes its custody below, removes it.
+	if guarded {
+		if err := owner.write(unresolvedName, []byte("unresolved")); err != nil {
+			return "", connect.Id{}, err
+		}
+	}
 	// The legacy route allocates a new client on every call, which is the only
 	// route that can: the versioned scope already owns one client. Provide
 	// intent matches the v33 fresh mint and keeps a provider install exempt
@@ -104,7 +128,15 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 	})
 	if err != nil {
 		// the request carried the bootstrap: a 401 rejects the network sign-in
-		return "", connect.Id{}, networkCredentialRejection(err)
+		rejection := networkCredentialRejection(err)
+		if guarded && IsNetworkCredentialRejected(rejection) {
+			// The server answered the request it received, so the create never
+			// ran and the marker has nothing to protect.
+			if clearErr := owner.remove(unresolvedName); clearErr != nil {
+				return "", connect.Id{}, errors.Join(rejection, clearErr)
+			}
+		}
+		return "", connect.Id{}, rejection
 	}
 	if result == nil {
 		return "", connect.Id{}, errors.New("fresh registration returned a null client result")
@@ -114,7 +146,15 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 		if result.Error.ClientLimitExceeded {
 			code = "client_limit"
 		}
-		return "", connect.Id{}, &RegistrationRefusedError{Code: code, Message: result.Error.Message}
+		refused := &RegistrationRefusedError{Code: code, Message: result.Error.Message}
+		if guarded {
+			// A completed refusal allocated nothing, so the next start may try
+			// the fallback again.
+			if clearErr := owner.remove(unresolvedName); clearErr != nil {
+				return "", connect.Id{}, errors.Join(refused, clearErr)
+			}
+		}
+		return "", connect.Id{}, refused
 	}
 	if result.ByClientJwt == "" {
 		return "", connect.Id{}, errors.New("fresh registration returned an empty client JWT")
@@ -160,11 +200,34 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 		return "", connect.Id{}, err
 	}
 	api.SetByJwt(result.ByClientJwt)
+	if guarded {
+		// The mint is complete and its custody is published: the next start
+		// adopts this credential instead of minting, so the unresolved state
+		// is spent.
+		if err := owner.remove(unresolvedName); err != nil {
+			return "", connect.Id{}, err
+		}
+	}
 	id, err := connect.ParseId(fresh.clientId)
 	if err != nil {
 		return "", connect.Id{}, &RegistrationResponseIdentityError{}
 	}
+	outcome := IdentityOutcomeMintedNew
+	outcomeReason := ""
+	if legacyErr == nil || hooks.decision != nil && hooks.decision.replacedSavedIdentity {
+		outcome, outcomeReason = IdentityOutcomeMintedReplacement, "saved identity missing"
+	}
+	hooks.reportIdentity(outcome, outcomeReason)
 	return result.ByClientJwt, id, nil
+}
+
+// unresolvedAllocationName is the slot side file a guarded legacy mint
+// publishes before its request. The legacy route keeps no server registration
+// row, so a reply that never arrives leaves no way to reconstruct the client
+// it may have allocated; this marker is what stops the next start from minting
+// another, and the operator removes it only after checking the network.
+func unresolvedAllocationName(clientName string) string {
+	return clientName + ".registration.allocation"
 }
 
 // The fresh path serves exactly the provider operation; chain, validator and

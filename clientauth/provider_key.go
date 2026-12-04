@@ -298,7 +298,7 @@ func (self *ProviderClientKeyOwner) RegisterFreshClientJwt(ctx context.Context, 
 	}
 	public := ed25519.NewKeyFromSeed(self.seed).Public().(ed25519.PublicKey)
 	scope := RegistrationScope{Endpoint: endpoint, ClientKey: "0x" + hex.EncodeToString(public), ClientRole: "provider-v1", ClientSlot: slot}
-	return registerFreshClientJwtWithCustody(ctx, api, networkPath, clientPath, "provider", scope, allowCreate, self.store)
+	return registerFreshClientJwtWithCustody(ctx, api, networkPath, clientPath, "provider", scope, allowCreate, self.store, registrationHooks{}, false)
 }
 
 // A completed refresh can update only a credential in the key owner's original

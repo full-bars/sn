@@ -72,6 +72,16 @@ func IsClientLimitRefused(err error) bool {
 	return errors.As(err, &refused) && refused.Code == "client_limit"
 }
 
+// IsClientAllocationUnresolved reports whether an earlier provide-intent
+// fallback allocation for this slot never returned an answer. The legacy route
+// keeps no server registration row, so a client may already exist on the
+// network that this custody cannot present; no automatic start may mint a
+// second one. Only the operator clears the marker, after checking the network.
+func IsClientAllocationUnresolved(err error) bool {
+	var refused *RegistrationRefusedError
+	return errors.As(err, &refused) && refused.Code == "client_allocation_unresolved"
+}
+
 // RegistrationRefusalMessage returns the server's own sentence for a
 // registration refusal, or "" when it did not send one.
 func RegistrationRefusalMessage(err error) string {
@@ -176,6 +186,17 @@ type registrationHooks struct {
 	// identity. Nil is silent, which is what every caller that does not report
 	// identity health wants.
 	identity IdentityObserver
+	// decision carries the retained path's identity decision to the automatic
+	// fallback that finishes the same refused attempt. The retained path
+	// removes a saved identity's marker before its request, so the fallback can
+	// no longer read what the attempt already decided.
+	decision *registrationDecision
+}
+
+// registrationDecision is one attempt's identity verdict, recorded where the
+// retained path decides it so a fallback mint reports the same outcome.
+type registrationDecision struct {
+	replacedSavedIdentity bool
 }
 
 // reportIdentity tells the caller's observer how this attempt obtained the
@@ -213,11 +234,13 @@ func loadOrRegisterClientJwt(ctx context.Context, api *sdk.Api, networkPath, cli
 // for the slot. Only a provider slot with creation authority and no retained
 // identity may take this route; every other refusal stays with its caller.
 func loadOrRegisterClientJwtInDirectory(ctx context.Context, api *sdk.Api, networkPath, clientPath, description string, scope RegistrationScope, allowCreate bool, retained *RetainedClientIdentity, hooks registrationHooks, directory *registrationStore) (_ string, _ connect.Id, returnErr error) {
+	decision := &registrationDecision{}
+	hooks.decision = decision
 	token, id, err := loadOrRegisterClientJwtWithCustody(ctx, api, networkPath, clientPath, description, scope, allowCreate, retained, hooks, directory, nil)
 	if err == nil || directory == nil || retained != nil || !allowCreate || scope.ClientRole != "provider-v1" || !IsClientLimitRefused(err) {
 		return token, id, err
 	}
-	return registerFreshClientJwtWithCustody(ctx, api, networkPath, clientPath, description, scope, allowCreate, directory)
+	return registerFreshClientJwtWithCustody(ctx, api, networkPath, clientPath, description, scope, allowCreate, directory, hooks, true)
 }
 
 // Measurement custody may borrow its separately owned, read-only bootstrap
@@ -436,6 +459,20 @@ func loadOrRegisterClientJwtWithCustody(ctx context.Context, api *sdk.Api, netwo
 			return "", connect.Id{}, refused
 		}
 	}
+	// A provide-intent fallback keeps no server registration row, so a reply
+	// that never arrived leaves a client this slot may own but cannot present.
+	// The marker published before that request blocks every automatic creation
+	// for the slot here, including replaying an unbound operation that could
+	// allocate, until the operator has checked the network and removed it.
+	// A present credential would have returned above; adopting it allocates
+	// nothing, and the marker only guards creation.
+	if record == nil || record.ClientId == "" {
+		if _, err := owner.read(unresolvedAllocationName(clientName)); err == nil {
+			return "", connect.Id{}, &RegistrationRefusedError{Code: "client_allocation_unresolved"}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", connect.Id{}, err
+		}
+	}
 	// No credential is left to present, so whatever custody remains (an
 	// existing-client marker, a rejection tombstone) names an identity this
 	// slot cannot reach: the server is the only authority on whether that
@@ -509,6 +546,11 @@ func loadOrRegisterClientJwtWithCustody(ctx context.Context, api *sdk.Api, netwo
 			}
 		} else {
 			outcome = IdentityOutcomeMintedNew
+		}
+		// The fallback that may finish this refused attempt reports the same
+		// replacement, though the marker is removed just below.
+		if hooks.decision != nil {
+			hooks.decision.replacedSavedIdentity = outcome == IdentityOutcomeMintedReplacement
 		}
 		// A new operation replaces custody that cannot produce a running slot.
 		// The existing-client marker goes first: an interrupted mint then
