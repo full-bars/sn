@@ -163,13 +163,18 @@ func providerRegistrationRetryCause(err error, depth int, budget *minerReadCause
 // A registration the server refused for its network sign-in (a 401 on the
 // request that carried the token) needs a new sign-in, not custody recovery.
 // A refusal for the network's client allowance is neither: the platform said
-// no to a new client, and the slot's own custody is untouched.
+// no to a new client, and the slot's own custody is untouched. An unknown
+// fallback allocation is the network holding a client this slot cannot name,
+// which needs the operator's check, not a key recovery.
 func providerAuthenticationRecoveryEvent(err error) providerDiagnosticEvent {
 	if clientauth.IsNetworkCredentialRejected(err) {
 		return providerNetworkSignInRejected
 	}
 	if clientauth.IsClientLimitRefused(err) {
 		return providerClientLimitRefused
+	}
+	if clientauth.IsClientAllocationUnresolved(err) {
+		return providerClientAllocationUnresolved
 	}
 	return providerStartupRecoveryRequired
 }

@@ -362,6 +362,7 @@ func persistentErrorCategory(code string) bool {
 		"status_failed",
 		"startup_recovery_required",
 		"client_limit_refused",
+		"client_allocation_unresolved",
 		"whole_work_capture_required",
 		"original_contract_capture_required",
 		"network_sign_in_rejected",

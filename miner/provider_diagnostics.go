@@ -39,6 +39,7 @@ const (
 	providerStatusNotice
 	providerStartupRecoveryRequired
 	providerClientLimitRefused
+	providerClientAllocationUnresolved
 	providerWorkCaptureRequired
 	providerContractCaptureRequired
 	providerNetworkSignInRejected
@@ -130,13 +131,15 @@ func newProviderDiagnostics(ctx context.Context, writer io.Writer) (*providerDia
 var providerDiagnosticFallbackWriter io.Writer = os.Stderr
 
 // requiredDiagnostic selects the records that must not be hidden by a refused
-// primary stream: the custody/admission recovery message and the automatic
-// legacy import's decisions, which are the only account of why a 3.23-fix
-// state did or did not migrate. Ordinary status noise keeps the existing
-// best-effort contract.
+// primary stream: the custody/admission recovery messages, the client-limit and
+// unresolved-allocation refusals, and the automatic legacy import's decisions,
+// which are the only account of why a 3.23-fix state did or did not migrate.
+// Ordinary status noise keeps the existing best-effort contract.
 func requiredDiagnostic(code string) bool {
 	switch code {
 	case "startup_recovery_required",
+		"client_limit_refused",
+		"client_allocation_unresolved",
 		"legacy_import_committed",
 		"legacy_import_fallback",
 		"legacy_import_skipped",
@@ -312,6 +315,8 @@ func (self *providerDiagnostics) observeFile(event providerDiagnosticEvent, prov
 		domain, code = "authentication", "startup_recovery_required"
 	case providerClientLimitRefused:
 		domain, code = "authentication", "client_limit_refused"
+	case providerClientAllocationUnresolved:
+		domain, code = "authentication", "client_allocation_unresolved"
 	case providerWorkCaptureRequired:
 		code = "whole_work_capture_required"
 	case providerContractCaptureRequired:
@@ -353,6 +358,12 @@ func (self *providerDiagnostics) observeFile(event providerDiagnosticEvent, prov
 		if message := clientauth.RegistrationRefusalMessage(err); message != "" {
 			guidance = "The network refused a new provider client: " + message + " Remove an unused device or disconnect a client, then start the provider again. The provider's own custody is intact: --allow-client-registration and --adopt-legacy-provider-key do not apply."
 		}
+	}
+	// An unknown fallback allocation is neither a custody fault nor a refusal
+	// to report and forget: the network may hold a client, so the operator
+	// must check before the slot is allowed to mint again.
+	if event == providerClientAllocationUnresolved {
+		guidance = "An earlier provider client allocation for this slot never returned an answer, so the provider will not create a second client automatically. Check the network's client list for a client this provider key registered; the slot keeps a `.registration.allocation` side file beside its credential, for example `.provider.jwt.registration.allocation`. Once you know no client was allocated, delete that file and start the provider again. Do not delete it while a client may exist."
 	}
 	if event == providerWorkCaptureRequired {
 		guidance = "Restore the reviewed whole-work profile, original provider identity and private outbox. Supply --whole-work-capture and --whole-work-capture-sha256. See miner/PROVIDER-WHOLE-WORK.md."
