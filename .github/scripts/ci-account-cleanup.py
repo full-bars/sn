@@ -213,11 +213,14 @@ class Api:
         request = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT) as response:
-                return json.load(response)
+                payload = json.load(response)
         except urllib.error.HTTPError as error:
             raise CleanupError(_api_error_text(error)) from None
         except (urllib.error.URLError, OSError, ValueError) as error:
             raise CleanupError("api request failed: %s" % str(error)[:200]) from None
+        if not isinstance(payload, dict):
+            raise CleanupError("api returned an unexpected response")
+        return payload
 
 
 def _api_error_text(error):

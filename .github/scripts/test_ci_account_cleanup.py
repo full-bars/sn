@@ -308,6 +308,12 @@ class RunTests(StubCase):
             with contextlib.redirect_stdout(self.out):
                 cleanup.run(self.api, "", "", NOW, True)
 
+    def test_unexpected_response_fails(self):
+        state.login = ["not", "an", "object"]
+        with self.assertRaises(cleanup.CleanupError) as caught:
+            self.run_cleanup(apply=True)
+        self.assertIn("unexpected response", str(caught.exception))
+
     def test_list_api_error_fails(self):
         state.list_status = 500
         with self.assertRaises(cleanup.CleanupError) as caught:
