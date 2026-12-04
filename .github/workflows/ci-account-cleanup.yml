@@ -6,8 +6,9 @@ name: CI account cleanup
 # refuses new registrations with the client limit. This job removes only the
 # clients that are offline now, older than 48 hours, and carry a CI provider
 # registration's description, at most 5000 a day. It refuses to run at all
-# unless at least 90% of the account's clients look CI-created, so a personal
-# account is never touched by mistake.
+# unless at least 90% of the account's clients look CI-created, which stops it
+# on an ordinary personal account. An account that holds only providers would
+# pass that check, so keep these secrets pointed at the test account.
 
 on:
   schedule:
