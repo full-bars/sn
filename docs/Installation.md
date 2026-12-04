@@ -40,7 +40,7 @@ urnet-tools proxy refresh
 > **Path Formatting**
 > You can use either `~/proxies.txt` or `/home/you/proxies.txt`. Both syntaxes work.
 
-> Full proxy-loading walkthrough (including Windows): [Adding Proxies](/full-bars/sn/wiki/Adding-Proxies).
+> Full proxy-loading walkthrough (including Windows): [Adding Proxies](https://github.com/full-bars/sn/wiki/Adding-Proxies).
 
 ### 🔒 What the installer verifies and how it replaces the binary
 
@@ -121,7 +121,7 @@ Unlike traditional services that run as root, this build defaults to a **systemd
 
 ## 🛠️ Post-Install Commands
 
-The installation includes the `urnet-tools` suite for management, a provider-aware Go binary. On multi-provider machines, pass a target (`--unit` / `--user` / `--network` / `--state-dir`) or the tool refuses. See [urnet-tools-go.md](/full-bars/sn/wiki/urnet-tools-go).
+The installation includes the `urnet-tools` suite for management, a provider-aware Go binary. On multi-provider machines, pass a target (`--unit` / `--user` / `--network` / `--state-dir`) or the tool refuses. See [urnet-tools-go.md](https://github.com/full-bars/sn/wiki/urnet-tools-go).
 
 | Command | Description |
 | :--- | :--- |
@@ -134,7 +134,7 @@ The installation includes the `urnet-tools` suite for management, a provider-awa
 | `urnet-tools eco on/off` | Toggle Eco mode. |
 | `urnet-tools ramlogs on/off` | Toggle RAM-disk logging independently. |
 | `urnet-tools lowmode on/off` | Turn low-memory mode on or off. It reduces buffers to save RAM and restarts the provider, so it asks for a typed "yes". Add `-f` to skip the question. |
-| `urnet-tools autopilot log` | Show the newest capacity decisions of the provider. See [Monitoring](Monitoring#records-of-capacity-decisions-and-enforcement). |
+| `urnet-tools autopilot log` | Show the newest capacity decisions of the provider. See [Monitoring](https://github.com/full-bars/sn/wiki/Monitoring#records-of-capacity-decisions-and-enforcement). |
 | `urnet-tools enforcement` | Show what the governors did: a summary per day, or the newest events with `history N`. |
 | `urnet-tools update` | Upgrade to the latest version (prompts before restarting the provider). |
 | `urnet-tools update -f` | Non-interactive upgrade: stop, update, and restart the provider with no prompts. Use in scripts/automation. |
@@ -223,7 +223,7 @@ urnet-tools update
 
 Zero-downtime `urnet-tools hotswap` is not available on Windows in this release. Both the CLI and the running provider decline it before anything is started, with an error that says supervisor adoption is not implemented on Windows, and the running provider stays as it is. A Windows update is a normal stop and start. The reason is that the bundled supervisor waits on the original miner command and returns when it exits cleanly, so a successor provider started by a handoff would not be supervised.
 
-> See [Adding Proxies](/full-bars/sn/wiki/Adding-Proxies) for per-OS proxy-loading instructions and the Windows `.txt.txt` extension trap.
+> See [Adding Proxies](https://github.com/full-bars/sn/wiki/Adding-Proxies) for per-OS proxy-loading instructions and the Windows `.txt.txt` extension trap.
 
 ### `urnet-tools` on Windows
 

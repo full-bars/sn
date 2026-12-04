@@ -1,6 +1,6 @@
 # 😈 FreeBSD
 
-This page is the complete guide to running the URnetwork provider on FreeBSD (amd64 and arm64): install, the `rc.d` service, updates, the required sysctl tuning, and the platform differences you will run into. For the other platforms and the general installer, see the [Installation Guide](/full-bars/sn/wiki/Installation).
+This page is the complete guide to running the URnetwork provider on FreeBSD (amd64 and arm64): install, the `rc.d` service, updates, the required sysctl tuning, and the platform differences you will run into. For the other platforms and the general installer, see the [Installation Guide](https://github.com/full-bars/sn/wiki/Installation).
 
 The provider runs as an `rc.d` service named `urnetwork` under an unprivileged user. There is no hosted one-liner for this fork: `https://install.fullbars.xyz` serves the 3.23 fork's FreeBSD script, which resolves that repository's releases, so on sn you fetch this repository's script and run it, and it downloads the release for your architecture.
 
@@ -12,7 +12,7 @@ The provider runs as an `rc.d` service named `urnetwork` under an unprivileged u
 
 ## Extender setup
 
-Extender setup is untested on FreeBSD in this release. `urnet-tools extender setup` prints temporary sysctl commands and an undo command; it does not elevate, change the host or edit `/etc/sysctl.conf`. The suggested change allows all users to bind privileged ports, so review it before applying it yourself. Regular providing is unaffected. The FreeBSD port checker uses `sockstat`, but setup returns before inspecting ports. UDP 53 is optional and user-managed. See [Extender](/full-bars/sn/wiki/Extender).
+Extender setup is untested on FreeBSD in this release. `urnet-tools extender setup` prints temporary sysctl commands and an undo command; it does not elevate, change the host or edit `/etc/sysctl.conf`. The suggested change allows all users to bind privileged ports, so review it before applying it yourself. Regular providing is unaffected. The FreeBSD port checker uses `sockstat`, but setup returns before inspecting ports. UDP 53 is optional and user-managed. See [Extender](https://github.com/full-bars/sn/wiki/Extender).
 
 ## Before you start
 

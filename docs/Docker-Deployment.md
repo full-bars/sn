@@ -4,7 +4,7 @@ This page keeps the copy-paste Docker examples from the README in one place. Use
 
 ## What `:latest` is
 
-`ghcr.io/full-bars/sn:latest` (and the `3cape/sn:latest` mirror) is built from the repository `Dockerfile`: the subnet miner (`cli/miner`) installed as `provider`, plus `urnet-tools` and `urnet-docker`. `:miner` is the same packaging with the same entrypoint, kept as an alias for one release. The entrypoint is `docker/miner/entrypoint.sh`, which validates `AUTH` and then runs `docker/miner/start_miner.sh`. See [Miner Image](/full-bars/sn/wiki/Miner-Image) for the full variable list.
+`ghcr.io/full-bars/sn:latest` (and the `3cape/sn:latest` mirror) is built from the repository `Dockerfile`: the subnet miner (`cli/miner`) installed as `provider`, plus `urnet-tools` and `urnet-docker`. `:miner` is the same packaging with the same entrypoint, kept as an alias for one release. The entrypoint is `docker/miner/entrypoint.sh`, which validates `AUTH` and then runs `docker/miner/start_miner.sh`. See [Miner Image](https://github.com/full-bars/sn/wiki/Miner-Image) for the full variable list.
 
 > [!WARNING]
 > **vnStat is gone from this image.** The `Dockerfile` installs no vnStat, copies no vnStat startup path and publishes no port, so there is no dashboard on port 8080 and `ENABLE_VNSTAT` does nothing. An existing `:latest` container that you pull and recreate loses the dashboard. The old nightly updater (`start_nightly.sh`), the `start_stable.sh` and `start_jwt.sh` scripts and the Pelican panel script (`pelican_panel.sh`) are not in the image either. The same goes for `TURBO` and `ENABLE_IP_CHECKER`.
@@ -13,7 +13,7 @@ Authentication is chosen with `AUTH=authcode` (with `AUTHCODE` or `URNETWORK_AUT
 
 ## Extender networking
 
-`extender setup` does not configure containers. Publish TCP 443 and, if wanted, UDP 443 and UDP 4053, and configure the host firewall and any router separately. UDP 53 is optional and user-managed. For Compose IPv6, enable IPv6 on the Compose network and configure routing and port publishing; changing Docker's default bridge alone does not configure a Compose network. See [Extender](/full-bars/sn/wiki/Extender) and [IPv6](#ipv6).
+`extender setup` does not configure containers. Publish TCP 443 and, if wanted, UDP 443 and UDP 4053, and configure the host firewall and any router separately. UDP 53 is optional and user-managed. For Compose IPv6, enable IPv6 on the Compose network and configure routing and port publishing; changing Docker's default bridge alone does not configure a Compose network. See [Extender](https://github.com/full-bars/sn/wiki/Extender) and [IPv6](#ipv6).
 
 With Docker RAM logs, the log follower may replay retained lines after a trim.
 
@@ -105,11 +105,11 @@ docker run -d --name urfix \
 
 | Env var | Purpose |
 |---|---|
-| `PROXY_URL` | Live proxy list URL, fetched and merged on interval (see [Proxy URL Sources](/full-bars/sn/wiki/Proxy-URL-Sources)) |
+| `PROXY_URL` | Live proxy list URL, fetched and merged on interval (see [Proxy URL Sources](https://github.com/full-bars/sn/wiki/Proxy-URL-Sources)) |
 | `URNETWORK_PROXY_BENCHMARK=true` | **Not implemented in this line.** Nothing reads it; setting it changes nothing. |
 | `URNETWORK_PROXY_BENCHMARK_ENDPOINT` | **Not implemented in this line.** Nothing reads it. |
 
-The two `URNETWORK_PROXY_BENCHMARK*` variables in the example above are ignored by this image. See [Configuration.md](/full-bars/sn/wiki/Configuration).
+The two `URNETWORK_PROXY_BENCHMARK*` variables in the example above are ignored by this image. See [Configuration.md](https://github.com/full-bars/sn/wiki/Configuration).
 
 For additional containers, change the container name and volumes together.
 
@@ -141,7 +141,7 @@ Alternative method:
 -e URNETWORK_AUTH_CODE=YOUR_CODE
 ```
 
-Node labels are **not implemented in this line**. `URNETWORK_NODE_NAME` is not read by anything in the tree, so it does not label this server in webhook alerts, health logs or the dashboard. The `-e URNETWORK_NODE_NAME=...` flags in the examples on this page are ignored. See [Node-Identity.md](/full-bars/sn/wiki/Node-Identity).
+Node labels are **not implemented in this line**. `URNETWORK_NODE_NAME` is not read by anything in the tree, so it does not label this server in webhook alerts, health logs or the dashboard. The `-e URNETWORK_NODE_NAME=...` flags in the examples on this page are ignored. See [Node-Identity.md](https://github.com/full-bars/sn/wiki/Node-Identity).
 
 ### ✉️ Email/Password Auth
 
@@ -221,7 +221,7 @@ docker run -d \
 
 For another single-container deployment on the same host, copy your `docker-compose.yml` to a new folder and replace the `urfix` prefix with a unique name in `container_name`, `volumes`, and the top-level `volumes:` section.
 
-For 3, 5, or 10 nodes in one Compose file, use the [Multi-Container Scaling](/full-bars/sn/wiki/Multi-Container-Scaling) guide.
+For 3, 5, or 10 nodes in one Compose file, use the [Multi-Container Scaling](https://github.com/full-bars/sn/wiki/Multi-Container-Scaling) guide.
 
 ### 🔐 JWT Auth
 
@@ -351,7 +351,7 @@ docker exec -it <container> urnet-tools summary
 
 ## ♻️ Hot-Restart
 
-Client JWTs are reused across restarts by default. The write path and the read path both persist JWTs, so a container restart keeps existing client identities. What is stored, how to inspect it, and what mints a new identity: [Hot-Restart.md](/full-bars/sn/wiki/Hot-Restart).
+Client JWTs are reused across restarts by default. The write path and the read path both persist JWTs, so a container restart keeps existing client identities. What is stored, how to inspect it, and what mints a new identity: [Hot-Restart.md](https://github.com/full-bars/sn/wiki/Hot-Restart).
 
 **Disabling:**
 
@@ -485,7 +485,7 @@ docker exec -it <container> urnet-tools idle-update --window 0
 
 **vnStat is not part of this image.** `:latest` used to start a vnStat web page on port 8080 (`ENABLE_VNSTAT`, default on). The current `Dockerfile` installs no vnStat and the miner entrypoint never starts one, so `ENABLE_VNSTAT`, `-p <port>:8080` and a `/var/lib/vnstat` volume have no effect. Remove them from existing run commands and compose files. The container makes all p2p tunnels and relay connections outbound and needs no inbound port.
 
-For traffic graphs use the Prometheus `/metrics` endpoint and the monitoring bundle below, or run vnStat on the Docker host. The `/metrics` endpoint is a separate listener, enabled by default. Inside a bridged container it binds `0.0.0.0` on port 9100 (9101-9103 if that port is taken), so publish it with `-p` to scrape it. A container that shares a publicly addressed network stays on loopback and Tailscale instead (see [Configuration.md](/full-bars/sn/wiki/Configuration)).
+For traffic graphs use the Prometheus `/metrics` endpoint and the monitoring bundle below, or run vnStat on the Docker host. The `/metrics` endpoint is a separate listener, enabled by default. Inside a bridged container it binds `0.0.0.0` on port 9100 (9101-9103 if that port is taken), so publish it with `-p` to scrape it. A container that shares a publicly addressed network stays on loopback and Tailscale instead (see [Configuration.md](https://github.com/full-bars/sn/wiki/Configuration)).
 
 ### Multi-Container Rules: Isolate Volumes
 
@@ -542,7 +542,7 @@ This brings up:
 
 The metrics endpoint is enabled by default: no environment variables are needed. Override the bind address with `-e URNETWORK_METRICS=ip:port`; disable per container with `urnet-tools metrics off`.
 
-See the [Configuration](/full-bars/sn/wiki/Configuration#-monitoring--telemetry) reference for the full list of telemetry variables.
+See the [Configuration](https://github.com/full-bars/sn/wiki/Configuration#-monitoring--telemetry) reference for the full list of telemetry variables.
 
 ## 🐦 Pelican Panel
 
@@ -561,7 +561,7 @@ The egg's CI tests (`docker/scripts/test_pelican_gates.sh`, `docker/scripts/test
 
 ## Letting the Thrash Watchdog Restart the Container's Provider
 
-The swap-thrash watchdog ([details](/full-bars/sn/wiki/Configuration#swap-thrash-watchdog)) restarts the provider by exiting with status 75. Inside a container the watchdog counts the container as a supervisor, the same as systemd, so the provider restarts with no extra switch: self-heal is the one switch.
+The swap-thrash watchdog ([details](https://github.com/full-bars/sn/wiki/Configuration#swap-thrash-watchdog)) restarts the provider by exiting with status 75. Inside a container the watchdog counts the container as a supervisor, the same as systemd, so the provider restarts with no extra switch: self-heal is the one switch.
 
 ```yaml
 services:
@@ -582,4 +582,4 @@ Exit 79 is the terminal stop after repeated authentication failures. The start s
 
 By default, Docker bridges provide only IPv4, so a container runs IPv4-only unless you use host networking, enable IPv6 on the default bridge, or attach a user-defined IPv6 network. That applies to any provider container, whether or not the extender role is enabled. Compose creates its own network: enable IPv6 on that network with `enable_ipv6: true`, or set `network_mode: bridge` to follow the daemon's default-bridge setting.
 
-See the [Docker IPv6 setup and verification steps](/full-bars/sn/wiki/Extender#docker) in the Extender guide for host checks, `docker run` and Compose examples, container checks, and firewall notes.
+See the [Docker IPv6 setup and verification steps](https://github.com/full-bars/sn/wiki/Extender#docker) in the Extender guide for host checks, `docker run` and Compose examples, container checks, and firewall notes.

@@ -1,7 +1,7 @@
 # Bittensor Fleet (Head Tier)
 
 > [!WARNING]
-> **Most operators can stop here.** This is the optional, advanced head tier. Not using it costs nothing, and a signed network consent already earns your nodes the pool share. Read [Bittensor Head Tier](/full-bars/sn/wiki/Bittensor-Head-Tier) first, including its current status.
+> **Most operators can stop here.** This is the optional, advanced head tier. Not using it costs nothing, and a signed network consent already earns your nodes the pool share. Read [Bittensor Head Tier](https://github.com/full-bars/sn/wiki/Bittensor-Head-Tier) first, including its current status.
 
 
 > [!NOTE]
@@ -11,7 +11,7 @@
 
 Read commands are safe to run anywhere. The write commands (`register`, `publish`, `bind`, `revoke`) and every seed file they read belong on a workstation or a locked-down host where possible, never a mining host: the fleet coldkey seed pays the registration burn, and the client and hotkey seeds sign bindings the whole fleet depends on.
 
-The rest of the Subnet 25 operations, including pool claims, wallet mapping and the claim daemons, are in [Bittensor operations](/full-bars/sn/wiki/Bittensor-Operations).
+The rest of the Subnet 25 operations, including pool claims, wallet mapping and the claim daemons, are in [Bittensor operations](https://github.com/full-bars/sn/wiki/Bittensor-Operations).
 
 ## What the fleet group is and who runs it
 
@@ -144,7 +144,7 @@ provider fleet bind \
 Before anything is sent, the command walks `--rpc` endpoints in order, checks the reported chain id against the manifest `chain_id`, simulates the call and estimates gas. With `--dry-run` it stops there and prints the intent without sending; without it, the transaction is sent and waited on through mining and finality.
 
 > [!WARNING]
-> On mainnet a bind reverts with `StaleCommitment()` until the commitment oracle has copied your published commitment to chain 964. The oracle does this by itself, usually within minutes of the commitment becoming final. See [Head Tier: current status](/full-bars/sn/wiki/Bittensor-Head-Tier#current-status).
+> On mainnet a bind reverts with `StaleCommitment()` until the commitment oracle has copied your published commitment to chain 964. The oracle does this by itself, usually within minutes of the commitment becoming final. See [Head Tier: current status](https://github.com/full-bars/sn/wiki/Bittensor-Head-Tier#current-status).
 
 ## sign
 
@@ -213,10 +213,10 @@ provider fleet storage apply --plan=<path> --plan-sha256=sha256:<digest>
 
 The command runs on Linux (ext4, xfs or btrfs) and on macOS with a local APFS volume. It needs 128 MiB and 16,384 inodes free for each journal, a private directory, and an empty one. It refuses a directory that holds anything its plan did not record, so a plan and its apply must run against the same state, in order. Plan runs every read-only input check apply runs, for both journals, before either is enrolled, so a refused input leaves nothing prepared. A failure inside the shared apply can still leave partial progress, and running the same apply again continues from the same plan.
 
-The full procedure, including how to read the filesystem facts and what to keep afterwards, is [Preparing storage for mainnet writes](https://github.com/full-bars/sn/blob/main/miner/FLEET-MAINNET-RUNTIME.md#preparing-storage-for-mainnet-writes). [Fleet Storage](/full-bars/sn/wiki/Fleet-Storage) walks the three steps and gives the refusals each one can answer.
+The full procedure, including how to read the filesystem facts and what to keep afterwards, is [Preparing storage for mainnet writes](https://github.com/full-bars/sn/blob/main/miner/FLEET-MAINNET-RUNTIME.md#preparing-storage-for-mainnet-writes). [Fleet Storage](https://github.com/full-bars/sn/wiki/Fleet-Storage) walks the three steps and gives the refusals each one can answer.
 
 > [!NOTE]
-> This is a different schema from the claim daemons' declaration (`urnetwork-durable-volumes-v2`, see [Claim Daemons](/full-bars/sn/wiki/Bittensor-Claim-Daemons#durable-volumes)). The daemons refuse an owner-local file, so you cannot reuse one declaration for both.
+> This is a different schema from the claim daemons' declaration (`urnetwork-durable-volumes-v2`, see [Claim Daemons](https://github.com/full-bars/sn/wiki/Bittensor-Claim-Daemons#durable-volumes)). The daemons refuse an owner-local file, so you cannot reuse one declaration for both.
 
 ## Seed files
 

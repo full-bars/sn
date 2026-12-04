@@ -18,9 +18,9 @@ This page lists the top-level folders, grouped by what they are for. The sibling
 | `internal/` (other folders) | Small shared helpers: terminal drawing (`tui`), memory size lookup (`connectx`), crash-safe file writing and paths (`durable*`), and the Windows service and custody code (`winservice`, `wincustody`). |
 | `diagnostics/` | Helpers that explain why something failed. |
 | `docker/` | Scripts for the container image. `docker/miner/` holds the entrypoint and start scripts that the `Dockerfile` copies in. `docker/scripts/` holds the update, proxy and log helpers, the stable, nightly and JWT start scripts, and their tests. |
-| `Dockerfile` | Builds the container image from `cli/miner/`, plus `urnet-tools` and `urnet-docker`. It is published as `:latest`. The `:miner` tag is an alias kept for one release (see [Miner Image](/full-bars/sn/wiki/Miner-Image)). |
+| `Dockerfile` | Builds the container image from `cli/miner/`, plus `urnet-tools` and `urnet-docker`. It is published as `:latest`. The `:miner` tag is an alias kept for one release (see [Miner Image](https://github.com/full-bars/sn/wiki/Miner-Image)). |
 | `pelican/` | Egg file for the Pelican panel. |
-| `monitoring/` | Prometheus and Grafana bundle for watching a fleet (see [Monitoring](/full-bars/sn/wiki/Monitoring)). |
+| `monitoring/` | Prometheus and Grafana bundle for watching a fleet (see [Monitoring](https://github.com/full-bars/sn/wiki/Monitoring)). |
 | `scripts/` | Installers and uninstallers for Linux, macOS, Windows, FreeBSD and OpenBSD, plus build and release check scripts. `scripts/compute-sn-tag.sh` computes the release tag and `scripts/pre-tag-check.sh` is the gate that runs before a tag. |
 | `.github/scripts/` | The CI helpers. They include the installer, systemd, OpenRC, FreeBSD and distro smoke harnesses, the ClamAV scan, the churn soak helpers (`soak-growth.sh`, `soak_settled.py` and `check-churn-reload.py`) and the script that refreshes the Bittensor live numbers. |
 | `deploy/` | A systemd unit for the provider, and the policy files for the test and main networks. |
@@ -71,7 +71,7 @@ The subnet miner runs from the same code as the provider, so `miner/` and `cli/m
 
 ## Automation
 
-`.github/workflows/` holds the build, release, test, security scan and wiki sync workflows. See [CI and Release Process](/full-bars/sn/wiki/CI-and-Release-Process). `.githooks/commit-msg` rejects attribution trailers, so enable it with `git config core.hooksPath .githooks` before you commit here.
+`.github/workflows/` holds the build, release, test, security scan and wiki sync workflows. See [CI and Release Process](https://github.com/full-bars/sn/wiki/CI-and-Release-Process). `.githooks/commit-msg` rejects attribution trailers, so enable it with `git config core.hooksPath .githooks` before you commit here.
 
 ## Build and test
 

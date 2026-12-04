@@ -44,16 +44,16 @@ Both are cross-compiled from one Go source. The shell/PowerShell drift is gone.
 |---|---|
 | `auth <code> [target] [-f]` | Authenticate provider with an auth code. `-f` forces overwrite of an existing JWT. Drops privileges to run as target user when called by root. |
 | `direct [on\|off\|status] [target]` | Toggle or report direct/local IP providing state. Takes effect immediately via reload. Available across `provider`, `urnet-tools`, and `urnet-docker`. |
-| `show-ip [on\|off\|status] [target]` | Writes or removes the `~/.urnetwork/disable_ip_autodetect` marker. Renamed from `ip-detect`, which is kept as an alias. The miner does not read the marker, so in this line it changes no label and no address the miner reports. See [Node-Identity](Node-Identity). |
+| `show-ip [on\|off\|status] [target]` | Writes or removes the `~/.urnetwork/disable_ip_autodetect` marker. Renamed from `ip-detect`, which is kept as an alias. The miner does not read the marker, so in this line it changes no label and no address the miner reports. See [Node-Identity](https://github.com/full-bars/sn/wiki/Node-Identity). |
 | `sn-status [--json] [target]` | Query and display mining and node telemetry: global rank, tier eligibility, net bandwidth provided, registered coldkey, current epoch blocks, and finalized epoch pool payout share. Available across `urnet-tools`, `urnet-docker`, and `provider`. |
 | `usage [graphs\|graph <view>] [target]` | Display traffic and billing accounting: billable relay bytes vs control-plane protocol overhead, with rolling time-series summaries. |
 | `choose-network <api> <connect> [target]` | Point provider to custom API and WebSocket signaling endpoints. Use `--reset` to restore the default endpoints. |
 | `fast-auth [on\|off\|status] [target]` | Toggle or check `~/.urnetwork/fast_auth` marker to bypass the auth rate limiter. Confirm-gated. |
 | `set [help \| <key> <val> \| <key> off \| <key>] [target]` | Get, set, or clear runtime provider state overrides (`node-name`, `proxy-url-max`, `proxy-url-refresh`, `cleanup-scope`, `cleanup-interval`, `fast-auth`, `p2p-source-binding`, `p2p-forged-source-drop`). Sent live over the provider control socket, or queued to `pending_overrides.json` if the provider is stopped. Confirm-gated. |
 | `set pprof [on\|off\|<ip:port>]` | Turn the loopback pprof diagnostics on or off, or move them to another loopback address. The default is on at `127.0.0.1:6060`. Applies live, no restart. See Troubleshooting, "Inspecting a stuck or heavy miner". |
-| `set p2p-source-binding [off\|count\|drop]` | Show or set what to do with a frame that arrives on a peer-to-peer lane bound to one peer while naming a different source. `drop` is the default in this build, because the lane carries only its adjacent peer's frames. `count` delivers the frame and counts it, for a node that wants to measure before it enforces, and `off` counts nothing and never drops by this rule. The mode alone does not guarantee delivery: a plaintext frame can still be rejected where encryption is required, and a frame that names the platform or this client is still dropped by `p2p-forged-source-drop`. Live and persisted. Counted in `urnet_p2p_source_mismatch_total{mode,outcome}`, see [Monitoring](/full-bars/sn/wiki/Monitoring#metrics-for-peer-to-peer-source-checks). |
+| `set p2p-source-binding [off\|count\|drop]` | Show or set what to do with a frame that arrives on a peer-to-peer lane bound to one peer while naming a different source. `drop` is the default in this build, because the lane carries only its adjacent peer's frames. `count` delivers the frame and counts it, for a node that wants to measure before it enforces, and `off` counts nothing and never drops by this rule. The mode alone does not guarantee delivery: a plaintext frame can still be rejected where encryption is required, and a frame that names the platform or this client is still dropped by `p2p-forged-source-drop`. Live and persisted. Counted in `urnet_p2p_source_mismatch_total{mode,outcome}`, see [Monitoring](https://github.com/full-bars/sn/wiki/Monitoring#metrics-for-peer-to-peer-source-checks). |
 | `set p2p-forged-source-drop [on\|off]` | Show or set whether a frame on a direct peer-to-peer lane that names the platform id or this client's own id is dropped before decode. On by default, and `off` is the kill switch. It does not change `p2p-source-binding`, so with `drop` set a frame that is not the bound peer is still dropped. Live and persisted. Counted in `urnet_p2p_forged_source_drops_total{kind}`. |
-| `rename <name> [target]` | Alias for `set node-name <name>`. The miner persists the value but never reports it, so this changes nothing in this line. Use `off` to clear. See [Node-Identity](Node-Identity). |
+| `rename <name> [target]` | Alias for `set node-name <name>`. The miner persists the value but never reports it, so this changes nothing in this line. Use `off` to clear. See [Node-Identity](https://github.com/full-bars/sn/wiki/Node-Identity). |
 | `session save <file> [target]` | Export an encrypted identity bundle (AES-256-GCM) of provider JWT identity and state. Prompts for passphrase. |
 | `session load <file> [target] [--allow-different-account]` | Decrypt and load an identity bundle into the provider. Automatically backs up current state first. Verifies account identity unless bypassed. |
 | `self-heal [on\|off\|status] [target]` | Toggle or query the resource-pressure self-healing monitor (`~/.urnetwork/proxy_self_heal`). |
@@ -61,7 +61,7 @@ Both are cross-compiled from one Go source. The shell/PowerShell drift is gone.
 
 #### OpenRC (Alpine) command parity
 
-On a host where OpenRC is the running init system, the lifecycle commands (`start`, `stop`, `restart`, `auto-start`, `auto-update`, `logs`, `status`, `uninstall`) act on the installer's `urnetwork` service. The command table, the multi-provider selector rules and the root requirement are on the [Alpine Linux (OpenRC)](/full-bars/sn/wiki/OpenRC#command-parity-with-urnet-tools) page.
+On a host where OpenRC is the running init system, the lifecycle commands (`start`, `stop`, `restart`, `auto-start`, `auto-update`, `logs`, `status`, `uninstall`) act on the installer's `urnetwork` service. The command table, the multi-provider selector rules and the root requirement are on the [Alpine Linux (OpenRC)](https://github.com/full-bars/sn/wiki/OpenRC#command-parity-with-urnet-tools) page.
 
 ### Proxy Management Commands
 
@@ -93,7 +93,7 @@ Exclusion uses `proxy remove --match=<pattern>`. Matching removes proxies and pe
 | `turbo [v4\|v8\|off]` | Enable Turbo V4 or Turbo V8 high-throughput modes. |
 | `ramlogs [on\|off]` | Enable or disable RAM-disk logging (`/dev/shm`). |
 | `profile [name]` | Show or set the memory and GC tuning profile (`auto`, `turbo-v4`, `turbo-v8`, `eco`, `lowmem`; `v4` and `v8` are accepted aliases). With no argument, prints the current profile and what each one is for. |
-| `metrics [status\|on\|off\|listen <ip:port\|auto>]` | Show where the Prometheus `/metrics` endpoint listens and the address to scrape, turn it on or off, or choose its listen address. Live, no restart, persisted. See [Monitoring](Monitoring). |
+| `metrics [status\|on\|off\|listen <ip:port\|auto>]` | Show where the Prometheus `/metrics` endpoint listens and the address to scrape, turn it on or off, or choose its listen address. Live, no restart, persisted. See [Monitoring](https://github.com/full-bars/sn/wiki/Monitoring). |
 
 ### Configuration and Introspection
 
@@ -122,13 +122,13 @@ Colors use a lit-on-dark palette on every color theme (`default`, `neon` and the
 
 | State | Truecolor | xterm 256 | ANSI 16 |
 | --- | --- | --- | --- |
-| up, UDP ok | `#87FB67` | `119` | `10` |
-| up, UDP unchecked | `#4C9A3A` | `71` | `2` |
-| up, no UDP (`no_relay`, `mismatch`) | `#EFF7BB` | `229` | `11` |
-| connecting | `#0099FF` | `33` | `12` |
-| dropped | `#007ACC` | `32` | `6` |
-| parked | `#4B5563` | `240` | `7` dim |
-| dead | `#1C232B` | `235` | `8` |
+| up, UDP ok | ![#87FB67](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/87fb67.png) `#87FB67` | `119` | `10` |
+| up, UDP unchecked | ![#4C9A3A](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/4c9a3a.png) `#4C9A3A` | `71` | `2` |
+| up, no UDP (`no_relay`, `mismatch`) | ![#EFF7BB](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/eff7bb.png) `#EFF7BB` | `229` | `11` |
+| connecting | ![#0099FF](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/0099ff.png) `#0099FF` | `33` | `12` |
+| dropped | ![#007ACC](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/007acc.png) `#007ACC` | `32` | `6` |
+| parked | ![#4B5563](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/4b5563.png) `#4B5563` | `240` | `7` dim |
+| dead | ![#1C232B](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/1c232b.png) `#1C232B` | `235` | `8` |
 
 The up shades brighten slightly with throughput. `NO_COLOR`, the mono theme, the ASCII theme and the colorblind theme keep their own symbols and colors.
 
@@ -138,12 +138,12 @@ Press `h` to switch the Proxies heatmap from the health layer to the IPv6 layer,
 
 | IPv6 state | Truecolor | xterm 256 | ANSI 16 |
 | --- | --- | --- | --- |
-| yes, UDP ok | `#0099FF` | `33` | `12` |
-| yes, UDP unchecked | `#2F6F9F` | `25` | `4` |
-| yes, no UDP | `#EFF7BB` | `229` | `11` |
-| no | `#5B6674` | `242` | `7` |
-| unknown or not probed | `#16324D` | `17` | `6` |
-| dead | `#1C232B` | `235` | `8` |
+| yes, UDP ok | ![#0099FF](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/0099ff.png) `#0099FF` | `33` | `12` |
+| yes, UDP unchecked | ![#2F6F9F](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/2f6f9f.png) `#2F6F9F` | `25` | `4` |
+| yes, no UDP | ![#EFF7BB](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/eff7bb.png) `#EFF7BB` | `229` | `11` |
+| no | ![#5B6674](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/5b6674.png) `#5B6674` | `242` | `7` |
+| unknown or not probed | ![#16324D](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/16324d.png) `#16324D` | `17` | `6` |
+| dead | ![#1C232B](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/1c232b.png) `#1C232B` | `235` | `8` |
 
 The legend under the grid switches to `yes`, `no`, `unknown` and `not probed` counts. The IPv6 UDP split is drawn only when a proxy carries an IPv6 UDP verdict, so a pool with no such measurement shows the counts alone. On a panel 12 rows or taller, two rows under the grid carry the IPv6 UDP row, which reads `not probed` when nothing was measured, beside the dead count. Hit testing, the per-proxy popup and the `m` menu keep working in both layers.
 
@@ -264,7 +264,7 @@ urnet-tools set proxy-url-refresh off
 
 Rejected changes log too, so a setting that did not take explains itself.
 
-In this line `rename` and `show-ip` change no label the miner reports. See [Node-Identity](Node-Identity).
+In this line `rename` and `show-ip` change no label the miner reports. See [Node-Identity](https://github.com/full-bars/sn/wiki/Node-Identity).
 
 Reads are deliberately not logged: `urnet-tools status` polls the socket on every invocation, so logging them would bury the writes that matter.
 
@@ -273,7 +273,7 @@ Reads are deliberately not logged: `urnet-tools status` polls the socket on ever
 
 ### 5. Lifetime counters
 
-The miner keeps all-time counters in `provider_state.db`, so they survive a restart, a reboot, an update and a hot swap. `urnet-tools top` shows the billable lifetime total in its traffic block, and `/metrics` carries the `urnet_lifetime_*` family. See [Lifetime counters](Configuration#-lifetime-counters).
+The miner keeps all-time counters in `provider_state.db`, so they survive a restart, a reboot, an update and a hot swap. `urnet-tools top` shows the billable lifetime total in its traffic block, and `/metrics` carries the `urnet_lifetime_*` family. See [Lifetime counters](https://github.com/full-bars/sn/wiki/Configuration#-lifetime-counters).
 
 Tooling that needs the raw figures can read the control socket's `snapshot` reply. It carries `traffic.lifetime_billable_bytes`, `traffic.lifetime_total_bytes`, and `unique_clients` with `lifetime`, `hour`, `day` and `since`.
 

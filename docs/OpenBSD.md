@@ -1,6 +1,6 @@
 # OpenBSD
 
-This page covers running the URnetwork provider and `urnet-tools` on OpenBSD (amd64 and arm64). For FreeBSD, see the [FreeBSD guide](/full-bars/sn/wiki/FreeBSD). For other platforms, see the [Installation Guide](/full-bars/sn/wiki/Installation).
+This page covers running the URnetwork provider and `urnet-tools` on OpenBSD (amd64 and arm64). For FreeBSD, see the [FreeBSD guide](https://github.com/full-bars/sn/wiki/FreeBSD). For other platforms, see the [Installation Guide](https://github.com/full-bars/sn/wiki/Installation).
 
 The provider runs as an `rc.d` service named `urnetwork` under an unprivileged user. There is no hosted one-liner for this fork. You fetch this repository's script and run it, and it downloads the release for your architecture.
 

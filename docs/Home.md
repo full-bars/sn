@@ -7,35 +7,35 @@ The provider serves dual-stack IPv4 and IPv6 traffic, uses HTTP/3 (QUIC) for its
 ## Documentation Index
 
 ### Getting Started
-- [Installation](Installation) — native install on Linux, macOS, and Windows, plus the one-line installer
-- [Configuration](Configuration) — environment variables and runtime flags
-- [Docker Deployment](Docker-Deployment) — production Docker guide: images, env vars, upgrades
-- [Advanced Deployment](Advanced-Deployment) — security hardening and system-level networking
-- [Multi-Container Scaling](Multi-Container-Scaling) — multiple provider containers per host
-- [urnet-docker](urnet-docker) — the host-side tool for managing provider containers
+- [Installation](https://github.com/full-bars/sn/wiki/Installation) — native install on Linux, macOS, and Windows, plus the one-line installer
+- [Configuration](https://github.com/full-bars/sn/wiki/Configuration) — environment variables and runtime flags
+- [Docker Deployment](https://github.com/full-bars/sn/wiki/Docker-Deployment) — production Docker guide: images, env vars, upgrades
+- [Advanced Deployment](https://github.com/full-bars/sn/wiki/Advanced-Deployment) — security hardening and system-level networking
+- [Multi-Container Scaling](https://github.com/full-bars/sn/wiki/Multi-Container-Scaling) — multiple provider containers per host
+- [urnet-docker](https://github.com/full-bars/sn/wiki/urnet-docker) — the host-side tool for managing provider containers
 
 ### Proxies
-- [Adding Proxies](Adding-Proxies) — first proxy list, quick start
-- [Proxy Management](Proxy-Management) — file lists, add, remove, health, traffic views
-- [Proxy URL Sources](Proxy-URL-Sources) — live proxy-list URLs with scheduled fetches
-- [Proxy Hot-Reload](Proxy-Hot-Reload) — add and remove proxies without a restart
-- [Proxy Admission Pipeline](Proxy-Admission-Pipeline) — probing, verification, and grading before admission
+- [Adding Proxies](https://github.com/full-bars/sn/wiki/Adding-Proxies) — first proxy list, quick start
+- [Proxy Management](https://github.com/full-bars/sn/wiki/Proxy-Management) — file lists, add, remove, health, traffic views
+- [Proxy URL Sources](https://github.com/full-bars/sn/wiki/Proxy-URL-Sources) — live proxy-list URLs with scheduled fetches
+- [Proxy Hot-Reload](https://github.com/full-bars/sn/wiki/Proxy-Hot-Reload) — add and remove proxies without a restart
+- [Proxy Admission Pipeline](https://github.com/full-bars/sn/wiki/Proxy-Admission-Pipeline) — probing, verification, and grading before admission
 
 ### Operating
-- [urnet-tools-go](urnet-tools-go) — the provider-aware fleet ops tool
-- [Monitoring](Monitoring) — Prometheus metrics and the Grafana stack
-- [Node Identity](Node-Identity) — why node labels are not implemented in this line
-- [Egress Security Policy](Egress-Security-Policy) — packet inspection: CFAA reputation, DMCA BitTorrent, web standards
-- [Bittensor Quick Start](Bittensor-Quick-Start): do I need to do anything? (start here)
-- [Bittensor Operations](Bittensor-Operations): Subnet overview and FAQ
-- [Bittensor Head Tier](Bittensor-Head-Tier): optional and advanced
-- [Bittensor Glossary](Bittensor-Glossary): plain meanings of the words
+- [urnet-tools-go](https://github.com/full-bars/sn/wiki/urnet-tools-go) — the provider-aware fleet ops tool
+- [Monitoring](https://github.com/full-bars/sn/wiki/Monitoring) — Prometheus metrics and the Grafana stack
+- [Node Identity](https://github.com/full-bars/sn/wiki/Node-Identity) — why node labels are not implemented in this line
+- [Egress Security Policy](https://github.com/full-bars/sn/wiki/Egress-Security-Policy) — packet inspection: CFAA reputation, DMCA BitTorrent, web standards
+- [Bittensor Quick Start](https://github.com/full-bars/sn/wiki/Bittensor-Quick-Start): do I need to do anything? (start here)
+- [Bittensor Operations](https://github.com/full-bars/sn/wiki/Bittensor-Operations): Subnet overview and FAQ
+- [Bittensor Head Tier](https://github.com/full-bars/sn/wiki/Bittensor-Head-Tier): optional and advanced
+- [Bittensor Glossary](https://github.com/full-bars/sn/wiki/Bittensor-Glossary): plain meanings of the words
 
 ### Reference
-- [Project Structure](Project-Structure) — what lives where in the repository
-- [Log Message Reference](Log-Message-Reference) — what provider log lines mean
-- [Troubleshooting](Troubleshooting) — common errors and their fixes
-- [CI and Release Process](CI-and-Release-Process) — workflows, tags, and cutting a release
+- [Project Structure](https://github.com/full-bars/sn/wiki/Project-Structure) — what lives where in the repository
+- [Log Message Reference](https://github.com/full-bars/sn/wiki/Log-Message-Reference) — what provider log lines mean
+- [Troubleshooting](https://github.com/full-bars/sn/wiki/Troubleshooting) — common errors and their fixes
+- [CI and Release Process](https://github.com/full-bars/sn/wiki/CI-and-Release-Process) — workflows, tags, and cutting a release
 
 ## Quickstart
 
@@ -54,14 +54,14 @@ docker run -d \
   ghcr.io/full-bars/sn:latest YOUR_AUTH_CODE_HERE
 ```
 
-This line does not read `URNETWORK_NODE_NAME`, so the example leaves it out and no label reaches the dashboard. See [Node-Identity.md](/full-bars/sn/wiki/Node-Identity).
+This line does not read `URNETWORK_NODE_NAME`, so the example leaves it out and no label reaches the dashboard. See [Node-Identity.md](https://github.com/full-bars/sn/wiki/Node-Identity).
 
 The Docker image is multi-arch (linux/amd64 and linux/arm64) and is published to GitHub Container Registry as `ghcr.io/full-bars/sn`, and to Docker Hub as `3cape/sn`.
 
 ### Resource Usage Tips
 - **Log management**: use `--log-driver=json-file` with `--log-opt max-size=100m` and `--log-opt max-file=3` to keep logs from filling the disk. This is recommended for long-running containers.
-- **Monitoring**: turn on the built-in metrics endpoint and point the bundled Grafana stack at your providers. See [Monitoring](Monitoring).
+- **Monitoring**: turn on the built-in metrics endpoint and point the bundled Grafana stack at your providers. See [Monitoring](https://github.com/full-bars/sn/wiki/Monitoring).
 
 ## Support
 
-For troubleshooting input, see the [Troubleshooting](Troubleshooting) guide. For log line meanings, see the [Log Message Reference](Log-Message-Reference).
+For troubleshooting input, see the [Troubleshooting](https://github.com/full-bars/sn/wiki/Troubleshooting) guide. For log line meanings, see the [Log Message Reference](https://github.com/full-bars/sn/wiki/Log-Message-Reference).

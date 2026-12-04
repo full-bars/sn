@@ -1,6 +1,6 @@
 # Capture diagnostics from a running provider
 
-Capture a live provider before restarting it to preserve evidence of high memory or CPU use. For initial setup, see [Installation](/full-bars/sn/wiki/Installation).
+Capture a live provider before restarting it to preserve evidence of high memory or CPU use. For initial setup, see [Installation](https://github.com/full-bars/sn/wiki/Installation).
 
 ## Capture a bundle
 
