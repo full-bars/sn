@@ -184,6 +184,9 @@ type minerMetricsCountersFile struct {
 	// entry cap evicts it, and Prometheus reads a decrease as a counter reset,
 	// reporting most of the node's lifetime total as new traffic.
 	Retired minerMetricsByteTotals `json:"retired,omitempty"`
+	// RetiredByProxy identifies the part of Retired that a live slot may
+	// still hold in its counters. Older files only have the aggregate.
+	RetiredByProxy map[int]minerMetricsProxyCounters `json:"retired_by_proxy,omitempty"`
 }
 
 // minerMetricsCounterSnapshot is what the store reads from the live process:
@@ -214,7 +217,11 @@ type metricsCounterStore struct {
 	// retired holds the totals of entries a prune removed from base. base no
 	// longer carries them, so retiredTotals has to add them or the exported
 	// lifetime total would fall.
-	retired minerMetricsByteTotals
+	retired        minerMetricsByteTotals
+	retiredByProxy map[int]minerMetricsProxyCounters
+	// excludedRetired is the retired history that this live slot never held.
+	// The remainder of retiredByProxy is already in the live counter.
+	excludedRetired map[int]minerMetricsProxyCounters
 
 	// retiredV6Seen is the IPv6 bytes the records of each registry index
 	// carried when they left, keyed by index. The base totals outlive a
@@ -229,12 +236,7 @@ type metricsCounterStore struct {
 	// run twice (takeover and post-drain) without double counting, and it can
 	// add at all instead of taking the max, which discarded whichever side was
 	// smaller: the parent's drain bytes or this process's own.
-	applied map[int]minerMetricsProxyCounters
-	// foreign is the last per-index total OBSERVED in the store file. It is
-	// deliberately separate from base, because flush rewrites base with this
-	// process's own live totals: using base as the catch-up source made the
-	// next catch-up add this process's own bytes a second time.
-	foreign        map[int]minerMetricsProxyCounters
+	applied        map[int]minerMetricsProxyCounters
 	appliedControl minerMetricsControlCounters
 
 	// flushMu serialises flushes inside this process, so the periodic writer
@@ -248,14 +250,14 @@ type metricsCounterStore struct {
 
 func newMetricsCounterStore(path string) *metricsCounterStore {
 	return &metricsCounterStore{
-		path:       path,
-		now:        time.Now,
-		write:      writeMetricsCounterBytes,
-		snapshot:   metricsCounterLiveSnapshot,
-		addControl: addMinerControlCounters,
-		base:       map[int]minerMetricsProxyCounters{},
-		applied:    map[int]minerMetricsProxyCounters{},
-		foreign:    map[int]minerMetricsProxyCounters{},
+		path:            path,
+		now:             time.Now,
+		write:           writeMetricsCounterBytes,
+		snapshot:        metricsCounterLiveSnapshot,
+		addControl:      addMinerControlCounters,
+		base:            map[int]minerMetricsProxyCounters{},
+		applied:         map[int]minerMetricsProxyCounters{},
+		excludedRetired: map[int]minerMetricsProxyCounters{},
 	}
 }
 
@@ -331,12 +333,9 @@ func (s *metricsCounterStore) restore() error {
 	}
 
 	s.mu.Lock()
-	s.base = mergeMetricsProxyCounters(s.base, file.Proxies)
-	if s.foreign == nil {
-		s.foreign = map[int]minerMetricsProxyCounters{}
-	}
-	s.foreign = mergeMetricsProxyCounters(s.foreign, file.Proxies)
-	s.retired = maxMinerMetricsByteTotals(s.retired, file.Retired)
+	s.base = file.Proxies
+	s.retired = file.Retired
+	s.retiredByProxy = file.RetiredByProxy
 	// The control counters are process-global and restore has just added the
 	// stored value to them, so the baseline a catch-up adds on top is what
 	// restore applied, not the live value it now reads.
@@ -392,42 +391,25 @@ func (s *metricsCounterStore) catchUp() error {
 	// s.mu is not held here on purpose: Register takes r.mu then s.mu.
 	live := catchUpLiveSnapshot()
 
-	s.mu.Lock()
-	s.base = mergeMetricsProxyCounters(s.base, file.Proxies)
-	if s.foreign == nil {
-		s.foreign = map[int]minerMetricsProxyCounters{}
-	}
-	s.foreign = mergeMetricsProxyCounters(s.foreign, file.Proxies)
-	s.retired = maxMinerMetricsByteTotals(s.retired, file.Retired)
-	base := make(map[int]minerMetricsProxyCounters, len(s.foreign))
-	for index, counters := range s.foreign {
-		base[index] = counters
-	}
-	applied := make(map[int]minerMetricsProxyCounters, len(s.applied))
-	for index, counters := range s.applied {
-		applied[index] = counters
-	}
-	appliedControl := s.appliedControl
-	s.mu.Unlock()
-
 	// Add the part of the stored total this process has not folded in yet.
-	// Every live slot counts from zero at registration, so stored + own is the
-	// true continuation; a max would drop one side or the other. Keep
+	// A live slot may already hold a seed and its own bytes. Keep
 	// lifetimeFoldMu across the counter updates and the baseline advance that
 	// follows: the imported parent bytes reach the counters and the baselines
 	// as one step, so no fold can run between and count them as new traffic,
 	// and live bytes that arrive meanwhile still fold once.
 	var imported map[*bandwidth.ProxyBandwidth]lifetimeTrafficBaseline
 	lifetimeFoldMu.Lock()
+	s.mu.Lock()
+	s.base = file.Proxies
+	s.retired = file.Retired
+	s.retiredByProxy = file.RetiredByProxy
 	for index, bw := range live {
 		if bw == nil {
 			continue
 		}
-		counters, ok := base[index]
-		if !ok {
-			continue
-		}
-		delta := addCounterDelta(bw, counters, applied[index])
+		overlap := s.liveRetirementOverlap(index)
+		counters := addMetricsProxyCounters(file.Proxies[index], overlap)
+		delta := addCounterDelta(bw, counters, s.applied[index])
 		if !delta.isZero() {
 			if imported == nil {
 				imported = make(map[*bandwidth.ProxyBandwidth]lifetimeTrafficBaseline)
@@ -436,24 +418,18 @@ func (s *metricsCounterStore) catchUp() error {
 			cur.addSaturating(delta)
 			imported[bw] = cur
 		}
-		applied[index] = counters
+		s.applied[index] = maxMinerProxyCounters(s.applied[index], counters)
 	}
+	controlDelta := controlCountersDelta(file.Control, s.appliedControl)
+	s.appliedControl = maxMinerControlCounters(s.appliedControl, file.Control)
+	s.mu.Unlock()
 	if len(imported) > 0 {
 		advanceLifetimeTrafficBaselinesLocked(imported)
 	}
 	lifetimeFoldMu.Unlock()
 	if s.addControl != nil {
-		s.addControl(controlCountersDelta(file.Control, appliedControl))
+		s.addControl(controlDelta)
 	}
-
-	s.mu.Lock()
-	// Merge rather than replace: a slot registered after the copy above has
-	// already recorded its own seed, and replacing the map would drop it.
-	for index, counters := range applied {
-		s.applied[index] = maxMinerProxyCounters(s.applied[index], counters)
-	}
-	s.appliedControl = maxMinerControlCounters(appliedControl, file.Control)
-	s.mu.Unlock()
 	return nil
 }
 
@@ -606,23 +582,24 @@ func (s *metricsCounterStore) flush() error {
 	snap := s.snapshot()
 	live := make(map[int]struct{}, len(snap.Proxies))
 	s.mu.Lock()
-	merged := mergeMetricsProxyCounters(s.base, prior.Proxies)
+	if priorErr != nil {
+		prior.Proxies = s.base
+		prior.Retired = s.retired
+		prior.RetiredByProxy = s.retiredByProxy
+	}
+	merged := make(map[int]minerMetricsProxyCounters, len(prior.Proxies)+len(snap.Proxies))
+	for index, counters := range prior.Proxies {
+		merged[index] = counters
+	}
 	control := prior.Control
-	retired := maxMinerMetricsByteTotals(s.retired, prior.Retired)
 	for index, counters := range snap.Proxies {
 		old := merged[index]
 		if priorErr == nil {
-			baseline := s.applied[index]
-			old.TotalRx += subFloor(counters.TotalRx, baseline.TotalRx)
-			old.TotalTx += subFloor(counters.TotalTx, baseline.TotalTx)
-			old.BillableRx += subFloor(counters.BillableRx, baseline.BillableRx)
-			old.BillableTx += subFloor(counters.BillableTx, baseline.BillableTx)
-			old.ContractUsedIngress += subFloor(counters.ContractUsedIngress, baseline.ContractUsedIngress)
-			old.ContractUsedEgress += subFloor(counters.ContractUsedEgress, baseline.ContractUsedEgress)
+			old = addMetricsProxyCounters(old, proxyCountersDelta(counters, s.applied[index]))
 		} else {
 			old = maxMinerProxyCounters(old, counters)
 		}
-		old.LastSeen = now.Unix()
+		old.LastSeen = max(old.LastSeen, now.Unix())
 		merged[index] = old
 		live[index] = struct{}{}
 	}
@@ -644,7 +621,23 @@ func (s *metricsCounterStore) flush() error {
 		PID:     os.Getpid(),
 		Proxies: proxies,
 		Control: control,
-		Retired: addMinerMetricsByteTotals(retired, droppedMetricsProxyTotals(merged, proxies)),
+		Retired: prior.Retired,
+	}
+	for index, counters := range merged {
+		if _, kept := proxies[index]; kept {
+			continue
+		}
+		if file.RetiredByProxy == nil {
+			file.RetiredByProxy = make(map[int]minerMetricsProxyCounters, len(prior.RetiredByProxy)+1)
+			for index, counters := range prior.RetiredByProxy {
+				file.RetiredByProxy[index] = counters
+			}
+		}
+		file.RetiredByProxy[index] = addMetricsProxyCounters(file.RetiredByProxy[index], counters)
+		file.Retired = addMinerMetricsByteTotals(file.Retired, metricsProxyByteTotals(counters))
+	}
+	if file.RetiredByProxy == nil {
+		file.RetiredByProxy = prior.RetiredByProxy
 	}
 	if priorErr != nil || !metricsCountersUnchanged(file, prior, now) {
 		blob, err := json.MarshalIndent(file, "", "  ")
@@ -661,7 +654,9 @@ func (s *metricsCounterStore) flush() error {
 	s.mu.Lock()
 	s.base = proxies
 	s.retired = file.Retired
+	s.retiredByProxy = file.RetiredByProxy
 	for index, counters := range snap.Proxies {
+		s.liveRetirementOverlap(index)
 		s.applied[index] = maxMinerProxyCounters(s.applied[index], counters)
 	}
 	s.appliedControl = maxMinerControlCounters(s.appliedControl, snap.Control)
@@ -674,16 +669,45 @@ func (s *metricsCounterStore) proxySeed(index int) (minerMetricsProxyCounters, b
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	counters, ok := s.base[index]
-	if ok {
-		// A slot created after a restore STARTS at the seed rather than at
-		// zero, so the catch-up must treat the seed as already applied. Without
-		// this the next catch-up added the whole stored total a second time.
-		if s.applied == nil {
-			s.applied = map[int]minerMetricsProxyCounters{}
-		}
-		s.applied[index] = maxMinerProxyCounters(s.applied[index], counters)
-	}
+	// A replacement slot starts at the current seed. Its retired history
+	// stays entirely in Retired, even if its predecessor had held some live.
+	s.applied[index] = counters
+	s.excludedRetired[index] = s.retiredByProxy[index]
 	return counters, ok
+}
+
+// liveRetirementOverlap tracks how much retired history a live slot already
+// holds. Any retirement beyond its applied baseline stays in the aggregate.
+func (s *metricsCounterStore) liveRetirementOverlap(index int) minerMetricsProxyCounters {
+	excluded := s.retirementOffset(index)
+	s.excludedRetired[index] = excluded
+	return proxyCountersDelta(s.retiredByProxy[index], excluded)
+}
+
+func (s *metricsCounterStore) retirementOffset(index int) minerMetricsProxyCounters {
+	return maxMinerProxyCounters(s.excludedRetired[index], proxyCountersDelta(s.retiredByProxy[index], s.applied[index]))
+}
+
+func proxyCountersDelta(a, b minerMetricsProxyCounters) minerMetricsProxyCounters {
+	return minerMetricsProxyCounters{
+		TotalRx:             subFloor(a.TotalRx, b.TotalRx),
+		TotalTx:             subFloor(a.TotalTx, b.TotalTx),
+		BillableRx:          subFloor(a.BillableRx, b.BillableRx),
+		BillableTx:          subFloor(a.BillableTx, b.BillableTx),
+		ContractUsedIngress: subFloor(a.ContractUsedIngress, b.ContractUsedIngress),
+		ContractUsedEgress:  subFloor(a.ContractUsedEgress, b.ContractUsedEgress),
+	}
+}
+
+func addMetricsProxyCounters(a, b minerMetricsProxyCounters) minerMetricsProxyCounters {
+	return minerMetricsProxyCounters{
+		TotalRx:             saturatingAddUint64(a.TotalRx, b.TotalRx),
+		TotalTx:             saturatingAddUint64(a.TotalTx, b.TotalTx),
+		BillableRx:          saturatingAddUint64(a.BillableRx, b.BillableRx),
+		BillableTx:          saturatingAddUint64(a.BillableTx, b.BillableTx),
+		ContractUsedIngress: saturatingAddUint64(a.ContractUsedIngress, b.ContractUsedIngress),
+		ContractUsedEgress:  saturatingAddUint64(a.ContractUsedEgress, b.ContractUsedEgress),
+	}
 }
 
 // maxMinerProxyCounters keeps the larger of two per-index totals.
@@ -710,36 +734,12 @@ func addMinerMetricsByteTotals(a, b minerMetricsByteTotals) minerMetricsByteTota
 	}
 }
 
-// maxMinerMetricsByteTotals takes the larger of two byte totals. The retired
-// accumulator is merged this way, never summed: during a hotswap two writers
-// each add the entries their own view dropped, and adding both would count the
-// same entry twice.
-func maxMinerMetricsByteTotals(a, b minerMetricsByteTotals) minerMetricsByteTotals {
+func metricsProxyByteTotals(c minerMetricsProxyCounters) minerMetricsByteTotals {
 	return minerMetricsByteTotals{
-		TotalRx:             maxU64(a.TotalRx, b.TotalRx),
-		TotalTx:             maxU64(a.TotalTx, b.TotalTx),
-		BillableRx:          maxU64(a.BillableRx, b.BillableRx),
-		BillableTx:          maxU64(a.BillableTx, b.BillableTx),
-		ContractUsedIngress: maxU64(a.ContractUsedIngress, b.ContractUsedIngress),
-		ContractUsedEgress:  maxU64(a.ContractUsedEgress, b.ContractUsedEgress),
+		TotalRx: c.TotalRx, TotalTx: c.TotalTx,
+		BillableRx: c.BillableRx, BillableTx: c.BillableTx,
+		ContractUsedIngress: c.ContractUsedIngress, ContractUsedEgress: c.ContractUsedEgress,
 	}
-}
-
-// droppedMetricsProxyTotals sums the totals of the entries removed by pruning.
-func droppedMetricsProxyTotals(merged, kept map[int]minerMetricsProxyCounters) minerMetricsByteTotals {
-	var dropped minerMetricsByteTotals
-	for index, counters := range merged {
-		if _, ok := kept[index]; ok {
-			continue
-		}
-		dropped.TotalRx += counters.TotalRx
-		dropped.TotalTx += counters.TotalTx
-		dropped.BillableRx += counters.BillableRx
-		dropped.BillableTx += counters.BillableTx
-		dropped.ContractUsedIngress += counters.ContractUsedIngress
-		dropped.ContractUsedEgress += counters.ContractUsedEgress
-	}
-	return dropped
 }
 
 // catchUpLiveSnapshot is the live-registry read catchUp uses. It is a variable
@@ -753,19 +753,23 @@ var catchUpLiveSnapshot = func() map[int]*bandwidth.ProxyBandwidth {
 // run. A live index is skipped because its registry entry was seeded with the
 // same totals, so counting both would double it.
 func (s *metricsCounterStore) retiredTotals(live map[int]struct{}) minerMetricsByteTotals {
-	var totals minerMetricsByteTotals
 	s.mu.Lock()
-	for index, counters := range s.base {
-		if _, ok := live[index]; ok {
-			continue
-		}
-		totals.TotalRx += counters.TotalRx
-		totals.TotalTx += counters.TotalTx
-		totals.BillableRx += counters.BillableRx
-		totals.BillableTx += counters.BillableTx
+	defer s.mu.Unlock()
+	totals := s.retired
+	for index := range live {
+		overlap := metricsProxyByteTotals(proxyCountersDelta(s.retiredByProxy[index], s.retirementOffset(index)))
+		totals.TotalRx = subFloor(totals.TotalRx, overlap.TotalRx)
+		totals.TotalTx = subFloor(totals.TotalTx, overlap.TotalTx)
+		totals.BillableRx = subFloor(totals.BillableRx, overlap.BillableRx)
+		totals.BillableTx = subFloor(totals.BillableTx, overlap.BillableTx)
+		totals.ContractUsedIngress = subFloor(totals.ContractUsedIngress, overlap.ContractUsedIngress)
+		totals.ContractUsedEgress = subFloor(totals.ContractUsedEgress, overlap.ContractUsedEgress)
 	}
-	totals = addMinerMetricsByteTotals(totals, s.retired)
-	s.mu.Unlock()
+	for index, counters := range s.base {
+		if _, ok := live[index]; !ok {
+			totals = addMinerMetricsByteTotals(totals, metricsProxyByteTotals(counters))
+		}
+	}
 	return totals
 }
 
@@ -1001,31 +1005,6 @@ func withoutMetricsProxyLastSeen(in map[int]minerMetricsProxyCounters) map[int]m
 	for index, counters := range in {
 		counters.LastSeen = 0
 		out[index] = counters
-	}
-	return out
-}
-
-// mergeMetricsProxyCounters takes the larger of each pair. Every field is a
-// monotonic total, so max() is the right merge: it never moves a series
-// backwards and it is idempotent.
-func mergeMetricsProxyCounters(a, b map[int]minerMetricsProxyCounters) map[int]minerMetricsProxyCounters {
-	if len(a) == 0 && len(b) == 0 {
-		return map[int]minerMetricsProxyCounters{}
-	}
-	out := make(map[int]minerMetricsProxyCounters, len(a)+len(b))
-	for index, counters := range a {
-		out[index] = counters
-	}
-	for index, counters := range b {
-		prior := out[index]
-		prior.TotalRx = max(prior.TotalRx, counters.TotalRx)
-		prior.TotalTx = max(prior.TotalTx, counters.TotalTx)
-		prior.BillableRx = max(prior.BillableRx, counters.BillableRx)
-		prior.BillableTx = max(prior.BillableTx, counters.BillableTx)
-		prior.ContractUsedIngress = max(prior.ContractUsedIngress, counters.ContractUsedIngress)
-		prior.ContractUsedEgress = max(prior.ContractUsedEgress, counters.ContractUsedEgress)
-		prior.LastSeen = max(prior.LastSeen, counters.LastSeen)
-		out[index] = prior
 	}
 	return out
 }

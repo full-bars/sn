@@ -19,6 +19,8 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Fixed
 
+- **Saved miner statistics survive overlapping flushes.** Processes running this build serialize access to the counter store and retry unsaved increments on the next flush. Catch-up counts a proxy's retired traffic once.
+
 - **Rolling client counts survive a clock that runs ahead and is corrected.** A snapshot taken while the clock was more than a day ahead evicted every recent client from the hour and day counts, and they stayed out until each was seen again. A snapshot whose window starts before the last eviction now counts from the full last-seen set.
 - **Lifetime byte totals saturate instead of wrapping.** A replayed handoff delta or a live traffic add could carry a stored total past the maximum and wrap it to a small value, while the traffic fold saturates the same sums. All three paths saturate now, so a migrated or hand-edited counter cannot put one path behind the other.
 - **`proxy remove-dead` removes long-down proxies.** A proxy down for 7 days or more showed as dead in `urnet-tools top`, but the command answered `Nothing to remove`. It now lists these as inactive, using the same 7 day rule. Removed proxies also leave `proxy.state`, so they do not stay on the grid. `--degraded=<duration>`, as the help text shows it, is now accepted.

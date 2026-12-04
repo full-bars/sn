@@ -153,9 +153,8 @@ func TestMetricsCounterFlushWritesChangedTotals(t *testing.T) {
 	}
 }
 
-// A store that is present but unreadable must be recreated, not left broken
-// and not treated as a reason to skip the write.
-func TestMetricsCounterFlushRecreatesUnreadableStore(t *testing.T) {
+// A malformed file can be recreated. A read error must preserve the store.
+func TestMetricsCounterFlushHandlesInvalidAndUnreadableStores(t *testing.T) {
 	t.Run("corrupt", func(t *testing.T) {
 		h := newTestMetricsCounterStore(t)
 		h.setProxy(7, minerMetricsProxyCounters{TotalRx: 5})
@@ -522,10 +521,7 @@ func TestMetricsCounterCatchUpKeepsBothSidesOfTheDrainWindow(t *testing.T) {
 	}
 }
 
-// A flush rewrites the store, and with it the base, from this process's own
-// live totals. If the catch-up then reads that base as "the other writer's
-// value", the bytes this process served are added a second time. The catch-up
-// must read the foreign baseline, which only ever mirrors the file.
+// Catch-up must exclude counts that this process already wrote or imported.
 func TestMetricsCounterCatchUpAfterOwnFlushDoesNotDoubleCount(t *testing.T) {
 	h := newTestMetricsCounterStore(t)
 	h.setProxy(11, minerMetricsProxyCounters{TotalRx: 1000})
@@ -850,5 +846,96 @@ func TestMetricsCounterFailedWriteKeepsDelta(t *testing.T) {
 	file := parent.readFile(t)
 	if file.Control.Set != 15 || file.Proxies[7].TotalRx != 15 {
 		t.Fatalf("stored set = %d, proxy rx = %d, want 15 each", file.Control.Set, file.Proxies[7].TotalRx)
+	}
+}
+
+func TestMetricsCounterCatchUpRetirementDoesNotDouble(t *testing.T) {
+	child := newTestMetricsCounterStore(t)
+	parent := newTestMetricsCounterStore(t)
+	parent.path = child.path
+	parent.store.path = child.path
+	parent.setProxy(7, minerMetricsProxyCounters{TotalRx: 10})
+	if err := parent.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := child.store.catchUp(); err != nil {
+		t.Fatal(err)
+	}
+	delete(parent.snap.Proxies, 7)
+	parent.advance(metricsCounterProxyRetention + time.Second)
+	if err := parent.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := child.store.catchUp(); err != nil {
+		t.Fatal(err)
+	}
+	if got := child.store.retiredTotals(nil).TotalRx; got != 10 {
+		t.Fatalf("retired total = %d, want 10", got)
+	}
+}
+
+func TestMetricsCounterLiveProxySurvivesForeignRetirement(t *testing.T) {
+	parent := newTestMetricsCounterStore(t)
+	parent.setProxy(7, minerMetricsProxyCounters{TotalRx: 10})
+	if err := parent.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	child := swapMetricsCounterStore(t, parent.path)
+	resetControlRuntimeForTest()
+	t.Cleanup(resetControlRuntimeForTest)
+	registry := bandwidth.NewRegistry()
+	controlRuntime.setBandwidthRegistry(registry)
+	live := registry.Register(7)
+	if err := child.catchUp(); err != nil {
+		t.Fatal(err)
+	}
+
+	parent.setProxy(7, minerMetricsProxyCounters{TotalRx: 15})
+	if err := parent.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	delete(parent.snap.Proxies, 7)
+	parent.advance(metricsCounterProxyRetention + time.Second)
+	if err := parent.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	live.TotalRx.Add(5)
+	if err := child.flush(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := child.catchUp(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := parent.readFile(t)
+	if file.Retired.TotalRx != 15 || file.Proxies[7].TotalRx != 5 {
+		t.Fatalf("stored retired = %d, active = %d, want 15 and 5", file.Retired.TotalRx, file.Proxies[7].TotalRx)
+	}
+	if got := live.TotalRx.Load() + child.retiredTotals(map[int]struct{}{7: {}}).TotalRx; got != 20 {
+		t.Fatalf("aggregate = %d, want 20", got)
+	}
+}
+
+func TestMetricsCounterLoadsOldRetirementFormat(t *testing.T) {
+	h := newTestMetricsCounterStore(t)
+	raw := []byte(`{"version":1,"control":{"set":4},"retired":{"TotalRx":17},"proxies":{"7":{"total_rx":3,"last_seen_unix":1700000000}}}`)
+	if err := os.WriteFile(h.path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.restore(); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.store.retiredTotals(nil).TotalRx; got != 20 {
+		t.Fatalf("old file total = %d, want 20", got)
+	}
+	if err := h.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	file := h.readFile(t)
+	if file.Retired.TotalRx != 17 || file.Proxies[7].TotalRx != 3 || file.Control.Set != 4 {
+		t.Fatalf("old totals changed: %+v", file)
 	}
 }
