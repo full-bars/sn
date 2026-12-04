@@ -522,7 +522,12 @@ func TestHandoffDrainParentExitsWhenTheLastWritesHang(t *testing.T) {
 	// and state it uses are restored.
 	t.Cleanup(func() {
 		close(release)
-		<-finished
+		// Bounded: a drain that never reached the hook must not stop the
+		// remaining cleanups.
+		select {
+		case <-finished:
+		case <-time.After(5 * time.Second):
+		}
 	})
 	requireExit(t, exited, "a hung last write kept the parent alive")
 }
