@@ -351,7 +351,7 @@ func TestHandoffDrainParentKeepsRetryingWhileTheSuccessorServes(t *testing.T) {
 // drainWithExitedCandidate starts a drain whose candidate has already ended
 // with result, with the serving check answered by serving, and persistence
 // failing until allow is set.
-func drainWithExitedCandidate(t *testing.T, result error, serving *atomic.Bool) (<-chan int, *atomic.Bool) {
+func drainWithExitedCandidate(t *testing.T, result error, serving *atomic.Bool, setup ...func()) (<-chan int, *atomic.Bool) {
 	t.Helper()
 	testExtenderState(t)
 	resetLifetimeFoldState(t)
@@ -381,6 +381,9 @@ func drainWithExitedCandidate(t *testing.T, result error, serving *atomic.Bool) 
 
 	allow := &atomic.Bool{}
 	failHandoffPersistence(t, allow)
+	for _, prepare := range setup {
+		prepare()
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -519,4 +522,42 @@ func TestHandoffDrainParentExitsWhenTheLastWritesHang(t *testing.T) {
 		<-finished
 	})
 	requireExit(t, exited, "a hung last write kept the parent alive")
+}
+
+// hangLifetimeStore makes the final save block the way a hung state disk does.
+// Call the result after the drain starts, so its cleanup runs first and frees
+// the save before the drain is joined and any hook is restored.
+func hangLifetimeStore(t *testing.T) (freeAtCleanup func()) {
+	t.Helper()
+	release := make(chan struct{})
+	orig := lifetimeStore.openStore
+	t.Cleanup(func() { lifetimeStore.openStore = orig })
+	lifetimeStore.openStore = func() (*providerStore, error) {
+		<-release
+		return orig()
+	}
+	return func() {
+		t.Cleanup(func() { close(release) })
+	}
+}
+
+// A save stuck in a write must not keep a parent alive with nothing serving.
+func TestHandoffDrainParentExitsWhenTheFinalSaveHangs(t *testing.T) {
+	var serving atomic.Bool
+	var free func()
+	exited, _ := drainWithExitedCandidate(t, nil, &serving, func() { free = hangLifetimeStore(t) })
+	free()
+	requireExit(t, exited, "a save stuck in a write kept the parent alive with nothing serving")
+}
+
+// While another process serves there is no hurry: the parent waits for the save.
+func TestHandoffDrainParentWaitsForAHungSaveWhileAnotherProcessServes(t *testing.T) {
+	var serving atomic.Bool
+	serving.Store(true)
+	var free func()
+	exited, _ := drainWithExitedCandidate(t, nil, &serving, func() { free = hangLifetimeStore(t) })
+	free()
+	requireStillRetrying(t, exited)
+	serving.Store(false)
+	requireExit(t, exited, "the budget did not start when the serving process stopped")
 }

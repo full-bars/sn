@@ -517,6 +517,75 @@ func writeBeforeAbandoning(writes func()) {
 	}
 }
 
+// saveBeforeParentExit writes what only the draining parent holds, retrying the
+// final lifetime flush until it succeeds or abandon closes.
+func saveBeforeParentExit(abandon <-chan struct{}) {
+	// A refusal that arrived after the store was released is journaled
+	// before the parent goes, or the parent stays.
+	waitExtenderRefusalsDurable("hotswap drain")
+	flushRetentionEvents()
+	// Parent exits via os.Exit, which skips the graceful shutdown persist:
+	// push any entries recorded during the drain window to disk. The
+	// successor merges audit.json after takeover, so this is what carries the
+	// parent's final entries forward.
+	forceAuditPersist()
+	for {
+		err := flushLifetimeForHandoff()
+		if err == nil {
+			break
+		}
+		select {
+		case <-abandon:
+			return
+		default:
+		}
+		hotswapLog("⚠️ [hotswap] Final lifetime flush failed; keeping parent alive and retrying: %v\n", err)
+		select {
+		case <-abandon:
+			return
+		case <-time.After(hotSwapFinalFlushRetry):
+		}
+	}
+	select {
+	case <-abandon:
+		return
+	default:
+	}
+	// This exit skips finishControlRun, so the error counts are written here
+	// too; the successor's counters would otherwise restart from the last
+	// periodic flush.
+	FlushPersistentErrors()
+	// os.Exit skips finishControlRun, so the periodic counter writer must be
+	// stopped and the parent's final totals written here. Without it every
+	// byte counted after the last tick is lost, and the successor's post-drain
+	// catch-up reads a store that stopped early.
+	stopMetricsCounterPersistence()
+}
+
+// hotSwapBacklogReadBudget bounds the count of what an abandoned drain could
+// not save: a stuck save can hold the locks the count needs.
+const hotSwapBacklogReadBudget = 2 * time.Second
+
+// abandonedDrainReport is the one line a drain that gives up leaves behind.
+// Counts only, never an identity. readDone closes when the count has ended,
+// which can be after the report is returned.
+func abandonedDrainReport() (line string, readDone <-chan struct{}) {
+	budget := hotSwapDeadCandidateFlushBudget
+	counted := make(chan string, 1)
+	done := make(chan struct{})
+	goSafe("hotswap-backlog-read", func() {
+		defer close(done)
+		billed, moved, clientRecords := handoffLifetimeBacklog()
+		counted <- fmt.Sprintf("FATAL: no serving candidate and the final lifetime handoff flush failed for %s; giving up with %d billable bytes, %d moved bytes and %d client records not saved; exiting non-zero for supervisor restart", budget, billed, moved, clientRecords)
+	})
+	select {
+	case line = <-counted:
+	case <-time.After(hotSwapBacklogReadBudget):
+		line = fmt.Sprintf("FATAL: no serving candidate and the final lifetime handoff flush did not finish within %s; giving up, and the unsaved counts cannot be read while the save holds them; exiting non-zero for supervisor restart", budget)
+	}
+	return line, done
+}
+
 // handoffDrainParent runs the common graceful-drain-then-exit logic shared by
 // both the Windows baton handoff and the Unix systemd handoff. It monitors the
 // candidate's liveness during the drain window, flushes retention events, and
@@ -582,91 +651,81 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		case <-ctx.Done():
 		}
 
-		// A refusal that arrived after the store was released is journaled
-		// before the parent goes, or the parent stays.
-		waitExtenderRefusalsDurable("hotswap drain")
-		flushRetentionEvents()
-		// Parent exits via os.Exit here, which skips the graceful shutdown
-		// persist: push any entries recorded during the drain window to
-		// disk. The successor merges audit.json after takeover, so this is
-		// what carries the parent's final entries forward.
-		forceAuditPersist()
+		// The final saves all touch the state disk, so a worker does them and
+		// this goroutine keeps the decision to give up: a save stuck in a write
+		// must not hold the exit.
+		abandon := make(chan struct{})
+		saved := make(chan any, 1)
+		go func() {
+			// A panic goes back to the drain goroutine, which owns the exit.
+			defer func() { saved <- recover() }()
+			saveBeforeParentExit(abandon)
+		}()
 		// Once the candidate has ended, the parent may be the only process
-		// left, and it has already yielded its coordinator session. Retrying a
-		// failing persistence layer forever then keeps a parent alive that no
+		// left, and it has already yielded its coordinator session. Waiting for
+		// a failing persistence layer forever then keeps a parent alive that no
 		// supervisor restarts. The exit status does not say what is left: a
 		// candidate may have handed over to a later process before it ended.
-		// So ask whether anything serves, and bound the retries only while
-		// nothing does.
-		flushDeadline := time.Time{}
-		flushAbandoned := false
-		for {
-			// The candidate can also exit during the retries.
-			if !candidateDied && childWaitCh != nil {
-				select {
-				case <-childWaitCh:
-					hotswapLog("⚠️ [hotswap] Candidate process exited during the final lifetime flush.\n")
-					candidateDied = true
-				default:
+		// So ask whether anything serves, and bound the wait only while nothing
+		// does.
+		ticker := time.NewTicker(hotSwapFinalFlushRetry)
+		defer ticker.Stop()
+		giveUpAt := time.Time{}
+		exitSeen := childWaitCh
+		if candidateDied {
+			exitSeen = nil
+		}
+		for saving := true; saving; {
+			select {
+			case cause := <-saved:
+				if cause != nil {
+					panic(cause)
 				}
+				saving = false
+				continue
+			case <-exitSeen:
+				hotswapLog("⚠️ [hotswap] Candidate process exited during the final lifetime flush.\n")
+				candidateDied, exitSeen = true, nil
+			case <-ticker.C:
 			}
-			if err := flushLifetimeForHandoff(); err != nil {
-				if candidateDied {
-					if successorServingFunc() {
-						if !flushDeadline.IsZero() {
-							hotswapLog("⚠️ [hotswap] Another process answers the control socket again; retrying without a limit.\n")
-						}
-						flushDeadline = time.Time{}
-					} else if flushDeadline.IsZero() {
-						hotswapLog("⚠️ [hotswap] Nothing answers the control socket; retrying the final lifetime flush for %s.\n", hotSwapDeadCandidateFlushBudget)
-						flushDeadline = time.Now().Add(hotSwapDeadCandidateFlushBudget)
-					}
-				}
-				if !flushDeadline.IsZero() && !time.Now().Before(flushDeadline) {
-					billed, moved, clientRecords := handoffLifetimeBacklog()
-					const giveUp = "FATAL: no serving candidate and the final lifetime handoff flush failed for %s; giving up with %d billable bytes, %d moved bytes and %d client records not saved; exiting non-zero for supervisor restart"
-					// A full disk can also swallow the events.log line.
-					hotswapLog("❌ [hotswap] "+giveUp+"\n", hotSwapDeadCandidateFlushBudget, billed, moved, clientRecords)
-					writeBeforeAbandoning(func() {
-						critLog(giveUp, hotSwapDeadCandidateFlushBudget, billed, moved, clientRecords)
-						flushErrorsOnAbandon()
-						stopMetricsOnAbandon()
-					})
-					flushAbandoned = true
-					break
-				}
-				hotswapLog("⚠️ [hotswap] Final lifetime flush failed; keeping parent alive and retrying: %v\n", err)
-				wait := hotSwapFinalFlushRetry
-				if !flushDeadline.IsZero() {
-					if rem := time.Until(flushDeadline); rem < wait {
-						if rem < 0 {
-							rem = 0
-						}
-						wait = rem
-					}
-				}
-				time.Sleep(wait)
+			if !candidateDied {
 				continue
 			}
-			break
-		}
-		if flushAbandoned {
+			if successorServingFunc() {
+				if !giveUpAt.IsZero() {
+					hotswapLog("⚠️ [hotswap] Another process answers the control socket again; retrying without a limit.\n")
+				}
+				giveUpAt = time.Time{}
+				continue
+			}
+			if giveUpAt.IsZero() {
+				hotswapLog("⚠️ [hotswap] Nothing answers the control socket; retrying the final lifetime flush for %s.\n", hotSwapDeadCandidateFlushBudget)
+				giveUpAt = time.Now().Add(hotSwapDeadCandidateFlushBudget)
+				continue
+			}
+			if time.Now().Before(giveUpAt) {
+				continue
+			}
+			close(abandon)
 			// What could not be saved is only in this process and is lost with
-			// it. The log line above says how much.
+			// it, so say how much.
+			line, counted := abandonedDrainReport()
+			// A full disk can also swallow the events.log line.
+			hotswapLog("❌ [hotswap] %s\n", line)
+			writeBeforeAbandoning(func() {
+				critLog("%s", line)
+				flushErrorsOnAbandon()
+				stopMetricsOnAbandon()
+			})
 			isHotSwapDraining.Store(false)
 			cancel()
 			exitDrain(1)
+			// Only a test's exitFunc returns. The drain then ends with its
+			// workers, never ahead of them.
+			<-saved
+			<-counted
 			return
 		}
-		// This exit skips finishControlRun, so the error counts are written
-		// here too; the successor's counters would otherwise restart from the
-		// last periodic flush.
-		FlushPersistentErrors()
-		// os.Exit below skips finishControlRun, so the periodic counter writer
-		// must be stopped and the parent's final totals written here. Without
-		// it every byte counted after the last tick is lost, and the
-		// successor's post-drain catch-up reads a store that stopped early.
-		stopMetricsCounterPersistence()
 		isHotSwapDraining.Store(false)
 		cancel()
 		// The drain select above read the candidate's result once. The final
@@ -686,8 +745,10 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 			// taking over, so no process is left serving. Exit non-zero so systemd
 			// Restart=on-failure (or the Docker supervision loop) restarts the unit
 			// instead of leaving the node silently offline after a clean exit(0).
-			critLog("FATAL: hotswap candidate died during parent drain; exiting non-zero for supervisor restart")
-			captureIncidentBundle(incidentTriggerRestart, "hotswap candidate died during parent drain", nil)
+			writeBeforeAbandoning(func() {
+				critLog("FATAL: hotswap candidate died during parent drain; exiting non-zero for supervisor restart")
+				captureIncidentBundle(incidentTriggerRestart, "hotswap candidate died during parent drain", nil)
+			})
 			exitDrain(1)
 			return
 		}
