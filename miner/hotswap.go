@@ -463,19 +463,31 @@ func monitorCandidateExit(name string, wait func() error) <-chan error {
 // has to decide exactly when the candidate's exit becomes visible.
 var monitorCandidateExitFunc = monitorCandidateExit
 
-// Bounded retry knobs for the parent's final lifetime flush once the drain has
-// no serving candidate. Package vars so tests can shorten them.
+// Bounded retry knobs for the parent's final lifetime flush once nothing
+// serves. Package vars so tests can shorten them.
 var (
 	// hotSwapFinalFlushRetry is the pause between final handoff flush attempts.
 	hotSwapFinalFlushRetry = time.Second
-	// hotSwapDeadCandidateFlushBudget bounds those retries when the candidate
-	// is dead. Past it the parent logs what it could not save and exits
-	// non-zero, so the service manager restarts instead of a parent that
-	// already yielded the coordinator session lingering with nothing serving.
-	// With a live successor the retries stay unbounded: it is serving while
-	// the parent keeps trying.
+	// hotSwapDeadCandidateFlushBudget bounds those retries once the candidate
+	// has ended and no process answers the control socket. Past it the parent
+	// logs what it could not save and exits non-zero, so the service manager
+	// restarts. While anything serves the retries stay unbounded.
 	hotSwapDeadCandidateFlushBudget = 30 * time.Second
 )
+
+// successorServing reports whether another provider process answers the
+// control socket. The draining parent has released its own listener, so an
+// answer comes from a process that took over. A var so tests can answer it.
+func successorServing() bool {
+	if owner := getActiveHotSwapControlSocket(); owner != nil && owner.listening() {
+		// Our own listener is no evidence of anyone else.
+		return false
+	}
+	resp, err := dialControlSocketTimeout(controlRequest{Cmd: "version"}, time.Second)
+	return err == nil && resp.OK
+}
+
+var successorServingFunc = successorServing
 
 // handoffDrainParent runs the common graceful-drain-then-exit logic shared by
 // both the Windows baton handoff and the Unix systemd handoff. It monitors the
@@ -533,18 +545,12 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		}
 
 		candidateDied := false
-		// candidateFailed separates a crash from a clean exit. A clean exit can
-		// follow a later handover or a deliberate stop, and the parent cannot
-		// tell them apart. Only a failed candidate leaves nothing behind for
-		// certain, so only that one bounds the retries.
-		candidateFailed := false
 		select {
 		case <-time.After(HotSwapDrainTimeout):
 			// Normal drain duration elapsed
-		case err := <-childWaitCh:
+		case <-childWaitCh:
 			hotswapLog("⚠️ [hotswap] Candidate process exited unexpectedly during parent drain!\n")
 			candidateDied = true
-			candidateFailed = err != nil
 		case <-ctx.Done():
 		}
 
@@ -557,35 +563,37 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		// disk. The successor merges audit.json after takeover, so this is
 		// what carries the parent's final entries forward.
 		forceAuditPersist()
-		// A candidate that failed before the drain timer leaves nothing
-		// serving, and the parent has already yielded its coordinator
-		// session. Retrying a failing persistence layer forever then keeps a
-		// parent alive that no supervisor restarts. Bound those retries while
-		// the candidate is dead; with a live successor keep retrying for as
-		// long as it takes, since it is still serving.
+		// Once the candidate has ended, the parent may be the only process
+		// left, and it has already yielded its coordinator session. Retrying a
+		// failing persistence layer forever then keeps a parent alive that no
+		// supervisor restarts. The exit status does not say what is left: a
+		// candidate may have handed over to a later process before it ended.
+		// So ask whether anything serves, and bound the retries only while
+		// nothing does.
 		flushDeadline := time.Time{}
-		if candidateFailed {
-			flushDeadline = time.Now().Add(hotSwapDeadCandidateFlushBudget)
-		}
 		flushAbandoned := false
 		for {
-			// The candidate can also exit during the retries. From the moment
-			// a failed exit is seen nothing serves, so the same budget applies.
+			// The candidate can also exit during the retries.
 			if !candidateDied && childWaitCh != nil {
 				select {
-				case err := <-childWaitCh:
+				case <-childWaitCh:
+					hotswapLog("⚠️ [hotswap] Candidate process exited during the final lifetime flush.\n")
 					candidateDied = true
-					if err != nil {
-						hotswapLog("⚠️ [hotswap] Candidate process failed during the final lifetime flush; nothing is serving while it retries.\n")
-						candidateFailed = true
-						flushDeadline = time.Now().Add(hotSwapDeadCandidateFlushBudget)
-					} else {
-						hotswapLog("⚠️ [hotswap] Candidate process exited cleanly during the final lifetime flush; still retrying.\n")
-					}
 				default:
 				}
 			}
 			if err := flushLifetimeForHandoff(); err != nil {
+				if candidateDied {
+					if successorServingFunc() {
+						if !flushDeadline.IsZero() {
+							hotswapLog("⚠️ [hotswap] Another process answers the control socket again; retrying without a limit.\n")
+						}
+						flushDeadline = time.Time{}
+					} else if flushDeadline.IsZero() {
+						hotswapLog("⚠️ [hotswap] Nothing answers the control socket; retrying the final lifetime flush for %s.\n", hotSwapDeadCandidateFlushBudget)
+						flushDeadline = time.Now().Add(hotSwapDeadCandidateFlushBudget)
+					}
+				}
 				if !flushDeadline.IsZero() && !time.Now().Before(flushDeadline) {
 					billed, moved, clientRecords := handoffLifetimeBacklog()
 					critLog("FATAL: no serving candidate and the final lifetime handoff flush failed for %s; giving up with %d billable bytes, %d moved bytes and %d client records not saved; exiting non-zero for supervisor restart", hotSwapDeadCandidateFlushBudget, billed, moved, clientRecords)
@@ -1273,6 +1281,13 @@ func (o *hotSwapControlSocketOwner) start() error {
 }
 
 // quiesce closes this process's control socket once, if it still owns one.
+// listening reports whether this process currently holds the control socket.
+func (o *hotSwapControlSocketOwner) listening() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.closer != nil
+}
+
 func (o *hotSwapControlSocketOwner) quiesce() {
 	o.mu.Lock()
 	defer o.mu.Unlock()

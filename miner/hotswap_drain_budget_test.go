@@ -1,8 +1,10 @@
 package miner
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -333,35 +335,39 @@ func TestHandoffDrainParentKeepsRetryingWhileTheSuccessorServes(t *testing.T) {
 	}
 }
 
-// A candidate that exits cleanly may have handed over to a later process that
-// is serving. The parent cannot rule that out, so it must keep its unsaved
-// totals and keep retrying, as it does with a live candidate.
-func TestHandoffDrainParentKeepsRetryingAfterTheCandidateExitsCleanly(t *testing.T) {
+// drainWithExitedCandidate starts a drain whose candidate has already ended
+// with result, with the serving check answered by serving, and persistence
+// failing until allow is set.
+func drainWithExitedCandidate(t *testing.T, result error, serving *atomic.Bool) (<-chan int, *atomic.Bool) {
+	t.Helper()
 	testExtenderState(t)
 	resetLifetimeFoldState(t)
 	resetRetentionEventWriterForTest(t)
 	ResetHotSwapStateForTest()
 	t.Cleanup(ResetHotSwapStateForTest)
 	shortenLifetimeHandoffFlush(t)
-	budget := 100 * time.Millisecond
-	shortenHotSwapFinalFlush(t, budget)
+	shortenHotSwapFinalFlush(t, 100*time.Millisecond)
 	lifetimeStore.initialize()
 	uniqueClients.initialize()
 	lifetimeStore.AddTraffic(500, 1200)
 
 	exits := make(chan error, 1)
-	exits <- nil
+	exits <- result
 	origMonitor := monitorCandidateExitFunc
 	monitorCandidateExitFunc = func(string, func() error) <-chan error { return exits }
 	t.Cleanup(func() { monitorCandidateExitFunc = origMonitor })
+
+	origServing := successorServingFunc
+	successorServingFunc = serving.Load
+	t.Cleanup(func() { successorServingFunc = origServing })
 
 	origExit := exitFunc
 	t.Cleanup(func() { exitFunc = origExit })
 	exited := make(chan int, 1)
 	exitFunc = func(code int) { exited <- code }
 
-	var allow atomic.Bool
-	failHandoffPersistence(t, &allow)
+	allow := &atomic.Bool{}
+	failHandoffPersistence(t, allow)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -377,19 +383,93 @@ func TestHandoffDrainParentKeepsRetryingAfterTheCandidateExitsCleanly(t *testing
 			<-done
 		}
 	})
+	return exited, allow
+}
 
+func requireStillRetrying(t *testing.T, exited <-chan int) {
+	t.Helper()
 	select {
 	case code := <-exited:
-		t.Fatalf("the parent gave up with code %d while a later process could be serving", code)
-	case <-time.After(5 * budget):
+		t.Fatalf("the parent gave up with code %d while another process was serving", code)
+	case <-time.After(500 * time.Millisecond):
 	}
-	allow.Store(true)
+}
+
+func requireExit(t *testing.T, exited <-chan int, why string) {
+	t.Helper()
 	select {
-	case <-exited:
+	case code := <-exited:
+		if code != 1 {
+			t.Fatalf("exit code = %d, want 1", code)
+		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("the parent did not finish once persistence recovered")
+		t.Fatal(why)
 	}
-	if billed, moved, _ := handoffLifetimeBacklog(); billed != 0 || moved != 0 {
-		t.Fatalf("backlog left behind: billed=%d moved=%d", billed, moved)
+}
+
+// A candidate stopped on purpose exits cleanly and leaves nothing serving.
+func TestHandoffDrainParentGivesUpAfterACleanExitWhenNothingServes(t *testing.T) {
+	var serving atomic.Bool
+	exited, _ := drainWithExitedCandidate(t, nil, &serving)
+	requireExit(t, exited, "the parent retried forever with nothing serving")
+}
+
+// A candidate that handed over and then failed or exited leaves a later
+// process serving. The parent keeps its totals and keeps retrying.
+func TestHandoffDrainParentKeepsRetryingWhileAnotherProcessServes(t *testing.T) {
+	for name, result := range map[string]error{"clean": nil, "failed": errors.New("candidate exited")} {
+		t.Run(name, func(t *testing.T) {
+			var serving atomic.Bool
+			serving.Store(true)
+			exited, allow := drainWithExitedCandidate(t, result, &serving)
+			requireStillRetrying(t, exited)
+			allow.Store(true)
+			requireExit(t, exited, "the parent did not finish once persistence recovered")
+			if billed, moved, _ := handoffLifetimeBacklog(); billed != 0 || moved != 0 {
+				t.Fatalf("backlog left behind: billed=%d moved=%d", billed, moved)
+			}
+		})
+	}
+}
+
+// The budget starts when the serving process goes away.
+func TestHandoffDrainParentStartsTheBudgetWhenTheServingProcessStops(t *testing.T) {
+	var serving atomic.Bool
+	serving.Store(true)
+	exited, _ := drainWithExitedCandidate(t, nil, &serving)
+	requireStillRetrying(t, exited)
+	serving.Store(false)
+	requireExit(t, exited, "the parent retried forever after the serving process stopped")
+}
+
+// The real check: no listener means nothing serves, and a listener that
+// answers as a provider means something does.
+func TestSuccessorServingNeedsAnAnsweringControlSocket(t *testing.T) {
+	testExtenderState(t)
+	if successorServing() {
+		t.Fatal("reported a serving process with no control socket")
+	}
+	path, err := controlSocketPath()
+	if err != nil {
+		t.Fatalf("control socket path: %v", err)
+	}
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer listener.Close()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			bufio.NewReader(conn).ReadString('\n')
+			conn.Write([]byte(`{"ok":true}` + "\n"))
+			conn.Close()
+		}
+	}()
+	if !successorServing() {
+		t.Fatal("an answering control socket was not seen as a serving process")
 	}
 }
