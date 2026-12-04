@@ -153,9 +153,8 @@ func TestMetricsCounterFlushWritesChangedTotals(t *testing.T) {
 	}
 }
 
-// A store that is present but unreadable must be recreated, not left broken
-// and not treated as a reason to skip the write.
-func TestMetricsCounterFlushRecreatesUnreadableStore(t *testing.T) {
+// A malformed file can be recreated. A read error must preserve the store.
+func TestMetricsCounterFlushHandlesInvalidAndUnreadableStores(t *testing.T) {
 	t.Run("corrupt", func(t *testing.T) {
 		h := newTestMetricsCounterStore(t)
 		h.setProxy(7, minerMetricsProxyCounters{TotalRx: 5})
@@ -188,11 +187,11 @@ func TestMetricsCounterFlushRecreatesUnreadableStore(t *testing.T) {
 		}
 
 		h.advance(45 * time.Second)
-		if err := h.store.flush(); err != nil {
-			t.Fatalf("flush over an unreadable store: %v", err)
+		if err := h.store.flush(); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("flush over an unreadable store = %v, want permission error", err)
 		}
-		if got := h.writeCount(); got != 2 {
-			t.Fatalf("an unreadable store was not recreated: %d writes, want 2", got)
+		if got := h.writeCount(); got != 1 {
+			t.Fatalf("unreadable store was overwritten: %d writes, want 1", got)
 		}
 	})
 }
@@ -370,8 +369,8 @@ func TestMetricsCounterCatchUpRaisesLiveProxies(t *testing.T) {
 	if got := live.BillableTx.Load(); got != 22 {
 		t.Fatalf("caught-up billable_tx = %d, want 22 (stored 20 plus the 2 counted before the takeover)", got)
 	}
-	if got := controlCmdsAcked.Load(); got != acked+11 {
-		t.Fatalf("caught-up control.acked = %d, want %d", got, acked+11)
+	if got := controlCmdsAcked.Load(); got != 2*acked+11 {
+		t.Fatalf("caught-up control.acked = %d, want %d", got, 2*acked+11)
 	}
 
 	// Index 7 is live, so the aggregate counts its entry and must not add the
@@ -404,8 +403,8 @@ func TestMetricsCounterCatchUpRaisesLiveProxies(t *testing.T) {
 	if got := live.TotalTx.Load(); got != 200 {
 		t.Fatalf("a store without total_tx lowered the live one: %d, want 200", got)
 	}
-	if got := controlCmdsAcked.Load(); got != acked+11 {
-		t.Fatalf("a lower stored control count lowered the live one: acked = %d, want %d", got, acked+11)
+	if got := controlCmdsAcked.Load(); got != 2*acked+11 {
+		t.Fatalf("a lower stored control count lowered the live one: acked = %d, want %d", got, 2*acked+11)
 	}
 }
 
@@ -522,10 +521,7 @@ func TestMetricsCounterCatchUpKeepsBothSidesOfTheDrainWindow(t *testing.T) {
 	}
 }
 
-// A flush rewrites the store, and with it the base, from this process's own
-// live totals. If the catch-up then reads that base as "the other writer's
-// value", the bytes this process served are added a second time. The catch-up
-// must read the foreign baseline, which only ever mirrors the file.
+// Catch-up must exclude counts that this process already wrote or imported.
 func TestMetricsCounterCatchUpAfterOwnFlushDoesNotDoubleCount(t *testing.T) {
 	h := newTestMetricsCounterStore(t)
 	h.setProxy(11, minerMetricsProxyCounters{TotalRx: 1000})
@@ -789,5 +785,316 @@ func TestSuperviseLoopRestartsMetricsCounterFlush(t *testing.T) {
 	case <-stopped:
 	case <-time.After(5 * time.Second):
 		t.Fatal("stopFlush did not return after the writer was restarted by the supervisor")
+	}
+}
+
+// A final parent flush can be overwritten after the successor has read the file.
+func TestMetricsCounterConcurrentFinalFlushLosesParent(t *testing.T) {
+	child := newTestMetricsCounterStore(t)
+	parent := newTestMetricsCounterStore(t)
+	parent.path = child.path
+	parent.store.path = child.path
+	child.snap.Control.Set = 5
+	parent.snap.Control.Set = 10
+	child.store.write = func(path string, data []byte, perm os.FileMode) error {
+		if err := parent.store.flush(); err == nil {
+			t.Error("parent flush succeeded while the child held the transaction")
+		}
+		if err := parent.store.catchUp(); err == nil {
+			t.Error("parent catch-up succeeded while the child held the transaction")
+		}
+		return writeMetricsCounterFileAtomic(path, data, perm)
+	}
+	if err := child.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := parent.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := child.store.catchUp(); err != nil {
+		t.Fatal(err)
+	}
+	if got := child.readFile(t).Control.Set; got != 15 {
+		t.Fatalf("stored set = %d, want 15", got)
+	}
+}
+
+func TestMetricsCounterFailedWriteKeepsDelta(t *testing.T) {
+	parent := newTestMetricsCounterStore(t)
+	child := newTestMetricsCounterStore(t)
+	child.store.path = parent.path
+	parent.snap.Control.Set = 10
+	parent.setProxy(7, minerMetricsProxyCounters{TotalRx: 10})
+	child.snap.Control.Set = 5
+	child.setProxy(7, minerMetricsProxyCounters{TotalRx: 5})
+
+	write := child.store.write
+	failed := errors.New("injected write failure")
+	child.store.write = func(string, []byte, os.FileMode) error { return failed }
+	if err := child.store.flush(); !errors.Is(err, failed) {
+		t.Fatalf("flush error = %v, want %v", err, failed)
+	}
+	if err := parent.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	child.store.write = write
+	for range 2 {
+		if err := child.store.flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := parent.readFile(t)
+	if file.Control.Set != 15 || file.Proxies[7].TotalRx != 15 {
+		t.Fatalf("stored set = %d, proxy rx = %d, want 15 each", file.Control.Set, file.Proxies[7].TotalRx)
+	}
+}
+
+func TestMetricsCounterCatchUpRetirementDoesNotDouble(t *testing.T) {
+	child := newTestMetricsCounterStore(t)
+	parent := newTestMetricsCounterStore(t)
+	parent.path = child.path
+	parent.store.path = child.path
+	parent.setProxy(7, minerMetricsProxyCounters{TotalRx: 10})
+	if err := parent.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := child.store.catchUp(); err != nil {
+		t.Fatal(err)
+	}
+	delete(parent.snap.Proxies, 7)
+	parent.advance(metricsCounterProxyRetention + time.Second)
+	if err := parent.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := child.store.catchUp(); err != nil {
+		t.Fatal(err)
+	}
+	if got := child.store.retiredTotals(nil).TotalRx; got != 10 {
+		t.Fatalf("retired total = %d, want 10", got)
+	}
+}
+
+func TestMetricsCounterLiveProxySurvivesForeignRetirement(t *testing.T) {
+	parent := newTestMetricsCounterStore(t)
+	parent.setProxy(7, minerMetricsProxyCounters{TotalRx: 10})
+	if err := parent.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	child := swapMetricsCounterStore(t, parent.path)
+	resetControlRuntimeForTest()
+	t.Cleanup(resetControlRuntimeForTest)
+	registry := bandwidth.NewRegistry()
+	controlRuntime.setBandwidthRegistry(registry)
+	live := registry.Register(7)
+	if err := child.catchUp(); err != nil {
+		t.Fatal(err)
+	}
+
+	parent.setProxy(7, minerMetricsProxyCounters{TotalRx: 15})
+	if err := parent.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	delete(parent.snap.Proxies, 7)
+	parent.advance(metricsCounterProxyRetention + time.Second)
+	if err := parent.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	live.TotalRx.Add(5)
+	if err := child.flush(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := child.catchUp(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := parent.readFile(t)
+	if file.Retired.TotalRx != 15 || file.Proxies[7].TotalRx != 5 {
+		t.Fatalf("stored retired = %d, active = %d, want 15 and 5", file.Retired.TotalRx, file.Proxies[7].TotalRx)
+	}
+	if got := live.TotalRx.Load() + child.retiredTotals(map[int]struct{}{7: {}}).TotalRx; got != 20 {
+		t.Fatalf("aggregate = %d, want 20", got)
+	}
+}
+
+func TestMetricsCounterLoadsOldRetirementFormat(t *testing.T) {
+	h := newTestMetricsCounterStore(t)
+	raw := []byte(`{"version":1,"control":{"set":4},"retired":{"TotalRx":17},"proxies":{"7":{"total_rx":3,"last_seen_unix":1700000000}}}`)
+	if err := os.WriteFile(h.path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.restore(); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.store.retiredTotals(nil).TotalRx; got != 20 {
+		t.Fatalf("old file total = %d, want 20", got)
+	}
+	if err := h.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	file := h.readFile(t)
+	if file.Retired.TotalRx != 17 || file.Proxies[7].TotalRx != 3 || file.Control.Set != 4 {
+		t.Fatalf("old totals changed: %+v", file)
+	}
+}
+
+// The record of retired proxies follows the same retention window as the live
+// map, so a churning node cannot grow the file without limit. The aggregate
+// keeps the traffic.
+func TestMetricsCounterRetiredRecordExpires(t *testing.T) {
+	h := newTestMetricsCounterStore(t)
+	h.setProxy(7, minerMetricsProxyCounters{TotalRx: 10})
+	if err := h.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	delete(h.snap.Proxies, 7)
+	h.advance(metricsCounterProxyRetention + time.Second)
+	if err := h.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.readFile(t).RetiredByProxy[7].TotalRx; got != 10 {
+		t.Fatalf("retired record rx = %d, want 10", got)
+	}
+	h.advance(metricsCounterProxyRetention + time.Second)
+	if err := h.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	file := h.readFile(t)
+	if len(file.RetiredByProxy) != 0 || file.Retired.TotalRx != 10 {
+		t.Fatalf("records = %d, aggregate rx = %d, want 0 and 10", len(file.RetiredByProxy), file.Retired.TotalRx)
+	}
+	if got := h.store.retiredTotals(nil).TotalRx; got != 10 {
+		t.Fatalf("retired total = %d, want 10", got)
+	}
+}
+
+func TestMetricsCounterRetiredRecordIsCapped(t *testing.T) {
+	h := newTestMetricsCounterStore(t)
+	for index := range metricsCounterProxyMaxEntries + 5 {
+		h.setProxy(index, minerMetricsProxyCounters{TotalRx: 1})
+	}
+	if err := h.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	clear(h.snap.Proxies)
+	h.advance(metricsCounterProxyRetention + time.Second)
+	if err := h.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	file := h.readFile(t)
+	if len(file.RetiredByProxy) != metricsCounterProxyMaxEntries {
+		t.Fatalf("records = %d, want %d", len(file.RetiredByProxy), metricsCounterProxyMaxEntries)
+	}
+	if want := uint64(metricsCounterProxyMaxEntries + 5); file.Retired.TotalRx != want {
+		t.Fatalf("aggregate rx = %d, want %d", file.Retired.TotalRx, want)
+	}
+}
+
+// A final save has no later tick, so it waits out a short save by the other
+// process.
+func TestMetricsCounterFinalFlushWaitsForTheLock(t *testing.T) {
+	h := newTestMetricsCounterStore(t)
+	h.snap.Control.Set = 3
+	release, err := acquireFileLock(h.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waits := 0
+	h.store.wait = func(time.Duration) {
+		waits++
+		if waits == 2 {
+			release()
+		}
+	}
+	if err := h.store.flushFinal(); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.readFile(t).Control.Set; waits != 2 || got != 3 {
+		t.Fatalf("waits = %d, stored set = %d, want 2 and 3", waits, got)
+	}
+}
+
+// A stuck lock holder cannot hold up shutdown.
+func TestMetricsCounterFinalFlushGivesUp(t *testing.T) {
+	h := newTestMetricsCounterStore(t)
+	release, err := acquireFileLock(h.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	var waited time.Duration
+	h.store.wait = func(d time.Duration) { waited += d }
+	if err := h.store.flushFinal(); !errors.Is(err, errMetricsCountersBusy) {
+		t.Fatalf("error = %v, want busy", err)
+	}
+	if waited != metricsCounterFinalLockWait {
+		t.Fatalf("waited %s, want %s", waited, metricsCounterFinalLockWait)
+	}
+}
+
+// retiredWhileLive returns a store that still holds slot 7 live after another
+// writer retired it, and that other writer.
+func retiredWhileLive(t *testing.T) (holder, other *testMetricsCounterStore) {
+	t.Helper()
+	holder = newTestMetricsCounterStore(t)
+	other = newTestMetricsCounterStore(t)
+	other.path = holder.path
+	other.store.path = holder.path
+	holder.setProxy(7, minerMetricsProxyCounters{TotalRx: 10})
+	if err := holder.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	other.advance(metricsCounterProxyRetention + time.Second)
+	if err := other.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	holder.advance(metricsCounterProxyRetention + time.Second)
+	if err := holder.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	return holder, other
+}
+
+// Rebuilding a damaged store must not count a live slot's retired bytes twice.
+func TestMetricsCounterRebuildAfterRetirementDoesNotDouble(t *testing.T) {
+	holder, _ := retiredWhileLive(t)
+	if err := os.WriteFile(holder.path, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	file := holder.readFile(t)
+	if got := file.Retired.TotalRx + file.Proxies[7].TotalRx; got != 10 {
+		t.Fatalf("stored total = %d, want 10", got)
+	}
+}
+
+// An expired record must not make a slot that is still live count its retired
+// bytes a second time.
+func TestMetricsCounterExpiredRecordKeepsLiveOverlap(t *testing.T) {
+	holder, other := retiredWhileLive(t)
+	// The first pass retires the entry the holder wrote back, the second
+	// expires its record.
+	for range 2 {
+		other.advance(metricsCounterProxyRetention + time.Second)
+		if err := other.store.flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(other.readFile(t).RetiredByProxy); n != 0 {
+		t.Fatalf("records = %d, want the record expired", n)
+	}
+	holder.advance(2 * metricsCounterProxyRetention)
+	if err := holder.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := holder.store.retiredTotals(map[int]struct{}{7: {}}).TotalRx; got != 0 {
+		t.Fatalf("retired total beside the live slot = %d, want 0", got)
+	}
+	if got := holder.store.retiredTotals(nil).TotalRx; got < 10 {
+		t.Fatalf("retired total = %d, want the aggregate kept", got)
 	}
 }

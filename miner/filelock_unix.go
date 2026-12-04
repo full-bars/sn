@@ -27,11 +27,19 @@ const fileLockSuffix = ".lock"
 // release must be called when the caller is done (idempotently safe: flock
 // LOCK_UN on a closed descriptor is an error, so callers call it once).
 func acquireFileLock(path string) (func(), error) {
+	return lockFile(path, unix.LOCK_EX)
+}
+
+func tryFileLock(path string) (func(), error) {
+	return lockFile(path, unix.LOCK_EX|unix.LOCK_NB)
+}
+
+func lockFile(path string, flags int) (func(), error) {
 	f, err := os.OpenFile(path+fileLockSuffix, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open file lock: %w", err)
 	}
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
+	if err := unix.Flock(int(f.Fd()), flags); err != nil {
 		f.Close()
 		return nil, fmt.Errorf("flock: %w", err)
 	}
