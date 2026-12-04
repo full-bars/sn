@@ -10,7 +10,7 @@
 > [!NOTE]
 > `claim-daemon` and `claim-daemon-v2` are subcommands of the miner image's `provider` (`ghcr.io/full-bars/sn:miner`).
 
-`provider claim-daemon` (v1) and `provider claim-daemon-v2` (v2) keep Subnet 25 claims submitted as epochs finalize, so an operator who wants automation does not have to run `provider claim` by hand (claiming is optional and not urgent). Each daemon reads one strict YAML config file, drives its own claim queue under the config's state directory, and reconciles already signed transactions after a restart. For the wider subnet workflow, see [Bittensor operations](https://github.com/full-bars/sn/wiki/Bittensor-Operations).
+`provider claim-daemon` (v1) submits epoch claims as epochs finalize. `provider claim-daemon-v2` (v2) polls finalized accounts and claims when their balance reaches the threshold. Both automate optional claims. Each daemon reads one strict YAML config file, drives its own claim queue under the config's state directory, and reconciles already signed transactions after a restart. For the wider subnet workflow, see [Bittensor operations](https://github.com/full-bars/sn/wiki/Bittensor-Operations).
 
 ## What the daemons do
 
