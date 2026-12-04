@@ -122,13 +122,13 @@ Colors use a lit-on-dark palette on every color theme (`default`, `neon` and the
 
 | State | Truecolor | xterm 256 | ANSI 16 |
 | --- | --- | --- | --- |
-| up, UDP ok | `#87FB67` | `119` | `10` |
-| up, UDP unchecked | `#4C9A3A` | `71` | `2` |
-| up, no UDP (`no_relay`, `mismatch`) | `#EFF7BB` | `229` | `11` |
-| connecting | `#0099FF` | `33` | `12` |
-| dropped | `#007ACC` | `32` | `6` |
-| parked | `#4B5563` | `240` | `7` dim |
-| dead | `#1C232B` | `235` | `8` |
+| up, UDP ok | ![#87FB67](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/87fb67.png) `#87FB67` | `119` | `10` |
+| up, UDP unchecked | ![#4C9A3A](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/4c9a3a.png) `#4C9A3A` | `71` | `2` |
+| up, no UDP (`no_relay`, `mismatch`) | ![#EFF7BB](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/eff7bb.png) `#EFF7BB` | `229` | `11` |
+| connecting | ![#0099FF](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/0099ff.png) `#0099FF` | `33` | `12` |
+| dropped | ![#007ACC](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/007acc.png) `#007ACC` | `32` | `6` |
+| parked | ![#4B5563](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/4b5563.png) `#4B5563` | `240` | `7` dim |
+| dead | ![#1C232B](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/1c232b.png) `#1C232B` | `235` | `8` |
 
 The up shades brighten slightly with throughput. `NO_COLOR`, the mono theme, the ASCII theme and the colorblind theme keep their own symbols and colors.
 
@@ -138,12 +138,12 @@ Press `h` to switch the Proxies heatmap from the health layer to the IPv6 layer,
 
 | IPv6 state | Truecolor | xterm 256 | ANSI 16 |
 | --- | --- | --- | --- |
-| yes, UDP ok | `#0099FF` | `33` | `12` |
-| yes, UDP unchecked | `#2F6F9F` | `25` | `4` |
-| yes, no UDP | `#EFF7BB` | `229` | `11` |
-| no | `#5B6674` | `242` | `7` |
-| unknown or not probed | `#16324D` | `17` | `6` |
-| dead | `#1C232B` | `235` | `8` |
+| yes, UDP ok | ![#0099FF](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/0099ff.png) `#0099FF` | `33` | `12` |
+| yes, UDP unchecked | ![#2F6F9F](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/2f6f9f.png) `#2F6F9F` | `25` | `4` |
+| yes, no UDP | ![#EFF7BB](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/eff7bb.png) `#EFF7BB` | `229` | `11` |
+| no | ![#5B6674](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/5b6674.png) `#5B6674` | `242` | `7` |
+| unknown or not probed | ![#16324D](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/16324d.png) `#16324D` | `17` | `6` |
+| dead | ![#1C232B](https://raw.githubusercontent.com/full-bars/sn/main/docs/images/swatches/1c232b.png) `#1C232B` | `235` | `8` |
 
 The legend under the grid switches to `yes`, `no`, `unknown` and `not probed` counts. The IPv6 UDP split is drawn only when a proxy carries an IPv6 UDP verdict, so a pool with no such measurement shows the counts alone. On a panel 12 rows or taller, two rows under the grid carry the IPv6 UDP row, which reads `not probed` when nothing was measured, beside the dead count. Hit testing, the per-proxy popup and the `m` menu keep working in both layers.
 
