@@ -333,9 +333,9 @@ func TestHandoffDrainParentKeepsRetryingWhileTheSuccessorServes(t *testing.T) {
 	}
 }
 
-// A candidate that exits cleanly has finished its own drain, which means it
-// handed over to a later process that is serving. The parent must keep its
-// unsaved totals and keep retrying, as it does with a live candidate.
+// A candidate that exits cleanly may have handed over to a later process that
+// is serving. The parent cannot rule that out, so it must keep its unsaved
+// totals and keep retrying, as it does with a live candidate.
 func TestHandoffDrainParentKeepsRetryingAfterTheCandidateExitsCleanly(t *testing.T) {
 	testExtenderState(t)
 	resetLifetimeFoldState(t)

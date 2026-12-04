@@ -533,9 +533,10 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		}
 
 		candidateDied := false
-		// candidateFailed separates a crash from a clean exit. A candidate that
-		// exits cleanly has finished its own drain, so a later process may be
-		// serving. Only a failed one leaves nothing behind for certain.
+		// candidateFailed separates a crash from a clean exit. A clean exit can
+		// follow a later handover or a deliberate stop, and the parent cannot
+		// tell them apart. Only a failed candidate leaves nothing behind for
+		// certain, so only that one bounds the retries.
 		candidateFailed := false
 		select {
 		case <-time.After(HotSwapDrainTimeout):
