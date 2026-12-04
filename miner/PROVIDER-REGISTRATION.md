@@ -125,7 +125,14 @@ startup admission before any provider served exits with
 `providerStartupRefusedExitCode` (1) so a supervisor restarts rather than
 reading a refused startup as a clean completion.
 Admission failures offer a closed `startup_recovery_required` message with flag
-and custody guidance before the existing bounded diagnostic drain. When the
+and custody guidance before the existing bounded diagnostic drain. A refusal for
+the network's client allowance is not a custody fault: it reports
+`client_limit_refused` with the server's own sentence and says the custody is
+intact. A provider install declares provide intent, which the server exempts
+from that allowance, so when the durable versioned registration is refused with
+`client_limit` creation falls back once to the legacy provide-intent mint; the
+refusal bound nothing, so the slot still ends with exactly one client.
+When the
 diagnostic destination itself was refused (a stdout redirected to a regular
 file cannot promise a bounded write), the recovery message and the automatic
 legacy import's decisions are still written to stderr. Unavailable output
