@@ -1314,7 +1314,6 @@ func (o *hotSwapControlSocketOwner) start() error {
 	return nil
 }
 
-// quiesce closes this process's control socket once, if it still owns one.
 // listening reports whether this process currently holds the control socket.
 func (o *hotSwapControlSocketOwner) listening() bool {
 	o.mu.Lock()
@@ -1322,6 +1321,7 @@ func (o *hotSwapControlSocketOwner) listening() bool {
 	return o.closer != nil
 }
 
+// quiesce closes this process's control socket once, if it still owns one.
 func (o *hotSwapControlSocketOwner) quiesce() {
 	o.mu.Lock()
 	defer o.mu.Unlock()

@@ -457,6 +457,16 @@ func TestHandoffDrainParentStartsTheBudgetWhenTheServingProcessStops(t *testing.
 
 // The real check: no listener means nothing serves, and a listener that
 // answers as a provider means something does.
+// An answer from our own listener says nothing about anyone else.
+func TestSuccessorServingIgnoresOurOwnListener(t *testing.T) {
+	prev := getActiveHotSwapControlSocket()
+	t.Cleanup(func() { setActiveHotSwapControlSocket(prev) })
+	setActiveHotSwapControlSocket(&hotSwapControlSocketOwner{closer: func() {}})
+	if successorServing() {
+		t.Fatal("our own listening socket was read as a serving successor")
+	}
+}
+
 func TestSuccessorServingNeedsAnAnsweringControlSocket(t *testing.T) {
 	testExtenderState(t)
 	if successorServing() {
