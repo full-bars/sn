@@ -70,11 +70,14 @@ An operator passes both with `--mainnet-runtime-authority=<absolute path>` and
 
 ## When the runtime changes
 
-Every runtime upgrade stops `provider fleet` writes and status until a new
-document is reviewed and published: no runtime is auto-adopted. Until then each
-command exits 1 with "no reviewed fleet runtime authority document is published
-for the chain's current runtime" and a link here, as it does before the first
-document is published. Mainnet went from
+Every runtime upgrade stops `provider fleet` writes and status until a document
+that covers the new runtime is passed: no runtime is auto-adopted. Until then
+each command exits 1 and names the document's runtime next to the runtime the
+chain runs, then asks for the document for the chain's runtime, with the list of
+published documents at the end of the message. It does not claim a document for
+that runtime is published. If a document matches the chain but the build cannot
+consume the runtime's metadata shape, the message asks for a newer build instead
+and says that a new document will not help. Mainnet went from
 runtime 475 at launch on 2026-10-08 to 486 by 2026-10-26, so plan the review to
 follow each upstream release. The `urnetwork-mainnet-fleet-runtime-authority-v2` catalog
 (`miner/fleet_runtime_catalog.go`) lists up to 8 reviewed runtimes with the

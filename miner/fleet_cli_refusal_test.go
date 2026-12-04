@@ -24,8 +24,6 @@ import (
 	"github.com/urfoundation/sn/protocol"
 )
 
-const fleetCliTestNoDocument = "no reviewed fleet runtime authority document is published for the chain's current runtime"
-
 // The command cannot know what is published; a missing flag names the input.
 const fleetCliTestRequiredDocument = "the fleet runtime authority document is required"
 
@@ -157,8 +155,8 @@ func TestFleetCliRefusesUnusableAuthorityDocument(t *testing.T) {
 }
 
 // Past the document, a failed runtime version read and a runtime the document
-// doesn't name are words through Run too. Only the second says no reviewed
-// document covers the chain's runtime: a failed read is not an upgrade.
+// doesn't name are words through Run too. Only the second names both runtimes
+// and asks for the next document: a failed read is not an upgrade.
 func TestFleetCliRefusesStatusAfterDial(t *testing.T) {
 	for _, c := range []struct {
 		name     string
@@ -177,12 +175,12 @@ func TestFleetCliRefusesStatusAfterDial(t *testing.T) {
 				}
 			},
 			wants:    []string{"synthetic runtime version outage"},
-			unwanted: fleetCliTestNoDocument,
+			unwanted: "you need the document for runtime",
 		},
 		{
 			name:   "runtime upgraded",
 			change: func(fixture *fleetMainnetTestFixture) { fixture.version.SpecVersion++ },
-			wants:  []string{fleetCliTestNoDocument + ", synthetic-subtensor 8002, or the one given is out of date", fleetCliTestReadme, "unreviewed identity synthetic-subtensor/8002/1/1"},
+			wants:  []string{"the authority document is for runtime synthetic-subtensor 8001, but the chain runs runtime synthetic-subtensor 8002: you need the document for runtime synthetic-subtensor 8002", fleetCliTestReadme, "unreviewed identity synthetic-subtensor/8002/1/1"},
 		},
 	} {
 		fixture := newFleetMainnetTestFixture(t)

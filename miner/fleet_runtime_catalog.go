@@ -73,6 +73,16 @@ func (self *fleetMainnetRuntimeAuthority) artifactIdentities() []crv4.RuntimeArt
 	return identities
 }
 
+// Names the runtime versions a refusal may quote back, in document order.
+func (self *fleetMainnetRuntimeAuthority) artifactVersions() []crv4.RuntimeVersionIdentity {
+	identities := self.artifactIdentities()
+	versions := make([]crv4.RuntimeVersionIdentity, 0, len(identities))
+	for _, identity := range identities {
+		versions = append(versions, identity.Version)
+	}
+	return versions
+}
+
 // Purpose refusal is local to this operation. No source data or completed
 // custody is changed; another readable capability can still use the same owner.
 func (self *fleetMainnetRuntimeAuthority) authenticateFor(ctx context.Context, chain *crv4.Chain, block types.Hash, purpose crv4.FleetRuntimePurpose) (crv4.AuthenticatedRuntimeArtifact, error) {
@@ -93,7 +103,9 @@ func (self *fleetMainnetRuntimeAuthority) authenticateFor(ctx context.Context, c
 				return crv4.AuthenticatedRuntimeArtifact{}, fmt.Errorf("fleet runtime %d has no reviewed %s capability", artifact.Version.SpecVersion, purpose)
 			}
 			if err := crv4.ValidateFleetRuntimeMetadata(artifact.Metadata, purpose); err != nil {
-				return crv4.AuthenticatedRuntimeArtifact{}, err
+				// The document and the chain agree on the artifact, so only a
+				// build that knows this runtime's consumed shapes can proceed.
+				return crv4.AuthenticatedRuntimeArtifact{}, &fleetRuntimeBuildUnsupportedError{Version: artifact.Version, purpose: purpose, cause: err}
 			}
 			return artifact, ctx.Err()
 		}

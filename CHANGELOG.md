@@ -35,6 +35,10 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 - **Lifetime recovery.** A failed journal replay falls back to the stored totals instead of starting from zero, and a backward clock correction no longer drops live clients or rewrites their timestamps during replay.
 - **A failed proxy removal reload trigger is reported.** A removal whose reload trigger could not be written during the debounce window now returns the error instead of reporting success.
 
+### Changed
+
+- **Mainnet fleet runtime refusals say which runtime the chain runs and what to do next.** A missing authority document still names both flags. A document for another runtime names the document's runtime next to the chain's, then asks for the document for the chain's runtime without claiming one is published. When the document matches a runtime this build cannot consume, the message asks for a newer build and says a different document will not help. A document whose bytes, digest or fields are wrong stays a file problem.
+
 ## [v2026.12.2-1114265350-sn] - 2026-12-02
 
 Changes after `v2026.11.20-1103642930-sn`. Notes: `releases/v2026.12.2-1114265350-sn.md`.

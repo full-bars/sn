@@ -244,8 +244,11 @@ func TestFleetStatusNamesRuntimeNoDocumentCovers(t *testing.T) {
 	if err == nil || !errors.As(err, &unreviewed) || unreviewed.Version.SpecVersion != 8002 {
 		t.Fatalf("status did not refuse the unreviewed runtime: %v", err)
 	}
-	if !strings.HasPrefix(err.Error(), fleetCliTestNoDocument+", synthetic-subtensor 8002, or the one given is out of date") || !strings.Contains(err.Error(), "\n  See "+fleetMainnetRuntimeAuthorityReadme+"\n") {
+	if !strings.HasPrefix(err.Error(), "the authority document is for runtime synthetic-subtensor 8001, but the chain runs runtime synthetic-subtensor 8002: you need the document for runtime synthetic-subtensor 8002, passed with --mainnet-runtime-authority=<absolute path> --mainnet-runtime-authority-sha256=<its SHA-256>\n  See "+fleetMainnetRuntimeAuthorityReadme+"\n") {
 		t.Fatalf("refusal does not say what to do: %v", err)
+	}
+	if strings.Count(err.Error(), fleetMainnetRuntimeAuthorityReadme) != 1 || strings.Contains(err.Error(), "is published") {
+		t.Fatalf("refusal repeats the link or claims a document is published: %v", err)
 	}
 	if fixture.count("eth_call") != 0 {
 		t.Fatal("refused status reached the coordinator")
@@ -269,8 +272,8 @@ func TestExplainFleetMainnetRuntimeRefusalNamesOnlyMainnetUpgrades(t *testing.T)
 		{chainId: 964},
 	} {
 		got := explainFleetMainnetRuntimeRefusal(&protocol.FleetManifest{ChainID: c.chainId}, c.err)
-		var refusal *fleetRuntimeAuthorityError
-		if errors.As(got, &refusal) != c.explain || (!c.explain && got != c.err) || (c.explain && !errors.Is(got, c.err)) {
+		var mismatch *fleetRuntimeDocumentMismatchError
+		if errors.As(got, &mismatch) != c.explain || (!c.explain && got != c.err) || (c.explain && (!errors.Is(got, c.err) || mismatch.Observed != unreviewed.Version)) {
 			t.Errorf("chain %d, %v: got %v", c.chainId, c.err, got)
 		}
 	}

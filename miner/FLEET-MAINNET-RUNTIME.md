@@ -20,12 +20,19 @@ for the external approval process. Do not obtain it automatically from the
 endpoint or from a newly generated observation.
 
 Without a usable document a command refuses before it reads a key or reaches a
-network, and a document that doesn't name the runtime an endpoint reports is
+network, and a document that doesn't cover the runtime an endpoint reports is
 refused at that read. Either way the command prints why, with a link to the list
-of published documents, and exits 1. With no document given, or a runtime past
-the document's, the message starts "no reviewed fleet runtime authority document
-is published for the chain's current runtime". Every `provider fleet` refusal is
-a message and exit 1, never a panic.
+of published documents, and exits 1. Every `provider fleet` refusal is a message
+and exit 1, never a panic. The message separates the cases:
+
+- No document given: it names both flags and the link.
+- The document is for another runtime: it names the document's runtime and the
+  runtime the chain runs, and asks for the document for that runtime. It does
+  not claim one is published.
+- The document matches the chain but this build cannot consume the runtime's
+  consumed metadata shape (catalog form only): it says a newer build is needed
+  and that a different document will not help.
+- The document's bytes, digest or fields are wrong: it stays a file problem.
 
 The document is a strict JSON object, at most 16 KiB, with these fields:
 
