@@ -30,3 +30,14 @@ func TestClientPrivacyDoesNotPersistClientDigest(t *testing.T) {
 		t.Fatal("provider state contains a client digest")
 	}
 }
+
+func TestClientPrivacyKeepsLatestPacketTime(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	tracker := newClientIdentityTracker("")
+	tracker.now = func() time.Time { return now }
+	tracker.Observe("client", now)
+	tracker.Observe("client", now.Add(-2*time.Hour))
+	if got := tracker.Snapshot(now).Hour; got != 1 {
+		t.Fatalf("hour count = %d, want 1 after an older packet", got)
+	}
+}
