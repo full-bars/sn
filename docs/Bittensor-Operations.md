@@ -19,13 +19,13 @@
 |---|---|---|
 | What it is | Your nodes earn inside URnetwork's shared pool. | You get your own seat (UID) on the subnet. |
 | What you do | Sign the consent once. | A long setup with keys, a fleet file, a burn and per-node binding. See [Head Tier](https://github.com/full-bars/sn/wiki/Bittensor-Head-Tier). |
-| How you are scored | By the work your nodes do in the pool: usage weighted by quality, with quality kept between 0.75 and 1.0. | By how many different IP ranges (/29 IPv4, /48 IPv6) your nodes served traffic through. |
-| How you are paid | Credited to your coldkey every epoch (7 days). A claim moves it to your wallet. | Paid directly to your hotkey every tempo (about 72 minutes). No claim. |
+| How you are scored | By eligible completed usage. Validators use usage and measured quality to weight operator pools. | By how many different IP ranges (/29 IPv4, /48 IPv6) your nodes served traffic through. |
+| How you are paid | Eligible earnings accrue by epoch (about 7 days). After settlement, a claim moves them to your wallet. | Paid directly to your hotkey every tempo (about 72 minutes). No claim. |
 | Where the money waits | In the settlement vault contract (`STSettlementVault` for v1, `STSettlementVault2` for v2). | Nowhere. It is paid by the network. |
 | Up-front cost | None. | A registration burn plus gas, and you can lose the seat. |
 | Earnings promise | None is promised. A share that rounds to zero pays nothing. | None is promised. The seat can be lost. |
 
-If your head seat is lost, your nodes fall back to the pool. A node earns in only one tier at a time.
+A node earns in only one tier at a time. A binding to a live head UID that is active at either epoch boundary excludes the node from that epoch’s pool payout. If the head seat is lost, the node can return to the pool.
 
 ## Claims, explained simply
 
@@ -55,7 +55,7 @@ Options on that binary:
 - `provider wallet sign [<coldkey_ss58>] [--port=<port>] [--no-open]`. Leave the address out to choose the account on the page.
 - No browser: `provider wallet challenge <coldkey_ss58>` prints the exact text (it signs nothing). Sign it elsewhere, then run `provider wallet set <coldkey_ss58> --message="<text>" --signature=<hex>`. Quote the message: it contains spaces and shell-significant characters, and an unquoted copy is split or altered, which makes a valid signature fail verification.
 - `provider wallet set <coldkey_ss58> --coldkey_seed_file=<path>` signs from a seed file. Use it only on your own computer, never on a node.
-- `--wallet-from-epoch=<e> --wallet-through-epoch=<e>` pick an exact window. It spans at most 65,536 epochs. A newer consent must start at a later epoch than the one it replaces.
+- `--wallet-from-epoch=<e> --wallet-through-epoch=<e>` pick an exact window. The tool refuses a shortened window or a start more than two epochs ahead unless you set `URNETWORK_WALLET_ALLOW_ODD_INTERVAL=1`. These checks cannot prevent every gap. The window spans at most 65,536 epochs. A newer consent must start at a later epoch than the one it replaces.
 
 ### What this fork's own commands do
 
