@@ -2,7 +2,6 @@ package miner
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -38,24 +37,26 @@ func TestUniqueClientsRolling1hAnd24hAndLifetime(t *testing.T) {
 
 	at := t0.Add(25 * time.Hour)
 	snap := tr.Snapshot(at)
-	if snap.Lifetime != 4 || snap.Day != 3 || snap.Hour != 2 {
-		t.Fatalf("snapshot = %+v, want Lifetime=4 Day=3 Hour=2", snap)
+	// D came back after more than a day, so it counts a second time.
+	if snap.Lifetime != 5 || snap.Day != 3 || snap.Hour != 2 {
+		t.Fatalf("snapshot = %+v, want Lifetime=5 Day=3 Hour=2", snap)
 	}
 
-	// Reload from bbolt in a fresh tracker and verify exact persistence.
+	// A fresh tracker keeps the count. Which clients they were is not saved, so
+	// its windows start empty.
 	reloaded := newClientIdentityTracker(dir)
 	reloaded.now = func() time.Time { return at }
 	reloaded.initialize()
 	rsnap := reloaded.Snapshot(at)
-	if rsnap.Lifetime != 4 || rsnap.Day != 3 || rsnap.Hour != 2 {
-		t.Fatalf("reloaded snapshot = %+v, want Lifetime=4 Day=3 Hour=2", rsnap)
+	if rsnap.Lifetime != 5 || rsnap.Day != 0 || rsnap.Hour != 0 {
+		t.Fatalf("reloaded snapshot = %+v, want Lifetime=5 Day=0 Hour=0", rsnap)
 	}
 
-	// Advance another 2 hours: C and D fall out of 1h window, B falls out of 24h window.
+	// Two hours on, the first tracker's windows have aged.
 	later := at.Add(2 * time.Hour) // t0 + 27h (B was at +20h -> still in 24h; C/D outside 1h)
-	lsnap := reloaded.Snapshot(later)
-	if lsnap.Lifetime != 4 || lsnap.Day != 3 || lsnap.Hour != 0 {
-		t.Fatalf("later snapshot = %+v, want Lifetime=4 Day=3 Hour=0", lsnap)
+	lsnap := tr.Snapshot(later)
+	if lsnap.Lifetime != 5 || lsnap.Day != 3 || lsnap.Hour != 0 {
+		t.Fatalf("later snapshot = %+v, want Lifetime=5 Day=3 Hour=0", lsnap)
 	}
 }
 
@@ -397,21 +398,8 @@ func TestUniqueClientsSnapshotResetConsistency(t *testing.T) {
 	}
 }
 
-func TestUniqueClientsResetClearsThrottleAndDigestTogether(t *testing.T) {
-	// Pick a client ID whose key-cache shard precedes its digest shard so an
-	// unsynchronized clearAllShards sweeps keys before seen.
-	var targetID string
-	for i := 0; i < 10000; i++ {
-		cand := fmt.Sprintf("client-overlap-%05d", i)
-		sum := sha256.Sum256([]byte(cand))
-		if keyCacheShardIndex(cand) < 16 && sum[0] > 240 {
-			targetID = cand
-			break
-		}
-	}
-	if targetID == "" {
-		t.Fatal("failed to find client ID with key shard < digest shard")
-	}
+func TestUniqueClientsResetKeepsTheSameSecondObservation(t *testing.T) {
+	const targetID = "client-overlap"
 
 	now := time.Date(2026, 12, 2, 11, 0, 0, 0, time.UTC)
 	tr := newClientIdentityTracker("")
@@ -540,8 +528,7 @@ func TestClientIdentityTrackerBackwardClockCorrection(t *testing.T) {
 		t.Fatalf("before re-observation = %+v, want lifetime=1 hour=0 day=0", before)
 	}
 
-	// Re-observing at the corrected wall time replaces the future stamp in
-	// memory and in bbolt.
+	// Re-observing at the corrected wall time replaces the future stamp.
 	tr.Observe("clock-client", corrected)
 	tr.Flush()
 
@@ -550,17 +537,11 @@ func TestClientIdentityTrackerBackwardClockCorrection(t *testing.T) {
 		t.Fatalf("after re-observation = %+v, want lifetime=1 hour=1 day=1", after)
 	}
 
-	// Reload from bbolt and confirm the persisted timestamp is corrected, not future.
 	reloaded := newClientIdentityTracker(dir)
 	reloaded.now = func() time.Time { return corrected }
 	reloaded.initialize()
-	rsnap := reloaded.Snapshot(corrected)
-	if rsnap.Lifetime != 1 || rsnap.Hour != 1 || rsnap.Day != 1 {
-		t.Fatalf("reloaded at corrected time = %+v, want lifetime=1 hour=1 day=1", rsnap)
-	}
-	expired := reloaded.Snapshot(corrected.Add(65 * time.Minute))
-	if expired.Lifetime != 1 || expired.Hour != 0 || expired.Day != 1 {
-		t.Fatalf("reloaded after 65m = %+v, want lifetime=1 hour=0 day=1", expired)
+	if rsnap := reloaded.Snapshot(corrected); rsnap.Lifetime != 1 {
+		t.Fatalf("reloaded at corrected time = %+v, want lifetime=1", rsnap)
 	}
 
 	// A small out-of-order duplicate within skew must not regress last-seen.
@@ -570,42 +551,6 @@ func TestClientIdentityTrackerBackwardClockCorrection(t *testing.T) {
 	jsnap := reloaded.Snapshot(t0.Add(time.Hour - 10*time.Second))
 	if jsnap.Hour != 1 {
 		t.Fatalf("small duplicate regressed last-seen: hour=%d, want 1", jsnap.Hour)
-	}
-}
-
-// mergeLoaded can replace a clock-ahead seen stamp with the client's real,
-// older last sighting. It kept the recent copy of the ahead stamp, and
-// Snapshot skips an ahead stamp only until the clock reaches it: the client
-// then counted in the 1h and 24h windows with no observation behind it.
-func TestUniqueClientsMergeLoadedDropsTheReplacedAheadStamp(t *testing.T) {
-	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-	ahead := now.Add(2 * time.Hour)
-	tr := newClientIdentityTracker("")
-	tr.now = func() time.Time { return now }
-
-	tr.Observe("replaced-client", ahead)
-	if got := tr.Snapshot(now).Day; got != 0 {
-		t.Fatalf("ahead stamp counted before the clock reached it: day=%d, want 0", got)
-	}
-
-	// The load replaces the ahead stamp with the client's real last sighting,
-	// two days old and outside the day window.
-	digest := sha256.Sum256([]byte(normalizeClientSourceID("replaced-client")))
-	tr.mergeLoaded(map[[32]byte]int64{digest: now.Add(-48 * time.Hour).Unix()}, now)
-	if got := tr.Snapshot(now).Lifetime; got != 1 {
-		t.Fatalf("lifetime=%d, want 1", got)
-	}
-	if got := tr.Snapshot(ahead).Day; got != 0 {
-		t.Fatalf("the replaced ahead stamp counted once the clock reached it: day=%d, want 0", got)
-	}
-
-	// A replacement inside the day window still counts.
-	recentID := "recent-client"
-	tr.Observe(recentID, ahead)
-	recentDigest := sha256.Sum256([]byte(normalizeClientSourceID(recentID)))
-	tr.mergeLoaded(map[[32]byte]int64{recentDigest: now.Add(-time.Hour).Unix()}, now)
-	if got := tr.Snapshot(now).Day; got != 1 {
-		t.Fatalf("day=%d, want 1 (the replacement inside the window)", got)
 	}
 }
 
@@ -651,22 +596,5 @@ func TestUniqueClientsCorrectedSightingBelowTheFloorDropsTheAheadStamp(t *testin
 	tr.Observe(id, t0)
 	if snap := tr.Snapshot(ahead); snap.Lifetime != 1 || snap.Day != 0 || snap.Hour != 0 {
 		t.Fatalf("after the correction: %+v, want lifetime=1 day=0 hour=0", snap)
-	}
-}
-
-// A store loaded while the clock runs ahead leaves entries out of the rolling
-// map. Once the clock is corrected they are inside their windows again.
-func TestUniqueClientsLoadDuringAClockStepKeepsTheWindows(t *testing.T) {
-	t0 := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
-	ahead := t0.Add(36 * time.Hour)
-	tr := newClientIdentityTracker("")
-	tr.now = func() time.Time { return ahead }
-	digest := sha256.Sum256([]byte(normalizeClientSourceID("11111111-1111-1111-1111-111111111111")))
-	tr.mergeLoaded(map[[32]byte]int64{digest: t0.Unix()}, ahead)
-	if snap := tr.Snapshot(t0.Add(time.Minute)); snap.Lifetime != 1 || snap.Day != 1 || snap.Hour != 1 {
-		t.Fatalf("after the correction: %+v, want lifetime=1 day=1 hour=1", snap)
-	}
-	if snap := tr.Snapshot(ahead); snap.Day != 0 || snap.Hour != 0 {
-		t.Fatalf("at the ahead time: %+v, want day=0 hour=0", snap)
 	}
 }

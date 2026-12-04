@@ -222,7 +222,10 @@ func TestLifetimeHandoffConcurrentParentDrainAndSuccessorWrites(t *testing.T) {
 	wantClas := uint64(rounds)
 	wantBill := uint64(1000 + rounds*100 + rounds*200)
 	wantMoved := uint64(3000 + rounds*250 + rounds*500)
-	wantClients := 2 + rounds + rounds // shared-a, shared-b, rounds parent-only, rounds successor-only
+	// shared-a and shared-b before the handoff, each round's two new clients, and
+	// shared-b again in the successor, which cannot know the parent saw it.
+	wantClients := 3 + rounds + rounds
+	wantRecent := 1 + rounds // what the successor itself saw
 
 	pqe, clas, up, _, _, _, bill := successorTraffic.Snapshot()
 	_, moved := successorTraffic.TrafficTotals()
@@ -231,8 +234,8 @@ func TestLifetimeHandoffConcurrentParentDrainAndSuccessorWrites(t *testing.T) {
 			pqe, clas, up, bill, moved, wantPQE, wantClas, wantBill, wantMoved)
 	}
 	csnap := successorClients.Snapshot(now.Add(time.Minute))
-	if csnap.Lifetime != wantClients || csnap.Day != wantClients || csnap.Hour != wantClients {
-		t.Fatalf("successor clients = %+v, want %d/%d/%d", csnap, wantClients, wantClients, wantClients)
+	if csnap.Lifetime != wantClients || csnap.Day != wantRecent || csnap.Hour != wantRecent {
+		t.Fatalf("successor clients = %+v, want %d/%d/%d", csnap, wantClients, wantRecent, wantRecent)
 	}
 
 	// No ephemeral handoff delta files should remain on disk.
@@ -270,8 +273,8 @@ func TestLifetimeHandoffConcurrentParentDrainAndSuccessorWrites(t *testing.T) {
 	restartedClients.now = func() time.Time { return now.Add(2 * time.Minute) }
 	restartedClients.initialize()
 	rsnap := restartedClients.Snapshot(now.Add(2 * time.Minute))
-	if rsnap.Lifetime != wantClients || rsnap.Day != wantClients || rsnap.Hour != wantClients {
-		t.Fatalf("restarted clients = %+v, want %d/%d/%d", rsnap, wantClients, wantClients, wantClients)
+	if rsnap.Lifetime != wantClients || rsnap.Day != 0 || rsnap.Hour != 0 {
+		t.Fatalf("restarted clients = %+v, want %d/0/0", rsnap, wantClients)
 	}
 }
 
@@ -437,7 +440,8 @@ func TestLifetimeHandoffResetEpochReplaysDrainDeltas(t *testing.T) {
 	if len(journals) != 2 {
 		t.Fatalf("got %d journals, want 2", len(journals))
 	}
-	// Replay twice: traffic is retained, while clients use the reset boundary.
+	// Replay twice: traffic is retained. The parent had not seen the reset, so its
+	// count cannot be ordered against it and is dropped.
 	successorTraffic.refresh()
 	successorClients.refresh()
 	for path, data := range journals {
@@ -454,8 +458,8 @@ func TestLifetimeHandoffResetEpochReplaysDrainDeltas(t *testing.T) {
 		t.Fatalf("post-reset traffic = pqe:%d bill:%d moved:%d, want 7/10096/89073", pqe, bill, moved)
 	}
 	csnap := successorClients.Snapshot(now.Add(15 * time.Second))
-	if csnap.Lifetime != 2 || csnap.Day != 2 || csnap.Hour != 2 {
-		t.Fatalf("post-reset clients = %+v, want 2/2/2", csnap)
+	if csnap.Lifetime != 1 || csnap.Day != 1 || csnap.Hour != 1 {
+		t.Fatalf("post-reset clients = %+v, want 1/1/1", csnap)
 	}
 }
 
@@ -528,12 +532,15 @@ func TestLifetimeCorruptRecordsDegradeToZeroAndWarnOnce(t *testing.T) {
 		t.Fatalf("after corrupt client recovery: lifetime=%d, want 2", got)
 	}
 
-	// Corrupt handoff files were quarantined (preserved with .corrupt suffix).
+	// A corrupt traffic file is set aside. A corrupt client file is removed,
+	// because it may name clients.
 	if _, err := os.Stat(badTraffic + ".corrupt"); err != nil {
 		t.Fatalf("bad traffic handoff not quarantined: %v", err)
 	}
-	if _, err := os.Stat(badClients + ".corrupt"); err != nil {
-		t.Fatalf("bad client handoff not quarantined: %v", err)
+	for _, path := range []string{badClients, badClients + ".corrupt"} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("bad client handoff kept: %v", err)
+		}
 	}
 
 	// Verify warn-once log lines.
@@ -566,36 +573,19 @@ func TestLifetimeCorruptRecordsDegradeToZeroAndWarnOnce(t *testing.T) {
 		}
 	})
 
-	// 4. Corrupt key/value entry inside lifetime_clients bucket is skipped with one warning while keeping valid entries.
+	// 4. A damaged entry in the records of an earlier build is not counted.
 	t.Run("corrupt_client_bucket_entry", func(t *testing.T) {
 		testExtenderState(t)
-		logBuf.Reset()
-		s, err := openProviderStoreForProcess()
-		if err != nil {
-			t.Fatal(err)
-		}
-		d := filepath.Dir(lifetimeMetricsPath())
-		ct1 := newClientIdentityTracker(d)
-		ct1.now = func() time.Time { return now }
-		ct1.Observe("good-client", now)
-		ct1.Flush()
-
-		if err := s.update(func(tx *bbolt.Tx) error {
-			cb := tx.Bucket([]byte(providerStoreBucketLifetimeClients))
-			return cb.Put([]byte("short-key"), []byte("bad"))
+		putOldClientRecords(t, "good-client")
+		if err := providerStoreInstance().update(func(tx *bbolt.Tx) error {
+			return tx.Bucket([]byte(providerStoreBucketLifetimeClients)).Put([]byte("short-key"), []byte("bad"))
 		}); err != nil {
 			t.Fatal(err)
 		}
-
-		ct2 := newClientIdentityTracker(d)
-		ct2.now = func() time.Time { return now }
-		ct2.initialize()
-		ct2.refresh()
-		if got := ct2.Snapshot(now).Lifetime; got != 1 {
-			t.Fatalf("valid client must survive corrupt entry: lifetime=%d, want 1", got)
-		}
-		if count := strings.Count(logBuf.String(), "corrupt unique-client entry"); count != 1 {
-			t.Fatalf("expected exactly 1 corrupt entry warning, got %d:\n%s", count, logBuf.String())
+		tracker := testClientsTracker(filepath.Dir(lifetimeMetricsPath()), now)
+		tracker.initialize()
+		if got := tracker.Snapshot(now).Lifetime; got != 1 {
+			t.Fatalf("count = %d, want 1", got)
 		}
 	})
 }
@@ -760,10 +750,7 @@ func TestLifetimeClientsCommitProceedsWhenAppliedJournalUnlinkFails(t *testing.T
 	dir := filepath.Dir(lifetimeMetricsPath())
 	now := time.Date(2026, 12, 2, 14, 0, 0, 0, time.UTC)
 
-	seed := newClientIdentityTracker("")
-	seed.Observe("journal-client", now)
-	deltas := seed.collectDirty()
-	j, err := newLifetimeClientsJournal(deltas, 0)
+	j, err := testClientsJournal(0, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -817,7 +804,7 @@ func TestLifetimeClientsRetryRecoveryOnIdleSuccessor(t *testing.T) {
 
 	drain := newClientIdentityTracker("")
 	drain.Observe("drain-client", now.Add(time.Second))
-	j, err := newLifetimeClientsJournal(drain.collectDirty(), 0)
+	j, err := testClientsJournal(0, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -850,7 +837,7 @@ func TestLifetimeClientsRetryRecoveryOnIdleSuccessor(t *testing.T) {
 	if got := successor.Snapshot(now.Add(20 * time.Second)).Lifetime; got != 2 {
 		t.Fatalf("after idle replay retry: lifetime=%d, want 2", got)
 	}
-	if successor.MaybeFlush(now.Add(2 * time.Minute)) {
+	if successor.MaybeFlush(now.Add(40 * time.Second)) {
 		t.Fatal("idle successor must stop flushing once replay succeeded")
 	}
 }
@@ -1464,8 +1451,8 @@ func TestLifetimeClientJournalReplayKeepsTheCurrentResetGeneration(t *testing.T)
 	successor := newClientIdentityTracker(dir)
 	successor.now = func() time.Time { return corrected }
 	successor.initialize()
-	if got := successor.Snapshot(corrected); got.Lifetime != 1 || got.Day != 1 {
-		t.Fatalf("successor after replay = lifetime %d day %d, want 1/1", got.Lifetime, got.Day)
+	if got := successor.Snapshot(corrected).Lifetime; got != 1 {
+		t.Fatalf("successor after replay = %d, want 1", got)
 	}
 
 	// The journal's generation, not the clock read at replay, decides. A
@@ -1480,8 +1467,8 @@ func TestLifetimeClientJournalReplayKeepsTheCurrentResetGeneration(t *testing.T)
 	repaired := reset.Add(30 * time.Minute)
 	successor.now = func() time.Time { return repaired }
 	successor.refresh()
-	if got := successor.Snapshot(repaired); got.Lifetime != 2 || got.Day != 2 {
-		t.Fatalf("successor after a clock-aware replay = lifetime %d day %d, want 2/2", got.Lifetime, got.Day)
+	if got := successor.Snapshot(repaired).Lifetime; got != 2 {
+		t.Fatalf("successor after a second replay = %d, want 2", got)
 	}
 
 	// A journal from an older reset generation must not restore an entry the
@@ -1494,7 +1481,7 @@ func TestLifetimeClientJournalReplayKeepsTheCurrentResetGeneration(t *testing.T)
 	}
 	older := newClientIdentityTracker("")
 	older.Observe("pre-reset-generation-client", corrected)
-	journal, err := newLifetimeClientsJournal(older.collectDirty(), 1)
+	journal, err := testClientsJournal(1, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1504,37 +1491,6 @@ func TestLifetimeClientJournalReplayKeepsTheCurrentResetGeneration(t *testing.T)
 	successor.refresh()
 	if got := successor.Snapshot(repaired).Lifetime; got != 0 {
 		t.Fatalf("an older generation's journal restored %d clients, want 0", got)
-	}
-}
-
-func TestLifetimeClientJournalReplayCorrectsFutureTimestamp(t *testing.T) {
-	testExtenderState(t)
-	dir := filepath.Dir(lifetimeMetricsPath())
-	now := time.Date(2026, 12, 2, 15, 0, 0, 0, time.UTC)
-	tr := newClientIdentityTracker(dir)
-	tr.now = func() time.Time { return now }
-	tr.Observe("client", now.Add(2*time.Hour))
-	tr.Flush()
-	parent := newClientIdentityTracker("")
-	parent.Observe("client", now)
-	j, err := newLifetimeClientsJournal(parent.collectDirty(), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := publishLifetimeClientsJournal(dir, j); err != nil {
-		t.Fatal(err)
-	}
-	if applyErr, cleanupErr := tr.replayClientJournalsLocked(providerStoreInstance(), dir, now); applyErr != nil || cleanupErr != nil {
-		t.Fatalf("replay: %v %v", applyErr, cleanupErr)
-	}
-	if got := tr.Snapshot(now).Day; got != 1 {
-		t.Fatalf("live replay count=%d, want 1", got)
-	}
-	restarted := newClientIdentityTracker(dir)
-	restarted.now = func() time.Time { return now }
-	restarted.initialize()
-	if got := restarted.Snapshot(now).Day; got != 1 {
-		t.Fatalf("reloaded replay count=%d, want 1", got)
 	}
 }
 
@@ -1606,7 +1562,7 @@ func TestLifetimeClientsJournalRemovalReportsSyncFailure(t *testing.T) {
 	now := time.Now()
 	source := newClientIdentityTracker("")
 	source.Observe("client", now)
-	j, err := newLifetimeClientsJournal(source.collectDirty(), 0)
+	j, err := testClientsJournal(0, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

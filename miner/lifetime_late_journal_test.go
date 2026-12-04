@@ -22,9 +22,7 @@ func TestLifetimeLateJournalReconcilesOnIdleSuccessor(t *testing.T) {
 	if _, err := publishLifetimeJournal(dir, traffic); err != nil {
 		t.Fatal(err)
 	}
-	parent := newClientIdentityTracker("")
-	parent.Observe("late-client", now)
-	clients, err := newLifetimeClientsJournal(parent.collectDirty(), 0)
+	clients, err := testClientsJournal(0, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

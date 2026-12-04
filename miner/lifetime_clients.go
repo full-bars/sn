@@ -1,31 +1,19 @@
 package miner
 
-// lifetime_clients.go tracks distinct source client IDs observed while serving
-// traffic and persists them in provider_state.db (bbolt).
+// How many remote clients the miner served. Client IDs stay in memory and are
+// dropped 24 hours after their last observation. The provider state store and
+// the hot swap handoff files hold counts and dates only, so neither records
+// which clients used this miner.
 //
-// Storage layout inside provider_state.db:
-//   - bucket "state", key "lifetime_clients_meta": JSON metadata carrying
-//     schema version, tracking start timestamp (Since), monotonic ResetEpoch,
-//     and a bounded set of already-replayed hotswap handoff delta IDs.
-//   - bucket "lifetime_clients": raw 32-byte SHA-256(lowercase(source_id)) ->
-//     8-byte big-endian int64 unix last-seen timestamp. Raw client IDs are
-//     never written to disk, and flushes only write dirty keys (O(dirty) puts)
-//     rather than rewriting the whole client set.
-//
-// During a hotswap drain after provider_state.db is released to the successor
-// (errProviderStoreReleased), the draining parent publishes ephemeral
-// idempotent handoff delta files (lifetime-clients-delta-<id>.json) which the
-// bbolt owner replays transactionally and deletes.
+// The count is of sightings: a client counts again when it returns after 24
+// hours without a contract, or after a restart.
 
 import (
-	"crypto/sha256"
-	"encoding/binary"
-	"encoding/hex"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
-	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,10 +27,17 @@ import (
 
 const (
 	clientTrackerShards        = 256
-	clientKeyCacheMaxPerShd    = 64
 	clientIdentityFlushEvery   = 10 * time.Second
+	clientIdentityPruneEvery   = time.Minute
+	clientIdentityRetention    = 24 * time.Hour
 	clientIdentityClockSkewSec = 60
 	zeroClientIDString         = "00000000-0000-0000-0000-000000000000"
+
+	// A temporary handoff file this old was left by a crash. A younger one may
+	// still be on its way to a rename by a draining parent.
+	clientHandoffTempAge = time.Hour
+
+	lifetimeClientsJournalVersion = 2
 )
 
 // clientIdentityStampAhead reports whether storedUnix is far enough ahead of
@@ -57,8 +52,7 @@ func clientIdentityStampAhead(storedUnix, atUnix int64) bool {
 // process's own clock has been corrected below the boundary, an observation
 // stamped by that clock is new rather than pre-reset residue. Only a timestamp
 // the corrected clock cannot vouch for (outside the skew window around it) is
-// still rejected. Journal replay keeps its own persisted boundary, so a
-// pre-reset entry still cannot return through that path.
+// still rejected.
 func resetCutoffRejectsObservation(since, at, now time.Time) bool {
 	if since.IsZero() || !at.Before(since) {
 		return false
@@ -70,51 +64,36 @@ func resetCutoffRejectsObservation(since, at, now time.Time) bool {
 	return at.Before(now.Add(-skew)) || at.After(now.Add(skew))
 }
 
-// journalClientObservationRejects reports whether a journaled observation must
-// be dropped at replay. A journal carries the reset generation that admitted its
-// entries, and the live path can admit a timestamp below the boundary after a
-// backward clock correction. So a current-generation journal is kept as it was
-// counted, whatever the clock reads at replay; an older generation's entries
-// are pre-reset residue and never return. A journal written before the field
-// existed decodes as generation zero and stays subject to the boundary.
-func journalClientObservationRejects(meta lifetimeClientsMeta, journalEpoch uint64, tsUnix int64) bool {
-	if meta.ResetEpoch == 0 || meta.Since.IsZero() || tsUnix >= meta.Since.Unix() {
-		return false
-	}
-	return journalEpoch != meta.ResetEpoch
-}
-
+// lifetimeClientsMeta is the whole saved client state.
 type lifetimeClientsMeta struct {
-	Version    int                `json:"version"`
-	Since      time.Time          `json:"since"`
-	ResetEpoch uint64             `json:"reset_epoch,omitempty"`
-	Applied    lifetimeAppliedMap `json:"applied,omitempty"`
+	Version    int       `json:"version"`
+	Since      time.Time `json:"since"`
+	ResetEpoch uint64    `json:"reset_epoch,omitempty"`
+	// Count is absent until the records of earlier builds have been counted.
+	// An older build also drops it when it rewrites this value.
+	Count   *uint64            `json:"count,omitempty"`
+	Applied lifetimeAppliedMap `json:"applied,omitempty"`
 }
 
+func (m lifetimeClientsMeta) count() uint64 {
+	if m.Count == nil {
+		return 0
+	}
+	return *m.Count
+}
+
+// lifetimeClientsJournal carries the clients a draining parent found after it
+// released the store.
 type lifetimeClientsJournal struct {
-	Version     int              `json:"version"`
-	ID          string           `json:"id"`
-	ClientEpoch uint64           `json:"client_epoch,omitempty"`
-	Clients     map[string]int64 `json:"clients"`
-}
-
-type cachedClientKey struct {
-	digest   [32]byte
-	lastUnix int64
+	Version     int    `json:"version"`
+	ID          string `json:"id"`
+	ClientEpoch uint64 `json:"client_epoch,omitempty"`
+	Found       uint64 `json:"found"`
 }
 
 type clientIdentityShard struct {
-	keysMu sync.Mutex
-	keys   map[string]cachedClientKey
-
-	mu     sync.Mutex
-	seen   map[[32]byte]int64
-	recent map[[32]byte]int64
-	dirty  map[[32]byte]int64
-	// recentFloor is the highest day cutoff this shard has evicted at. A
-	// snapshot asking for a window that starts before it is a clock that ran
-	// ahead and came back, so `recent` no longer holds what that window needs.
-	recentFloor int64
+	mu   sync.Mutex
+	seen map[string]int64 // client ID to the Unix second it was last observed
 }
 
 type clientIdentitySnapshotCache struct {
@@ -126,25 +105,28 @@ type clientIdentitySnapshotCache struct {
 type clientIdentityTracker struct {
 	shards [clientTrackerShards]clientIdentityShard
 
+	found     atomic.Uint64
 	gen       atomic.Uint64
 	published atomic.Pointer[clientIdentitySnapshotCache]
 
-	// resetMu coordinates Observe and Snapshot (RLock) against Reset (Lock)
-	// so throttle keys, digests and reset metadata flip atomically.
+	// resetMu coordinates Observe and Snapshot (RLock) against a reset (Lock)
+	// so the clients, the count and the reset metadata change together.
 	resetMu sync.RWMutex
 
 	metaMu     sync.RWMutex
 	since      time.Time
 	resetEpoch uint64
+	committed  uint64 // the saved count, or the count handed to a journal
+	counted    uint64 // the part of found already in committed
 
 	flushMu        sync.Mutex
 	dir            string
 	useProcessDir  bool
 	flushEvery     time.Duration
 	lastFlush      time.Time
+	lastPrune      time.Time
 	initialized    bool
 	replayDone     bool
-	metaPersisted  bool
 	cleanupPending bool
 	pendingFile    *lifetimeClientsJournal
 
@@ -152,10 +134,9 @@ type clientIdentityTracker struct {
 	openStore func() (*providerStore, error)
 	now       func() time.Time
 
-	warnMu           sync.Mutex
-	warnedCorrupt    bool
-	warnedCorruptRow bool
-	warnedStoreErr   bool
+	warnMu         sync.Mutex
+	warnedCorrupt  bool
+	warnedStoreErr bool
 }
 
 func newProcessClientIdentityTracker() *clientIdentityTracker {
@@ -216,16 +197,6 @@ func (c *clientIdentityTracker) warnCorruptMetaOnce(err error) {
 	tlog("⚠️ [lifetime] corrupt unique-client metadata in %s; degrading to zero: %v\n", providerStoreFileName, err)
 }
 
-func (c *clientIdentityTracker) warnCorruptEntryOnce(count int) {
-	c.warnMu.Lock()
-	defer c.warnMu.Unlock()
-	if c.warnedCorruptRow {
-		return
-	}
-	c.warnedCorruptRow = true
-	tlog("⚠️ [lifetime] skipped %d corrupt unique-client entry(ies) in %s\n", count, providerStoreFileName)
-}
-
 func (c *clientIdentityTracker) warnStoreErrOnce(err error) {
 	c.warnMu.Lock()
 	defer c.warnMu.Unlock()
@@ -248,21 +219,19 @@ func normalizeClientSourceID(raw string) string {
 	return s
 }
 
-func keyCacheShardIndex(norm string) uint8 {
+func (c *clientIdentityTracker) shardFor(id string) *clientIdentityShard {
 	h := fnv.New32a()
-	_, _ = h.Write([]byte(norm))
-	return uint8(h.Sum32())
+	_, _ = h.Write([]byte(id))
+	return &c.shards[uint8(h.Sum32())]
 }
 
 // Observe records activity from a remote client source ID at the given time.
-// Repeat observations for the same ID within the same second are throttled
-// ahead of SHA-256 and never dirty the shard.
 func (c *clientIdentityTracker) Observe(clientID string, at time.Time) {
 	if c == nil {
 		return
 	}
-	norm := normalizeClientSourceID(clientID)
-	if norm == "" {
+	id := normalizeClientSourceID(clientID)
+	if id == "" {
 		return
 	}
 
@@ -273,78 +242,36 @@ func (c *clientIdentityTracker) Observe(clientID string, at time.Time) {
 		at = c.clockNow()
 	}
 	c.metaMu.RLock()
-	resetEpoch := c.resetEpoch
-	since := c.since
+	resetEpoch, since := c.resetEpoch, c.since
 	c.metaMu.RUnlock()
 	if resetEpoch > 0 && resetCutoffRejectsObservation(since, at, c.clockNow()) {
 		return
 	}
 	atUnix := at.Unix()
 
-	cacheShard := &c.shards[keyCacheShardIndex(norm)]
-	cacheShard.keysMu.Lock()
-	cached, ok := cacheShard.keys[norm]
-	stale := ok && clientIdentityStampAhead(cached.lastUnix, atUnix)
-	if ok && !stale && atUnix <= cached.lastUnix {
-		cacheShard.keysMu.Unlock()
-		return
-	}
-	var digest [32]byte
-	if ok {
-		digest = cached.digest
-		cached.lastUnix = atUnix
-		cacheShard.keys[norm] = cached
-	} else {
-		digest = sha256.Sum256([]byte(norm))
-		if cacheShard.keys == nil {
-			cacheShard.keys = make(map[string]cachedClientKey, 16)
-		} else if len(cacheShard.keys) >= clientKeyCacheMaxPerShd {
-			clear(cacheShard.keys)
-		}
-		cacheShard.keys[norm] = cachedClientKey{digest: digest, lastUnix: atUnix}
-	}
-	cacheShard.keysMu.Unlock()
-
-	c.recordDigest(digest, atUnix, true)
-}
-
-func (c *clientIdentityTracker) recordDigest(digest [32]byte, atUnix int64, markDirty bool) {
-	s := &c.shards[digest[0]]
+	s := c.shardFor(id)
 	s.mu.Lock()
-	prev, exists := s.seen[digest]
-	stale := exists && clientIdentityStampAhead(prev, atUnix)
-	if exists && !stale && prev >= atUnix {
-		s.mu.Unlock()
-		return
+	defer s.mu.Unlock()
+	last, known := s.seen[id]
+	if known && !clientIdentityStampAhead(last, atUnix) {
+		if atUnix <= last {
+			return
+		}
+		if atUnix-last >= int64(clientIdentityRetention/time.Second) {
+			known = false // back after a day without a contract
+		}
 	}
 	if s.seen == nil {
-		s.seen = make(map[[32]byte]int64, 16)
+		s.seen = make(map[string]int64, 16)
 	}
-	s.seen[digest] = atUnix
-	if s.recent == nil {
-		s.recent = make(map[[32]byte]int64, 16)
+	s.seen[id] = atUnix
+	if !known {
+		c.found.Add(1)
 	}
-	// A stamp below the high-water cutoff is outside the day window already,
-	// so it must not enter the map Snapshot counts from.
-	// It still replaces any ahead stamp the map holds for this client.
-	if atUnix >= s.recentFloor {
-		s.recent[digest] = atUnix
-	} else {
-		delete(s.recent, digest)
-	}
-	if markDirty {
-		if s.dirty == nil {
-			s.dirty = make(map[[32]byte]int64, 8)
-		}
-		if prevDirty, exists := s.dirty[digest]; !exists || atUnix > prevDirty || clientIdentityStampAhead(prevDirty, atUnix) {
-			s.dirty[digest] = atUnix
-		}
-	}
-	s.mu.Unlock()
 	c.gen.Add(1)
 }
 
-// Snapshot returns lifetime distinct source IDs and rolling 1h/24h counts.
+// Snapshot returns the client count and the rolling 1h and 24h counts.
 func (c *clientIdentityTracker) Snapshot(now time.Time) snapshotUniqueClients {
 	if c == nil {
 		return snapshotUniqueClients{}
@@ -363,43 +290,18 @@ func (c *clientIdentityTracker) Snapshot(now time.Time) snapshotUniqueClients {
 	}
 
 	hourCutoff := now.Add(-time.Hour).Unix()
-	dayCutoff := now.Add(-24 * time.Hour).Unix()
-
-	var lifetime, hour, day int
+	dayCutoff := now.Add(-clientIdentityRetention).Unix()
+	var hour, day int
 	for i := range c.shards {
 		s := &c.shards[i]
 		s.mu.Lock()
-		lifetime += len(s.seen)
-		if dayCutoff >= s.recentFloor {
-			for k, ts := range s.recent {
-				if ts < dayCutoff {
-					delete(s.recent, k)
-					continue
-				}
-				if clientIdentityStampAhead(ts, nowSec) {
-					continue
-				}
-				day++
-				if ts >= hourCutoff {
-					hour++
-				}
+		for _, ts := range s.seen {
+			if ts < dayCutoff || clientIdentityStampAhead(ts, nowSec) {
+				continue
 			}
-			if dayCutoff > s.recentFloor {
-				s.recentFloor = dayCutoff
-			}
-		} else {
-			// A forward clock step evicted entries this window still needs, so
-			// count from the full last-seen set instead of the evicted map.
-			for _, ts := range s.seen {
-				if clientIdentityStampAhead(ts, nowSec) {
-					continue
-				}
-				if ts >= dayCutoff {
-					day++
-				}
-				if ts >= hourCutoff {
-					hour++
-				}
+			day++
+			if ts >= hourCutoff {
+				hour++
 			}
 		}
 		s.mu.Unlock()
@@ -407,166 +309,93 @@ func (c *clientIdentityTracker) Snapshot(now time.Time) snapshotUniqueClients {
 
 	c.metaMu.RLock()
 	since := c.since
+	lifetime := c.committed + c.found.Load() - c.counted
 	c.metaMu.RUnlock()
 	if since.IsZero() {
 		since = now.UTC()
 	}
 
-	snap := snapshotUniqueClients{
-		Lifetime: lifetime,
-		Hour:     hour,
-		Day:      day,
-		Since:    since,
-	}
+	snap := snapshotUniqueClients{Lifetime: int(lifetime), Hour: hour, Day: day, Since: since}
 	if c.gen.Load() == gen {
-		c.published.Store(&clientIdentitySnapshotCache{
-			gen:  gen,
-			sec:  nowSec,
-			snap: snap,
-		})
+		c.published.Store(&clientIdentitySnapshotCache{gen: gen, sec: nowSec, snap: snap})
 	}
 	return snap
 }
 
-func (c *clientIdentityTracker) collectDirty() map[[32]byte]int64 {
-	var out map[[32]byte]int64
+// prune forgets clients without a contract for a day.
+func (c *clientIdentityTracker) prune(now time.Time) {
+	cutoff := now.Add(-clientIdentityRetention).Unix()
 	for i := range c.shards {
 		s := &c.shards[i]
 		s.mu.Lock()
-		if len(s.dirty) > 0 {
-			if out == nil {
-				out = make(map[[32]byte]int64, len(s.dirty))
+		for id, ts := range s.seen {
+			if ts < cutoff {
+				delete(s.seen, id)
 			}
-			for k, ts := range s.dirty {
-				out[k] = ts
-			}
-			clear(s.dirty)
-		}
-		s.mu.Unlock()
-	}
-	return out
-}
-
-func (c *clientIdentityTracker) restoreDirty(deltas map[[32]byte]int64) {
-	for digest, ts := range deltas {
-		s := &c.shards[digest[0]]
-		s.mu.Lock()
-		if s.dirty == nil {
-			s.dirty = make(map[[32]byte]int64, 8)
-		}
-		if prev, exists := s.dirty[digest]; !exists || (ts > prev && !clientIdentityStampAhead(ts, prev)) {
-			s.dirty[digest] = ts
 		}
 		s.mu.Unlock()
 	}
 }
 
-func (c *clientIdentityTracker) hasDirty() bool {
+// forgetBefore drops clients last seen before cutoff and reports how many. The
+// caller holds resetMu.
+func (c *clientIdentityTracker) forgetBefore(cutoff int64) (dropped uint64) {
 	for i := range c.shards {
 		s := &c.shards[i]
 		s.mu.Lock()
-		n := len(s.dirty)
-		s.mu.Unlock()
-		if n > 0 {
-			return true
+		for id, ts := range s.seen {
+			if ts < cutoff {
+				delete(s.seen, id)
+				dropped++
+			}
 		}
+		s.mu.Unlock()
 	}
-	return false
+	return dropped
 }
 
-// pendingClientCount reports how many client records still wait for
-// persistence: dirty entries in the shards plus any entries captured in an
-// unpublished handoff journal. Counts only, so it is safe in a log line.
+// uncounted is how many found clients are not yet saved or handed over.
+func (c *clientIdentityTracker) uncounted() uint64 {
+	c.metaMu.RLock()
+	defer c.metaMu.RUnlock()
+	return c.found.Load() - c.counted
+}
+
+// pendingClientCount reports how many clients still wait to be saved.
 func (c *clientIdentityTracker) pendingClientCount() int {
 	if c == nil {
 		return 0
 	}
 	c.flushMu.Lock()
 	defer c.flushMu.Unlock()
-	n := 0
-	for i := range c.shards {
-		s := &c.shards[i]
-		s.mu.Lock()
-		n += len(s.dirty)
-		s.mu.Unlock()
-	}
+	n := c.uncounted()
 	if c.pendingFile != nil {
-		n += len(c.pendingFile.Clients)
+		n += c.pendingFile.Found
 	}
-	return n
+	return int(n)
 }
 
-func (c *clientIdentityTracker) mergeLoaded(entries map[[32]byte]int64, now time.Time) {
-	if len(entries) == 0 {
-		return
-	}
-	dayCutoff := now.Add(-24 * time.Hour).Unix()
-	changed := false
-	for digest, ts := range entries {
-		s := &c.shards[digest[0]]
-		s.mu.Lock()
-		if prev, exists := s.seen[digest]; !exists || ts > prev || (clientIdentityStampAhead(prev, now.Unix()) && !clientIdentityStampAhead(ts, now.Unix())) {
-			if s.seen == nil {
-				s.seen = make(map[[32]byte]int64, 16)
-			}
-			s.seen[digest] = ts
-			if ts >= dayCutoff && ts >= s.recentFloor {
-				if s.recent == nil {
-					s.recent = make(map[[32]byte]int64, 16)
-				}
-				s.recent[digest] = ts
-			} else {
-				// The replacement is outside the day window, so the recent
-				// copy of the replaced stamp must go with it: Snapshot skips an
-				// ahead stamp only until the clock reaches it, and would then
-				// count a client nothing has observed.
-				delete(s.recent, digest)
-				// Leaving an entry out of recent is an eviction at this
-				// cutoff, so a corrected clock must count from seen.
-				if ts < dayCutoff && dayCutoff > s.recentFloor {
-					s.recentFloor = dayCutoff
-				}
-			}
-			changed = true
-		}
-		s.mu.Unlock()
-	}
-	if changed {
-		c.gen.Add(1)
-	}
-}
-
-func (c *clientIdentityTracker) clearAllShards() {
-	for i := range c.shards {
-		s := &c.shards[i]
-		s.keysMu.Lock()
-		clear(s.keys)
-		s.keysMu.Unlock()
-		s.mu.Lock()
-		clear(s.seen)
-		clear(s.recent)
-		clear(s.dirty)
-		// Nothing has been evicted yet, so no window is ahead of the maps.
-		s.recentFloor = math.MinInt64
-		s.mu.Unlock()
-	}
-	c.gen.Add(1)
-	c.published.Store(nil)
-}
-
-func (c *clientIdentityTracker) currentEpoch() uint64 {
-	c.metaMu.RLock()
-	defer c.metaMu.RUnlock()
-	return c.resetEpoch
-}
-
-func (c *clientIdentityTracker) setMeta(since time.Time, epoch uint64) {
+// adopt takes the saved state, after this process added taken found clients to
+// it. A reset made by another process drops everything not yet saved: it cannot
+// be told apart from what was found before the reset.
+func (c *clientIdentityTracker) adopt(meta lifetimeClientsMeta, taken uint64) {
+	c.resetMu.Lock()
+	defer c.resetMu.Unlock()
 	c.metaMu.Lock()
-	if !since.IsZero() {
-		c.since = since.UTC()
+	defer c.metaMu.Unlock()
+	if meta.ResetEpoch != c.resetEpoch {
+		if meta.ResetEpoch > c.resetEpoch {
+			c.forgetBefore(meta.Since.Unix())
+		}
+		c.counted = c.found.Load()
+	} else {
+		c.counted += taken
 	}
-	c.resetEpoch = epoch
-	c.metaMu.Unlock()
+	c.resetEpoch = meta.ResetEpoch
+	c.committed = meta.count()
+	if !meta.Since.IsZero() {
+		c.since = meta.Since.UTC()
+	}
 	c.gen.Add(1)
 	c.published.Store(nil)
 }
@@ -611,20 +440,27 @@ func (c *clientIdentityTracker) prepareHandoff() error {
 	return c.writeLocked()
 }
 
+// MaybeFlush saves on its throttle. Once a minute it also forgets old clients
+// and removes anything an older build wrote since.
 func (c *clientIdentityTracker) MaybeFlush(now time.Time) bool {
 	if c == nil {
 		return false
 	}
 	c.flushMu.Lock()
 	defer c.flushMu.Unlock()
+	sweep := c.lastPrune.IsZero() || now.Sub(c.lastPrune) >= clientIdentityPruneEvery
+	if sweep {
+		c.prune(now)
+		c.lastPrune = now
+	}
 	if c.effectiveDir() == "" {
 		return false
 	}
 	needsRecovery := !c.initialized || !c.replayDone
-	if !c.hasDirty() && c.pendingFile == nil && !needsRecovery && !c.cleanupPending {
+	if !sweep && c.uncounted() == 0 && c.pendingFile == nil && !needsRecovery && !c.cleanupPending {
 		return false
 	}
-	if !needsRecovery && !c.lastFlush.IsZero() && now.Sub(c.lastFlush) < c.flushEvery {
+	if !sweep && !needsRecovery && !c.lastFlush.IsZero() && now.Sub(c.lastFlush) < c.flushEvery {
 		return false
 	}
 	if err := c.writeLocked(); err != nil {
@@ -643,7 +479,7 @@ func (c *clientIdentityTracker) FlushErr() error {
 	if c.effectiveDir() == "" {
 		return nil
 	}
-	if !c.hasDirty() && c.pendingFile == nil && c.initialized && c.replayDone && !c.cleanupPending {
+	if c.uncounted() == 0 && c.pendingFile == nil && c.initialized && c.replayDone && !c.cleanupPending {
 		return nil
 	}
 	return c.writeLocked()
@@ -656,25 +492,27 @@ func (c *clientIdentityTracker) Flush() {
 }
 
 func (c *clientIdentityTracker) publishPendingClientJournalLocked(dir string) error {
-	for c.pendingFile != nil || c.hasDirty() {
+	for {
 		if c.pendingFile == nil {
-			dirty := c.collectDirty()
-			if len(dirty) == 0 {
-				break
+			n := c.uncounted()
+			if n == 0 {
+				return nil
 			}
-			j, jerr := newLifetimeClientsJournal(dirty, c.currentEpoch())
-			if jerr != nil {
-				c.restoreDirty(dirty)
-				return jerr
+			id, err := newHandoffID()
+			if err != nil {
+				return err
 			}
-			c.pendingFile = &j
+			c.metaMu.Lock()
+			c.pendingFile = &lifetimeClientsJournal{Version: lifetimeClientsJournalVersion, ID: id, ClientEpoch: c.resetEpoch, Found: n}
+			c.counted += n
+			c.committed += n
+			c.metaMu.Unlock()
 		}
-		if _, perr := publishLifetimeClientsJournal(dir, *c.pendingFile); perr != nil {
-			return perr
+		if _, err := publishLifetimeClientsJournal(dir, *c.pendingFile); err != nil {
+			return err
 		}
 		c.pendingFile = nil
 	}
-	return nil
 }
 
 func (c *clientIdentityTracker) flushForHandoffFallback() error {
@@ -684,7 +522,7 @@ func (c *clientIdentityTracker) flushForHandoffFallback() error {
 	c.flushMu.Lock()
 	defer c.flushMu.Unlock()
 	dir := c.effectiveDir()
-	if dir == "" || (!c.hasDirty() && c.pendingFile == nil) {
+	if dir == "" || (c.uncounted() == 0 && c.pendingFile == nil) {
 		return nil
 	}
 	err := c.writeLocked()
@@ -700,267 +538,115 @@ func (c *clientIdentityTracker) flushForHandoffFallback() error {
 	return nil
 }
 
-func (c *clientIdentityTracker) loadFromBboltLocked(store *providerStore, now time.Time) error {
-	var (
-		meta        lifetimeClientsMeta
-		hasMeta     bool
-		corruptMeta error
-		corruptKeys [][]byte
-		loaded      map[[32]byte]int64
-	)
-	err := store.view(func(tx *bbolt.Tx) error {
-		if sb := tx.Bucket([]byte(providerStoreBucketState)); sb != nil {
-			if raw := sb.Get([]byte(providerStoreKeyLifetimeClientsMeta)); raw != nil {
-				if uerr := json.Unmarshal(raw, &meta); uerr != nil {
-					corruptMeta = uerr
-				} else {
-					hasMeta = true
-				}
-			}
-		}
-		if corruptMeta != nil {
-			return nil
-		}
-		cb := tx.Bucket([]byte(providerStoreBucketLifetimeClients))
-		if cb == nil {
-			return nil
-		}
-		loaded = make(map[[32]byte]int64)
-		return cb.ForEach(func(k, v []byte) error {
-			if len(k) != 32 || len(v) != 8 {
-				corruptKeys = append(corruptKeys, append([]byte(nil), k...))
-				return nil
-			}
-			var digest [32]byte
-			copy(digest[:], k)
-			ts := int64(binary.BigEndian.Uint64(v))
-			loaded[digest] = ts
-			return nil
-		})
-	})
-	if err != nil {
-		return err
-	}
-
-	if corruptMeta != nil {
-		c.warnCorruptMetaOnce(corruptMeta)
-		fresh := lifetimeClientsMeta{Version: 1, Since: now.UTC()}
-		if uerr := store.update(func(tx *bbolt.Tx) error {
-			if delErr := tx.DeleteBucket([]byte(providerStoreBucketLifetimeClients)); delErr != nil && !errors.Is(delErr, bbolt.ErrBucketNotFound) {
-				return delErr
-			}
-			if _, berr := tx.CreateBucket([]byte(providerStoreBucketLifetimeClients)); berr != nil {
-				return berr
-			}
-			sb, serr := tx.CreateBucketIfNotExists([]byte(providerStoreBucketState))
-			if serr != nil {
-				return serr
-			}
-			raw, merr := json.Marshal(fresh)
-			if merr != nil {
-				return merr
-			}
-			return sb.Put([]byte(providerStoreKeyLifetimeClientsMeta), raw)
-		}); uerr != nil {
-			return uerr
-		}
-		c.setMeta(fresh.Since, fresh.ResetEpoch)
-		c.initialized = true
-		c.metaPersisted = true
-		return nil
-	}
-
-	if len(corruptKeys) > 0 {
-		c.warnCorruptEntryOnce(len(corruptKeys))
-		_ = store.update(func(tx *bbolt.Tx) error {
-			cb := tx.Bucket([]byte(providerStoreBucketLifetimeClients))
-			if cb == nil {
-				return nil
-			}
-			for _, k := range corruptKeys {
-				_ = cb.Delete(k)
-			}
-			return nil
-		})
-	}
-
-	c.resetMu.Lock()
-	defer c.resetMu.Unlock()
-	if hasMeta {
-		if meta.Since.IsZero() {
-			meta.Since = now.UTC()
-		}
-		if meta.ResetEpoch > c.currentEpoch() {
-			cutoff := meta.Since.Unix()
-			for i := range c.shards {
-				s := &c.shards[i]
-				s.keysMu.Lock()
-				for key, cached := range s.keys {
-					if cached.lastUnix < cutoff {
-						delete(s.keys, key)
-					}
-				}
-				s.keysMu.Unlock()
-				s.mu.Lock()
-				for _, entries := range []map[[32]byte]int64{s.seen, s.recent, s.dirty} {
-					for digest, ts := range entries {
-						if ts < cutoff {
-							delete(entries, digest)
-						}
-					}
-				}
-				s.mu.Unlock()
-			}
-		}
-		c.setMeta(meta.Since, meta.ResetEpoch)
-		c.metaPersisted = true
-	}
-	c.mergeLoaded(loaded, now)
-	c.initialized = true
-	return nil
-}
-
-func decodeClientJournalMap(clients map[string]int64) (map[[32]byte]int64, error) {
-	out := make(map[[32]byte]int64, len(clients))
-	for hexDigest, ts := range clients {
-		raw, err := hex.DecodeString(hexDigest)
-		if err != nil || len(raw) != 32 {
-			return nil, errors.New("invalid client digest in handoff delta")
-		}
-		var digest [32]byte
-		copy(digest[:], raw)
-		if prev, exists := out[digest]; !exists || ts > prev {
-			out[digest] = ts
-		}
-	}
-	return out, nil
-}
-
-func encodeClientJournalMap(deltas map[[32]byte]int64) map[string]int64 {
-	out := make(map[string]int64, len(deltas))
-	for digest, ts := range deltas {
-		out[hex.EncodeToString(digest[:])] = ts
-	}
-	return out
-}
-
-func newLifetimeClientsJournal(deltas map[[32]byte]int64, epoch uint64) (lifetimeClientsJournal, error) {
-	id, err := newHandoffID()
-	if err != nil {
-		return lifetimeClientsJournal{}, err
-	}
-	return lifetimeClientsJournal{
-		Version:     1,
-		ID:          id,
-		ClientEpoch: epoch,
-		Clients:     encodeClientJournalMap(deltas),
-	}, nil
-}
-
 func publishLifetimeClientsJournal(dir string, j lifetimeClientsJournal) (string, error) {
-	if j.Version != 1 || !validHandoffID(j.ID) {
+	if j.Version != lifetimeClientsJournalVersion || !validHandoffID(j.ID) {
 		return "", errors.New("invalid client handoff delta")
 	}
 	return publishHandoffFile(dir, lifetimeClientsJournalPrefix, j.ID, j)
 }
 
-func (c *clientIdentityTracker) applyClientJournalLocked(store *providerStore, j lifetimeClientsJournal, now time.Time, pinned map[string]struct{}, canPrune bool) (map[[32]byte]int64, error) {
-	if j.Version != 1 || !validHandoffID(j.ID) {
-		return nil, errors.New("invalid client handoff delta")
+// updateClientsMeta runs change on the saved state and writes it back when it
+// differs. In the same transaction it removes the per client records that
+// earlier builds kept, after counting them if no count was saved yet.
+func (c *clientIdentityTracker) updateClientsMeta(store *providerStore, now time.Time, change func(meta *lifetimeClientsMeta)) (lifetimeClientsMeta, error) {
+	c.metaMu.RLock()
+	since, epoch := c.since, c.resetEpoch
+	c.metaMu.RUnlock()
+	if since.IsZero() {
+		since = now.UTC()
 	}
-	decoded, err := decodeClientJournalMap(j.Clients)
-	if err != nil {
-		return nil, err
-	}
-	var appliedClients map[[32]byte]int64
-	var finalMeta lifetimeClientsMeta
-	err = store.update(func(tx *bbolt.Tx) error {
+	var out lifetimeClientsMeta
+	err := store.update(func(tx *bbolt.Tx) error {
 		sb, err := tx.CreateBucketIfNotExists([]byte(providerStoreBucketState))
 		if err != nil {
 			return err
 		}
-		var meta lifetimeClientsMeta
-		if raw := sb.Get([]byte(providerStoreKeyLifetimeClientsMeta)); raw != nil {
-			if uerr := json.Unmarshal(raw, &meta); uerr != nil {
+		meta := lifetimeClientsMeta{Version: 1, Since: since, ResetEpoch: epoch}
+		raw := sb.Get([]byte(providerStoreKeyLifetimeClientsMeta))
+		corrupt := false
+		if raw != nil {
+			var saved lifetimeClientsMeta
+			if uerr := json.Unmarshal(raw, &saved); uerr != nil {
 				c.warnCorruptMetaOnce(uerr)
-				if delErr := tx.DeleteBucket([]byte(providerStoreBucketLifetimeClients)); delErr != nil && !errors.Is(delErr, bbolt.ErrBucketNotFound) {
-					return delErr
-				}
+				corrupt = true
 				meta = lifetimeClientsMeta{Version: 1, Since: now.UTC()}
+			} else {
+				meta = saved
 			}
-		} else {
-			c.metaMu.RLock()
-			since := c.since
-			c.metaMu.RUnlock()
-			if since.IsZero() {
-				since = now.UTC()
-			}
-			meta = lifetimeClientsMeta{Version: 1, Since: since}
 		}
 		if meta.Version == 0 {
 			meta.Version = 1
 		}
 		if meta.Since.IsZero() {
-			meta.Since = now.UTC()
+			meta.Since = since
+		}
+		if old := tx.Bucket([]byte(providerStoreBucketLifetimeClients)); old != nil {
+			if meta.Count == nil && !corrupt {
+				n := uint64(0)
+				if err := old.ForEach(func(k, _ []byte) error {
+					if len(k) == 32 {
+						n++
+					}
+					return nil
+				}); err != nil {
+					return err
+				}
+				meta.Count = &n
+			}
+			if err := tx.DeleteBucket([]byte(providerStoreBucketLifetimeClients)); err != nil {
+				return err
+			}
+			tlog("[lifetime] removed the per client records an earlier build kept; only the count is saved\n")
+		}
+		if meta.Count == nil {
+			n := uint64(0)
+			meta.Count = &n
+		}
+		change(&meta)
+		next, err := json.Marshal(meta)
+		if err != nil {
+			return err
+		}
+		out = meta
+		if bytes.Equal(next, raw) {
+			return nil
+		}
+		return sb.Put([]byte(providerStoreKeyLifetimeClientsMeta), next)
+	})
+	return out, err
+}
+
+func (c *clientIdentityTracker) applyClientJournalLocked(store *providerStore, j lifetimeClientsJournal, now time.Time, pinned map[string]struct{}, canPrune bool) error {
+	if j.Version != lifetimeClientsJournalVersion || !validHandoffID(j.ID) {
+		return errors.New("invalid client handoff delta")
+	}
+	meta, err := c.updateClientsMeta(store, now, func(meta *lifetimeClientsMeta) {
+		if _, already := meta.Applied[j.ID]; already {
+			return
+		}
+		// An older reset generation's clients never return.
+		if j.ClientEpoch == meta.ResetEpoch {
+			n := meta.count() + j.Found
+			meta.Count = &n
 		}
 		if meta.Applied == nil {
 			meta.Applied = make(lifetimeAppliedMap)
-		}
-		if _, already := meta.Applied[j.ID]; already {
-			finalMeta = meta
-			return nil
-		}
-		if len(decoded) > 0 {
-			cb, err := tx.CreateBucketIfNotExists([]byte(providerStoreBucketLifetimeClients))
-			if err != nil {
-				return err
-			}
-			appliedClients = make(map[[32]byte]int64, len(decoded))
-			for digest, ts := range decoded {
-				// Observations have second resolution. Include the reset second;
-				// cross-process clock skew can shift attribution by that skew.
-				if journalClientObservationRejects(meta, j.ClientEpoch, ts) {
-					continue
-				}
-				if existing := cb.Get(digest[:]); len(existing) == 8 {
-					prev := int64(binary.BigEndian.Uint64(existing))
-					if prev >= ts && !(clientIdentityStampAhead(prev, now.Unix()) && !clientIdentityStampAhead(ts, now.Unix())) {
-						appliedClients[digest] = prev
-						continue
-					}
-				}
-				key := make([]byte, 32)
-				copy(key, digest[:])
-				val := make([]byte, 8)
-				binary.BigEndian.PutUint64(val, uint64(ts))
-				if err := cb.Put(key, val); err != nil {
-					return err
-				}
-				appliedClients[digest] = ts
-			}
 		}
 		meta.Applied[j.ID] = now.Unix()
 		if canPrune {
 			meta.Applied = pruneLifetimeApplied(meta.Applied, now, pinned)
 		}
-		raw, err := json.Marshal(meta)
-		if err != nil {
-			return err
-		}
-		if err := sb.Put([]byte(providerStoreKeyLifetimeClientsMeta), raw); err != nil {
-			return err
-		}
-		finalMeta = meta
-		return nil
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
-	c.setMeta(finalMeta.Since, finalMeta.ResetEpoch)
-	c.metaPersisted = true
-	return appliedClients, nil
+	c.adopt(meta, 0)
+	return nil
 }
 
+// replayClientJournalsLocked applies the handoff files of a draining parent and
+// removes every other client handoff file, including the ones of earlier builds
+// that listed clients. The directory is read literally.
 func (c *clientIdentityTracker) replayClientJournalsLocked(store *providerStore, dir string, now time.Time) (applyErr, cleanupErr error) {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -978,22 +664,43 @@ func (c *clientIdentityTracker) replayClientJournalsLocked(store *providerStore,
 			pinned[id] = struct{}{}
 		}
 	}
-	var applyFailures []error
-	var cleanupFailures []error
+	var applyFailures, cleanupFailures []error
 	canPrune := true
 	if err := lifetimeJournalSyncDir(dir); err != nil {
 		cleanupFailures = append(cleanupFailures, err)
 		canPrune = false
+	}
+	remove := func(path string) bool {
+		if err := lifetimeJournalRemove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			cleanupFailures = append(cleanupFailures, err)
+			return false
+		}
+		if err := lifetimeJournalSyncDir(dir); err != nil {
+			cleanupFailures = append(cleanupFailures, err)
+			canPrune = false
+			return false
+		}
+		return true
 	}
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
 		}
 		name := entry.Name()
-		if _, ok := parseHandoffJournalFilename(name, lifetimeClientsJournalPrefix); !ok {
+		path := filepath.Join(dir, name)
+		if strings.HasPrefix(name, ".tmp-"+lifetimeClientsJournalPrefix) {
+			if info, err := entry.Info(); err == nil && now.Sub(info.ModTime()) >= clientHandoffTempAge {
+				remove(path)
+			}
 			continue
 		}
-		path := filepath.Join(dir, name)
+		if !strings.HasPrefix(name, lifetimeClientsJournalPrefix) {
+			continue
+		}
+		if _, ok := parseHandoffJournalFilename(name, lifetimeClientsJournalPrefix); !ok {
+			remove(path) // a quarantined copy from an earlier build
+			continue
+		}
 		data, readErr := lifetimeJournalReadFile(path)
 		if errors.Is(readErr, os.ErrNotExist) {
 			continue
@@ -1003,29 +710,18 @@ func (c *clientIdentityTracker) replayClientJournalsLocked(store *providerStore,
 			continue
 		}
 		var j lifetimeClientsJournal
-		parseErr := json.Unmarshal(data, &j)
-		if parseErr == nil && (j.Version != 1 || !validHandoffID(j.ID) || name != lifetimeClientsJournalPrefix+j.ID+".json") {
-			parseErr = errors.New("invalid client handoff delta envelope or filename mismatch")
-		}
-		if parseErr == nil {
-			_, parseErr = decodeClientJournalMap(j.Clients)
-		}
-		if parseErr != nil {
-			quarantineCorruptLifetimeFile(path, c.warnHandoff, parseErr)
+		if err := json.Unmarshal(data, &j); err != nil || j.Version != lifetimeClientsJournalVersion || !validHandoffID(j.ID) || name != lifetimeClientsJournalPrefix+j.ID+".json" {
+			// An earlier build's list of clients, or an unreadable file. Neither
+			// is kept aside, because it may name clients.
+			c.warnHandoff("removed a client handoff file that this build does not apply: %s", name)
+			remove(path)
 			continue
 		}
-		replayed, err := c.applyClientJournalLocked(store, j, now, pinned, canPrune)
-		if err != nil {
+		if err := c.applyClientJournalLocked(store, j, now, pinned, canPrune); err != nil {
 			applyFailures = append(applyFailures, fmt.Errorf("%s: %w", name, err))
 			continue
 		}
-		c.mergeLoaded(replayed, now)
-		if rmErr := lifetimeJournalRemove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-			cleanupFailures = append(cleanupFailures, rmErr)
-		} else if err := lifetimeJournalSyncDir(dir); err != nil {
-			cleanupFailures = append(cleanupFailures, err)
-			canPrune = false
-		} else {
+		if remove(path) {
 			delete(pinned, j.ID)
 		}
 	}
@@ -1047,14 +743,17 @@ func (c *clientIdentityTracker) writeLocked() error {
 	}
 
 	if !c.initialized {
-		if err := c.loadFromBboltLocked(store, now); err != nil {
+		meta, err := c.updateClientsMeta(store, now, func(*lifetimeClientsMeta) {})
+		if err != nil {
 			return err
 		}
+		c.adoptLoaded(meta)
+		c.initialized = true
 	}
 	applyErr, cleanupErr := c.replayClientJournalsLocked(store, dir, now)
 	if cleanupErr != nil {
 		c.cleanupPending = true
-		c.warnHandoff("applied client handoff delta could not be removed (will retry): %v", cleanupErr)
+		c.warnHandoff("a client handoff file could not be removed (will retry): %v", cleanupErr)
 	} else {
 		c.cleanupPending = false
 	}
@@ -1065,101 +764,76 @@ func (c *clientIdentityTracker) writeLocked() error {
 	c.replayDone = true
 	if c.pendingFile != nil {
 		pinned, canPrune := presentHandoffIDs(dir, lifetimeClientsJournalPrefix)
-		replayed, err := c.applyClientJournalLocked(store, *c.pendingFile, now, pinned, canPrune)
-		if err != nil {
+		if err := c.applyClientJournalLocked(store, *c.pendingFile, now, pinned, canPrune); err != nil {
 			return err
 		}
-		c.mergeLoaded(replayed, now)
 		c.pendingFile = nil
 	}
 
-	dirty := c.collectDirty()
-	if len(dirty) == 0 && c.metaPersisted {
-		return nil
-	}
-
 	c.metaMu.RLock()
-	since := c.since
 	epoch := c.resetEpoch
+	taken := c.found.Load() - c.counted
 	c.metaMu.RUnlock()
-	if since.IsZero() {
-		since = now.UTC()
-	}
-
-	var committedMeta lifetimeClientsMeta
-	err = store.update(func(tx *bbolt.Tx) error {
-		sb, err := tx.CreateBucketIfNotExists([]byte(providerStoreBucketState))
-		if err != nil {
-			return err
+	meta, err := c.updateClientsMeta(store, now, func(meta *lifetimeClientsMeta) {
+		if meta.ResetEpoch == epoch {
+			n := meta.count() + taken
+			meta.Count = &n
 		}
-		var meta lifetimeClientsMeta
-		metaExists := false
-		if raw := sb.Get([]byte(providerStoreKeyLifetimeClientsMeta)); raw != nil {
-			if uerr := json.Unmarshal(raw, &meta); uerr != nil {
-				c.warnCorruptMetaOnce(uerr)
-				if delErr := tx.DeleteBucket([]byte(providerStoreBucketLifetimeClients)); delErr != nil && !errors.Is(delErr, bbolt.ErrBucketNotFound) {
-					return delErr
-				}
-				meta = lifetimeClientsMeta{Version: 1, Since: since, ResetEpoch: epoch}
-			} else {
-				metaExists = true
-			}
-		} else {
-			meta = lifetimeClientsMeta{Version: 1, Since: since, ResetEpoch: epoch}
-		}
-		if meta.Version == 0 {
-			meta.Version = 1
-		}
-		if meta.Since.IsZero() {
-			meta.Since = since
-		}
-
-		if len(dirty) > 0 {
-			cb, err := tx.CreateBucketIfNotExists([]byte(providerStoreBucketLifetimeClients))
-			if err != nil {
-				return err
-			}
-			for digest, ts := range dirty {
-				if existing := cb.Get(digest[:]); len(existing) == 8 {
-					existingTs := int64(binary.BigEndian.Uint64(existing))
-					if existingTs >= ts && !clientIdentityStampAhead(existingTs, ts) {
-						continue
-					}
-				}
-				key := make([]byte, 32)
-				copy(key, digest[:])
-				val := make([]byte, 8)
-				binary.BigEndian.PutUint64(val, uint64(ts))
-				if err := cb.Put(key, val); err != nil {
-					return err
-				}
-			}
-		}
-
-		if !metaExists {
-			raw, err := json.Marshal(meta)
-			if err != nil {
-				return err
-			}
-			if err := sb.Put([]byte(providerStoreKeyLifetimeClientsMeta), raw); err != nil {
-				return err
-			}
-		}
-		committedMeta = meta
-		return nil
 	})
 	if err != nil {
-		c.restoreDirty(dirty)
 		return err
 	}
-	c.setMeta(committedMeta.Since, committedMeta.ResetEpoch)
-	c.metaPersisted = true
+	c.adopt(meta, taken)
 	c.lastFlush = now
 	return nil
 }
 
-// Reset clears all observed client digests and advances the reset epoch in
-// bbolt so a draining pre-reset parent cannot resurrect old client IDs.
+// adoptLoaded takes the saved state at startup. Nothing this process found is
+// saved yet, and only what predates a saved reset is dropped.
+func (c *clientIdentityTracker) adoptLoaded(meta lifetimeClientsMeta) {
+	c.resetMu.Lock()
+	defer c.resetMu.Unlock()
+	var dropped uint64
+	if meta.ResetEpoch > c.resetEpoch {
+		dropped = c.forgetBefore(meta.Since.Unix())
+	}
+	c.metaMu.Lock()
+	defer c.metaMu.Unlock()
+	c.counted += min(dropped, c.found.Load()-c.counted)
+	c.resetEpoch = meta.ResetEpoch
+	c.committed = meta.count()
+	if !meta.Since.IsZero() {
+		c.since = meta.Since.UTC()
+	}
+	c.gen.Add(1)
+	c.published.Store(nil)
+}
+
+// clearAllShards forgets every client. The caller holds resetMu.
+func (c *clientIdentityTracker) clearAllShards() {
+	for i := range c.shards {
+		s := &c.shards[i]
+		s.mu.Lock()
+		clear(s.seen)
+		s.mu.Unlock()
+	}
+}
+
+// restart begins a new count. The clients and the count change together.
+func (c *clientIdentityTracker) restart(since time.Time, epoch uint64) {
+	c.resetMu.Lock()
+	defer c.resetMu.Unlock()
+	c.clearAllShards()
+	c.metaMu.Lock()
+	c.since, c.resetEpoch = since.UTC(), epoch
+	c.committed, c.counted = 0, c.found.Load()
+	c.metaMu.Unlock()
+	c.gen.Add(1)
+	c.published.Store(nil)
+}
+
+// Reset clears the client count and advances the reset epoch in bbolt so a
+// draining parent cannot bring the old count back.
 func (c *clientIdentityTracker) Reset(now time.Time) error {
 	if c == nil {
 		return nil
@@ -1169,22 +843,15 @@ func (c *clientIdentityTracker) Reset(now time.Time) error {
 	if now.IsZero() {
 		now = c.clockNow()
 	}
-
 	dir := c.effectiveDir()
 	if dir == "" {
-		c.resetMu.Lock()
-		c.clearAllShards()
-		c.metaMu.Lock()
-		nextSince := now.UTC()
-		if c.resetEpoch > 0 && !c.since.IsZero() && nextSince.Before(c.since) {
-			nextSince = c.since
+		c.metaMu.RLock()
+		since, epoch := now.UTC(), c.resetEpoch
+		if epoch > 0 && !c.since.IsZero() && since.Before(c.since) {
+			since = c.since
 		}
-		c.resetEpoch++
-		c.since = nextSince
-		c.metaMu.Unlock()
-		c.gen.Add(1)
-		c.published.Store(nil)
-		c.resetMu.Unlock()
+		c.metaMu.RUnlock()
+		c.restart(since, epoch+1)
 		c.pendingFile = nil
 		return nil
 	}
@@ -1193,57 +860,26 @@ func (c *clientIdentityTracker) Reset(now time.Time) error {
 	if err != nil {
 		return err
 	}
-
 	pinned, canPrune := presentHandoffIDs(dir, lifetimeClientsJournalPrefix)
-	var nextMeta lifetimeClientsMeta
-	err = store.update(func(tx *bbolt.Tx) error {
-		sb, err := tx.CreateBucketIfNotExists([]byte(providerStoreBucketState))
-		if err != nil {
-			return err
+	meta, err := c.updateClientsMeta(store, now, func(meta *lifetimeClientsMeta) {
+		since := now.UTC()
+		if meta.ResetEpoch > 0 && !meta.Since.IsZero() && since.Before(meta.Since) {
+			since = meta.Since
 		}
-		var prev lifetimeClientsMeta
-		if raw := sb.Get([]byte(providerStoreKeyLifetimeClientsMeta)); raw != nil {
-			if uerr := json.Unmarshal(raw, &prev); uerr != nil {
-				c.warnCorruptMetaOnce(uerr)
-				prev = lifetimeClientsMeta{}
-			}
-		}
-		if delErr := tx.DeleteBucket([]byte(providerStoreBucketLifetimeClients)); delErr != nil && !errors.Is(delErr, bbolt.ErrBucketNotFound) {
-			return delErr
-		}
-		if _, err := tx.CreateBucket([]byte(providerStoreBucketLifetimeClients)); err != nil {
-			return err
-		}
-		nextSince := now.UTC()
-		if prev.ResetEpoch > 0 && !prev.Since.IsZero() && nextSince.Before(prev.Since) {
-			nextSince = prev.Since
-		}
-		applied := prev.Applied
+		meta.Since = since
+		meta.ResetEpoch++
+		zero := uint64(0)
+		meta.Count = &zero
 		if canPrune {
-			applied = pruneLifetimeApplied(prev.Applied, now, pinned)
+			meta.Applied = pruneLifetimeApplied(meta.Applied, now, pinned)
 		}
-		nextMeta = lifetimeClientsMeta{
-			Version:    1,
-			Since:      nextSince,
-			ResetEpoch: prev.ResetEpoch + 1,
-			Applied:    applied,
-		}
-		raw, err := json.Marshal(nextMeta)
-		if err != nil {
-			return err
-		}
-		return sb.Put([]byte(providerStoreKeyLifetimeClientsMeta), raw)
 	})
 	if err != nil {
 		return err
 	}
-	c.resetMu.Lock()
-	c.clearAllShards()
-	c.setMeta(nextMeta.Since, nextMeta.ResetEpoch)
-	c.resetMu.Unlock()
+	c.restart(meta.Since, meta.ResetEpoch)
 	c.pendingFile = nil
 	c.initialized = true
-	c.metaPersisted = true
 	c.lastFlush = now
 	return nil
 }
