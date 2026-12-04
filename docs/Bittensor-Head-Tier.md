@@ -1,7 +1,7 @@
 # Bittensor Head Tier (Optional and Advanced)
 
 > [!IMPORTANT]
-> **Most operators should not do this.** Not doing it costs you nothing. If you have signed the network wallet consent (see the [Quick Start](/full-bars/sn/wiki/Bittensor-Quick-Start)), your nodes already earn in the pool. If you are not sure you want the head tier, you do not want it.
+> **Most operators should not do this.** Not doing it costs you nothing. If you have signed the network wallet consent (see the [Quick Start](https://github.com/full-bars/sn/wiki/Bittensor-Quick-Start)), your nodes already earn in the pool. If you are not sure you want the head tier, you do not want it.
 
 > [!NOTE]
 > Checked against upstream sn `6ba0e1fc`, server `e25b2419`, connect `4493953f` and sdk `a3048a4e` (2026-11-28), and against [upstream's notices](https://github.com/urfoundation/sn/tree/main/mainnet/notices/). The numbers on this page come from the approved mainnet policy ([`deploy/mainnet/policy-v1.yml`](https://github.com/urfoundation/sn/blob/main/deploy/mainnet/policy-v1.yml) in sn) and those notices. Upstream still changes this area often, so read [Current status](#current-status) before you spend anything.
@@ -66,7 +66,7 @@ _Live values · last changed 2026-12-04 07:45 UTC · checked hourly_
 
 ## Prerequisites checklist
 
-1. The network wallet consent is signed (with an `sn` `provider` that has `wallet sign`, or a 3.23-fix or meso-miner one; see the [Quick Start](/full-bars/sn/wiki/Bittensor-Quick-Start)). It covers every node you do not bind, except a node with its own per-provider consent, which wins for that node.
+1. The network wallet consent is signed (with an `sn` `provider` that has `wallet sign`, or a 3.23-fix or meso-miner one; see the [Quick Start](https://github.com/full-bars/sn/wiki/Bittensor-Quick-Start)). It covers every node you do not bind, except a node with its own per-provider consent, which wins for that node.
 2. A coldkey with enough TAO for the live burn, and a separate hotkey seed file.
 3. Nodes with stable, distinct egress IP ranges.
 4. One unique client key per bound node (see the blockers below).

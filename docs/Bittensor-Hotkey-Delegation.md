@@ -1,7 +1,7 @@
 # Bittensor Hotkey Delegation
 
 > [!TIP]
-> **Most operators can stop here.** If you log in with a website account and have signed the network consent (see the [Quick Start](/full-bars/sn/wiki/Bittensor-Quick-Start)), you do not need hotkey delegation. There is one operator in the published list today, and your network consent already covers you there.
+> **Most operators can stop here.** If you log in with a website account and have signed the network consent (see the [Quick Start](https://github.com/full-bars/sn/wiki/Bittensor-Quick-Start)), you do not need hotkey delegation. There is one operator in the published list today, and your network consent already covers you there.
 
 > [!NOTE]
 > Checked against this fork's `main` (2026-10-21). These commands are in the miner image's `provider` (`ghcr.io/full-bars/sn:miner`).
@@ -100,7 +100,7 @@ Run `provider wallet hotkey status` and read the operator line.
 |---|---|---|
 | `adopts the head, generation N, from epoch A through B` and no caveats | Working. | Nothing. |
 | `not effective: the window ends at epoch A and the operator is at epoch B; ...` | The delegation window ends before the operator's epoch plus 2. | A running provider renews it on its hourly upkeep. Or run the same `set` again. |
-| A caveat naming a signed **network** consent | That consent outranks the delegation, so its coldkey is paid. | Nothing, if that is the coldkey you want. Otherwise replace the network consent (see the [Quick Start](/full-bars/sn/wiki/Bittensor-Quick-Start#changing-your-wallet)). |
+| A caveat naming a signed **network** consent | That consent outranks the delegation, so its coldkey is paid. | Nothing, if that is the coldkey you want. Otherwise replace the network consent (see the [Quick Start](https://github.com/full-bars/sn/wiki/Bittensor-Quick-Start#changing-your-wallet)). |
 | `delegates to hotkey X at generation N, not the head` | The operator holds an older head or another hotkey. | Run `set` from that provider. |
 | `no hotkey delegation` | The operator holds none. | Run `set` from that provider. |
 | `unavailable: <error>` | The operator could not be asked. | Check the network, then retry. |
@@ -149,4 +149,4 @@ provider wallet hotkey status [--hotkey_seed_file=<path>] [--operators-url=<url>
 - **Seed files are read, never created.** They must be private files you own. They are never logged. A missing or unsafe seed file is an error that names its path.
 - **Linux and macOS only.** Seed custody does not support Windows. There a seed load fails with `private seed file custody is unsupported on this platform`. `status` without `--hotkey_seed_file` reads no seed and works anywhere.
 
-For the wider Subnet 25 picture see [Bittensor Operations](/full-bars/sn/wiki/Bittensor-Operations). For plain meanings of the words, see the [Glossary](/full-bars/sn/wiki/Bittensor-Glossary).
+For the wider Subnet 25 picture see [Bittensor Operations](https://github.com/full-bars/sn/wiki/Bittensor-Operations). For plain meanings of the words, see the [Glossary](https://github.com/full-bars/sn/wiki/Bittensor-Glossary).

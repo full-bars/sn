@@ -94,7 +94,7 @@ A prepared journal cannot be prepared a second time. A refusal that arrived afte
 
 ## What each refusal means
 
-Every refusal starts with a `✗` line on stderr and exits 1. A refusal that joins several causes can add lines after the first. The list below covers the ones an operator meets. The exact text of every message is in [Log Message Reference](/full-bars/sn/wiki/Log-Message-Reference#fleet-storage).
+Every refusal starts with a `✗` line on stderr and exits 1. A refusal that joins several causes can add lines after the first. The list below covers the ones an operator meets. The exact text of every message is in [Log Message Reference](https://github.com/full-bars/sn/wiki/Log-Message-Reference#fleet-storage).
 
 | Message names | What it means | What to do |
 | --- | --- | --- |
@@ -126,4 +126,4 @@ Keep the state directory and everything in `fleet-custody`, and use the same `UR
 
 Once apply has run, remove nothing. The journals cannot be prepared a second time, and a plan never runs again over a journal in use. On macOS, do not browse these directories in Finder.
 
-The journals and the declaration are described in [Preparing storage for mainnet writes](https://github.com/full-bars/sn/blob/main/miner/FLEET-MAINNET-RUNTIME.md#preparing-storage-for-mainnet-writes) and [Durable volumes for fleet writes](/full-bars/sn/wiki/Bittensor-Fleet#durable-volumes-for-fleet-writes).
+The journals and the declaration are described in [Preparing storage for mainnet writes](https://github.com/full-bars/sn/blob/main/miner/FLEET-MAINNET-RUNTIME.md#preparing-storage-for-mainnet-writes) and [Durable volumes for fleet writes](https://github.com/full-bars/sn/wiki/Bittensor-Fleet#durable-volumes-for-fleet-writes).

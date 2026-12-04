@@ -1,7 +1,7 @@
 # Bittensor Subnet 25: Overview for Operators (sn fork)
 
 > [!TIP]
-> **Most operators can stop at the [Quick Start](/full-bars/sn/wiki/Bittensor-Quick-Start).** You sign one message from your own computer and your nodes keep running as they are. Everything below is background, or for people who want more.
+> **Most operators can stop at the [Quick Start](https://github.com/full-bars/sn/wiki/Bittensor-Quick-Start).** You sign one message from your own computer and your nodes keep running as they are. Everything below is background, or for people who want more.
 
 > [!NOTE]
 > Checked against upstream sn `6ba0e1fc`, server `e25b2419`, connect `4493953f` and sdk `a3048a4e` (2026-11-28), and against [upstream's notices](https://github.com/urfoundation/sn/tree/main/mainnet/notices/). Upstream is still changing the Bittensor side quickly. If a command prints something different from this page, trust the command.
@@ -10,15 +10,15 @@
 
 - URnetwork is **Subnet 25 (SN25)** on Bittensor. Your nodes can earn the SN25 token (alpha, branded $UR) on top of normal URnetwork earnings.
 - You get paid by signing **one** consent with your Bittensor wallet (your coldkey). It says "pay every node on my URnetwork account to this coldkey". One signature covers every node on your URnetwork account, now and later.
-- **Every sn build from release `v2026.10.21-1077735390-meso` can sign**: the release `provider` download and the container image (`:latest`, and its `:miner` alias) have `provider wallet sign` and `wallet status`. Older builds do not (`provider --help` will not list them); update, or sign with a 3.23-fix or meso-miner `provider`. Sign on your own computer, not inside a container. The consent covers your whole account whichever line the nodes run. Steps are in the [Quick Start](/full-bars/sn/wiki/Bittensor-Quick-Start).
-- Check where you stand with `provider wallet status`, run with that same `provider`. Words you do not know are in the [Glossary](/full-bars/sn/wiki/Bittensor-Glossary).
+- **Every sn build from release `v2026.10.21-1077735390-meso` can sign**: the release `provider` download and the container image (`:latest`, and its `:miner` alias) have `provider wallet sign` and `wallet status`. Older builds do not (`provider --help` will not list them); update, or sign with a 3.23-fix or meso-miner `provider`. Sign on your own computer, not inside a container. The consent covers your whole account whichever line the nodes run. Steps are in the [Quick Start](https://github.com/full-bars/sn/wiki/Bittensor-Quick-Start).
+- Check where you stand with `provider wallet status`, run with that same `provider`. Words you do not know are in the [Glossary](https://github.com/full-bars/sn/wiki/Bittensor-Glossary).
 
 ## Pool or head: which one am I?
 
 | | Pool tier (almost everyone) | Head tier (optional, advanced) |
 |---|---|---|
 | What it is | Your nodes earn inside URnetwork's shared pool. | You get your own seat (UID) on the subnet. |
-| What you do | Sign the consent once. | A long setup with keys, a fleet file, a burn and per-node binding. See [Head Tier](/full-bars/sn/wiki/Bittensor-Head-Tier). |
+| What you do | Sign the consent once. | A long setup with keys, a fleet file, a burn and per-node binding. See [Head Tier](https://github.com/full-bars/sn/wiki/Bittensor-Head-Tier). |
 | How you are scored | By the work your nodes do in the pool: usage weighted by quality, with quality kept between 0.75 and 1.0. | By how many different IP ranges (/29 IPv4, /48 IPv6) your nodes served traffic through. |
 | How you are paid | Credited to your coldkey every epoch (7 days). A claim moves it to your wallet. | Paid directly to your hotkey every tempo (about 72 minutes). No claim. |
 | Where the money waits | In the settlement vault contract (`STSettlementVault` for v1, `STSettlementVault2` for v2). | Nowhere. It is paid by the network. |
@@ -76,8 +76,8 @@ Docker users: you do not change the container command for this. A run that still
 
 ## Other pages, only if you need them
 
-- [Head Tier](/full-bars/sn/wiki/Bittensor-Head-Tier): the advanced head-tier path. The fleet commands are in the release `provider` and the container image.
-- Hotkey delegation, multi-operator mode (`provide --all-operators`) and claim daemons are in the `provider` that the release and the container image (`ghcr.io/full-bars/sn:latest`, see [Miner Image](/full-bars/sn/wiki/Miner-Image)) both carry. Most operators do not need them.
+- [Head Tier](https://github.com/full-bars/sn/wiki/Bittensor-Head-Tier): the advanced head-tier path. The fleet commands are in the release `provider` and the container image.
+- Hotkey delegation, multi-operator mode (`provide --all-operators`) and claim daemons are in the `provider` that the release and the container image (`ghcr.io/full-bars/sn:latest`, see [Miner Image](https://github.com/full-bars/sn/wiki/Miner-Image)) both carry. Most operators do not need them.
 
 ## Claiming by hand (advanced)
 
@@ -123,7 +123,7 @@ The network operator publishes [dated notices](https://github.com/urfoundation/s
 ## FAQ
 
 ### Do I have to do anything?
-Run `provider wallet status` (every sn build from `v2026.10.21-1077735390-meso` has it). If it shows a network consent in effect, you are done. If not, sign once from your own computer. See the [Quick Start](/full-bars/sn/wiki/Bittensor-Quick-Start). Nothing else is required, and your nodes keep providing either way.
+Run `provider wallet status` (every sn build from `v2026.10.21-1077735390-meso` has it). If it shows a network consent in effect, you are done. If not, sign once from your own computer. See the [Quick Start](https://github.com/full-bars/sn/wiki/Bittensor-Quick-Start). Nothing else is required, and your nodes keep providing either way.
 
 ### I linked my wallet on the website or in the app. Am I paid?
 Not necessarily. The older "connect wallet" link is only a login proof, and payouts do not use it. A signed consent is what counts. Confirm with `provider wallet status`. If it says `NOT a consent`, sign once.
@@ -147,7 +147,7 @@ No. It lasts 65,536 epochs. Sign again only to change the wallet.
 Nothing already signed is lost: signed entries are saved and finished after a restart. Unsigned settlement-v1 claims are different, because they stay subject to claimability and expiry rules while the daemon is stopped, so claim them inside their window.
 
 ### Is the head tier worth it?
-For most operators, no. See [Head Tier](/full-bars/sn/wiki/Bittensor-Head-Tier) for what it takes and its current status. It needs `provider fleet ...`, which the sn release `provider` and the container image have, as do 3.23-fix and meso-miner builds.
+For most operators, no. See [Head Tier](https://github.com/full-bars/sn/wiki/Bittensor-Head-Tier) for what it takes and its current status. It needs `provider fleet ...`, which the sn release `provider` and the container image have, as do 3.23-fix and meso-miner builds.
 
 ## Safety rules
 

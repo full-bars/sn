@@ -8,9 +8,9 @@ Node labels are **not implemented in this line.** Nothing in the tree reads `URN
 > its client description is `provider <os> <version>` and no label reaches the
 > dashboard or the health heartbeat. Neither a live set nor a restart changes
 > that (`miner/control_socket.go`, `controlNoEffectKeys`). See
-> [Miner Image](/full-bars/sn/wiki/Miner-Image) for the miner.
+> [Miner Image](https://github.com/full-bars/sn/wiki/Miner-Image) for the miner.
 
-The `client_id` the platform assigns to each slot is separate from any label. Those ids, and how they are kept stable across restarts by the provider and by the miner, are covered in [Hot-Restart.md](/full-bars/sn/wiki/Hot-Restart).
+The `client_id` the platform assigns to each slot is separate from any label. Those ids, and how they are kept stable across restarts by the provider and by the miner, are covered in [Hot-Restart.md](https://github.com/full-bars/sn/wiki/Hot-Restart).
 
 ## Setting the node name
 

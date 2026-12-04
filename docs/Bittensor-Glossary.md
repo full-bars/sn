@@ -1,6 +1,6 @@
 # Bittensor Glossary (Plain Words)
 
-New to this? Start with the [Quick Start](/full-bars/sn/wiki/Bittensor-Quick-Start). This page explains the words.
+New to this? Start with the [Quick Start](https://github.com/full-bars/sn/wiki/Bittensor-Quick-Start). This page explains the words.
 
 | Term | Plain meaning |
 |---|---|
@@ -11,7 +11,7 @@ New to this? Start with the [Quick Start](/full-bars/sn/wiki/Bittensor-Quick-Sta
 | Coldkey | Your main wallet. The money goes here. Keep its secret offline. The address starts with `5`. |
 | Hotkey | A working key owned by a coldkey. You only need one for the head tier or hotkey sign-in. |
 | Seed / recovery phrase | The secret behind a key. Never put it on a node or in a command line. |
-| Network wallet consent | One signature from your coldkey that says "pay all unbound pool nodes on my URnetwork account to this coldkey". It controls pool payouts only: a bound head-tier node is paid directly to the fleet hotkey instead, and a node with its own per-provider consent is paid to that consent. Create it with `provider wallet sign <coldkey>` on your own computer. See [Bittensor Quick Start](/full-bars/sn/wiki/Bittensor-Quick-Start). |
+| Network wallet consent | One signature from your coldkey that says "pay all unbound pool nodes on my URnetwork account to this coldkey". It controls pool payouts only: a bound head-tier node is paid directly to the fleet hotkey instead, and a node with its own per-provider consent is paid to that consent. Create it with `provider wallet sign <coldkey>` on your own computer. See [Bittensor Quick Start](https://github.com/full-bars/sn/wiki/Bittensor-Quick-Start). |
 | Login-proof wallet | The older website or app wallet link, and the unsigned `--legacy-network-wallet` request. It shows your address but payouts do not use it. |
 | Per-provider consent | A signed consent for one node only (the miner image's `wallet set`). It wins over the network consent for that node. |
 | Hotkey delegation | Pays a hotkey's account to a coldkey across many operators. Rarely needed. |
@@ -30,4 +30,4 @@ New to this? Start with the [Quick Start](/full-bars/sn/wiki/Bittensor-Quick-Sta
 | Client ID | One node or proxy slot's identity on URnetwork. |
 | Generation | One version of a signed consent. A new signature with a new coldkey makes the next generation. Old epochs keep the generation that covered them. |
 | Relayer key | An EVM key that pays the gas to send a transaction for you. It gets no ownership of what it sends. |
-| Settlement v1 / v2 | How pool earnings are paid. v1 covers the earliest epochs, and its claims stay open for 8 epochs plus 1 epoch of grace. v2 pays from epoch 4 (about 2026-10-30) on, and its credit never expires. See [Bittensor Operations](/full-bars/sn/wiki/Bittensor-Operations) for the details. |
+| Settlement v1 / v2 | How pool earnings are paid. v1 covers the earliest epochs, and its claims stay open for 8 epochs plus 1 epoch of grace. v2 pays from epoch 4 (about 2026-10-30) on, and its credit never expires. See [Bittensor Operations](https://github.com/full-bars/sn/wiki/Bittensor-Operations) for the details. |

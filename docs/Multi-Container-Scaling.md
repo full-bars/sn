@@ -3,7 +3,7 @@
 You can run multiple independent nodes in a single `docker-compose.yml` file. Every node is a separate container with its own state volume, its own auth code and its own client identity.
 
 > [!WARNING]
-> This image has no dashboard. It installs no vnStat, serves no port 8080 and has no vnStat volume, so the templates below publish no ports. Moving an existing `:latest` container onto this image drops the old dashboard; read [Docker Deployment](/full-bars/sn/wiki/Docker-Deployment) first.
+> This image has no dashboard. It installs no vnStat, serves no port 8080 and has no vnStat volume, so the templates below publish no ports. Moving an existing `:latest` container onto this image drops the old dashboard; read [Docker Deployment](https://github.com/full-bars/sn/wiki/Docker-Deployment) first.
 
 Use the 3-node example if you want to understand the pattern. Use the 5-node or 10-node templates if you want a larger stack ready to copy.
 
@@ -16,7 +16,7 @@ Give each container its own config volume mounted at `/root/.urnetwork`. That di
 3. Each node registers its own distinct client identity with the backend.
 
 > [!NOTE]
-> Node labels are **not implemented in this line**. Nothing reads `URNETWORK_NODE_NAME`, so the templates below do not set it and the dashboard shows no label. See [Node-Identity.md](/full-bars/sn/wiki/Node-Identity).
+> Node labels are **not implemented in this line**. Nothing reads `URNETWORK_NODE_NAME`, so the templates below do not set it and the dashboard shows no label. See [Node-Identity.md](https://github.com/full-bars/sn/wiki/Node-Identity).
 
 Once a node has started once you can delete its `URNETWORK_AUTH_CODE` line; the stored JWT is used first and the code is never read again.
 

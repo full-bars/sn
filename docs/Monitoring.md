@@ -174,7 +174,7 @@ zero before the first failure, so panels and alerts have a stable series.
 
 ## Lifetime counters
 
-The `urnet_lifetime_*` family reads the persisted store, so the values survive a restart, a reboot and a hot swap. See [Configuration](Configuration#-lifetime-counters) for where the store lives and how to reset it.
+The `urnet_lifetime_*` family reads the persisted store, so the values survive a restart, a reboot and a hot swap. See [Configuration](https://github.com/full-bars/sn/wiki/Configuration#-lifetime-counters) for where the store lives and how to reset it.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|

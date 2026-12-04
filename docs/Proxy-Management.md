@@ -77,7 +77,7 @@ A reload never replaces the running set with less than it read. If the proxy fil
 > its original identity, so your logs and traffic reports remain consistent
 > over time.
 
-See [Proxy Hot-Reload](/full-bars/sn/wiki/Proxy-Hot-Reload) for the full mechanics, the
+See [Proxy Hot-Reload](https://github.com/full-bars/sn/wiki/Proxy-Hot-Reload) for the full mechanics, the
 trigger file, and the edge-case behavior, including the safety guard that
 skips a reload when the source yields no usable proxies.
 
@@ -136,7 +136,7 @@ docker exec -it urfix urnet-tools proxy remove-dead
 > 2. **Inactive or dropped proxies:** proxies that were previously working
 >    but have been offline for an extended period.
 >
-> Proxies that proxy audit has parked (health `parked`) are resting, not failing, and are never listed here. See [Configuration](/full-bars/sn/wiki/Configuration#proxy-audit).
+> Proxies that proxy audit has parked (health `parked`) are resting, not failing, and are never listed here. See [Configuration](https://github.com/full-bars/sn/wiki/Configuration#proxy-audit).
 >
 > The tool prompts separately for each category so you can remove dead
 > proxies while keeping inactive ones, or wipe all failing proxies at once.
@@ -156,7 +156,7 @@ docker exec -it urfix urnet-tools proxy remove-dead
 Proxies that fail continuously are also cleaned up automatically. File-sourced
 proxies that fail for 14 days are dropped from the active pool, persisted
 across reboots. URL-sourced proxies are cleaned up after 65 minutes of
-provider uptime. See [Proxy URL Sources](/full-bars/sn/wiki/Proxy-URL-Sources) for the
+provider uptime. See [Proxy URL Sources](https://github.com/full-bars/sn/wiki/Proxy-URL-Sources) for the
 cleanup scope controls. Use `proxy remove-dead` for immediate cleanup of
 known-bad entries.
 

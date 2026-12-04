@@ -179,7 +179,7 @@ Expected result: the role comes back on its own when the time shown has passed, 
 
 A client names the destination, and the name resolves on this host. Before any forward socket connects, the role judges the resolved address. A destination that is not public unicast, or that is one of this host's own addresses as the rule defines them, is refused with `refused by the provider security policy: <reason>`. The same rule covers the stream forward and the datagram relay. This stops a client from using the extender to reach the provider's own services or non-public addresses, and it needs no setting.
 
-The reasons are `not-public` and `provider-local`. Before the first interface read succeeds, a public destination that is not anycast and not published is allowed, because the host's own addresses are not known yet. A `provider-local` refusal drops the dial and is not reported as abuse. See [Egress Security Policy](Egress-Security-Policy).
+The reasons are `not-public` and `provider-local`. Before the first interface read succeeds, a public destination that is not anycast and not published is allowed, because the host's own addresses are not known yet. A `provider-local` refusal drops the dial and is not reported as abuse. See [Egress Security Policy](https://github.com/full-bars/sn/wiki/Egress-Security-Policy).
 
 ## If the role does not come up after a restart
 
@@ -191,7 +191,7 @@ If Docker RAM logs are enabled, the log follower may replay retained lines after
 
 ## Does it earn?
 
-The role itself does not change what the provider earns. The network operator announced an extender pool for SN25 that starts with epoch 9, around 2026-12-04 (earlier notices said epoch 8), and an extender in that pool can earn alpha. Read the [extender pool notice](https://github.com/urfoundation/sn/blob/main/mainnet/notices/2026-11-12-extender-pool.md), the [December 1 correction](https://github.com/urfoundation/sn/blob/main/mainnet/notices/2026-12-01-epoch-7-root-and-epoch-8-zero-price.md) and the summary in [Bittensor Operations](/full-bars/sn/wiki/Bittensor-Operations) before you rely on it, because the operator sets the rules and can change them. This release adds no support for the pool.
+The role itself does not change what the provider earns. The network operator announced an extender pool for SN25 that starts with epoch 9, around 2026-12-04 (earlier notices said epoch 8), and an extender in that pool can earn alpha. Read the [extender pool notice](https://github.com/urfoundation/sn/blob/main/mainnet/notices/2026-11-12-extender-pool.md), the [December 1 correction](https://github.com/urfoundation/sn/blob/main/mainnet/notices/2026-12-01-epoch-7-root-and-epoch-8-zero-price.md) and the summary in [Bittensor Operations](https://github.com/full-bars/sn/wiki/Bittensor-Operations) before you rely on it, because the operator sets the rules and can change them. This release adds no support for the pool.
 
 ## What this does not tell you
 

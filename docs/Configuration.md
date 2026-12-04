@@ -32,13 +32,13 @@ Quick jump:
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `AUTH` | inferred | `userpass` (with `USER_AUTH` and `PASSWORD`) or `authcode` (with `AUTHCODE` or `URNETWORK_AUTH_CODE`). An explicit `AUTH` always wins over `BUILD`. |
-| `BUILD` | - | **Deprecated.** `stable` maps to `AUTH=userpass` and `jwt` maps to `AUTH=authcode`, each with a deprecation warning. `nightly` is ignored. See [Docker Deployment](/full-bars/sn/wiki/Docker-Deployment). |
+| `BUILD` | - | **Deprecated.** `stable` maps to `AUTH=userpass` and `jwt` maps to `AUTH=authcode`, each with a deprecation warning. `nightly` is ignored. See [Docker Deployment](https://github.com/full-bars/sn/wiki/Docker-Deployment). |
 | `USER_AUTH` | - | Your email. Required with `AUTH=userpass`. Only `userpass` mode uses it to re-authenticate; `authcode` mode does not. |
 | `PASSWORD` | - | Your password. Required with `AUTH=userpass`. Only `userpass` mode uses it to re-authenticate; `authcode` mode does not. |
 | `URNETWORK_AUTH_CODE` | - | First-run auth code for `AUTH=authcode` (alias `AUTHCODE`). Use this instead of passing the code as a trailing command argument. Ignored once a JWT exists in the volume. |
 | `UR_API_URL` | `https://api.bringyour.com` | Custom API URL, for operators running their own backend. Must be set together with `UR_CONNECT_URL`. Applied once at startup and persisted to `~/.urnetwork/network.json`, so it survives restarts if that directory is on a volume, same as the JWT. |
 | `UR_CONNECT_URL` | `wss://connect.bringyour.com` | Custom connect (WebSocket signaling) URL, for operators running their own backend. Must be set together with `UR_API_URL`. See `UR_API_URL`. |
-| `URNETWORK_NODE_NAME` | - | **Not implemented in this line.** Nothing in the tree reads this variable, and the miner publishes no node name, so setting it changes nothing. See [Node-Identity.md](/full-bars/sn/wiki/Node-Identity). |
+| `URNETWORK_NODE_NAME` | - | **Not implemented in this line.** Nothing in the tree reads this variable, and the miner publishes no node name, so setting it changes nothing. See [Node-Identity.md](https://github.com/full-bars/sn/wiki/Node-Identity). |
 | `HOST_HOSTNAME` | - | **Not read by this image.** Only the removed vnStat-era scripts used it. |
 
 ### ⚡ Performance & Hardware Profiles
@@ -48,7 +48,7 @@ Quick jump:
 | `URNETWORK_PROFILE` | - | Advanced provider profile: `auto`, `lowmem`, `eco`, `turbo-v4`, or `turbo-v8`. For turbo, prefer `TURBO`. On systemd/native, set this with `urnet-tools turbo/eco/lowmode/auto` rather than a drop-in. |
 | `TURBO` | - | Set to `v4` or `v8` to enable turbo mode. Prefer this variable for Docker turbo mode. |
 | `URNETWORK_RAMLOGS` | `0` | Set to `1` to redirect provider logs to RAM instead of stdout. Cannot be used with Docker `--log-opt`. On systemd/native, set this with `urnet-tools ramlogs on\|off`. |
-| `URNETWORK_METRICS` | - | Exact bind address for the Prometheus `/metrics` endpoint, for example `100.64.0.10:9100`. Overrides `urnet-tools metrics listen`. Leave it unset and auto mode chooses: loopback plus the machine's Tailscale address on bare metal, and every interface inside a container only when every address it holds is private or unique-local; a container that shares a publicly addressed network stays on loopback plus Tailscale. Never bind a public interface. See [Monitoring](/full-bars/sn/wiki/Monitoring). |
+| `URNETWORK_METRICS` | - | Exact bind address for the Prometheus `/metrics` endpoint, for example `100.64.0.10:9100`. Overrides `urnet-tools metrics listen`. Leave it unset and auto mode chooses: loopback plus the machine's Tailscale address on bare metal, and every interface inside a container only when every address it holds is private or unique-local; a container that shares a publicly addressed network stays on loopback plus Tailscale. Never bind a public interface. See [Monitoring](https://github.com/full-bars/sn/wiki/Monitoring). |
 | `URNETWORK_SKIP_AUDIT` | `0` | Set to `1` to skip the whole startup system audit (ulimit and conntrack checks, and the disk benchmark). |
 | `URNETWORK_DISK_BENCH` | unset | Controls only the startup disk write benchmark, which runs only under `URNETWORK_PROFILE=auto` and decides whether to switch to RAM logs. Unset: runs on bare metal and VMs, never inside a container, and never while the host disk is busy. `1`: also run it in a container (still skipped when the disk is busy). `0`: never run it. It is capped at 16 MiB and 3 s, writes only inside the state dir, and caches its result (see `urnet_disk_write_mbps` and `urnet_disk_slow` in `/metrics`). |
 
@@ -56,7 +56,7 @@ Quick jump:
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `PROXY_URL` | - | Live proxy list URL, fetched and merged on an interval. Comma-separate for multiple sources. See [Proxy URL Sources](/full-bars/sn/wiki/Proxy-URL-Sources). |
+| `PROXY_URL` | - | Live proxy list URL, fetched and merged on an interval. Comma-separate for multiple sources. See [Proxy URL Sources](https://github.com/full-bars/sn/wiki/Proxy-URL-Sources). |
 | `PROXY_URL_REFRESH` | `1h` | How often `PROXY_URL` is re-fetched to add new entries. |
 | `PROXY_URL_MAX` | `500` | Caps total proxies sourced from `PROXY_URL`. `0` = unlimited. |
 | `PROXY_DEAD_CLEANUP_SCOPE` | `url` | `none`, `url`, or `all`: which proxies the automatic dead-proxy cleanup may touch. Default `url` means only URL-sourced dead proxies are cleaned up automatically. |
@@ -76,10 +76,10 @@ The startup runtime-tuning line reports the live GOGC value. If it differs from 
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `ENABLE_VNSTAT` | - | **Removed.** The image installs no vnStat and serves no port 8080, so this does nothing. See [Docker Deployment](/full-bars/sn/wiki/Docker-Deployment). |
+| `ENABLE_VNSTAT` | - | **Removed.** The image installs no vnStat and serves no port 8080, so this does nothing. See [Docker Deployment](https://github.com/full-bars/sn/wiki/Docker-Deployment). |
 | `ENABLE_IP_CHECKER` | - | **Not in this image.** The IP-checker script is not packaged, so nothing prints your public IP at startup. |
 | `/metrics` endpoint | auto (`9100`-`9103`) | The Prometheus metrics endpoint is enabled by default. In auto mode the listener binds loopback plus every Tailscale IPv4 address on bare metal, and every interface inside a container only when every address it holds is private or unique-local (a container that shares a publicly addressed network stays on loopback plus Tailscale), trying the first free port in `9100`-`9103`. Scrape `http://<host>:<port>/metrics` from Prometheus or any compatible collector. Override the bind address with `URNETWORK_METRICS=ip:port`; disable with `urnet-tools metrics off`. |
-| `URNETWORK_PUBLIC_IP` | `<auto-detected>` in Docker, otherwise unset | A public address this host is reachable from, for example the NAT gateway in front of a home link. The Docker startup scripts set it from `ip.me`. The provider adds it to the [provider-local guard](#-provider-local-destinations), so a remote client cannot reach the router or the host through that address. Accepts one address or a comma-separated list of IPv4 and IPv6 addresses; an entry that does not parse is ignored. It does not change the actual egress IP. Node labels are not implemented in this line; see [Node-Identity.md](/full-bars/sn/wiki/Node-Identity). |
+| `URNETWORK_PUBLIC_IP` | `<auto-detected>` in Docker, otherwise unset | A public address this host is reachable from, for example the NAT gateway in front of a home link. The Docker startup scripts set it from `ip.me`. The provider adds it to the [provider-local guard](#-provider-local-destinations), so a remote client cannot reach the router or the host through that address. Accepts one address or a comma-separated list of IPv4 and IPv6 addresses; an entry that does not parse is ignored. It does not change the actual egress IP. Node labels are not implemented in this line; see [Node-Identity.md](https://github.com/full-bars/sn/wiki/Node-Identity). |
 | `URNETWORK_HEALTH_INTERVAL` | `5m` | How often the health heartbeat pulses: one `[health]` log line per pulse, plus the `heartbeat:` line it publishes into `proxy_health.state` (the stamp an external monitor checks to tell a wedged process from a quiet one — a heartbeat older than its own `stale_after` means the pulse loop stopped). Carries uptime, heap/sys MiB, goroutine, proxy and client counts. Accepts Go duration strings such as `10m` or `1h`. Minimum `1m`: a smaller duration is raised to `1m`, and only an unparseable value falls back to `5m`. |
 | `URNETWORK_PPROF` | - | An explicit override of the diagnostics address, for example `127.0.0.1:6060`. Loopback diagnostics are on by default at `127.0.0.1:6060` through the `pprof` setting (`urnet-tools set pprof off` turns them off, `urnet-tools set pprof 127.0.0.1:7000` moves them). When this variable is set it decides the address and the `pprof` setting waits. Only literal loopback IPs are accepted. |
 | `URNETWORK_PROXY_BENCHMARK` | - | **Not implemented in this line.** Nothing in the tree reads this variable, so setting it enables no per-proxy latency probes. |
@@ -95,7 +95,7 @@ The startup runtime-tuning line reports the live GOGC value. If it differs from 
 
 Location: `~/.urnetwork/proxy_probe.json`. Controls the stage-1 table-probe
 quality gate for URL-source proxy admission (see
-[Proxy URL Sources](/full-bars/sn/wiki/Proxy-URL-Sources#stage-1-quality-gate)). All
+[Proxy URL Sources](https://github.com/full-bars/sn/wiki/Proxy-URL-Sources#stage-1-quality-gate)). All
 fields are optional; omitted fields keep their default. The file is
 re-read on a short cache (a few seconds), so changes take effect without
 a restart.
@@ -189,7 +189,7 @@ urnet-tools set metrics-listen auto
 
 If the command cannot reach the provider, run `urnet-tools status` to see whether the control socket is bound, and read the provider log. A change made while the provider is stopped is queued and applies on the next start.
 
-The records that `oom-cap` writes are in [Monitoring](Monitoring#records-of-capacity-decisions-and-enforcement).
+The records that `oom-cap` writes are in [Monitoring](https://github.com/full-bars/sn/wiki/Monitoring#records-of-capacity-decisions-and-enforcement).
 
 ### Transport datagrams
 
@@ -226,7 +226,7 @@ relaying provider, `/metrics` carries the same split as `urnet_h3_set_size`
 (the grand total) and `urnet_h3_proxy_set_size` (proxies only), alongside
 `urnet_h3_mode_info`. The miner exports none of those three yet: its H3 metrics
 seam is unwired, so a scrape from a miner omits the whole family rather than
-reporting a mode it cannot size (see [Monitoring.md](/full-bars/sn/wiki/Monitoring)).
+reporting a mode it cannot size (see [Monitoring.md](https://github.com/full-bars/sn/wiki/Monitoring)).
 
 **Whether H3 offers DATAGRAM.** QUIC DATAGRAM is always on at the upstream
 default in this build: the offer is made on every H3 connection, and a server
@@ -267,7 +267,7 @@ urnet-tools set p2p-forged-source-drop off # kill switch for the platform/self d
 Both keys are persisted, so they survive a restart. A change made while the
 provider is stopped is queued in `pending_overrides.json` and applied on the
 next start, before any provider builds a transport. The counters are in
-[Monitoring](Monitoring#metrics-for-peer-to-peer-source-checks).
+[Monitoring](https://github.com/full-bars/sn/wiki/Monitoring#metrics-for-peer-to-peer-source-checks).
 
 ### Peer session and receive sequence limits
 
@@ -298,7 +298,7 @@ The provider role refuses remote client traffic to addresses that belong to the 
 - **Checked at the packet and at the socket.** The packet check runs first. The NAT dials the numeric destination again before it opens a socket, because a host address can change in between.
 - **Extender forwards.** A forward dial of the extender role is judged after the name resolves, so a name that points at this host or at a non-public address is refused before a socket connects.
 - **Reasons.** A known local address is refused with `provider-local` as a drop. The refusal is not reported as abuse, because the consumer may only have asked for a neighbour and did nothing wrong. Refusals by other rules still report.
-- **Before the first address read.** Until the host's interface addresses have been read once, every other public destination is allowed. The service anycast addresses and the published addresses are local from the start, because they need no read. A refused read logs one warning and the first read after it logs one recovery line; both are in the [log message reference](Log-Message-Reference).
+- **Before the first address read.** Until the host's interface addresses have been read once, every other public destination is allowed. The service anycast addresses and the published addresses are local from the start, because they need no read. A refused read logs one warning and the first read after it logs one recovery line; both are in the [log message reference](https://github.com/full-bars/sn/wiki/Log-Message-Reference).
 - **Not blocked.** Same-network (`Network` mode) traffic bypasses the guard, so a user's own devices still reach their own LAN. The client role has no guard.
 - **Fresh addresses.** The address snapshot refreshes every 30 seconds and about a second after a network change. A failed later read keeps the last good snapshot.
 - **No local signal.** A refused packet is not written to the provider log and adds no metric in this line. The provider diagnostics a client reads carry the blocked packet and byte counts and the policy generation, not the reason string.
@@ -310,7 +310,7 @@ Do not point a client at the provider host as a test. Use a destination on anoth
 The provider keeps all-time counters in `provider_state.db` (bbolt). They survive a restart, a reboot, an update and a hot swap.
 
 - **Traffic.** Billed and moved byte totals. An older build wrote them to `lifetime_metrics.json`; the first start imports that file once and leaves it on disk. A store that predates moved totals starts that total at zero.
-- **Operational counters.** Sessions by encryption, acquired contracts, and proxy recovered and lost transitions. `/metrics` exports them as the `urnet_lifetime_*` family, with the start time and an approximate flag; see [Monitoring](Monitoring#lifetime-counters).
+- **Operational counters.** Sessions by encryption, acquired contracts, and proxy recovered and lost transitions. `/metrics` exports them as the `urnet_lifetime_*` family, with the start time and an approximate flag; see [Monitoring](https://github.com/full-bars/sn/wiki/Monitoring#lifetime-counters).
 - **Unique clients.** Clients for all time, the last hour and the last day. Client IDs stay in memory, are dropped 24 hours after their last observation and are never written to disk. Only the count and its start date are saved. A client counts again when it returns after 24 hours or after a restart, and the hour and day figures start empty after a restart.
 - **Flush.** Traffic totals flush at most every 5 minutes and on exit. A hot swap hands the totals to the successor before the old process exits.
 - **Where to read them.** The traffic block of `urnet-tools top` shows the billable lifetime total. The control socket's `snapshot` command carries `unique_clients` and `traffic.lifetime_total_bytes`.
@@ -343,7 +343,7 @@ A partial scan keeps its start stamp in the miner's `proxy_udp_state.json`; the 
 You can view the full list of never-up and dropped proxies, as well as a live event log of proxy state transitions:
 
 *   **Host**: Run `urnet-tools proxy health`.
-*   **Docker**: See [Docker Deployment](/full-bars/sn/wiki/Docker-Deployment) for the `proxy-health` command.
+*   **Docker**: See [Docker Deployment](https://github.com/full-bars/sn/wiki/Docker-Deployment) for the `proxy-health` command.
 
 > [!NOTE]
 > The proxy health files are stored in `URNETWORK_PROXY_HEALTH_DIR` (defaults to `<home>/.urnetwork` or `/root/.urnetwork` in Docker). Heartbeat intervals are tied to `URNETWORK_HEALTH_INTERVAL` (defaults to 5m).
@@ -413,7 +413,7 @@ A parked proxy is marked `parked` in `proxy.state`. It stays in your proxy file.
 
 `urnet-tools proxy audit status` shows whether audit is observing or acting (and, when observing, whether proxy audit or hot restart is the switch that is off), what is parked and for how long, and why a pass parked nothing. On Linux, `urnet-tools status` shows the count in the unit's status line (`3 parked by proxy audit`); parked proxies do not make it read `partial`.
 
-Proxy audit **pauses** when your paid proxy list cannot be read or is empty, since that list is what proves a proxy is yours to park. That is usually one skipped 5-minute pass while the file is being edited, but a missing or unreadable file keeps it paused until fixed. It logs `[proxy][audit] paused` and `resumed`, shows `proxy audit: PAUSED` in `proxy audit status`, and adds `proxy audit paused` to the unit's status line. Turning proxy audit off still releases parks while paused. The same is exported as `urnet_proxy_audit_*` gauges (see [Monitoring](/full-bars/sn/wiki/Monitoring)). Log lines start with `[proxy][audit]`.
+Proxy audit **pauses** when your paid proxy list cannot be read or is empty, since that list is what proves a proxy is yours to park. That is usually one skipped 5-minute pass while the file is being edited, but a missing or unreadable file keeps it paused until fixed. It logs `[proxy][audit] paused` and `resumed`, shows `proxy audit: PAUSED` in `proxy audit status`, and adds `proxy audit paused` to the unit's status line. Turning proxy audit off still releases parks while paused. The same is exported as `urnet_proxy_audit_*` gauges (see [Monitoring](https://github.com/full-bars/sn/wiki/Monitoring)). Log lines start with `[proxy][audit]`.
 
 Toggle or inspect at runtime:
 ```sh
