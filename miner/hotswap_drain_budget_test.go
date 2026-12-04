@@ -80,8 +80,10 @@ func drainDeadCandidate(t *testing.T, allow *atomic.Bool) (<-chan int, <-chan st
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
-			// exitFunc stays the stub: the drain is still running and will call it.
-			t.Errorf("the drain goroutine did not finish")
+			// Restoring the hooks under a running drain would let it call
+			// the real exit, so wait. The test timeout bounds this.
+			t.Errorf("the drain goroutine did not finish in time")
+			<-done
 		}
 	})
 	return exited, done
@@ -170,7 +172,10 @@ func TestHandoffDrainParentBoundsRetriesWhenTheCandidateDiesDuringThem(t *testin
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
-			t.Errorf("the drain goroutine did not finish")
+			// Restoring the hooks under a running drain would let it call
+			// the real exit, so wait. The test timeout bounds this.
+			t.Errorf("the drain goroutine did not finish in time")
+			<-done
 		}
 	})
 
@@ -287,7 +292,10 @@ func TestHandoffDrainParentKeepsRetryingWhileTheSuccessorServes(t *testing.T) {
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
-			t.Errorf("the drain goroutine did not finish")
+			// Restoring the hooks under a running drain would let it call
+			// the real exit, so wait. The test timeout bounds this.
+			t.Errorf("the drain goroutine did not finish in time")
+			<-done
 		}
 	})
 
@@ -363,7 +371,10 @@ func TestHandoffDrainParentKeepsRetryingAfterTheCandidateExitsCleanly(t *testing
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
-			t.Errorf("the drain goroutine did not finish")
+			// Restoring the hooks under a running drain would let it call
+			// the real exit, so wait. The test timeout bounds this.
+			t.Errorf("the drain goroutine did not finish in time")
+			<-done
 		}
 	})
 
