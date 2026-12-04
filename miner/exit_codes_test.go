@@ -40,6 +40,13 @@ var exitCallNames = map[string]bool{
 	"shmLogFatal":       true,
 	"proxyCommandFatal": true,
 	"minerCmdFatal":     true,
+	"swapThrashExitFn":  true,
+}
+
+// exitMethodNames catches the watchdog's exit seam when it is a method value,
+// as in w.exitFn(75).
+var exitMethodNames = map[string]bool{
+	"exitFn": true,
 }
 
 var exitSelectors = map[string]map[string]bool{
@@ -119,6 +126,9 @@ func isExitCall(call *ast.CallExpr) bool {
 	case *ast.Ident:
 		return exitCallNames[fn.Name]
 	case *ast.SelectorExpr:
+		if exitMethodNames[fn.Sel.Name] {
+			return true
+		}
 		pkg, ok := fn.X.(*ast.Ident)
 		return ok && exitSelectors[pkg.Name][fn.Sel.Name]
 	}
