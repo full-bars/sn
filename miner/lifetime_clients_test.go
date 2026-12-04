@@ -653,3 +653,20 @@ func TestUniqueClientsCorrectedSightingBelowTheFloorDropsTheAheadStamp(t *testin
 		t.Fatalf("after the correction: %+v, want lifetime=1 day=0 hour=0", snap)
 	}
 }
+
+// A store loaded while the clock runs ahead leaves entries out of the rolling
+// map. Once the clock is corrected they are inside their windows again.
+func TestUniqueClientsLoadDuringAClockStepKeepsTheWindows(t *testing.T) {
+	t0 := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	ahead := t0.Add(36 * time.Hour)
+	tr := newClientIdentityTracker("")
+	tr.now = func() time.Time { return ahead }
+	digest := sha256.Sum256([]byte(normalizeClientSourceID("11111111-1111-1111-1111-111111111111")))
+	tr.mergeLoaded(map[[32]byte]int64{digest: t0.Unix()}, ahead)
+	if snap := tr.Snapshot(t0.Add(time.Minute)); snap.Lifetime != 1 || snap.Day != 1 || snap.Hour != 1 {
+		t.Fatalf("after the correction: %+v, want lifetime=1 day=1 hour=1", snap)
+	}
+	if snap := tr.Snapshot(ahead); snap.Day != 0 || snap.Hour != 0 {
+		t.Fatalf("at the ahead time: %+v, want day=0 hour=0", snap)
+	}
+}

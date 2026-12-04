@@ -499,6 +499,11 @@ func (c *clientIdentityTracker) mergeLoaded(entries map[[32]byte]int64, now time
 				// ahead stamp only until the clock reaches it, and would then
 				// count a client nothing has observed.
 				delete(s.recent, digest)
+				// Leaving an entry out of recent is an eviction at this
+				// cutoff, so a corrected clock must count from seen.
+				if ts < dayCutoff && dayCutoff > s.recentFloor {
+					s.recentFloor = dayCutoff
+				}
 			}
 			changed = true
 		}
