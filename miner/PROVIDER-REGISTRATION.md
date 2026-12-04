@@ -99,6 +99,14 @@ principal, retains the exact client/device binding, then installs the token.
 The server's qualified versioned protocol serializes allocation and enforces
 per-network operation/scope uniqueness. Legacy allocations do not have that
 server registration row; a lost legacy reply cannot be reconstructed here.
+The one automatic legacy mint (the client-limit fallback below) therefore
+publishes `<credential>.registration.allocation` before its request. A completed
+refusal, or a completed mint that installs its custody, removes it. Any other
+outcome leaves it, and every later start refuses to create a client for the slot
+(`client_allocation_unresolved`) instead of minting a second one, including a
+replay of an operation that never bound a client. The operator checks the
+network's client list for a client this provider key registered and deletes the
+marker only when none exists.
 
 The shared key owner remains held until every device and API callback joins.
 Registration stores are opened relative to that owner's directory descriptor;
@@ -131,12 +139,15 @@ the network's client allowance is not a custody fault: it reports
 intact. A provider install declares provide intent, which the server exempts
 from that allowance, so when the durable versioned registration is refused with
 `client_limit` creation falls back once to the legacy provide-intent mint; the
-refusal bound nothing, so the slot still ends with exactly one client.
-When the
-diagnostic destination itself was refused (a stdout redirected to a regular
-file cannot promise a bounded write), the recovery message and the automatic
-legacy import's decisions are still written to stderr. Unavailable output
-remains best effort and never holds authentication or shutdown.
+refused versioned request bound nothing, so the durable operation cannot leave a
+second client behind. An
+unknown answer to that mint reports `client_allocation_unresolved` with the
+marker's recovery, and no later start mints for the slot until the operator
+clears it. Both refusal codes are required records: when the diagnostic
+destination itself was refused (a stdout redirected to a regular
+file cannot promise a bounded write), they, the custody recovery message and the
+automatic legacy import's decisions are still written to stderr. Unavailable
+output remains best effort and never holds authentication or shutdown.
 Live refresh checks stable principal, roles and client/device identity before
 persisting. SDK integrity notices cancel only their still-current credential
 generation, including protection against stale equal-byte replacement logins.
