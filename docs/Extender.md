@@ -179,7 +179,7 @@ Expected result: the role comes back on its own when the time shown has passed, 
 
 A client names the destination, and the name resolves on this host. Before any forward socket connects, the role judges the resolved address. A destination that is not public unicast, or that is this host or on one of its links, is refused with `refused by the provider security policy: <reason>`. The same rule covers the stream forward and the datagram relay. This stops a client from using the extender to reach the provider's own services or LAN, and it needs no setting.
 
-The reasons are `not-public`, `provider-local` and `provider-local-unknown`. The last one appears before the first interface read succeeds, and it means the host's own addresses are not known yet. See [Egress Security Policy](Egress-Security-Policy).
+The reasons are `not-public` and `provider-local`. Before the first interface read succeeds, a destination that is not anycast and not published is allowed, because the host's own addresses are not known yet. A `provider-local` refusal drops the dial and is not reported as abuse. See [Egress Security Policy](Egress-Security-Policy).
 
 ## If the role does not come up after a restart
 
