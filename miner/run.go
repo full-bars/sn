@@ -2093,7 +2093,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 
 		// Always-on public mode includes network and friends/family service,
 		// matching the SDK's hierarchical provide contract.
-		device.SetProvideControlMode(sdk.ProvideControlModeAlways)
+		device.SetProvideControlMode(providerProvideControlMode())
 		progressGeneration, err := progress.attach(proxyCtx, providerRegistrationSlot(slotIdentities, proxySettings), device)
 		if err != nil {
 			return err

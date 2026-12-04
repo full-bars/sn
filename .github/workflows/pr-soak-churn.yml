@@ -43,7 +43,11 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Build provider
-        run: go build -o /tmp/provider ./cli/miner/
+        # The soak build serves no public clients, so their traffic cannot move
+        # the counts the churn step compares.
+        run: |
+          go test -tags soaknopublic -run TestSoakBuildServesNoPublicClients ./miner/
+          go build -tags soaknopublic -o /tmp/provider ./cli/miner/
       - name: Authenticate test account
         run: |
           test -n "$GAUNTLET_USER" && test -n "$GAUNTLET_PW"
