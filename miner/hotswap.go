@@ -533,12 +533,17 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		}
 
 		candidateDied := false
+		// candidateFailed separates a crash from a clean exit. A candidate that
+		// exits cleanly has finished its own drain, so a later process may be
+		// serving. Only a failed one leaves nothing behind for certain.
+		candidateFailed := false
 		select {
 		case <-time.After(HotSwapDrainTimeout):
 			// Normal drain duration elapsed
-		case <-childWaitCh:
+		case err := <-childWaitCh:
 			hotswapLog("⚠️ [hotswap] Candidate process exited unexpectedly during parent drain!\n")
 			candidateDied = true
+			candidateFailed = err != nil
 		case <-ctx.Done():
 		}
 
@@ -551,26 +556,31 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		// disk. The successor merges audit.json after takeover, so this is
 		// what carries the parent's final entries forward.
 		forceAuditPersist()
-		// A candidate that exited before the drain timer leaves nothing
+		// A candidate that failed before the drain timer leaves nothing
 		// serving, and the parent has already yielded its coordinator
 		// session. Retrying a failing persistence layer forever then keeps a
 		// parent alive that no supervisor restarts. Bound those retries while
 		// the candidate is dead; with a live successor keep retrying for as
 		// long as it takes, since it is still serving.
 		flushDeadline := time.Time{}
-		if candidateDied {
+		if candidateFailed {
 			flushDeadline = time.Now().Add(hotSwapDeadCandidateFlushBudget)
 		}
 		flushAbandoned := false
 		for {
 			// The candidate can also exit during the retries. From the moment
-			// its exit is seen nothing serves, so the same budget applies.
+			// a failed exit is seen nothing serves, so the same budget applies.
 			if !candidateDied && childWaitCh != nil {
 				select {
-				case <-childWaitCh:
-					hotswapLog("⚠️ [hotswap] Candidate process exited during the final lifetime flush; nothing is serving while it retries.\n")
+				case err := <-childWaitCh:
 					candidateDied = true
-					flushDeadline = time.Now().Add(hotSwapDeadCandidateFlushBudget)
+					if err != nil {
+						hotswapLog("⚠️ [hotswap] Candidate process failed during the final lifetime flush; nothing is serving while it retries.\n")
+						candidateFailed = true
+						flushDeadline = time.Now().Add(hotSwapDeadCandidateFlushBudget)
+					} else {
+						hotswapLog("⚠️ [hotswap] Candidate process exited cleanly during the final lifetime flush; still retrying.\n")
+					}
 				default:
 				}
 			}

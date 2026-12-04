@@ -166,6 +166,7 @@ func TestHandoffDrainParentBoundsRetriesWhenTheCandidateDiesDuringThem(t *testin
 	cancel()
 	done := handoffDrainParent(ctx, func() {}, &HotswapParentSession{childCmd: &exec.Cmd{}}, os.Getpid())
 	t.Cleanup(func() {
+		allow.Store(true)
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
@@ -321,5 +322,63 @@ func TestHandoffDrainParentKeepsRetryingWhileTheSuccessorServes(t *testing.T) {
 	reloaded.initialize()
 	if bill, moved := reloaded.TrafficTotals(); bill != 500 || moved != 1200 {
 		t.Fatalf("persisted traffic = %d/%d, want 500/1200", bill, moved)
+	}
+}
+
+// A candidate that exits cleanly has finished its own drain, which means it
+// handed over to a later process that is serving. The parent must keep its
+// unsaved totals and keep retrying, as it does with a live candidate.
+func TestHandoffDrainParentKeepsRetryingAfterTheCandidateExitsCleanly(t *testing.T) {
+	testExtenderState(t)
+	resetLifetimeFoldState(t)
+	resetRetentionEventWriterForTest(t)
+	ResetHotSwapStateForTest()
+	t.Cleanup(ResetHotSwapStateForTest)
+	shortenLifetimeHandoffFlush(t)
+	budget := 100 * time.Millisecond
+	shortenHotSwapFinalFlush(t, budget)
+	lifetimeStore.initialize()
+	uniqueClients.initialize()
+	lifetimeStore.AddTraffic(500, 1200)
+
+	exits := make(chan error, 1)
+	exits <- nil
+	origMonitor := monitorCandidateExitFunc
+	monitorCandidateExitFunc = func(string, func() error) <-chan error { return exits }
+	t.Cleanup(func() { monitorCandidateExitFunc = origMonitor })
+
+	origExit := exitFunc
+	t.Cleanup(func() { exitFunc = origExit })
+	exited := make(chan int, 1)
+	exitFunc = func(code int) { exited <- code }
+
+	var allow atomic.Bool
+	failHandoffPersistence(t, &allow)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	done := handoffDrainParent(ctx, func() {}, &HotswapParentSession{childCmd: &exec.Cmd{}}, os.Getpid())
+	t.Cleanup(func() {
+		allow.Store(true)
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Errorf("the drain goroutine did not finish")
+		}
+	})
+
+	select {
+	case code := <-exited:
+		t.Fatalf("the parent gave up with code %d while a later process could be serving", code)
+	case <-time.After(5 * budget):
+	}
+	allow.Store(true)
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the parent did not finish once persistence recovered")
+	}
+	if billed, moved, _ := handoffLifetimeBacklog(); billed != 0 || moved != 0 {
+		t.Fatalf("backlog left behind: billed=%d moved=%d", billed, moved)
 	}
 }
