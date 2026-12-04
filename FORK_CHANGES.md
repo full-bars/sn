@@ -39,9 +39,9 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 
 **Behavior**:
 - **Store move**: Billed and moved totals live in the `state` bucket of `provider_state.db` under `lifetime_metrics`. A legacy `lifetime_metrics.json` is read once when bbolt holds no record, imported, and left on disk. A store written before the moved total existed starts that total at zero.
-- **Unique clients**: A `lifetime_clients` bucket holds 32-byte SHA-256 digests of lowercase client IDs with their last-seen time, plus a metadata record with the tracking start, a reset generation and bounded replay markers. It counts all time, the last hour and the last day, writes only dirty keys, and flushes at most every 10 seconds.
+- **Unique clients**: Client IDs stay in memory and are dropped 24 hours after their last observation. The store keeps a count, its start date, a reset generation and bounded replay markers, and flushes at most every 10 seconds. A client counts again when it returns after 24 hours or after a restart, and the `1h` and `24h` figures start empty after a restart. A `lifetime_clients` bucket of an earlier build is counted once and deleted, with its client handoff files.
 - **Handoff**: After the successor takes the store, the draining parent publishes `lifetime-delta-<id>.json` and `lifetime-clients-delta-<id>.json` files that the successor replays once and deletes. The parent is retained until its slots fold their final counters and the handoff is safe.
-- **Reset**: `reset_lifetime_traffic` zeroes billed and moved totals and advances the traffic generation; operational counters stay. `reset_unique_clients` clears the client set and advances the reset generation. Both require the value `RESET`.
+- **Reset**: `reset_lifetime_traffic` zeroes billed and moved totals and advances the traffic generation; operational counters stay. `reset_unique_clients` starts the client count again and advances the reset generation. Both require the value `RESET`.
 - **Report**: The `snapshot` control reply carries `unique_clients` and `traffic.lifetime_total_bytes`. The `urnet_lifetime_*` metrics read the same store.
 
 ---

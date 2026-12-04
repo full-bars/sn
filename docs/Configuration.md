@@ -135,7 +135,7 @@ cat ~/.urnetwork/events.log
 | :--- | :--- |
 | `~/.urnetwork/provider.sock` | Unix domain socket, owner-only `0600`. The live control plane `urnet-tools` talks to. |
 | `~/.urnetwork/provider_state.json` | Persisted runtime state. The provider is its single writer (atomic temp file + rename). |
-| `~/.urnetwork/provider_state.db` | bbolt store. Holds the lifetime totals, the unique client digests, the identity event record, the settings and the extender activation. The provider is its only writer and holds an exclusive lock while it runs. See [Lifetime counters](#-lifetime-counters). |
+| `~/.urnetwork/provider_state.db` | bbolt store. Holds the lifetime totals, the client count, the identity event record, the settings and the extender activation. The provider is its only writer and holds an exclusive lock while it runs. See [Lifetime counters](#-lifetime-counters). |
 | `~/.urnetwork/pending_overrides.json` | Queue for changes made while the provider is stopped. Flock-guarded, merged atomically on the next start, then removed. |
 
 ```bash
@@ -311,10 +311,10 @@ The provider keeps all-time counters in `provider_state.db` (bbolt). They surviv
 
 - **Traffic.** Billed and moved byte totals. An older build wrote them to `lifetime_metrics.json`; the first start imports that file once and leaves it on disk. A store that predates moved totals starts that total at zero.
 - **Operational counters.** Sessions by encryption, acquired contracts, and proxy recovered and lost transitions. `/metrics` exports them as the `urnet_lifetime_*` family, with the start time and an approximate flag; see [Monitoring](Monitoring#lifetime-counters).
-- **Unique clients.** Distinct client IDs for all time, the last hour and the last day. The store keeps a SHA-256 of each ID and not the ID itself, and writes at most every 10 seconds.
+- **Unique clients.** Clients for all time, the last hour and the last day. Client IDs stay in memory, are dropped 24 hours after their last observation and are never written to disk. Only the count and its start date are saved. A client counts again when it returns after 24 hours or after a restart, and the hour and day figures start empty after a restart.
 - **Flush.** Traffic totals flush at most every 5 minutes and on exit. A hot swap hands the totals to the successor before the old process exits.
 - **Where to read them.** The traffic block of `urnet-tools top` shows the billable lifetime total. The control socket's `snapshot` command carries `unique_clients` and `traffic.lifetime_total_bytes`.
-- **Reset.** `reset_lifetime_traffic` zeroes the billed and moved totals and starts a new traffic generation; the operational counters stay. `reset_unique_clients` clears the client set. Both are control-socket commands and require the value `RESET`.
+- **Reset.** `reset_lifetime_traffic` zeroes the billed and moved totals and starts a new traffic generation; the operational counters stay. `reset_unique_clients` starts the client count again. Both are control-socket commands and require the value `RESET`.
 - **Restore.** The store is single-writer. Stop every provider process before you restore an older copy, or the running process writes its own totals back.
 
 ## 🎛️ Profile Selection

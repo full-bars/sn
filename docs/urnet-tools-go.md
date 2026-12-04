@@ -277,7 +277,7 @@ The miner keeps all-time counters in `provider_state.db`, so they survive a rest
 
 Tooling that needs the raw figures can read the control socket's `snapshot` reply. It carries `traffic.lifetime_billable_bytes`, `traffic.lifetime_total_bytes`, and `unique_clients` with `lifetime`, `hour`, `day` and `since`.
 
-Two control-socket commands reset the store. `reset_lifetime_traffic` zeroes the billed and moved totals and starts a new traffic generation; `reset_unique_clients` clears the client set. Both need the value `RESET`, and `urnet-tools` has no row for them in this line. The `usage` command's `LIFETIME` card is a different figure, summed from `usage_history.jsonl`.
+Two control-socket commands reset the store. `reset_lifetime_traffic` zeroes the billed and moved totals and starts a new traffic generation; `reset_unique_clients` starts the client count again. Both need the value `RESET`, and `urnet-tools` has no row for them in this line. The `usage` command's `LIFETIME` card is a different figure, summed from `usage_history.jsonl`.
 
 ---
 
