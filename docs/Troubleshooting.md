@@ -39,11 +39,36 @@ failure and what happened.
 |------|---------|
 | 0 | Clean shutdown (SIGTERM or manual stop). |
 | 1 | The provider exited with an error. The usual cause is that no launched slot authenticated in this run: the log carries `[provider] no provider slot authenticated: tried N slots, top failure ...`. A restart may succeed, so systemd restarts it on failure and the container start script waits 60 seconds before retrying. See [No slot authenticated](#no-slot-authenticated). |
+| 3 | The device needs setup: sign in or register. `provider setup` or `provider start` in a terminal does it. The Windows service stops restarting on 3, and the shipped systemd unit sets `RestartPreventExitStatus=3`. |
 | 78 | The JWT is expired or invalid. The container startup script intercepts this code, deletes the stale JWT, and re-authenticates when an auth code is available (see Container troubleshooting). |
 | 75 | Planned restart requested by the swap-thrash watchdog, or by the liveness watchdog when a stalled process has made no progress for 10 minutes. It is not a crash. Under systemd with `Restart=on-failure` the unit restarts the provider; the miner image's start script restarts `miner provide` after 5 seconds. The same code also marks a rejected network sign-in set aside for a fresh sign-in. The thrash path leaves a one-shot `thrash_exit.<pid>` marker in the state directory immediately before it exits, and `provide --all-operators` uses that pid-bound marker to name the cause for the operator: the two exits are followed by the same credential check, so only the log line differs. See [Swap-thrash watchdog](https://github.com/full-bars/sn/wiki/Configuration#swap-thrash-watchdog). |
 | 79 | Authentication stopped after 30 failed logins over at least 2 hours. The node is parked deliberately, not crash-looping. Fix the credentials, then start the unit or container again; the first successful login clears the streak. Under systemd the unit sets `RestartPreventExitStatus=79`, and the miner image's start script stays stopped instead of re-authenticating. |
 
 **A shutdown that cannot complete exits 1 after the grace.** When a worker ignores cancellation, the provider stops waiting once the grace expires (about 35 seconds) and a five-second watchdog ends the process, writing an incident bundle before it does. The remaining shutdown steps are not run, so a blocked step cannot keep the process alive. The code is 1, which makes the supervisor start a clean process — except on a run that is already in network-sign-in quarantine: that path keeps 75, because the supervisor reads 75 as a deliberate quarantine and 1 as a crash worth restarting.
+
+### Proxy subcommand codes
+
+Codes 70 to 77 and 80 to 83 come from one-shot proxy subcommands. Their meaning differs per command, so read the message on the `FATAL` line. None of them is a supervisor code.
+
+| Code | Command | Meaning |
+|------|---------|---------|
+| 70 | `proxy add-source` | No URL provided. |
+| 70 | `proxy trim` | The provider state could not be read, or the provider is not running. |
+| 71 | `proxy add-source` | The proxy lock could not be taken. |
+| 71 | `proxy trim` | The proxy trim cap could not be cleared. |
+| 72 | `proxy add-source` | `proxy_url.json` could not be read. |
+| 72 | `proxy trim` | The proxy trim cap could not be written. |
+| 72 | `direct` | The direct setting could not be changed. |
+| 73 | `proxy add-source` | `proxy_url.json` could not be written. |
+| 74 | `proxy remove-source` | `proxy_url.json` could not be written. |
+| 76 | `proxy remove-source` | `proxy_url.json` could not be read. |
+| 77 | `proxy clear` | The proxy stores could not be cleared. |
+| 80 | `proxy paste` | The input file could not be opened. |
+| 81 | `proxy paste` | A temporary file could not be created, written or finalized. |
+| 82 | `proxy paste` | The executable path could not be determined. |
+| 83 | `proxy remove-source` | The proxy lock could not be taken. |
+
+Exit 75 never comes from a one-shot proxy command; it is reserved for the miner runtime.
 
 ### Authentication stopped after repeated failures
 

@@ -19,6 +19,8 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Fixed
 
+- **A proxy command no longer exits 75.** `proxy remove-source` exited 75 when it could not take the proxy lock. Exit 75 is the supervisor contract for a planned restart or a rejected sign-in, and systemd, the container start scripts and `provide --all-operators` read it. The command exits 83 now, so an operator script can no longer read a lock failure as a restart request. The other proxy subcommand codes keep their per-command meanings, and a test fails if any other exit path uses 3, 75, 78 or 79.
+
 - **Saved miner statistics survive overlapping flushes.** Processes running this build serialize access to the counter store and retry unsaved increments on the next flush. Catch-up counts a proxy's retired traffic once. A save at a handoff or shutdown waits up to 250 ms for the other process.
 
 - **Rolling client counts survive a clock that runs ahead and is corrected.** A snapshot taken while the clock was more than a day ahead evicted every recent client from the hour and day counts, and they stayed out until each was seen again. A snapshot whose window starts before the last eviction now counts from the full last-seen set.
