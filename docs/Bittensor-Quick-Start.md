@@ -20,13 +20,13 @@ This page is for regular operators. You run URnetwork nodes and you may have hea
 From release `v2026.10.21-1077735390-meso`, every sn build has `provider wallet sign` and `provider wallet status`: the release `provider` download, the `:latest` image and the `:miner` image. Older sn builds do not. Check yours:
 
 ```bash
-provider help all | grep 'wallet sign'
+provider --help | grep 'wallet sign'
 ```
 
 On Windows PowerShell, where `grep` does not exist:
 
 ```powershell
-provider.exe help all | Select-String 'wallet sign'
+provider.exe --help | Select-String 'wallet sign'
 ```
 
 If that prints a line, use that `provider` for Step 2. Its `wallet set <coldkey>` without a signature only works with `--legacy-network-wallet`, which sends an unsigned request that is **not paid** (see [the old commands](#the-old-commands-in-this-fork-that-do-not-get-you-paid) below).
@@ -72,7 +72,7 @@ Use a current `provider`. Do these on the computer with your wallet's browser ex
    ```bash
    provider wallet sign <your_coldkey_address>
    ```
-   A page opens at `http://127.0.0.1:8765/` (another free port if that one is taken), so only your own computer can reach it. Unlock your extension, click **1. Connect wallet** and approve, then click **2. Sign** and approve. The extension shows the message; its first line is `Approve URnetwork network wallet mapping`. The message inside the page expires after 5 minutes and **New message** gets a fresh one, while the page itself lasts 15 minutes and **Add 15 minutes to the page** extends it. You can leave out the address and pick the account on the page. Add `--no-open` to print the page address instead of opening the browser.
+   A page opens at `http://127.0.0.1:8765/` (another free port if that one is taken), so only your own computer can reach it. Unlock your extension, click **1. Connect wallet** and approve, then click **2. Sign** and approve. The extension shows the message; its first line is `Approve URnetwork network wallet mapping`. The message inside the page expires after 5 minutes and **New message** gets a fresh one, while the page itself lasts 15 minutes and **Add 15 minutes to the page** extends it. Supply the coldkey address in the command. Add `--no-open` to print the page address instead of opening the browser.
 4. **Look for the success line:**
    ```text
    subnet wallet consent for 5... stored: epochs N through M, generation G, receipt ...
@@ -83,12 +83,8 @@ Good to know:
 
 - The consent starts at a **later** weekly payout period (an "epoch"), never the current one. Epochs before your first consent are not paid to it.
 - It covers 65,536 epochs (more than a thousand years). In practice you never renew it.
-- Leave the epoch range at its default. You can pick one with `--wallet-from-epoch` and `--wallet-through-epoch`, but a mistaken range cannot be undone. The tool refuses a shortened range or a start more than two epochs ahead unless you set `URNETWORK_WALLET_ALLOW_ODD_INTERVAL=1`. These checks cannot prevent every gap.
-- **No browser on that computer?** Run `provider wallet challenge <coldkey>` to print the exact message. It signs nothing. Sign the message somewhere else (for example btcli or a hardware wallet), then submit it within 5 minutes, because the challenge expires 300 seconds after it is issued:
-  ```bash
-  provider wallet set <coldkey> --message='<printed text>' --signature=0x<128 hex characters>
-  ```
-- **`urnet-tools wallet sign` needs no flag, anywhere.** It serves a page on 127.0.0.1 and the seed never leaves your wallet extension, so it does not care whether the box also runs a provider. The seed-file form is the one that asks: `wallet set --coldkey_seed_file` prompts when it can, and on a fleet node with no terminal to answer it refuses outright. There is no flag to skip that.
+- The `provider wallet sign` command uses the default network consent range. In this fork, `provider wallet challenge` and `provider wallet set` use a per-provider credential and create a per-provider consent. They do not replace the account-wide signing step.
+- `urnet-tools wallet sign <coldkey>` invokes the provider signing command. Use the coldkey address and check the result with `provider wallet status`.
 
 ## Changing your wallet
 
@@ -112,12 +108,12 @@ On Windows, use `provider.exe`. This has not been tested end to end on Windows y
 
 ## The old commands in this fork that do NOT get you paid
 
-These all send an address with **no signature**. That is the old login-proof path. Payouts do not use it. If nothing else is set up, you earn nothing on SN25 from them.
+The legacy network-wallet request sends an address without a signed consent. Payouts do not use it. The other entries describe separate provider and dashboard behavior.
 
 | Command | What it really does |
 |---|---|
-| `provider wallet set <coldkey> --legacy-network-wallet` | Sends the old unsigned request. Without that flag this fork's `wallet set` is refused. |
-| `provider provide --wallet=<coldkey>` and `auth-provide --wallet=...` | The same unsigned request at startup. If it fails it is only logged. The provider keeps providing. |
+| `provider wallet set <coldkey> --legacy-network-wallet` | Sends the old unsigned request. A provider-scoped `wallet set` requires a seed file or a message and signature. |
+| `provider provide --wallet=<coldkey>` and `auth-provide --wallet=...` | Attempts provider-scoped wallet setup at startup. A signed consent requires proof options. If it fails it is logged and the provider keeps providing. |
 | `provider sn-status` | Read-only dashboard. It reads the old-style wallet record, so it may say "not configured" even after you signed. **UNCONFIRMED** at the current head. Its rank lines are the bandwidth leaderboard, not Bittensor eligibility. |
 | `bind-head`, `unbind-head` | The older head-tier commands (hotkey, registrant and contract flags). They belonged to the relay, which is archived, and the release `provider` no longer has them. Use `provider fleet bind` instead. See [Head Tier](https://github.com/full-bars/sn/wiki/Bittensor-Head-Tier). |
 
@@ -125,7 +121,7 @@ The `urnet-tools wallet ...` group in this fork calls `provider wallet status|si
 
 ## One note on the miner image
 
-The `provider` in the sn image (`:latest` and `:miner` are the same packaging) can do `wallet set <coldkey> --coldkey_seed_file=<path>` (or `--message` with `--signature`). That is a signed consent, but for **one node's client only**, and it wins over the account-wide consent for that node. Most operators do not want that. It also needs a coldkey seed file, which must never sit on a node. `provider wallet sign` makes the **account-wide** consent instead; use that one, on your own computer, unless you specifically want a per-node consent.
+The `provider` in the sn image (`:latest` and `:miner` are the same packaging) can do `wallet set <coldkey> --coldkey_seed_file=<path>` (or `--message` with `--signature`). That is a signed consent, but for **one node's client only**, and it wins over the account-wide consent for that node. Most operators do not want that. A seed-file signature must be made on your own computer. You can also sign a provider challenge elsewhere and pass its message and signature. `provider wallet sign` makes the **account-wide** consent instead; use that one, on your own computer, unless you specifically want a per-node consent.
 
 ## Troubleshooting
 
@@ -134,7 +130,7 @@ The `provider` in the sn image (`:latest` and `:miner` are the same packaging) c
 | `wallet status` says you are not logged in | The saved login lives in `~/.urnetwork/jwt` (or under `URNETWORK_STATE_DIR` if set). The command must run as the same user that owns it. For Docker, check which user the container runs as. This is not confirmed for every setup. |
 | The message expired before you signed | Each message is valid for 5 minutes. Click **New message** on the page to get a fresh one. |
 | The signing page closed | The page initially stops after 15 minutes. The **Add 15 minutes to the page** button can extend that time. Run `provider wallet status` to see whether the consent was stored. If it was not, run `provider wallet sign` again. |
-| `signature_mismatch` | The signature came from a different account than the coldkey you named. Pick the same account in the extension, or leave out the address and choose it on the page. |
+| `signature_mismatch` | The signature came from a different account than the coldkey you named. Pick the same account in the extension as the address in the command. |
 | Refused because the account is not the network owner | Network consent needs the owner's login (the auth code from the website), not a single node's client login. Run `provider auth` on your own computer. |
 
 ## Commands you do NOT need
