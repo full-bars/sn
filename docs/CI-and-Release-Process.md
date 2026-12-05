@@ -23,7 +23,7 @@ Docs-only changes skip CI through `paths-ignore`.
 
 ### The churn soak
 
-`pr-soak-churn.yml` starts a provider with three anchor proxies and a test account. It waits two minutes. Then it adds and removes one more proxy three times each, one minute apart.
+`pr-soak-churn.yml` builds the provider with the `soaknopublic` tag. That build serves only the test account's own network, so public traffic cannot move the counts. Public client sessions are therefore not part of this check. Release builds never use the tag. The workflow starts a provider with three anchor proxies and a test account. It waits two minutes. Then it adds and removes one more proxy three times each, one minute apart.
 
 `.github/scripts/soak_settled.py` takes the measurements. Both the baseline and the final check use the lowest of five samples taken ten seconds apart. The final check waits 60 seconds first. The bounds are 5 percent for goroutines, 10 percent for memory and 1000 file descriptors.
 
