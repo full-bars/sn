@@ -385,16 +385,39 @@ func loadPendingControlOps() ([]pendingControlOp, error) {
 	return ops, nil
 }
 
+// pendingOverridesAfterReadHook is nil in production. Tests set it to queue an
+// op between the merge's read and its delete, the window the lock closes.
+var pendingOverridesAfterReadHook func()
+
 // mergePendingControlOverrides applies the queue urnet-tools writes while the
 // provider was stopped, then removes it. A malformed queue is left on disk
 // for inspection rather than silently discarded. The log lines are the v33
 // mergePendingOverrides ones verbatim (provider/pending_overrides.go), so the
 // daemon log reads the same under either binary.
+//
+// The whole read-apply-persist-delete runs under the same cross-process lock
+// urnet-tools holds while it appends to the queue
+// (internal/urnettools/queuePendingOverrideIn takes pending_overrides.json.lock;
+// acquireFileLock takes the same path+".lock"). A command queued and reported
+// as accepted after this read but before the delete would otherwise be deleted
+// with the file and never applied.
 func mergePendingControlOverrides(state *controlState) {
 	path, err := providerStatePath("pending_overrides.json")
 	if err != nil {
 		return
 	}
+	// The lock file lives in the state dir; create it first so the acquire does
+	// not fail on a home that has none yet, mirroring the client's MkdirAll.
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		tlog("[control] failed to create %s dir, skipping merge: %s\n", filepath.Dir(path), err)
+		return
+	}
+	release, err := acquireFileLock(path)
+	if err != nil {
+		tlog("[control] failed to acquire pending_overrides.json lock, skipping merge: %s\n", err)
+		return
+	}
+	defer release()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if !os.IsNotExist(err) {
@@ -407,6 +430,15 @@ func mergePendingControlOverrides(state *controlState) {
 		tlog("[control] pending_overrides.json is malformed, leaving it in place for inspection: %s\n", err)
 		return
 	}
+	if pendingOverridesAfterReadHook != nil {
+		pendingOverridesAfterReadHook()
+	}
+	// Hold txMu across apply+persist+delete so this is one transaction with the
+	// socket's set/clear path (handleControlRequest also holds txMu): a
+	// concurrent socket set cannot interleave between a queued op's in-memory
+	// apply and its persist.
+	state.txMu.Lock()
+	defer state.txMu.Unlock()
 	// Name each key that lands, not just the count: an operator who ran
 	// `urnet-tools set` while the provider was stopped needs to see THEIR
 	// setting registered on the next start.
