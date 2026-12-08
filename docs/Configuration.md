@@ -202,10 +202,12 @@ the hello they used, and connect uses Go for TLS settings that the Chrome
 profile cannot support.
 
 The control socket's `clear` command for `tls_hello` restores
-`URNETWORK_TLS_HELLO`, which defaults to Chrome. If the provider is stopped,
-the tools queue the change. One-shot miner commands such as auth and claim
-use it on their first connect dial. The provider persists the queue when it
-starts. The `tls hello` row in `urnet-tools status` and the
+`URNETWORK_TLS_HELLO`, which defaults to Chrome. The `urnet-tools set`
+command has no clear for this key, because `off` means Go. Run
+`urnet-tools set tls-hello chrome` to select Chrome again. If the provider is
+stopped, `set` queues the value. One-shot miner commands such as auth and
+claim use it on their first connect dial. The provider persists the queue when
+it starts. The `tls hello` row in `urnet-tools status` and the
 `urnet_tls_hello_info` gauge show the running selection and Chrome profile
 version.
 
