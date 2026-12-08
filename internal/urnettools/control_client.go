@@ -192,6 +192,8 @@ var controlKeyCanonical = map[string]string{
 	"h3-datagram-send":            "h3_datagram_send",
 	"h3_datagram_send":            "h3_datagram_send",
 	"h3":                          "h3",
+	"tls-hello":                   "tls_hello",
+	"tls_hello":                   "tls_hello",
 	"p2p-source-binding":          "p2p_source_binding",
 	"p2p_source_binding":          "p2p_source_binding",
 	"p2p-forged-source-drop":      "p2p_forged_source_drop",
@@ -284,6 +286,9 @@ func validateControlValue(canonicalKey, value string) error {
 		default:
 			return fmt.Errorf("p2p-source-binding: must be off, count or drop (got %q)", value)
 		}
+	case "tls_hello":
+		_, err := canonicalTlsHelloValue(value)
+		return err
 	case "h3":
 		return validateH3ModeValue(value)
 	case "oom_cap":
@@ -588,6 +593,17 @@ func removeLegacyFile(stateDir, canonicalKey string) {
 	}
 }
 
+func canonicalTlsHelloValue(value string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "go", "off":
+		return "off", nil
+	case "chrome", "on":
+		return "on", nil
+	default:
+		return "", fmt.Errorf("tls-hello: must be go or chrome (off or on also work), got %q", value)
+	}
+}
+
 // applyControlOverride applies op ("set" or "clear") for key on provider p.
 // Returns (appliedLive, needsRestart, error). The effect classification the
 // server sends is dropped here; callers that print what happened use
@@ -613,6 +629,9 @@ func applyControlOverrideEffect(p Provider, op, key, value string, dryRun bool) 
 		}
 	}
 
+	if op == "set" && canonicalKey == "tls_hello" {
+		value, _ = canonicalTlsHelloValue(value)
+	}
 	if dryRun {
 		return false, false, "", nil
 	}

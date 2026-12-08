@@ -38,6 +38,7 @@ Quick jump:
 | `URNETWORK_AUTH_CODE` | - | First-run auth code for `AUTH=authcode` (alias `AUTHCODE`). Use this instead of passing the code as a trailing command argument. Ignored once a JWT exists in the volume. |
 | `UR_API_URL` | `https://api.bringyour.com` | Custom API URL, for operators running their own backend. Must be set together with `UR_CONNECT_URL`. Applied once at startup and persisted to `~/.urnetwork/network.json`, so it survives restarts if that directory is on a volume, same as the JWT. |
 | `UR_CONNECT_URL` | `wss://connect.bringyour.com` | Custom connect (WebSocket signaling) URL, for operators running their own backend. Must be set together with `UR_API_URL`. See `UR_API_URL`. |
+| `URNETWORK_TLS_HELLO` | `chrome` | Default TLS ClientHello for new connect TCP dials. Set to `go` when a network device mishandles the Chrome hello. A stored or queued `tls_hello` control value takes precedence. |
 | `URNETWORK_NODE_NAME` | - | **Not implemented in this line.** Nothing in the tree reads this variable, and the miner publishes no node name, so setting it changes nothing. See [Node-Identity.md](https://github.com/full-bars/sn/wiki/Node-Identity). |
 | `HOST_HOSTNAME` | - | **Not read by this image.** Only the removed vnStat-era scripts used it. |
 
@@ -190,6 +191,23 @@ urnet-tools set metrics-listen auto
 If the command cannot reach the provider, run `urnet-tools status` to see whether the control socket is bound, and read the provider log. A change made while the provider is stopped is queued and applies on the next start.
 
 The records that `oom-cap` writes are in [Monitoring](https://github.com/full-bars/sn/wiki/Monitoring#records-of-capacity-decisions-and-enforcement).
+
+### TLS ClientHello
+
+Run `urnet-tools set tls-hello go` to use Go's TLS ClientHello for new
+connect TCP connections. Run `urnet-tools set tls-hello chrome` to use the
+Chrome profile. The aliases `off` and `on` mean Go and Chrome and are also
+the stored values. The change applies live. Established connections keep
+the hello they used, and connect uses Go for TLS settings that the Chrome
+profile cannot support.
+
+The control socket's `clear` command for `tls_hello` restores
+`URNETWORK_TLS_HELLO`, which defaults to Chrome. If the provider is stopped,
+the tools queue the change. One-shot miner commands such as auth and claim
+use it on their first connect dial. The provider persists the queue when it
+starts. The `tls hello` row in `urnet-tools status` and the
+`urnet_tls_hello_info` gauge show the running selection and Chrome profile
+version.
 
 ### Transport datagrams
 

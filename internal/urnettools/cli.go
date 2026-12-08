@@ -530,6 +530,9 @@ func cmdStatus(args []string) error {
 	if err := renderStatusBase(p); err != nil {
 		return err
 	}
+	if text := tlsHelloStatusText(p); text != "" {
+		fmt.Printf("tls hello: %s\n", text)
+	}
 	printHostCapability(p)
 	printLiveBlock(p)
 	printExtenderBlock(p)

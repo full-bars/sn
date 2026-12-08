@@ -116,6 +116,7 @@ var controlKeys = map[string]bool{
 	"pprof":                       true,
 	"smart_dialer":                true,
 	"h3":                          true,
+	"tls_hello":                   true,
 	"p2p_source_binding":          true,
 	"p2p_forged_source_drop":      true,
 	"h3_datagram":                 true,
@@ -171,6 +172,13 @@ func (s *controlState) set(key, value string) error {
 func (s *controlState) setWithValue(key, value string, src Source) error {
 	if !controlKeys[key] {
 		return fmt.Errorf("unknown control key %q", key)
+	}
+	if key == "tls_hello" {
+		var ok bool
+		value, ok = canonicalTlsHelloValue(value)
+		if !ok {
+			return tlsHelloValueError
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

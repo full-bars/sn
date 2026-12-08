@@ -369,6 +369,7 @@ var controlLiveEffectKeys = map[string]bool{
 	"gogc":                        true,
 	"h1_plus":                     true,
 	"h3":                          true,
+	"tls_hello":                   true,
 	"metrics":                     true,
 	"metrics_listen":              true,
 	"proxy_self_heal":             true,
@@ -543,6 +544,8 @@ func applyControlLiveDefault(key string) error {
 	case "proxy_url_max", "proxy_url_refresh", "proxy_dead_cleanup_scope", "proxy_dead_cleanup_interval", "proxy_self_heal":
 		globalProxyControlState.clear(key)
 		return nil
+	case "tls_hello":
+		return applyControlLiveSideEffect(key, onOffLabel(connect.ResolveTlsClientHelloFingerprint("") == connect.TlsClientHelloFingerprintChrome))
 	case "h3":
 		// Clearing the key hands the decision back to URNETWORK_H3 and the
 		// direct-only default (h3DefaultModeName), which is what a restart
@@ -633,6 +636,10 @@ func validateControlValue(key, value string) error {
 		case "off", "count", "drop":
 		default:
 			return fmt.Errorf("%s: must be off, count or drop (got %q)", key, value)
+		}
+	case "tls_hello":
+		if _, ok := canonicalTlsHelloValue(value); !ok {
+			return tlsHelloValueError
 		}
 	case "h3":
 		if !validH3ControlValue(value) {
@@ -841,6 +848,9 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		}
 		if err := validateControlValue(req.Key, req.Value); err != nil {
 			return controlResponse{OK: false, Error: err.Error()}
+		}
+		if req.Key == "tls_hello" {
+			req.Value, _ = canonicalTlsHelloValue(req.Value)
 		}
 		// Canonicalize profile aliases: v4/v8 pass validation but must be
 		// stored as turbo-v4/turbo-v8 so startup code understands them.
@@ -1345,6 +1355,13 @@ func applyControlLiveSideEffect(key, value string) error {
 		}
 		baselineEnabled.Store(enabled)
 		tlog("⚙️ [control] applied baseline=%s (was %s); the existing %s kept\n", value, was, baselineFileName)
+	case "tls_hello":
+		canonical, ok := canonicalTlsHelloValue(value)
+		if !ok {
+			return tlsHelloValueError
+		}
+		previous := connect.SetTlsClientHelloChrome(canonical == "on")
+		tlog("⚙️ [control] applied tls_hello=%s (was %s), new TLS connections change and open connections keep their hello\n", canonical, onOffLabel(previous))
 	case "h3":
 		// The mode (see h3Mode) is read when an identity builds its transport.
 		// A change relaunches the identities whose policy moved: the direct

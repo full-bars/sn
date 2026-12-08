@@ -304,7 +304,9 @@ func (c *goroutineCollector) get(now time.Time) *goroutineGroups {
 
 // buildMinerInternals is the socket's "internals" reply.
 func buildMinerInternals() (*nodeInternals, error) {
-	return minerNodeInternals.get(time.Now()), nil
+	out := *minerNodeInternals.get(time.Now())
+	out.TlsHello = currentTlsHello()
+	return &out, nil
 }
 
 // buildMinerGoroutines is the socket's "goroutines" reply.
