@@ -1288,6 +1288,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		output.observe(providerStartupRecoveryRequired, 0, false, err, 0, nil)
 		return startupRefusal(ctx, err)
 	}
+	queueMergedAt := time.Now()
 	mergePendingControlOverrides(controlState)
 	globalControlState = controlState
 	_ = applyControlLiveSideEffect("tls_hello", onOffLabel(resolveTlsHelloChrome(controlState)))
@@ -1341,6 +1342,11 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			output.observe(providerStatusFailed, 0, false, err, 0, nil)
 			return err
 		}
+		// The window urnet-tools queues into: a set that finds no socket yet
+		// waits for the next restart unless the provider reads the queue again
+		// once it is listening (hotSwapControlSocketOwner.start does). Log the
+		// measured gap so the number is visible on a real host.
+		tlog("[control] control socket listening %s after the queue merge\n", time.Since(queueMergedAt).Round(time.Millisecond))
 	}
 	// A scan started over the control socket follows this context. Close the
 	// socket and join any running scan before the v6 pin controller stops and

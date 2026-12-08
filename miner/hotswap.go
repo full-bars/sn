@@ -1449,6 +1449,13 @@ func (o *hotSwapControlSocketOwner) start() error {
 		return err
 	}
 	o.closer = cleanup
+	// A command can arrive after the startup merge consumed the queue but
+	// before this listener bound: urnet-tools then finds no socket, queues the
+	// op and reports success, and a running provider reads the queue only at
+	// start. Read it again now that the socket answers, under the same lock and
+	// with the same validation as the startup merge, so that command applies
+	// now instead of waiting for the next restart.
+	mergePendingControlOverrides(o.state)
 	// The hotswap commit point quiesces (closes) this socket so no command
 	// accepted after the audit flush can be lost in the parent's memory. The
 	// wrapper nils the closure on the way out, so a later graceful exit cannot
