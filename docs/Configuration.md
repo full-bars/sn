@@ -137,7 +137,8 @@ cat ~/.urnetwork/events.log
 | `~/.urnetwork/provider.sock` | Unix domain socket, owner-only `0600`. The live control plane `urnet-tools` talks to. |
 | `~/.urnetwork/provider_state.json` | Persisted runtime state. The provider is its single writer (atomic temp file + rename). |
 | `~/.urnetwork/provider_state.db` | bbolt store. Holds the lifetime totals, the client count, the identity event record, the settings and the extender activation. The provider is its only writer and holds an exclusive lock while it runs. See [Lifetime counters](#-lifetime-counters). |
-| `~/.urnetwork/pending_overrides.json` | Queue for changes made while the provider is stopped. Flock-guarded, merged atomically on the next start, then removed. |
+| `~/.urnetwork/pending_overrides.json` | Queue for changes made while the provider is stopped. Flock-guarded (the same lock the provider takes when it consumes the queue, so a change written during the merge cannot be lost), merged atomically on the next start, then removed. |
+| `~/.urnetwork/pending_overrides.rejected.json` | Queued changes the provider refused when it read the queue. A plain JSON list of `op`, `key`, `value`, `reason` and `at`, newest 50 kept. It is never deleted automatically: fix the value, run the command again, then remove the file. |
 
 ```bash
 urnet-tools set                     # list current overrides
@@ -152,6 +153,7 @@ change, which is the authoritative signal rather than the CLI's exit code:
 ⚙️ [control] set proxy-url-refresh=30m (was unset)
 ⚙️ [control] applied 2 queued override(s) from pending_overrides.json: profile=v8, cleared gogc
 ❌ [control] set gogc=abc rejected: ...
+❌ [control] rejected queued override (key="h3" op="set"): h3: must be off, direct, ... Kept in pending_overrides.rejected.json
 ```
 
 `profile` and `ramlogs` still require the restart that `urnet-tools` performs
@@ -202,9 +204,10 @@ the hello they used, and connect uses Go for TLS settings that the Chrome
 profile cannot support.
 
 The control socket's `clear` command for `tls_hello` restores
-`URNETWORK_TLS_HELLO`, which defaults to Chrome. The `urnet-tools set`
-command has no clear for this key, because `off` means Go. Run
-`urnet-tools set tls-hello chrome` to select Chrome again. If the provider is
+`URNETWORK_TLS_HELLO`, which defaults to Chrome. `urnet-tools set tls-hello off`
+stores Go, which is a value and not a clear, so `off` cannot go back to the
+unit. Use `urnet-tools unset tls-hello` for that: it clears the key, applies
+live when the provider runs and queues a clear when it does not. If the provider is
 stopped, `set` queues the value. One-shot miner commands such as auth and
 claim use it on their first connect dial. The provider persists the queue when
 it starts. The `tls hello` row in `urnet-tools status` and the
