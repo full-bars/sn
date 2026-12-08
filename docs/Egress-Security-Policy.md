@@ -14,10 +14,11 @@ negotiation until STARTTLS → ClientHello. Per-flow state bounded at 1024 flows
 **1. Destination rules (`ip_security_public.go`, `ip_security_local.go`)**: only
 public unicast destinations pass. In the provider role the destination must also
 be not local to the provider host: the public IPv4 address of each interface as
-that address alone, the `/64` around each public IPv6 interface address whatever
-prefix the interface reports, the public addresses the platform observes for this
-host and the addresses in `URNETWORK_PUBLIC_IP` (an IPv4 one as itself, an IPv6
-one as its `/64`), and the service anycast addresses (`192.0.0.9`, `192.0.0.10`,
+that address alone (plus its interface subnet when that subnet is `/28` or
+narrower), the `/56` around each public IPv6 interface address (never narrower
+than its `/64`, and a wider interface prefix is kept as reported down to `/48`),
+the public addresses the platform observes for this host and the addresses in
+`URNETWORK_PUBLIC_IP` (an IPv4 one as itself, an IPv6 one as its `/56`), and the service anycast addresses (`192.0.0.9`, `192.0.0.10`,
 `2001:1::1`, `2001:1::2`, `2001:1::3`). A local destination is a `drop` with
 reason `provider-local`, and the consumer is not reported for abuse. Until the
 first interface read succeeds the guard allows every other public destination,
