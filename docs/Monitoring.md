@@ -172,6 +172,16 @@ The auth series are read from `auth_backoff.json` in the state directory, so
 the counters survive a restart without a second store. They are exported at
 zero before the first failure, so panels and alerts have a stable series.
 
+## TLS ClientHello
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `urnet_tls_hello_info` | gauge | `hello`, `chrome_version` | Value 1 for the selected TLS ClientHello (`go` or `chrome`) and the reference version of the Chrome profile. |
+
+The `tls hello` row in `urnet-tools status` reports the same selection.
+It applies to new connect TCP dials. Existing connections keep the hello
+they used, and TLS configurations that cannot use the Chrome profile use Go.
+
 ## Lifetime counters
 
 The `urnet_lifetime_*` family reads the persisted store, so the values survive a restart, a reboot and a hot swap. See [Configuration](https://github.com/full-bars/sn/wiki/Configuration#-lifetime-counters) for where the store lives and how to reset it.

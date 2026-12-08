@@ -556,6 +556,7 @@ func Run(args []string) {
 		panic(err)
 	}
 	restoreDegradedDuration(opts, degradedDuration)
+	initTlsHelloForCommand()
 	providing, _ := opts.Bool("provide")
 	authProviding, _ := opts.Bool("auth-provide")
 	if providing || authProviding {
@@ -1289,6 +1290,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	}
 	mergePendingControlOverrides(controlState)
 	globalControlState = controlState
+	_ = applyControlLiveSideEffect("tls_hello", onOffLabel(resolveTlsHelloChrome(controlState)))
 	// The profile tiers' Go runtime knobs (profiles/memory, PM-04) and the
 	// once-per-start resource check are one ordered step
 	// (applyStartupMemoryTuning). That step replays a persisted

@@ -243,6 +243,8 @@ type snapshotResources struct {
 
 // nodeInternals is the reply to "internals".
 type nodeInternals struct {
+	TlsHello nodeTlsHello `json:"tls_hello"`
+
 	AtUnixNano int64 `json:"at_unix_nano"`
 
 	Goroutines uint64 `json:"goroutines"`

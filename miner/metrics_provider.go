@@ -74,6 +74,11 @@ func minerExtraMetrics() string {
 	fmt.Fprintf(&b, "# TYPE urnet_info gauge\n")
 	fmt.Fprintf(&b, "urnet_info{version=%s} 1\n", prometheusLabelValue(version))
 
+	tlsHello := currentTlsHello()
+	fmt.Fprintln(&b, "# HELP urnet_tls_hello_info Configured TLS ClientHello and Chrome profile reference version, value always 1.")
+	fmt.Fprintln(&b, "# TYPE urnet_tls_hello_info gauge")
+	fmt.Fprintf(&b, "urnet_tls_hello_info{hello=%s,chrome_version=\"%d\"} 1\n", prometheusLabelValue(tlsHello.Hello), tlsHello.ChromeVersion)
+
 	// --- Startup diagnostics (crash/restart/upgrade) ---
 	writeStartupMetrics(&b, version)
 

@@ -15,6 +15,8 @@ import (
 // pause and latency quantiles and the GC cpu share cover the interval since the
 // provider's previous read.
 type NodeInternals struct {
+	TlsHello *NodeTlsHello `json:"tls_hello,omitempty"`
+
 	AtUnixNano int64 `json:"at_unix_nano"`
 
 	Goroutines uint64 `json:"goroutines"`
@@ -35,6 +37,23 @@ type NodeInternals struct {
 	// SigpipeRisk indicates whether the provider's unit is not protected against
 	// SIGPIPE restarts. Set by the model off the render path.
 	SigpipeRisk bool `json:"-"`
+}
+
+// NodeTlsHello is the running provider's selected hello and its Chrome profile age.
+type NodeTlsHello struct {
+	Hello         string `json:"hello"`
+	ChromeVersion int    `json:"chrome_version"`
+}
+
+func tlsHelloStatusText(p Provider) string {
+	if !p.Running {
+		return ""
+	}
+	internals, err := fetchInternals(p)
+	if err != nil || internals.TlsHello == nil {
+		return ""
+	}
+	return fmt.Sprintf("%s (Chrome %d profile)", internals.TlsHello.Hello, internals.TlsHello.ChromeVersion)
 }
 
 // GoroutineGroup is the goroutines parked in one place.
