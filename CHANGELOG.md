@@ -14,6 +14,8 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Added
 
+- **The overview graphs in `urnet-tools top` are mirrored.** The braille graphs on page 1 draw like btop. An idle graph is a thin line on the middle row, a busy graph grows up and down from it, and the axis shows the top value on the first and last row and zero on the middle row. A graph with fewer than three rows keeps the plain form.
+
 - **Lifetime traffic and unique clients persist in the provider store** (`miner/lifetime_metrics.go`, `miner/lifetime_clients.go`, `miner/state_store.go`). Billed and moved totals, session and contract counts and proxy transitions now live in `provider_state.db` (bbolt) instead of `lifetime_metrics.json`. An existing `lifetime_metrics.json` is imported once and left on disk, and a store that predates moved totals starts that total at zero. The miner counts clients for all time, the last hour and the last day. Client IDs stay in memory, are dropped 24 hours after their last observation and are never written to disk. Only the count is saved. Digests saved by an earlier build from the main branch become the starting count and are removed. Brien Colwell found the client record problem and wrote the original fix. The `snapshot` control reply adds `unique_clients` and `traffic.lifetime_total_bytes`, and `urnet-tools top` keeps showing the billable lifetime total from the store.
 - **Lifetime resets over the control socket.** `reset_lifetime_traffic` zeroes the billed and moved totals and starts a new traffic generation, and `reset_unique_clients` starts the client count again. Both require the value `RESET`.
 

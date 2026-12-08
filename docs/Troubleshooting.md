@@ -22,6 +22,7 @@ Start with the symptom you see. Each entry says how to confirm the problem, how 
 | `urnet-tools update` prints a `verify:` notice | [Updater verification messages](#updater-verification-messages) |
 | Proxies are dead, degraded or never come up | [Proxies](#proxies) |
 | `urnet-tools hotswap` restarts instead of handing off | [HotSwap declines on an existing node](#hotswap-declines-on-an-existing-node) |
+| Lifetime totals or unique client counts look wrong | [Lifetime totals and unique client counts](#lifetime-totals-and-unique-client-counts) |
 | `extender setup` refuses to elevate | [Extender setup refuses to elevate](#extender-setup-refuses-to-elevate) |
 | `urnet-tools set` succeeds but nothing changes | [Confirming a settings change](#confirming-a-settings-change) |
 | `status` shows a PID but no control socket | [Confirming a settings change](#confirming-a-settings-change) |
@@ -257,6 +258,17 @@ test -s ~/.urnetwork/jwt && echo present
 > `urnet-tools proxy remove-dead` removes proxies from your proxy source file and reloads the list. It asks before it removes each group. `urnet-tools proxy refresh --force` reloads the proxy list before the warmup is over. `urnet-tools proxy clear` removes every proxy from the list and reloads.
 
 Adding and managing proxies is covered in [Adding Proxies](https://github.com/full-bars/sn/wiki/Adding-Proxies) and [Proxy Management](https://github.com/full-bars/sn/wiki/Proxy-Management).
+
+### Lifetime totals and unique client counts
+
+**Symptom:** The lifetime totals in `urnet-tools top` or in the `snapshot` reply look low, start from zero, or the unique client counts drop after a restart.
+
+**Cause and answer:**
+
+- The miner keeps the billed and moved byte totals, the session and contract counts and the proxy transitions in `provider_state.db`. They survive a restart, a reboot, an update and a hot swap. The first start of this build imports an existing `lifetime_metrics.json` once and leaves the file on disk.
+- The unique client counts are not saved as a list. Client IDs stay in memory and are dropped 24 hours after their last observation. After a restart the hour and day figures start empty, and a client is counted again when it returns.
+- A reset sets the totals to zero on purpose. `reset_lifetime_traffic` and `reset_unique_clients` are control-socket commands that need the value `RESET`. Check the audit log for a reset before you look for a bug.
+- A lost or replaced `provider_state.db` also starts the totals from zero. Check that the miner runs as the same user and with the same state directory as before.
 
 ---
 
