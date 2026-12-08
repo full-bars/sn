@@ -3,20 +3,20 @@
 │40 MiB/╭ Keys ───────────────────────────────────────────────────────────────────────────╮        │
 │       │ q, Esc, Ctrl-C   quit                                                           │        │
 │       │ Tab, Shift-Tab   next or previous provider                                      │        │
-│20 MiB/│ +  -             change refresh interval, down to 100ms                         │        │
+│   0 B/│ +  -             change refresh interval, down to 100ms                         │        │
 │       │ w                zoom the graphs to the last 15 seconds                         │        │
 │       │ u                switch units between GiB (binary) and GB (decimal)             │        │
-│   0 B/│ m                menu: color theme and graph style                              │        │
+│40 MiB/│ m                menu: color theme and graph style                              │        │
 ╰───────│ S                start a UDP and IPv6 capability scan on the selected provider  │        │
 ╭ Total │ M                mouse on/off (Shift+drag selects text in most terminals)       │        │
 │60 MiB/│ t                cycle graph history: 10m, 1h, 24h                              │12 cl   │
 │       │ o                show all providers                                             │░░░ 0.21│
 │       │ a / i / v        alerts / resource gauges / carriers                            │        │
-│30 MiB/│ g                list where goroutines are parked                               │        │
+│   0 B/│ g                list where goroutines are parked                               │        │
 │       │ h                toggle Proxies heatmap between health and IPv6                 │        │
 │       │ billed, moved    billable and total bytes this session                          │────────╯
 │       │ ?                show or hide this help                                         │────────╮
-│   0 B/│ Grid state: up green (UDP ok bright, unch mid, no UDP lime), dead slate.        │/4.0 GiB│
+│60 MiB/│ Grid state: up green (UDP ok bright, unch mid, no UDP lime), dead slate.        │/4.0 GiB│
 ╰───────│ Connecting/dropped blue, parked dim. Green brightness is throughput.            │10/65536│
 ╭ Proxie│ IPv6 layer (h): yes+UDP blue, unch mid blue, no UDP lime, no gray, unk navy.    │        │
 │up     │ A bright dot fades after recent traffic. proxy.afterglow_seconds sets the time. │        │
