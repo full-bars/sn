@@ -1,3 +1,5 @@
+//go:build linux || darwin
+
 // The waits between a provider's registration attempts, through the real
 // runner, sdk and HTTP fixture.
 package miner

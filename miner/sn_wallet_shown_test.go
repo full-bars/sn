@@ -241,7 +241,9 @@ func TestWalletSetReadsTheMessageFromAFile(t *testing.T) {
 		"crlf line endings":   strings.ReplaceAll(message, "\n", "\r\n") + "\r\n",
 		"one-line \\n escape": snEscapeMessage(message),
 	} {
-		path := filepath.Join(dir, strings.ReplaceAll(name, " ", "-")+".txt")
+		// one fixed name: each case is written and read before the next one, and a
+		// case name may hold a backslash, which is a separator on Windows
+		path := filepath.Join(dir, "message.txt")
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
