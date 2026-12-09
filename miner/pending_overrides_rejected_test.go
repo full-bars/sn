@@ -109,7 +109,11 @@ func TestRecordRejectedPendingOverridesLeavesUnreadableFile(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 
-	recordRejectedPendingOverrides(path, []rejectedPendingOverride{{Op: "set", Key: "h3", Reason: "bad"}})
+	// The caller deletes the claimed file when this returns nil, so a false
+	// success would discard the refusal.
+	if err := recordRejectedPendingOverrides(path, []rejectedPendingOverride{{Op: "set", Key: "h3", Reason: "bad"}}); err == nil {
+		t.Fatal("an archive the provider cannot read was reported as written")
+	}
 
 	got, err := os.ReadFile(filepath.Join(dir, pendingOverridesRejectedFile))
 	if err != nil {
