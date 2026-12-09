@@ -2,6 +2,7 @@ package miner
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -125,24 +126,37 @@ func (s *controlState) beginMutation() { s.serveGate.RLock() }
 func (s *controlState) endMutation() { s.serveGate.RUnlock() }
 
 // stuckControlQueue is a queue the merge could not finalize: the file a
-// refusal names, and the refused ops the retry writes back into it. The ops
-// this merge already applied stay in the queue until that write lands.
+// refusal names, the refused ops the retry writes back into it, and the head of
+// the file the merge read (how many ops, and their hash) so the retry can tell
+// those apart from a command a client appended after the read. The ops this
+// merge already applied stay in the queue until that write lands.
 type stuckControlQueue struct {
 	queuePath string
 	rejected  []rejectedPendingOverride
+	// consumed is how many ops at the head of the queue the merge read, and
+	// consumedHash is those ops. The retry drops exactly them, so a command
+	// appended after the merge read survives the recovery write.
+	consumed     int
+	consumedHash [sha256.Size]byte
 }
 
 // markQueueStuck records a queue the merge could not finalize. Every socket
-// mutation from then on retries the refused-only rewrite before it changes
+// mutation from then on retries the recovery rewrite before it changes
 // anything, because the queue still holds ops the merge applied and the next
-// start would replay them over the newer write.
-func (s *controlState) markQueueStuck(queuePath string, rejected []rejectedPendingOverride) {
+// start would replay them over the newer write. consumed is the whole queue
+// the merge read.
+func (s *controlState) markQueueStuck(queuePath string, rejected []rejectedPendingOverride, consumed []pendingControlOp) {
 	if len(rejected) == 0 {
 		return
 	}
 	s.queueStuckMu.Lock()
 	defer s.queueStuckMu.Unlock()
-	s.queueStuck = &stuckControlQueue{queuePath: queuePath, rejected: rejected}
+	s.queueStuck = &stuckControlQueue{
+		queuePath:    queuePath,
+		rejected:     rejected,
+		consumed:     len(consumed),
+		consumedHash: pendingControlOpsHash(consumed),
+	}
 }
 
 // clearQueueStuck drops the mark once the queue no longer holds applied ops.
@@ -153,12 +167,13 @@ func (s *controlState) clearQueueStuck() {
 }
 
 // resolveStuckQueue is the mutation class's gate on a queue the merge could
-// not finalize. It retries the refused-only rewrite once, under the same
+// not finalize. It retries the recovery rewrite once, under the same
 // cross-process lock the merge and urnet-tools take, and clears the condition
-// when that works: the queue then holds only the refused ops and a later
-// write cannot be replayed over. A non-nil error names the queue file and the
-// state directory, and the caller must refuse its command without applying or
-// persisting anything. Reads never call this, so get, status and diag keep
+// when that works: the queue then holds the refused ops plus anything queued
+// after the merge read it, and none of the ops this process applied, so a
+// later write cannot be replayed over. A non-nil error names the queue file and
+// the state directory, and the caller must refuse its command without applying
+// or persisting anything. Reads never call this, so get, status and diag keep
 // answering while the queue is stuck.
 func (s *controlState) resolveStuckQueue() error {
 	s.queueStuckMu.Lock()
@@ -179,18 +194,27 @@ func (s *controlState) resolveStuckQueue() error {
 	return nil
 }
 
-// rewriteStuckControlQueue performs the recovery write: the queue is replaced
-// with just the refused ops. It takes the queue's cross-process lock because
-// a client that queued during a discovery race could append here, and the
-// rename would otherwise drop its op. It is a var so a test can prove the
-// gate retries exactly once per mutation.
+// rewriteStuckControlQueue performs the recovery write. It takes the queue's
+// cross-process lock and re-reads the file first, because a client whose socket
+// command got ENOENT can append to the queue after the merge read it and
+// writing the refused ops alone would drop that command. The write keeps the
+// refused ops and every op after the head the merge consumed, and drops only
+// that head, which the merge already applied. It is a var so a test can prove
+// the gate retries exactly once per mutation.
 var rewriteStuckControlQueue = func(stuck *stuckControlQueue) error {
 	release, err := acquireFileLock(stuck.queuePath)
 	if err != nil {
 		return err
 	}
 	defer release()
-	return rewritePendingControlOverrides(stuck.queuePath, stuck.rejected)
+	kept, err := keptStuckQueueOps(stuck)
+	if err != nil {
+		return err
+	}
+	if appended := len(kept) - len(stuck.rejected); appended > 0 {
+		tlog("[control] kept %d override(s) queued in %s after the merge read it\n", appended, stuck.queuePath)
+	}
+	return writePendingControlOverridesFile(stuck.queuePath, kept)
 }
 
 // controlKeys are the settings the socket accepts. This is the v33 key
@@ -639,7 +663,7 @@ func mergePendingControlOverrides(state *controlState) []mergedControlOverride {
 			// write would be replayed over by them on the next start. Record
 			// it: every later mutation retries this rewrite and is refused
 			// until it works.
-			state.markQueueStuck(path, rejected)
+			state.markQueueStuck(path, rejected, ops)
 		}
 		return appliedOps
 	}
@@ -655,12 +679,70 @@ func mergePendingControlOverrides(state *controlState) []mergedControlOverride {
 
 // rewritePendingControlOverrides replaces the queue with the ops the merge
 // refused, so a start that could not record them in
-// pending_overrides.rejected.json still retries exactly those. The caller
-// holds the queue lock; the write is temp-file-and-rename.
+// pending_overrides.rejected.json still retries exactly those. Only the merge
+// calls this, and it holds the lock for its whole body, so no command can have
+// been appended since its read; the mutation gate uses keptStuckQueueOps
+// instead. The write is temp-file-and-rename.
 func rewritePendingControlOverrides(queuePath string, rejected []rejectedPendingOverride) error {
 	ops := make([]pendingControlOp, 0, len(rejected))
 	for _, r := range rejected {
 		ops = append(ops, pendingControlOp{Op: r.Op, Key: r.Key, Value: r.Value})
+	}
+	return writePendingControlOverridesFile(queuePath, ops)
+}
+
+// pendingControlOpsHash is the identity of a run of queued ops: the merge
+// records it for the head of the queue it consumed, and the recovery retry
+// checks it before dropping that head, so an op appended after the merge read
+// is never mistaken for one the merge already applied. The ops are hashed after
+// parsing, so a re-encoded file with the same ops still matches.
+func pendingControlOpsHash(ops []pendingControlOp) [sha256.Size]byte {
+	encoded, err := json.Marshal(ops)
+	if err != nil {
+		// Every field is a string, so Marshal cannot fail; a zero hash then
+		// matches the empty head and the retry keeps the whole file.
+		return [sha256.Size]byte{}
+	}
+	return sha256.Sum256(encoded)
+}
+
+// keptStuckQueueOps re-reads the queue for the recovery write and returns every
+// op it must keep: the refused ops, then anything a client appended after the
+// merge read the file. It drops the head the merge consumed, and only when that
+// head still holds exactly the ops the merge read. If the file changed
+// underneath (a hand edit, or a second process), nothing is dropped: an error
+// says so and the caller leaves the queue alone, because the applied ops can no
+// longer be told apart from new ones. The caller holds the queue lock.
+func keptStuckQueueOps(stuck *stuckControlQueue) ([]pendingControlOp, error) {
+	kept := make([]pendingControlOp, 0, len(stuck.rejected))
+	for _, r := range stuck.rejected {
+		kept = append(kept, pendingControlOp{Op: r.Op, Key: r.Key, Value: r.Value})
+	}
+	data, err := os.ReadFile(stuck.queuePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			// The queue was removed after the merge failed to finalize it, so
+			// the refused ops are all that is left to save.
+			return kept, nil
+		}
+		return nil, err
+	}
+	var ops []pendingControlOp
+	if err := json.Unmarshal(data, &ops); err != nil {
+		return nil, fmt.Errorf("%s is not readable as a list of overrides (%w); left untouched", stuck.queuePath, err)
+	}
+	if len(ops) < stuck.consumed || pendingControlOpsHash(ops[:stuck.consumed]) != stuck.consumedHash {
+		return nil, fmt.Errorf("%s changed since the merge read it: it does not start with the %d override(s) this process consumed, so the ones it applied cannot be told apart from newer ones; left untouched", stuck.queuePath, stuck.consumed)
+	}
+	return append(kept, ops[stuck.consumed:]...), nil
+}
+
+// writePendingControlOverridesFile replaces the queue file with ops. The caller
+// holds the queue's cross-process lock; the write is temp-file-and-rename so a
+// reader never sees a half-written queue.
+func writePendingControlOverridesFile(queuePath string, ops []pendingControlOp) error {
+	if ops == nil {
+		ops = []pendingControlOp{}
 	}
 	encoded, err := json.MarshalIndent(ops, "", "  ")
 	if err != nil {
