@@ -168,6 +168,21 @@ It prints the manifest commitment, the native commitment with its block and fina
 
 The last line, `counts_from_epoch`, states the settlement epoch the binding counts from. For a binding whose valid-from epoch is 9 on the mainnet coordinator it also reports whether the binding landed inside the epoch 8 late-binding window, and says that the window only applies when the client has no other binding in force for epoch 8. When the `FleetBound` event cannot be read, the line says so and gives that condition in place of a result.
 
+## head-status
+
+`head-status` is the plain-language check: is this node in the head tier, and is the binding still good? It reads the same chain state as `fleet status` and answers four questions in short sentences:
+
+```bash
+provider head-status --manifest=/path/to/fleet-manifest.json --substrate=<ws_url> --rpc=<evm_rpc_url>
+```
+
+- Is this node in the head tier now?
+- Is the fleet seat registered, and with which UID?
+- Is the commitment published, and is it this manifest generation?
+- For this node: not bound, starting in N epochs, in effect now with N epochs left before renewal, or ended at epoch N.
+
+It ends with one next step, such as `Not bound yet. Run provider fleet bind.` or `Re-sign soon. Run provider fleet bind with a later --valid_to_epoch.` It only reads, and `--json` prints the same answer for scripts. `--client_id` is optional: without it the command uses this device's client id from the state directory. Without `--manifest` it answers that the device is not in the head tier and that an ordinary pool operator has nothing to do, without touching a chain.
+
 ## revoke
 
 `revoke` ends one member's binding at a future epoch. The command reads the revocation digest from the coordinator, checks it against the locally built signing domain, signs with the member's `--client_seed_file`, and relays through `--relayer_key_file`:
