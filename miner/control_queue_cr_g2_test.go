@@ -48,6 +48,36 @@ func TestG2CommittedEffectsRunWhenTheFreshQueueCannotBeRewritten(t *testing.T) {
 	}
 }
 
+func TestG2CommittedEffectsRunWhenFreshQueueBackupCannotBeRead(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("URNETWORK_STATE_DIR", dir)
+	calls := stubControlLiveSideEffect(t)
+	claimPath := controlClaimPath(dir, 1, "00112233445566778899aabbccddeeff")
+	if err := os.WriteFile(claimPath, []byte(`[{"op":"set","key":"proxy_url_max","value":"7"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, controlQueueFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	state := newControlState()
+	if resp := handleControlRequest(state, controlRequest{Cmd: "set", Key: "node_name", Value: "zz"}); resp.OK {
+		t.Fatalf("expected mutation refusal, got %+v", resp)
+	}
+	if v, _ := state.get("proxy_url_max"); v != "7" {
+		t.Fatalf("the claimed value was not committed: %q", v)
+	}
+	found := false
+	for _, c := range calls() {
+		if c.Key == "proxy_url_max" && c.Value == "7" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the committed claim's live effect never ran: %+v", calls())
+	}
+}
+
 // An invalid queued op can never apply, so a socket write for the same key must
 // not make it vanish: the claimed-batch path archives it as a refusal and the
 // fresh queue has to do the same once the drain can run again.

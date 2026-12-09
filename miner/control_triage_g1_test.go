@@ -89,6 +89,37 @@ func TestTriageG1UnreadableReceiptedClaimDoesNotBlock(t *testing.T) {
 	}
 }
 
+func TestTriageG1ClaimDirectoryDoesNotBlockFreshQueue(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(controlClaimPath(dir, 1, triageG1ID), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeQueueFile(t, dir, `[{"op":"set","key":"node_name","value":"fresh"}]`)
+	plan := planControlOverlay(dir, nil)
+	if plan.StopErr != nil {
+		t.Fatalf("claim directory stopped fresh queue planning: %v", plan.StopErr)
+	}
+	if len(plan.Batches) != 1 || plan.Batches[0].Claim != nil || len(plan.Batches[0].Ops) != 1 {
+		t.Fatalf("fresh queue plan = %+v, want its single batch", plan.Batches)
+	}
+}
+
+func TestTriageG1PlanDoesNotRetainLandedClaimOps(t *testing.T) {
+	dir := t.TempDir()
+	claim := controlClaimPath(dir, 1, triageG1ID)
+	if err := os.WriteFile(claim, []byte(`[{"op":"set","key":"node_name","value":"landed"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	receipts := &controlAppliedClaims{HighWater: 1, Receipts: []controlClaimReceipt{{Seq: 1, ID: triageG1ID}}}
+	plan := planControlOverlay(dir, receipts)
+	if plan.StopErr != nil || len(plan.Batches) != 1 {
+		t.Fatalf("landed claim plan = %+v, stop = %v", plan.Batches, plan.StopErr)
+	}
+	if !plan.Batches[0].Landed || plan.Batches[0].Claim == nil || len(plan.Batches[0].Ops) != 0 {
+		t.Fatalf("landed claim retained decoded ops: %+v", plan.Batches[0])
+	}
+}
+
 // An unreadable claim with no receipt may still hold a value and must keep
 // blocking.
 func TestTriageG1UnreadableUnreceiptedClaimStillBlocks(t *testing.T) {
