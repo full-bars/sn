@@ -477,18 +477,27 @@ func applyUnsetOverride(p Provider, key, canonicalKey string, dryRun bool) error
 		fmt.Printf("[dry-run] would clear %s for %s and revert to the startup default\n", key, providerLabel(p))
 		return nil
 	}
-	appliedLive, needsRestart, err := applyControlOverride(p, "clear", canonicalKey, "", false)
+	appliedLive, needsRestart, effect, err := applyControlOverrideEffect(p, "clear", canonicalKey, "", false)
 	if err != nil {
 		return err
 	}
-	switch {
-	case appliedLive && needsRestart:
-		fmt.Printf("%s cleared for %s (persisted; takes effect at the next start)\n", key, providerLabel(p))
-		fmt.Printf("  ⚠ %s requires a restart to take effect\n", key)
-	case appliedLive:
-		fmt.Printf("%s cleared for %s (applied live via control socket)\n", key, providerLabel(p))
-	default:
-		fmt.Printf("%s cleared for %s (provider not running; queued in pending_overrides.json, takes effect on next start)\n", key, providerLabel(p))
+	if appliedLive {
+		switch {
+		case needsRestart:
+			fmt.Printf("%s cleared for %s (persisted; takes effect at the next start)\n", key, providerLabel(p))
+			fmt.Printf("  ⚠ %s requires a restart to take effect\n", key)
+		default:
+			// The provider's classification is the only thing that can say a
+			// clear changed nothing (a key this build has no consumer for).
+			// Discarding it made `unset node-name` report a live change.
+			if note := controlEffectNote(effect); note != "" {
+				fmt.Printf("%s cleared for %s (%s)\n", key, providerLabel(p), note)
+				return nil
+			}
+			fmt.Printf("%s cleared for %s (applied live via control socket)\n", key, providerLabel(p))
+		}
+	} else {
+		fmt.Printf("%s cleared for %s (%s)\n", key, providerLabel(p), queuedWriteNote(effect))
 	}
 	return nil
 }

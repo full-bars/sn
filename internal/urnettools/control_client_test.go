@@ -22,7 +22,11 @@ type mockControlServer struct {
 	// the restart-required wording the provider sends for a key like
 	// smart_dialer. Absent keys answer false, as a live key does.
 	needsRestart map[string]bool
-	closed       bool
+	// effects is answered per key on set/clear: the provider classifies a
+	// write as "live", "restart" or "none", and a test needs the refusals the
+	// no-effect keys report. Absent keys answer "" (an older build).
+	effects map[string]string
+	closed  bool
 }
 
 // value returns the current value for key and whether it is set, taking the
@@ -77,13 +81,14 @@ func (s *mockControlServer) handleConn(conn net.Conn) {
 		}
 		val, found := s.values[req.Key]
 		needsRestart := s.needsRestart[req.Key]
+		effect := s.effects[req.Key]
 		s.mu.Unlock()
 
 		switch req.Cmd {
 		case "set":
-			_ = json.NewEncoder(conn).Encode(controlResponse{OK: true, NeedsRestart: needsRestart})
+			_ = json.NewEncoder(conn).Encode(controlResponse{OK: true, NeedsRestart: needsRestart, Effect: effect})
 		case "clear":
-			_ = json.NewEncoder(conn).Encode(controlResponse{OK: true, NeedsRestart: needsRestart})
+			_ = json.NewEncoder(conn).Encode(controlResponse{OK: true, NeedsRestart: needsRestart, Effect: effect})
 		case "get":
 			_ = json.NewEncoder(conn).Encode(controlResponse{OK: true, Value: val, Found: found})
 		default:
