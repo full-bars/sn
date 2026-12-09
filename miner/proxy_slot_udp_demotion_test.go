@@ -243,6 +243,46 @@ func TestProxySlotUdpOptimisticFailureIsNotAnOpeningAfterAPass(t *testing.T) {
 	}
 }
 
+// A proxy that keeps its control connections up and stops relaying datagrams
+// must not stay udp for the life of the slot: the slot checks again at the
+// store's lifetime and demotes when the check fails.
+func TestProxySlotUdpRechecksWhileItCarriesUdp(t *testing.T) {
+	identityJitter(t)
+	clock := newSlotUdpTestClock()
+	settings := testProxySlotUdpSettings()
+	settings.RecheckTimeout = 30 * time.Minute
+	settings.After = clock.After
+	probes := atomic.Int64{}
+	checkStore := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
+		if probes.Add(1) == 1 {
+			return proxyUDPResult{Status: proxyUDPOK}
+		}
+		// the relay went silent: control connections up, nothing relayed
+		return proxyUDPResult{Status: proxyUDPNoRelay, Err: errProxiedUdpNoRelay}
+	})
+	proxySettings := &connect.ProxySettings{Network: "tcp", Address: "127.0.0.1:1"}
+	reports, report := slotUdpReports()
+	slotUdp := newProxySlotUdp(context.Background(), proxySettings, settings, checkStore, report)
+	t.Cleanup(slotUdp.close)
+
+	if got := nextSlotUdpReport(t, reports); got.mode != proxySlotUdpEnabled {
+		t.Fatalf("mode = %s, want udp", got.mode)
+	}
+	if got := clock.WaitFor(t); got != 30*time.Minute {
+		t.Fatalf("the next check is %s away, want the store's 30m", got)
+	}
+	clock.Fire(t)
+	if got := nextSlotUdpReport(t, reports); got.mode != proxySlotUdpTcpOnly {
+		t.Fatalf("mode = %s after the re-check failed, want tcp-only", got.mode)
+	}
+	if mode, _ := slotUdp.currentMode(); mode != proxySlotUdpTcpOnly {
+		t.Fatalf("the slot stayed udp after its proxy stopped relaying")
+	}
+	if probes.Load() != 2 {
+		t.Fatalf("probes = %d, want the first check and the re-check", probes.Load())
+	}
+}
+
 // The backoff schedule is pure: transient failures wait 10 s doubling to
 // 30 minutes, a refusal that names the command waits 30 minutes doubling to
 // three hours, and both ladders reset when the slot carries udp again.

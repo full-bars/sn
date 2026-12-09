@@ -134,6 +134,11 @@ type proxySlotUdpSettings struct {
 	OptimisticFlowCap int
 	// The bound of an unproven flow's association setup.
 	OptimisticSetupTimeout time.Duration
+	// How long a slot carries udp before it checks its proxy again. A relay
+	// can keep its control connections up and stop relaying datagrams, and a
+	// slot that never checks again carries every flow into nothing until it
+	// restarts. 0 leaves the re-check out.
+	RecheckTimeout time.Duration
 	// After is the run loop's wait: it delivers once after d. nil is
 	// time.After. A test replaces it to drive the loop's waits on a clock it
 	// controls, so backoff, circuit and re-probe are proven with no sleep.
@@ -161,6 +166,7 @@ func defaultProxySlotUdpSettings() *proxySlotUdpSettings {
 		FirstProbeJitter:              proxySlotUdpFirstProbeJitter,
 		OptimisticFlowCap:             proxySlotUdpOptimisticFlowCap,
 		OptimisticSetupTimeout:        proxySlotUdpOptimisticSetupTimeout,
+		RecheckTimeout:                proxyUDPResultTTL,
 	}
 }
 
@@ -520,24 +526,36 @@ func (self *proxySlotUdp) run() {
 		}
 		retry := applyVerdict(result, true)
 		if proxyUDPAllowsUdp(result.Status) {
-			// udp is carried: wait for the slot to end, or for an association
-			// to fail and open the circuit
+			// udp is carried: wait for the slot to end, for an association
+			// to fail and open the circuit, or for the next re-check. A relay
+			// can keep its control connections up and stop relaying
+			// datagrams, so carrying without ever checking again would send
+			// every flow into nothing for the life of the slot.
+			recheck := self.settings.after(proxySlotUdpJitter(self.settings.RecheckTimeout))
 			var cause error
+			recheckDue := false
 			for {
 				select {
 				case <-self.ctx.Done():
 					return
 				case cause = <-self.failures:
-				}
-				// The failure that opens the circuit sets tcp-only before it
-				// is sent, so a failure seen while the slot still carries udp
-				// was recorded while the check was unknown, and this check
-				// then passed: the check is the newer answer, and reporting
-				// tcp-only for it would be wrong and would spend a step.
-				if mode, _ := self.currentMode(); mode == proxySlotUdpEnabled {
-					continue
+					// The failure that opens the circuit sets tcp-only before
+					// it is sent, so a failure seen while the slot still
+					// carries udp was recorded while the check was unknown,
+					// and this check then passed: the check is the newer
+					// answer, and reporting tcp-only for it would be wrong and
+					// would spend a step.
+					if mode, _ := self.currentMode(); mode == proxySlotUdpEnabled {
+						continue
+					}
+				case <-recheck:
+					recheckDue = true
 				}
 				break
+			}
+			if recheckDue {
+				// asks the proxy again, from the top of the loop
+				continue
 			}
 			// endpointFailed opened the circuit
 			timeout := backoff.next(false)
