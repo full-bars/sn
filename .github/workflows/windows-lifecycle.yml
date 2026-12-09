@@ -325,10 +325,12 @@ jobs:
   # round with a real disposable account credential. This is the gate for the
   # clientauth Windows custody port: on a runner-native Windows binary, a fresh
   # state directory must end a startup `provide` with durable registration
-  # custody (.provider.jwt plus its .provider.jwt.registration record) in
-  # place. The fake-release-server pattern is download/install only and cannot
-  # answer the network client registration API, so the round uses the live API
-  # the distro matrix windows leg uses, with the same disposable JWT mint.
+  # custody (.provider.jwt plus its versioned .provider.jwt.registration
+  # record, or the existing-client marker the provide-intent fallback
+  # publishes instead) in place. The fake-release-server pattern is
+  # download/install only and cannot answer the network client registration
+  # API, so the round uses the live API the distro matrix windows leg uses,
+  # with the same disposable JWT mint.
   # The step fails if registration is refused: missing custody throws.
   # --------------------------------------------------------------------------
   windows-durable-registration:
@@ -450,33 +452,57 @@ jobs:
           Write-Host "provide pid: $($proc.Id)"
           try {
             # Registration is durable custody, observable on disk: the client
-            # credential .provider.jwt published under the owner lock, and its
-            # immutable .provider.jwt.registration record. Missing either after
-            # the wait is a refusal: fail with the raw log evidence.
+            # credential .provider.jwt published under the owner lock, plus one
+            # of the two custody files below. Missing both after the wait is a
+            # refusal: fail with the raw log evidence.
             $credential = Join-Path $state ".provider.jwt"
             $record = Join-Path $state ".provider.jwt.registration"
+            $existing = Join-Path $state ".provider.jwt.registration.existing"
+            # Two custody files can accompany the credential, and both mean the
+            # slot finished a durable registration. .provider.jwt.registration
+            # is the versioned operation. When the network refuses that
+            # creation for its client allowance, clientauth falls back to the
+            # legacy provide-intent mint, which the server keeps no row for:
+            # that path removes the versioned record and publishes the
+            # existing-client marker instead. A shared disposable account
+            # reaches that allowance, so the fallback is a normal answer, and
+            # this check accepts either custody and records which one landed.
+            $custodyCandidates = @(
+              @{ Path = $record; Schema = "urnetwork-durable-client-registration-v1" },
+              @{ Path = $existing; Schema = "urnetwork-existing-client-v1" }
+            )
             $waited = 0
+            $custodyPath = ""
+            $custodySchema = ""
             while ($waited -lt 240) {
               Start-Sleep -Seconds 5
               $waited += 5
-              if ((Test-Path $credential) -and ($credential | Get-Item).Length -gt 0 -and (Test-Path $record) -and ($record | Get-Item).Length -gt 0) { break }
+              if ((Test-Path $credential) -and ($credential | Get-Item).Length -gt 0) {
+                foreach ($candidate in $custodyCandidates) {
+                  if ((Test-Path $candidate.Path) -and ($candidate.Path | Get-Item).Length -gt 0) {
+                    $custodyPath, $custodySchema = $candidate.Path, $candidate.Schema
+                    break
+                  }
+                }
+                if ($custodySchema) { break }
+              }
               if ($proc.HasExited) { break }
             }
-            Write-Host "after ${waited}s: credential present: $(Test-Path $credential), record present: $(Test-Path $record), exited: $($proc.HasExited)"
+            Write-Host "after ${waited}s: credential present: $(Test-Path $credential), versioned record present: $(Test-Path $record), existing-client marker present: $(Test-Path $existing), custody schema: '$custodySchema', exited: $($proc.HasExited)"
             if (-not (Test-Path $credential)) {
               Write-Host "----- provide stdout (tail) -----"; Get-Content $log -Tail 40 -ErrorAction SilentlyContinue
               Write-Host "----- provide stderr (tail) -----"; Get-Content $err -Tail 40 -ErrorAction SilentlyContinue
               throw "registration refused on Windows: .provider.jwt never appeared after ${waited}s"
             }
-            if (-not (Test-Path $record)) {
+            if (-not $custodySchema) {
               Write-Host "----- provide stdout (tail) -----"; Get-Content $log -Tail 40 -ErrorAction SilentlyContinue
               Write-Host "----- provide stderr (tail) -----"; Get-Content $err -Tail 40 -ErrorAction SilentlyContinue
-              throw "registration record missing on Windows: .provider.jwt.registration never appeared after ${waited}s"
+              throw "registration custody missing on Windows: neither .provider.jwt.registration nor .provider.jwt.registration.existing appeared after ${waited}s"
             }
             $raw = (Get-Content $credential -Raw).Trim()
             if ($raw -notlike '*.*.*') { throw "retained credential is not a JWT-shaped client credential: $raw" }
-            $recordJson = Get-Content $record -Raw
-            if ($recordJson -notlike '*urnetwork-durable-client-registration-v1*') { throw "registration record does not name its durable schema: $recordJson" }
+            $custodyJson = Get-Content $custodyPath -Raw
+            if ($custodyJson -notlike "*$custodySchema*") { throw "custody file does not name its durable schema: $custodyJson" }
           } finally {
             # The provider is stopped on every path, the successful one
             # included: a live provider on the disposable account must not
