@@ -1093,7 +1093,7 @@ func TestVerify3ImmediateReproofScenario(t *testing.T) {
 	slot := "direct"
 
 	// Initial registration establishes existing identity
-	initialJwt, initialId, err := authenticateProvider(ctx, api, networkPath, clientPath, keyOwner, slot, true, nil, nil, 0, nil)
+	initialJwt, initialId, err := authenticateProvider(ctx, api, networkPath, clientPath, keyOwner, slot, true, nil, nil, nil, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

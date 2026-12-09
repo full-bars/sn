@@ -1788,7 +1788,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			// for another client is never reused or written over the slot.
 			Retained: retained,
 			Mint: func(mintCtx context.Context) (string, connect.Id, error) {
-				return authenticateProvider(mintCtx, api, networkJwtPath, clientJwtPath, keyOwner, slot, allowCreate, retained, output, index, func(outcome clientauth.IdentityOutcome, reason string) {
+				return authenticateProvider(mintCtx, api, networkJwtPath, clientJwtPath, keyOwner, slot, allowCreate, self.registrationRetry, retained, output, index, func(outcome clientauth.IdentityOutcome, reason string) {
 					// The registration path is the only observer of what happened
 					// to this slot's identity; hand it to the start's aggregate
 					// rather than re-deriving it from the credential or a line.
@@ -1796,7 +1796,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 				})
 			},
 			FreshMint: func(mintCtx context.Context) (string, connect.Id, error) {
-				return authenticateProviderFresh(mintCtx, api, networkJwtPath, clientJwtPath, keyOwner, slot, allowCreate, output, index)
+				return authenticateProviderFresh(mintCtx, api, networkJwtPath, clientJwtPath, keyOwner, slot, allowCreate, self.registrationRetry, output, index)
 			},
 		})
 		release()

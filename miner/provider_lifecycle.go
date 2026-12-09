@@ -47,6 +47,9 @@ type providerRunSettings struct {
 	// silently replace a key or skip the import.
 	explicitClientRegistration bool
 	adoptLegacyProviderKey     bool
+	// the waits between registration attempts after an availability failure;
+	// nil uses defaultProviderRegistrationRetrySettings
+	registrationRetry *providerRegistrationRetrySettings
 	// fork-only: automatic import of 3.23-fix saved identities is on by
 	// default; --no-legacy-import disables it entirely
 	noLegacyImport bool
