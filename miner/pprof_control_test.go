@@ -64,6 +64,15 @@ func TestPprofControlKeyIsRegistered(t *testing.T) {
 
 func TestApplyPprofModeOnOffAndMove(t *testing.T) {
 	t.Setenv(envProfiling, "")
+	// The last step applies "on", which asks for the default 127.0.0.1:6060.
+	// That port belongs to whatever else runs on this host, and production
+	// only falls back to a free port after its 90s hotswap window. Shortening
+	// the window here keeps the step deterministic either way: the default
+	// port binds when it is free, and the fallback binds a free port at once
+	// when it is not.
+	previousWait := pprofFallbackWait
+	pprofFallbackWait = 0
+	t.Cleanup(func() { pprofFallbackWait = previousWait })
 	ctx, cancel := context.WithCancel(context.Background())
 	profilingRunCtx.Store(profilingCtxBox{ctx: ctx})
 	_ = stopProfiling()
