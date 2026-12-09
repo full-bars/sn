@@ -53,7 +53,7 @@ func TestSocketSetDrainsAClaimedFileBeforeItApplies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("lock queue: %v", err)
 	}
-	claim, err := claimControlQueue(path, nil)
+	claim, err := claimControlQueue(path, nil, nil)
 	release()
 	if err != nil {
 		t.Fatalf("claim queue: %v", err)

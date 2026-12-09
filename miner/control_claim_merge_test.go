@@ -251,7 +251,7 @@ func TestClaimBoundOfEightRefusesANewClaim(t *testing.T) {
 			t.Fatalf("write claim %d: %v", seq, err)
 		}
 	}
-	if _, err := claimControlQueue(queue, nil); err == nil {
+	if _, err := claimControlQueue(queue, nil, nil); err == nil {
 		t.Fatal("claimed a batch at the bound of live claimed files")
 	} else if !strings.Contains(err.Error(), "bound of 8") {
 		t.Fatalf("refusal does not name the bound: %v", err)
@@ -264,7 +264,7 @@ func TestClaimBoundOfEightRefusesANewClaim(t *testing.T) {
 	if err := os.Remove(controlClaimPath(dir, 8, fmt.Sprintf("%032x", 8))); err != nil {
 		t.Fatalf("remove claim: %v", err)
 	}
-	if _, err := claimControlQueue(queue, nil); err == nil {
+	if _, err := claimControlQueue(queue, nil, nil); err == nil {
 		t.Fatal("claimed a batch while an older claimed file remained")
 	} else if !strings.Contains(err.Error(), "older claimed queue files remain") {
 		t.Fatalf("refusal does not name the older claim: %v", err)
