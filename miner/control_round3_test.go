@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/urnetwork/sdk"
 )
 
 // The bytes of the queue are the restore point for a failed change. A read that
@@ -211,5 +213,23 @@ func TestRejectedArchiveKeepsAnOrdinaryValueWhole(t *testing.T) {
 	}
 	if !strings.Contains(string(data), fmt.Sprintf("%q", value)) {
 		t.Fatal("a value inside the set limit was cut")
+	}
+}
+
+// The short aliases name the same tiers everywhere, the device sizing included.
+func TestTurboProfileAliasSizesTheDevice(t *testing.T) {
+	for alias, canonical := range map[string]string{"v4": profileTurboV4, "v8": profileTurboV8, " TURBO-V4 ": profileTurboV4} {
+		t.Setenv("URNETWORK_PROFILE", canonical)
+		want := sdk.DefaultDeviceLocalSettings()
+		applyTurboSettings(want)
+		t.Setenv("URNETWORK_PROFILE", alias)
+		got := sdk.DefaultDeviceLocalSettings()
+		applyTurboSettings(got)
+		if got.SequenceBufferSize != want.SequenceBufferSize ||
+			got.ClientSettings.WebRtcSettings.ReceiveBufferSize != want.ClientSettings.WebRtcSettings.ReceiveBufferSize {
+			t.Errorf("profile %q sized sequence=%d webrtc=%d, want %q's %d and %d", alias,
+				got.SequenceBufferSize, got.ClientSettings.WebRtcSettings.ReceiveBufferSize, canonical,
+				want.SequenceBufferSize, want.ClientSettings.WebRtcSettings.ReceiveBufferSize)
+		}
 	}
 }

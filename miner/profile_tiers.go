@@ -144,7 +144,7 @@ func applyLowmodeSettings(settings *sdk.DeviceLocalSettings) {
 // reachable half (client transfer queues and the device sequence depth), and
 // the WebRTC receive buffer.
 func applyTurboSettings(settings *sdk.DeviceLocalSettings) {
-	profile := os.Getenv("URNETWORK_PROFILE")
+	profile := effectiveProfile()
 	var windowSize uint32
 	var queueBytes connect.ByteCount
 	switch profile {
