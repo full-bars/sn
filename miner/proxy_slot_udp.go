@@ -134,6 +134,22 @@ type proxySlotUdpSettings struct {
 	OptimisticFlowCap int
 	// The bound of an unproven flow's association setup.
 	OptimisticSetupTimeout time.Duration
+	// After is the run loop's wait: it delivers once after d. nil is
+	// time.After. A test replaces it to drive the loop's waits on a clock it
+	// controls, so backoff, circuit and re-probe are proven with no sleep.
+	After func(d time.Duration) <-chan time.Time
+}
+
+// after is the run loop's wait for d. A wait of a non-positive length never
+// fires, so a caller can leave a wait out by leaving its length at zero.
+func (self *proxySlotUdpSettings) after(d time.Duration) <-chan time.Time {
+	if d <= 0 {
+		return nil
+	}
+	if self.After != nil {
+		return self.After(d)
+	}
+	return time.After(d)
 }
 
 func defaultProxySlotUdpSettings() *proxySlotUdpSettings {
@@ -436,14 +452,15 @@ func (self *proxySlotUdp) run() {
 	backoff := newProxySlotUdpBackoff(self.settings)
 	// false when the slot ends
 	wait := func(timeout time.Duration) bool {
-		if timeout <= 0 {
+		timer := self.settings.after(timeout)
+		if timer == nil {
 			<-self.ctx.Done()
 			return false
 		}
 		select {
 		case <-self.ctx.Done():
 			return false
-		case <-time.After(timeout):
+		case <-timer:
 			return true
 		}
 	}

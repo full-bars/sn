@@ -14,6 +14,7 @@ import (
 // association of the slot is closed and a new flow is refused without reaching
 // the proxy, instead of failing flow after flow against a relay that is gone.
 func TestProxySlotUdpDroppedAssociationMakesTheSlotTcpOnly(t *testing.T) {
+	identityJitter(t)
 	probes := atomic.Int64{}
 	checkStore := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
 		probes.Add(1)
@@ -26,15 +27,24 @@ func TestProxySlotUdpDroppedAssociationMakesTheSlotTcpOnly(t *testing.T) {
 	server := startFakeSocks5(t, "", "", false)
 	echo, _ := startEchoUdp(t)
 	proxySettings := &connect.ProxySettings{Network: "tcp", Address: server.address()}
+	clock := newSlotUdpTestClock()
+	settings := testProxySlotUdpSettings()
+	settings.ReprobeTimeout = time.Hour
+	settings.ReprobeMaxTimeout = time.Hour
+	settings.After = clock.After
+	reports, report := slotUdpReports()
 	slotUdp := newProxySlotUdp(
 		context.Background(),
 		proxySettings,
-		&proxySlotUdpSettings{ReprobeTimeout: time.Hour, ReprobeMaxTimeout: time.Hour},
+		settings,
 		checkStore,
-		nil,
+		report,
 	)
 	t.Cleanup(slotUdp.close)
-	waitSlotUdpChecked(t, slotUdp)
+	// the first check passes before the test's first flow
+	if got := nextSlotUdpReport(t, reports); got.mode != proxySlotUdpEnabled {
+		t.Fatalf("mode = %s, want udp", got.mode)
+	}
 
 	conn, err := slotUdp.dialUdp(context.Background(), "udp", echo.LocalAddr().String())
 	if err != nil {
@@ -49,15 +59,12 @@ func TestProxySlotUdpDroppedAssociationMakesTheSlotTcpOnly(t *testing.T) {
 	// the proxy drops the association
 	close(server.dropAssoc)
 
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if mode, _ := slotUdp.currentMode(); mode == proxySlotUdpTcpOnly {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the slot stayed udp after its association dropped")
-		}
-		time.Sleep(5 * time.Millisecond)
+	// the whole slot is tcp only at once
+	if got := nextSlotUdpReport(t, reports); got.mode != proxySlotUdpTcpOnly {
+		t.Fatalf("mode = %s after a dropped association, want tcp-only", got.mode)
+	}
+	if mode, _ := slotUdp.currentMode(); mode != proxySlotUdpTcpOnly {
+		t.Fatalf("the slot stayed udp after its association dropped")
 	}
 	// the flow whose association dropped is over
 	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
@@ -74,6 +81,10 @@ func TestProxySlotUdpDroppedAssociationMakesTheSlotTcpOnly(t *testing.T) {
 	if got := server.accepts.Load(); got != acceptsBefore {
 		t.Fatalf("a refused flow connected to the proxy %d times", got-acceptsBefore)
 	}
+	// the next check waits on the slot's clock, so no second probe runs here
+	if got := clock.WaitFor(t); got != time.Hour {
+		t.Fatalf("the next check is %s away, want 1h", got)
+	}
 	if probes.Load() != 1 {
 		t.Fatalf("probes = %d, want no check while the wait holds", probes.Load())
 	}
@@ -82,6 +93,7 @@ func TestProxySlotUdpDroppedAssociationMakesTheSlotTcpOnly(t *testing.T) {
 // After an association drops, the slot checks its proxy again on the backoff
 // and carries udp again once a check passes.
 func TestProxySlotUdpChecksAgainAfterADroppedAssociation(t *testing.T) {
+	identityJitter(t)
 	probes := atomic.Int64{}
 	checkStore := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
 		probes.Add(1)
@@ -94,15 +106,23 @@ func TestProxySlotUdpChecksAgainAfterADroppedAssociation(t *testing.T) {
 	server := startFakeSocks5(t, "", "", false)
 	echo, _ := startEchoUdp(t)
 	proxySettings := &connect.ProxySettings{Network: "tcp", Address: server.address()}
+	clock := newSlotUdpTestClock()
+	settings := testProxySlotUdpSettings()
+	settings.ReprobeTimeout = 10 * time.Second
+	settings.ReprobeMaxTimeout = 10 * time.Second
+	settings.After = clock.After
+	reports, report := slotUdpReports()
 	slotUdp := newProxySlotUdp(
 		context.Background(),
 		proxySettings,
-		&proxySlotUdpSettings{ReprobeTimeout: 5 * time.Millisecond, ReprobeMaxTimeout: 5 * time.Millisecond},
+		settings,
 		checkStore,
-		nil,
+		report,
 	)
 	t.Cleanup(slotUdp.close)
-	waitSlotUdpChecked(t, slotUdp)
+	if got := nextSlotUdpReport(t, reports); got.mode != proxySlotUdpEnabled {
+		t.Fatalf("mode = %s, want udp", got.mode)
+	}
 
 	conn, err := slotUdp.dialUdp(context.Background(), "udp", echo.LocalAddr().String())
 	if err != nil {
@@ -116,22 +136,21 @@ func TestProxySlotUdpChecksAgainAfterADroppedAssociation(t *testing.T) {
 
 	close(server.dropAssoc)
 
-	// the slot demotes, re-checks on its backoff, and carries udp again
-	deadline := time.Now().Add(5 * time.Second)
-	for probes.Load() < 2 {
-		if time.Now().After(deadline) {
-			t.Fatalf("probes = %d, want the slot to check again after the drop", probes.Load())
-		}
-		time.Sleep(5 * time.Millisecond)
+	// the slot demotes and waits one ladder step on its clock
+	if got := nextSlotUdpReport(t, reports); got.mode != proxySlotUdpTcpOnly || got.retry != 10*time.Second {
+		t.Fatalf("report = %s retry %s after a drop, want tcp-only retry 10s", got.mode, got.retry)
 	}
-	for {
-		if mode, _ := slotUdp.currentMode(); mode == proxySlotUdpEnabled {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the slot did not carry udp again after the check passed")
-		}
-		time.Sleep(5 * time.Millisecond)
+	if got := clock.WaitFor(t); got != 10*time.Second {
+		t.Fatalf("the next check is %s away, want 10s", got)
+	}
+	clock.Fire(t)
+
+	// the re-check passes and the slot carries udp again
+	if got := nextSlotUdpReport(t, reports); got.mode != proxySlotUdpEnabled {
+		t.Fatalf("mode = %s after the re-check passed, want udp", got.mode)
+	}
+	if mode, _ := slotUdp.currentMode(); mode != proxySlotUdpEnabled {
+		t.Fatalf("the slot did not carry udp again after the check passed")
 	}
 	next, err := slotUdp.dialUdp(context.Background(), "udp", echo.LocalAddr().String())
 	if err != nil {

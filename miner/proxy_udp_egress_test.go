@@ -491,11 +491,11 @@ func TestProxiedIdentityUdpRefusesIpv6Fast(t *testing.T) {
 func TestProxiedIdentityUdpOptimisticWindowClosesOnAFailedCheck(t *testing.T) {
 	probes := atomic.Int64{}
 	release := make(chan struct{})
-	var releaseOnce sync.Once
-	releaseProbe := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(releaseProbe)
+	started := make(chan struct{})
+	var startedOnce sync.Once
 	checkStore := newProxyUDPCheckStore(func(ctx context.Context, _ *connect.ProxySettings) proxyUDPResult {
 		probes.Add(1)
+		startedOnce.Do(func() { close(started) })
 		<-release
 		return proxyUDPResult{Status: proxyUDPNoRelay}
 	})
@@ -505,7 +505,11 @@ func TestProxiedIdentityUdpOptimisticWindowClosesOnAFailedCheck(t *testing.T) {
 	server := startFakeSocks5(t, "", "", false)
 	echo, _ := startEchoUdp(t)
 	proxySettings := &connect.ProxySettings{Network: "tcp", Address: server.address()}
-	slotUdp := newTestSlotUdp(t, proxySettings)
+	clock := newSlotUdpTestClock()
+	settings := testProxySlotUdpSettings()
+	settings.After = clock.After
+	reports, report := slotUdpReports()
+	slotUdp := newTestSlotUdpWith(t, proxySettings, settings, checkStore, report)
 	udpSettings := proxiedUdpSettingsWithSlotUdp(t, proxySettings, slotUdp)
 
 	// no answer yet: the flow is carried
@@ -517,17 +521,18 @@ func TestProxiedIdentityUdpOptimisticWindowClosesOnAFailedCheck(t *testing.T) {
 	if _, err := conn.Write([]byte("ping")); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for probes.Load() == 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the slot never probed its proxy")
-		}
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the slot never probed its proxy")
 	}
 
 	// the check fails: the circuit opens and the carried flow is closed
-	releaseProbe()
-	if mode, _ := waitSlotUdpChecked(t, slotUdp); mode != proxySlotUdpTcpOnly {
+	close(release)
+	if report := nextSlotUdpReport(t, reports); report.mode != proxySlotUdpTcpOnly {
+		t.Fatalf("mode = %s after a failed check, want tcp-only", report.mode)
+	}
+	if mode, _ := slotUdp.currentMode(); mode != proxySlotUdpTcpOnly {
 		t.Fatalf("mode = %s after a failed check, want tcp-only", mode)
 	}
 	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
@@ -548,11 +553,11 @@ func TestProxiedIdentityUdpOptimisticWindowClosesOnAFailedCheck(t *testing.T) {
 func TestProxiedIdentityUdpOptimisticBurstIsCapped(t *testing.T) {
 	probes := atomic.Int64{}
 	release := make(chan struct{})
-	var releaseOnce sync.Once
-	releaseProbe := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(releaseProbe)
+	started := make(chan struct{})
+	var startedOnce sync.Once
 	checkStore := newProxyUDPCheckStore(func(ctx context.Context, _ *connect.ProxySettings) proxyUDPResult {
 		probes.Add(1)
+		startedOnce.Do(func() { close(started) })
 		<-release
 		return proxyUDPResult{Status: proxyUDPNoRelay}
 	})
@@ -562,7 +567,11 @@ func TestProxiedIdentityUdpOptimisticBurstIsCapped(t *testing.T) {
 	server := startFakeSocks5(t, "", "", false)
 	echo, _ := startEchoUdp(t)
 	proxySettings := &connect.ProxySettings{Network: "tcp", Address: server.address()}
-	slotUdp := newTestSlotUdp(t, proxySettings)
+	clock := newSlotUdpTestClock()
+	settings := testProxySlotUdpSettings()
+	settings.After = clock.After
+	reports, report := slotUdpReports()
+	slotUdp := newTestSlotUdpWith(t, proxySettings, settings, checkStore, report)
 	udpSettings := proxiedUdpSettingsWithSlotUdp(t, proxySettings, slotUdp)
 
 	const flowCount = 50
@@ -600,15 +609,16 @@ func TestProxiedIdentityUdpOptimisticBurstIsCapped(t *testing.T) {
 	if carried+refused != flowCount {
 		t.Fatalf("carried %d + refused %d != %d", carried, refused, flowCount)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for probes.Load() == 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("no check started")
-		}
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("no check started")
 	}
-	releaseProbe()
-	waitSlotUdpChecked(t, slotUdp)
+	close(release)
+	if report := nextSlotUdpReport(t, reports); report.mode != proxySlotUdpTcpOnly {
+		t.Fatalf("mode = %s after a failed check, want tcp-only", report.mode)
+	}
+	// the next check waits on the slot's clock, so no second probe runs here
 	if probes.Load() != 1 {
 		t.Fatalf("probes = %d, want 1", probes.Load())
 	}
