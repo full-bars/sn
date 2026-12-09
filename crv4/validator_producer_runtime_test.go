@@ -156,7 +156,7 @@ func TestValidatorProducerRuntimeRejectsForeignProofAndApiDrift(t *testing.T) {
 		}
 		version := artifact.Version
 		return setRuntimeIdentityTestResult(result, map[string]any{"specName": version.SpecName, "specVersion": version.SpecVersion,
-			"transactionVersion": 1, "stateVersion": 1, "apis": []any{[]any{"0x8375104b299b74c5", 3}}})
+			"transactionVersion": 1, "stateVersion": 1, "apis": []any{[]any{"0x8375104b299b74c5", 5}}})
 	}
 	if err := fixture.chain.BindValidatorProducerRuntimeArtifactContext(t.Context(), artifact); err == nil {
 		t.Fatal("changed runtime API acquired production authority")
