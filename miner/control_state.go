@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // control_state.go ports the 3.23-fix v33 provider's control-state store
@@ -597,6 +598,24 @@ const maxRejectedPendingOverrides = 50
 // from dominating a hand-read file.
 const maxRejectedPendingReasonBytes = 200
 
+// truncatePendingReasonBytes shortens s to at most max bytes without splitting
+// a UTF-8 rune. The reason is the provider's own validation message, which can
+// echo the value an operator wrote; a cut inside a multi-byte rune leaves
+// invalid UTF-8, which a hand reader sees as mojibake and strict consumers
+// reject. Back up to the rune's first byte instead.
+func truncatePendingReasonBytes(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	// s[max] is inside the string (max < len(s)), so it is a valid index; a
+	// continuation byte there means the rune that starts before it would be
+	// split.
+	for max > 0 && !utf8.RuneStart(s[max]) {
+		max--
+	}
+	return s[:max]
+}
+
 // rejectedPendingOverride is one queued op the merge refused, with the reason
 // and the time it was seen.
 type rejectedPendingOverride struct {
@@ -628,7 +647,7 @@ func recordRejectedPendingOverrides(queuePath string, rejected []rejectedPending
 	}
 	for _, r := range rejected {
 		if len(r.Reason) > maxRejectedPendingReasonBytes {
-			r.Reason = r.Reason[:maxRejectedPendingReasonBytes] + "..."
+			r.Reason = truncatePendingReasonBytes(r.Reason, maxRejectedPendingReasonBytes) + "..."
 		}
 		existing = append(existing, r)
 	}

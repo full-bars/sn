@@ -138,7 +138,7 @@ cat ~/.urnetwork/events.log
 | `~/.urnetwork/provider_state.json` | Persisted runtime state. The provider is its single writer (atomic temp file + rename). |
 | `~/.urnetwork/provider_state.db` | bbolt store. Holds the lifetime totals, the client count, the identity event record, the settings and the extender activation. The provider is its only writer and holds an exclusive lock while it runs. See [Lifetime counters](#-lifetime-counters). |
 | `~/.urnetwork/pending_overrides.json` | Queue for changes made while the provider is stopped. Flock-guarded (the same lock the provider takes when it consumes the queue, so a change written during the merge cannot be lost), merged atomically on the next start, then removed. |
-| `~/.urnetwork/pending_overrides.rejected.json` | Queued changes the provider refused when it read the queue. A plain JSON list of `op`, `key`, `value`, `reason` and `at`, newest 50 kept. It is never deleted automatically: fix the value, run the command again, then remove the file. |
+| `~/.urnetwork/pending_overrides.rejected.json` | Queued changes the provider refused when it read the queue. A plain JSON list of `op`, `key`, `value`, `reason` and `at`, newest 50 kept. The reason is the provider's own message, cut at 200 bytes on a character boundary so the file stays readable. It is never deleted automatically: fix the value, run the command again, then remove the file. |
 
 ```bash
 urnet-tools set                     # list current overrides
