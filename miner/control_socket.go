@@ -1459,7 +1459,11 @@ var applyControlLiveSideEffect = func(key, value string) error {
 		// Log the EFFECTIVE mode, and call out the mismatch when the requested
 		// value did not actually take.
 		requested := strings.ToLower(value)
-		effective := oomCapModeName(oomCapMode())
+		// Use the value this op landed under, not the live state: a queue is
+		// merged whole before its effects run, so the state already holds the
+		// last op and an earlier off would read the later on as its own mode.
+		effectiveMode := oomCapModeWithValue(value)
+		effective := oomCapModeName(effectiveMode)
 		if effective == requested {
 			importantLogf("✓ [oomcap] mode set to %s via control socket (the automatic cap applies on the next desired-set read)\n", requested)
 		} else {
@@ -1476,7 +1480,7 @@ var applyControlLiveSideEffect = func(key, value string) error {
 			for _, line := range oomCapResetOnOff(time.Now()) {
 				importantLogf("%s\n", line)
 			}
-		} else if oomCapMode() == oomCapOn {
+		} else if effectiveMode == oomCapOn {
 			if cap, source, err := effectiveTrimCapSource(); err == nil && source == trimCapOOM {
 				running := oomCapRunning()
 				shed := max(0, running-cap)
