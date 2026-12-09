@@ -825,18 +825,19 @@ func (s *controlState) beginQueueDrain(keys map[string]bool) (*controlMutationDr
 	// Keep the bytes the rewrite is about to remove: if this mutation's own
 	// persist fails, the queued value it superseded must come back. A mutation
 	// nobody acknowledged must not take a queued value with it.
+	//
+	// From here on, older claimed batches may already have committed: their
+	// values and receipts are durable and no later drain replays them. A
+	// refusal therefore hands back the effects with the queue lock still held,
+	// and the caller runs them through refuse().
+	refused := &controlMutationDrain{Effects: drain.Effects, release: release}
 	backup, existed, err := readControlQueueFile(path)
 	if err != nil {
-		release()
-		return &controlMutationDrain{Effects: drain.Effects}, fmt.Errorf("the control queue %s in state directory %s cannot be read safely: %w", path, dir, err)
+		return refused, fmt.Errorf("the control queue %s in state directory %s cannot be read safely: %w", path, dir, err)
 	}
 	changed, err := supersedeFreshQueueOps(path, keys)
 	if err != nil {
-		release()
-		// Older claimed batches may already have committed: their values and
-		// receipts are durable and no later drain replays them, so the caller
-		// runs these effects (queue lock already released) before it refuses.
-		return &controlMutationDrain{Effects: drain.Effects}, fmt.Errorf("the control queue %s in state directory %s holds overrides this process could not settle or rewrite: %w", path, dir, err)
+		return refused, fmt.Errorf("the control queue %s in state directory %s holds overrides this process could not settle or rewrite: %w", path, dir, err)
 	}
 	if changed {
 		tlog("[control] dropped the queued override(s) for the key(s) this change writes from %s: the socket value is newer\n", filepath.Base(path))
@@ -954,6 +955,24 @@ func (d *controlMutationDrain) supersede(s *controlState, key string) int {
 		tlog("[control] %s supersedes %d unapplied queued override(s) for the same key\n", key, recorded)
 	}
 	return recorded
+}
+
+// refuse ends a drain whose mutation is being refused. The live effects of the
+// batches the drain committed run first, under the queue lock, so no later
+// change of the same key can apply before them. The carrier restart waits for
+// the lock to go, as on the success path. It accepts a nil drain: a refusal
+// that happened before anything was drained has nothing to run.
+func (d *controlMutationDrain) refuse() {
+	if d == nil {
+		return
+	}
+	restart := applyMergedControlOverrideEffectsDeferringRestart(d.Effects)
+	d.finish()
+	if restart {
+		if err := restartExtenderRoleCarriers(); err != nil {
+			tlog("⚠️ [control] carrier live apply failed: %s\n", err)
+		}
+	}
 }
 
 // finish releases the queue lock once the mutation's value is durable. It is
