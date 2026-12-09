@@ -14,6 +14,23 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 
 ---
 
+## Chain runtime 499
+
+**Purpose**: Admit subtensor runtime 499 (Finney from block 9,679,903 on 2026-12-08) and publish its reviewed mainnet fleet authority document, so fleet commands and the validator's production successor path cross the upgrade without a stop.
+
+**Files changed**: `crv4/runtime_transaction_version.go` (new), `crv4/runtime_profile.go`, `crv4/runtime_succession.go`, `crv4/validator_producer_runtime.go`, `crv4/validator_stake_runtime.go`, `crv4/source_commitment.go`, `crv4/source_runtime_capability.go`, `mainnet/fleet-runtime-authority/runtime-499.json` (new), `mainnet/fleet-runtime-authority/README.md`, `miner/FLEET-MAINNET-RUNTIME.md`, `docs/Bittensor-Head-Tier.md`.
+
+**Tests changed**: `crv4/runtime499_repro_test.go` (new, with `crv4/testdata/runtime499-metadata.scale.gz.base64`), `validator/production_runtime_successor499_test.go` (new), `miner/fleet_runtime_499_test.go` (new).
+
+**Behavior**:
+- **Admission**: `node-subtensor/499/2/1` is admitted at `SubnetInfoRuntimeApi` version 4, next to 498/2/1. Runtime 499 keeps every API at runtime 498's version and appends one call, one event, one error and one storage item, so the consumed interfaces and the 13 signed extensions are unchanged.
+- **Transaction version 2**: a raised transaction version is admitted only as one of the reviewed identities 494, 495, 497, 498 and 499. The production successor policy accepts a successor at a raised version when its anchor is at version 1, and every other raised version stays refused.
+- **Fleet authority**: `mainnet/fleet-runtime-authority/runtime-499.json` is the owner-approved document, SHA-256 `21ee32adcdbcd8a4ecca649cab9152183dd7ef184eeecae8ab0cca84d769cbb7`. The fleet mainnet path selects the chain's runtime from the document alone, so this one file is what makes fleet reads and writes work on runtime 499.
+
+**Parity**: `urnetwork-3.23-fix`, `meso-miner` and `urf-meso-miner` need no admission change. They carry no `crv4` of their own: their fleet code calls the pinned `github.com/urfoundation/sn/crv4`, whose mainnet selection takes the runtime from the authority document, and none of them ships a `mainnet/fleet-runtime-authority/` directory. Each got the same document-path test against its own fixture and names the 499 document and digest in its docs.
+
+---
+
 ## urnet-docker exec target and help corrections
 
 **Purpose**: Make `urnet-docker exec` honor a container name and correct help statements that the code did not match.
