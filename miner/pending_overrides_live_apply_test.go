@@ -39,7 +39,9 @@ func startOwnerWithQueue(t *testing.T, dir, queue string) *controlState {
 	if err := os.WriteFile(filepath.Join(dir, "pending_overrides.json"), []byte(queue), 0o600); err != nil {
 		t.Fatalf("write queue: %v", err)
 	}
-	owner := &hotSwapControlSocketOwner{ctx: context.Background(), state: state}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	owner := &hotSwapControlSocketOwner{ctx: ctx, state: state}
 	if err := owner.start(); err != nil {
 		t.Fatalf("control socket start: %v", err)
 	}

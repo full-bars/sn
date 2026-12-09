@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/urnetwork/connect"
 )
 
 // TestControlSocketStartAppliesQueueQueuedBeforeListen covers the window
@@ -26,7 +28,10 @@ func TestControlSocketStartAppliesQueueQueuedBeforeListen(t *testing.T) {
 		t.Fatalf("write queue: %v", err)
 	}
 
-	owner := &hotSwapControlSocketOwner{ctx: context.Background(), state: state}
+	// The socket's shutdown waiter runs until its context ends.
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	owner := &hotSwapControlSocketOwner{ctx: ctx, state: state}
 	if err := owner.start(); err != nil {
 		t.Fatalf("control socket start: %v", err)
 	}
@@ -63,10 +68,16 @@ func TestMergeToListenWindowMeasurement(t *testing.T) {
 		t.Fatalf("write queue: %v", err)
 	}
 
-	owner := &hotSwapControlSocketOwner{ctx: context.Background(), state: state}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	owner := &hotSwapControlSocketOwner{ctx: ctx, state: state}
+	// The startup sequence between the two points, in run()'s order. The clock
+	// starts once the merge has consumed the queue.
+	mergePendingOverridesAtStartup(state)
 	start := time.Now()
-	// The startup sequence between the two points, in run()'s order.
-	mergePendingControlOverrides(state)
+	// The tls_hello apply changes a process-wide flag, so put it back.
+	tlsBefore := connect.TlsClientHelloChrome()
+	t.Cleanup(func() { connect.SetTlsClientHelloChrome(tlsBefore) })
 	_ = applyControlLiveSideEffect("tls_hello", onOffLabel(resolveTlsHelloChrome(state)))
 	applyStartupMemoryTuning(0, 0)
 	replayH3ModeAtStartup(state)
