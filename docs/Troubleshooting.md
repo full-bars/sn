@@ -394,7 +394,7 @@ urnet-tools logs | grep -E '\[control\]'
 | `⚠️ [control] ... persisted but live apply failed ...` | Saved, and it takes effect on the next restart. The live part failed. |
 | `❌ [control] set <key>=<v> rejected: ...` | Not applied. The message says why. |
 | `❌ [control] set <key>=<v> refused: the control queue <queue file> in state directory <dir> cannot settle this change: the claimed override files cannot be listed ...` | Not applied and not saved. The provider could not list the claim directory, so it cannot prove that no older unapplied claim would replay over this write. Check the permissions on the state directory and the open file limit of the provider process. Read commands keep answering. |
-| `[control] keeping the claimed override files whose refusals are not archived yet: <error>` | The refusal archive cannot be used. The queued values still apply, the claimed files are kept, and one line covers the whole drain. Fix or remove `pending_overrides.rejected.json`. A later drain archives the refusals and removes the files. |
+| `[control] keeping the claimed override files whose refusals are not archived yet: <error>` | The refusal archive cannot be used. The queued values still apply, the claimed files are kept, and one line covers the whole process. Fix or remove `pending_overrides.rejected.json`. A later drain archives the refusals and removes the files. |
 | `[control] rejected queued override (key="<key>" op="<set|clear>"): value too large (max 4096 bytes)` | The queued value is over the 4 KiB cap. Change it to a shorter value and run the command again. |
 | `❌ [control] set <key>=<v> failed to persist, rolled back: ...` | The change could not be stored and was rolled back. |
 
