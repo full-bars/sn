@@ -207,6 +207,89 @@ func TestProxySlotUdpBackoffSchedule(t *testing.T) {
 	}
 }
 
+// The run loop spends one backoff step per failed check, and the wait it takes
+// is the retry it logs, so the probe gaps are the schedule the operator reads:
+// a transient failure waits 10 s doubling to 30 minutes, and a refusal that
+// names the command starts at 30 minutes and doubles to three hours.
+func TestProxySlotUdpProbeGapsMatchTheReportedRetries(t *testing.T) {
+	identityJitter(t)
+	clock := newSlotUdpTestClock()
+	settings := defaultProxySlotUdpSettings()
+	settings.FirstProbeJitter = 0
+	settings.After = clock.After
+
+	transient := errors.New("proxy udp check: relay timed out")
+	refused := &socks5ReplyError{Reply: 0x07}
+	var failures []error
+	for i := 0; i < 9; i += 1 {
+		failures = append(failures, transient)
+	}
+	for i := 0; i < 5; i += 1 {
+		failures = append(failures, refused)
+	}
+	var probeCount atomic.Int64
+	probeTimes := make(chan time.Duration, len(failures)+2)
+	probe := func(context.Context, *connect.ProxySettings) proxyUDPResult {
+		i := int(probeCount.Add(1)) - 1
+		probeTimes <- clock.Now()
+		if i < len(failures) {
+			return proxyUDPResult{Status: proxyUDPNoRelay, Err: failures[i]}
+		}
+		return proxyUDPResult{Status: proxyUDPOK}
+	}
+	checkStore := newProxyUDPCheckStore(probe)
+	proxySettings := &connect.ProxySettings{Network: "tcp", Address: "127.0.0.1:1"}
+	reports, report := slotUdpReports()
+	slotUdp := newProxySlotUdp(context.Background(), proxySettings, settings, checkStore, report)
+	t.Cleanup(slotUdp.close)
+
+	wantRetries := []time.Duration{
+		// transient: 10 s doubling to the 30 minute cap
+		10 * time.Second, 20 * time.Second, 40 * time.Second, 80 * time.Second,
+		160 * time.Second, 320 * time.Second, 640 * time.Second, 1280 * time.Second,
+		30 * time.Minute,
+		// a refused command: 30 minutes doubling to three hours
+		30 * time.Minute, time.Hour, 2 * time.Hour, 3 * time.Hour, 3 * time.Hour,
+	}
+
+	nextProbe := func() time.Duration {
+		t.Helper()
+		select {
+		case at := <-probeTimes:
+			return at
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the slot did not check its proxy")
+			return 0
+		}
+	}
+
+	lastProbe := nextProbe()
+	if lastProbe != 0 {
+		t.Fatalf("the first check ran at %s, want slot start", lastProbe)
+	}
+	for i, wantRetry := range wantRetries {
+		got := nextSlotUdpReport(t, reports)
+		if got.mode != proxySlotUdpTcpOnly {
+			t.Fatalf("step %d: mode = %s, want tcp-only", i, got.mode)
+		}
+		if got.retry != wantRetry {
+			t.Fatalf("step %d: logged retry = %s, want %s", i, got.retry, wantRetry)
+		}
+		if wait := clock.WaitFor(t); wait != got.retry {
+			t.Fatalf("step %d: probe gap = %s, logged retry = %s", i, wait, got.retry)
+		}
+		firedAt := clock.Fire(t)
+		probeAt := nextProbe()
+		if probeAt != firedAt {
+			t.Fatalf("step %d: probe at %s, want %s", i, probeAt, firedAt)
+		}
+		if gap := probeAt - lastProbe; gap != got.retry {
+			t.Fatalf("step %d: probe gap = %s, logged retry = %s", i, gap, got.retry)
+		}
+		lastProbe = probeAt
+	}
+}
+
 // The jitter keeps a wait within a tenth of its value, so a fleet does not
 // retry in lockstep and a test can still bound it.
 func TestProxySlotUdpJitterIsBounded(t *testing.T) {

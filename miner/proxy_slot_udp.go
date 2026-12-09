@@ -466,15 +466,18 @@ func (self *proxySlotUdp) run() {
 	}
 
 	// applyVerdict is what a check's answer means for the slot. announce is
-	// false for a check that repeats the verdict the slot already had.
-	applyVerdict := func(result proxyUDPResult, announce bool) {
+	// false for a check that repeats the verdict the slot already had. It
+	// returns the wait before the next check after a failure, and 0 for a
+	// pass, so a failure spends exactly one backoff step and the retry the
+	// operator reads is the retry the loop waits.
+	applyVerdict := func(result proxyUDPResult, announce bool) (retry time.Duration) {
 		if proxyUDPAllowsUdp(result.Status) {
 			changed := self.setMode(proxySlotUdpEnabled, result.Status, nil)
 			backoff.reset()
 			if announce || changed {
 				self.notify(proxySlotUdpEnabled, nil, 0)
 			}
-			return
+			return 0
 		}
 		// a failed check opens the circuit, and every association it carried
 		// goes with it
@@ -492,6 +495,7 @@ func (self *proxySlotUdp) run() {
 		if announce || changed {
 			self.notify(proxySlotUdpTcpOnly, cause, timeout)
 		}
+		return timeout
 	}
 
 	// the first check starts at slot start, spread across the fleet
@@ -514,7 +518,7 @@ func (self *proxySlotUdp) run() {
 		if self.ctx.Err() != nil {
 			return
 		}
-		applyVerdict(result, true)
+		retry := applyVerdict(result, true)
 		if proxyUDPAllowsUdp(result.Status) {
 			// udp is carried: wait for the slot to end, or for an association
 			// to fail and open the circuit
@@ -532,8 +536,9 @@ func (self *proxySlotUdp) run() {
 			}
 			continue
 		}
-		// the circuit is open: wait out this failure's ladder step
-		if !wait(backoff.next(socks5UdpRefusalHolds(result.Err))) {
+		// the circuit is open: wait this failure's ladder step, the same one
+		// the report named
+		if !wait(retry) {
 			return
 		}
 	}
