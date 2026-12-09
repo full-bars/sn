@@ -389,7 +389,8 @@ urnet-tools logs | grep -E '\[control\]'
 | Log line | Meaning |
 | :--- | :--- |
 | `⚙️ [control] set <key>=<v> (was <old>)` | Applied live. Nothing more to do. |
-| `⚙️ [control] applied N queued override(s) from <file>: <keys>` | The miner was stopped when you ran the command. The change was queued and applied when it started (the file is the claimed queue file it came from). |
+| `⚙️ [control] applied N queued override(s) from <file>: <keys>` | The miner was stopped when you ran the command. The change was queued and applied once when it started (the file is the claimed queue file it came from, which is removed after the values are saved). |
+| `[control] <reason>, leaving <file> in place for inspection` | A claimed queue file could not be proven new, or the queue file is malformed. The provider keeps serving and a `set` command still lands. Nothing newer is applied over that file. Read the file, then run the command again and remove the file. |
 | `⚠️ [control] ... persisted but live apply failed ...` | Saved, and it takes effect on the next restart. The live part failed. |
 | `❌ [control] set <key>=<v> rejected: ...` | Not applied. The message says why. |
 | `❌ [control] set <key>=<v> failed to persist, rolled back: ...` | The change could not be stored and was rolled back. |
