@@ -952,6 +952,14 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			tlog("❌ [control] set %s=%s failed to persist, rolled back: %s\n", req.Key, req.Value, err)
 			return controlResponse{OK: false, Error: "set applied in memory but failed to persist: " + err.Error()}
 		}
+		// The write is durable, so the queue lock has done its job. Release it
+		// before the live apply and the carrier restart: a role restart binds
+		// tcp and udp and can take seconds, and a second mutation would
+		// otherwise wait on the queue lock for that whole time. The ordering
+		// the lock protects, that this value is newer than every queued one,
+		// is already on disk. The live apply below stays inside txMu, so the
+		// drained effects and this one still apply in plan order.
+		drain.finish()
 		if err := applyControlLiveSideEffect(req.Key, req.Value); err != nil {
 			tlog("⚠️ [control] set %s=%s (was %s) persisted but live apply failed, takes effect on restart: %s\n",
 				req.Key, req.Value, formerValue(oldValue, hadOld), err)
@@ -1031,6 +1039,10 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			tlog("❌ [control] clear %s failed to persist, rolled back: %s\n", req.Key, err)
 			return controlResponse{OK: false, Error: "clear applied in memory but failed to persist: " + err.Error()}
 		}
+		// Same as "set": the write is durable, so release the queue lock
+		// before the live default apply or the carrier restart can hold it for
+		// seconds. The live apply stays inside txMu.
+		drain.finish()
 		liveCleared := controlLiveEffectKeys[req.Key]
 		if liveCleared {
 			if err := applyControlLiveDefault(req.Key); err != nil {
@@ -1121,6 +1133,10 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 				tlog("❌ [control] audit %s failed to persist, rolled back: %s\n", req.Action, err)
 				return controlResponse{OK: false, Error: "audit applied in memory but failed to persist: " + err.Error()}
 			}
+			// The switch is durable, so the queue lock can go before the live
+			// apply starts or stops the auditor. The live apply stays inside
+			// txMu.
+			drain.finish()
 			// The audit engine resolves the switch from the in-process
 			// manager map and the live override on every tick, so the value
 			// must reach both here: writing provider_state.json alone would
