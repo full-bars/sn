@@ -68,6 +68,18 @@ type supersededControlOp struct {
 	Key   string `json:"key"`
 }
 
+// supersededKeyOp records that a socket mutation wrote Key after every claimed
+// batch up to sequence Seq, without needing to read or list that batch's ops.
+// Any op for Key in a claimed file whose sequence is at or below Seq is dead on
+// replay, even when the file could not be read when the mutation ran. This is
+// the durable supersession that covers a transient read error and a rename the
+// drain misreported as failed; the (seq, id, index) records stay for the exact
+// ops a drain did read.
+type supersededKeyOp struct {
+	Key string `json:"key"`
+	Seq uint64 `json:"seq"`
+}
+
 // controlStateEnvelope is the v2 on-disk format for provider_state.json.
 type controlStateEnvelope struct {
 	Version       int                   `json:"version"`
@@ -77,6 +89,10 @@ type controlStateEnvelope struct {
 	// Superseded keeps the queued ops a later socket write overrode, so a
 	// claimed batch that lands after that write cannot replay them.
 	Superseded []supersededControlOp `json:"superseded_claims,omitempty"`
+	// SupersededKeys records a key written after every claim up to Seq. It
+	// needs no readable claim file, so it covers a read error and a rename the
+	// drain could not list when the write landed.
+	SupersededKeys []supersededKeyOp `json:"superseded_keys,omitempty"`
 }
 
 // controlQueueNotice reports a persistent queue problem. It is tlog in
@@ -113,6 +129,9 @@ type controlState struct {
 	// persisted with the values, so a claimed batch that survives a failed
 	// commit cannot replay them at the next start.
 	superseded []supersededControlOp
+	// supersededKeys holds a key written after every claim up to a sequence.
+	// It is the supersession that needs no readable claim file.
+	supersededKeys []supersededKeyOp
 	// queueNoticeMu guards queueNotices, the queue files already reported to
 	// the log in this process.
 	queueNoticeMu sync.Mutex
@@ -318,7 +337,8 @@ func (s *controlState) snapshotV2() controlStateEnvelope {
 			Receipts: append([]controlClaimReceipt(nil), s.appliedClaims.Receipts...)}
 	}
 	return controlStateEnvelope{Version: 2, Values: vals, Meta: meta, AppliedClaims: claims,
-		Superseded: append([]supersededControlOp(nil), s.superseded...)}
+		Superseded:     append([]supersededControlOp(nil), s.superseded...),
+		SupersededKeys: append([]supersededKeyOp(nil), s.supersededKeys...)}
 }
 
 // statusSnapshot returns every known setting with its value and metadata so
@@ -409,6 +429,7 @@ func loadControlState() (*controlState, error) {
 	if err := json.Unmarshal(data, &envelope); err == nil && envelope.Version > 0 {
 		s.appliedClaims = envelope.AppliedClaims
 		s.superseded = envelope.Superseded
+		s.supersededKeys = envelope.SupersededKeys
 		for k, v := range envelope.Values {
 			if controlKeys[k] {
 				s.values[k] = v
@@ -585,6 +606,10 @@ type controlDrain struct {
 	// FreshClaimFailed is set when the fresh queue itself could not be claimed,
 	// so its ops are still in pending_overrides.json rather than in a claim.
 	FreshClaimFailed bool
+	// Stopped is set when the plan could not be completed (an unreadable or
+	// unprovable claim, a malformed fresh queue). A mutation records a
+	// key-and-sequence supersession so an op the stop hid cannot replay.
+	Stopped bool
 }
 
 // recordUnapplied keeps every op of a batch the drain could not commit.
@@ -614,6 +639,7 @@ func (s *controlState) drainControlQueue(path string) controlDrain {
 	// the next persist writes the shortened list.
 	s.pruneClaimReceipts(dir)
 	s.pruneSupersededOps(dir)
+	s.pruneSupersededKeys(dir)
 
 	var drain controlDrain
 	plan := planControlOverlay(dir, s.claimReceipts())
@@ -638,6 +664,7 @@ func (s *controlState) drainControlQueue(path string) controlDrain {
 		s.noticeQueueProblemOnce(plan.StopPath,
 			"[control] %s, leaving %s in place for inspection\n",
 			plan.StopErr, filepath.Base(plan.StopPath))
+		drain.Stopped = true
 		return drain
 	}
 	// The old merge queued an op between its read and its delete; the plan is
@@ -715,6 +742,12 @@ type controlMutationDrain struct {
 	freshQueueChanged bool
 	freshQueueExisted bool
 	freshQueueBackup  []byte
+	// SeqBound is the highest claim sequence that exists or could exist when
+	// the drain ran. NeedsSupersession is set when a surviving claim could
+	// still replay an op this mutation writes, including one the drain could
+	// not read.
+	SeqBound          uint64
+	NeedsSupersession bool
 	release           func()
 }
 
@@ -742,6 +775,7 @@ func (s *controlState) beginQueueDrain(keys map[string]bool) (*controlMutationDr
 		return nil, fmt.Errorf("cannot lock the control queue %s in state directory %s: %w", path, dir, err)
 	}
 	drain := s.drainControlQueue(path)
+	seqBound, hasClaim := s.claimSeqBound(dir)
 	// Keep the bytes the rewrite is about to remove: if this mutation's own
 	// persist fails, the queued value it superseded must come back. A mutation
 	// nobody acknowledged must not take a queued value with it.
@@ -763,6 +797,8 @@ func (s *controlState) beginQueueDrain(keys map[string]bool) (*controlMutationDr
 		freshQueueChanged: changed,
 		freshQueueExisted: existed,
 		freshQueueBackup:  backup,
+		SeqBound:          seqBound,
+		NeedsSupersession: hasClaim && (len(drain.Unapplied) > 0 || drain.Stopped),
 		release:           release,
 	}, nil
 }
@@ -846,6 +882,9 @@ func supersedeFreshQueueOps(path string, keys map[string]bool) (bool, error) {
 // overrides. It returns how many records were added.
 func (d *controlMutationDrain) supersede(s *controlState, key string) int {
 	recorded := s.supersedeUnappliedOps(map[string]bool{key: true}, d.Unapplied)
+	if d.NeedsSupersession {
+		recorded += s.supersedeKeysBySeq(map[string]bool{key: true}, d.SeqBound)
+	}
 	if recorded > 0 {
 		tlog("[control] %s supersedes %d unapplied queued override(s) for the same key\n", key, recorded)
 	}
@@ -970,7 +1009,7 @@ func applyPendingControlOps(state *controlState, ops []pendingControlOp, claim *
 		// queue accepted would be reported by get as set while its reader
 		// quietly fell back to the default.
 		applyErr := validateQueuedControlOp(op)
-		if applyErr == nil && claim != nil && state.opSuperseded(*claim, i) {
+		if applyErr == nil && claim != nil && state.opSuperseded(*claim, i, op) {
 			// A socket mutation that persisted after this batch was read wrote
 			// this key. Applying the queued value now would replay it over the
 			// acknowledged one.
