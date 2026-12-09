@@ -251,7 +251,7 @@ func authenticateProviderWith(ctx context.Context, api *sdk.Api, networkPath, cl
 			return "", connect.Id{}, fmt.Errorf("provider client identity requires recovery: %w", err)
 		}
 		failures += 1
-		wait := providerRegistrationRetryWait(retrySettings, failures, rand.Int64N)
+		wait := providerRegistrationRetryWait(retrySettings, failures, rand.Int64N, err)
 		output.observe(providerAuthenticationWait, index, true, err, wait, nil)
 		select {
 		case <-ctx.Done():
@@ -283,13 +283,11 @@ func defaultProviderRegistrationRetrySettings() *providerRegistrationRetrySettin
 }
 
 // The wait after the failures-th availability failure in a row: the doubled
-// delay, in [delay/2, delay) by draw, which returns a value in [0, n).
-//
-// The reply's Retry-After is not yet a floor on the wait: the pinned connect
-// keeps an HttpStatusError as status and body without its headers. The floor
-// joins when the connect pin carries HttpStatusError.RetryAfter, held to an
-// hour as the sdk's own request seam allows.
-func providerRegistrationRetryWait(settings *providerRegistrationRetrySettings, failures int, draw func(n int64) int64) time.Duration {
+// delay, in [delay/2, delay) by draw, which returns a value in [0, n). A
+// reply's own Retry-After is a floor on it, held to an hour as the sdk's
+// request seam holds it: once the server named when it admits the credential
+// again, asking inside that hold only spends the credential's rate.
+func providerRegistrationRetryWait(settings *providerRegistrationRetrySettings, failures int, draw func(n int64) int64, err error) time.Duration {
 	delay := max(settings.BaseDelay, 1)
 	for doubled := 1; doubled < failures && delay < settings.MaxDelay; doubled += 1 {
 		delay *= 2
@@ -301,7 +299,27 @@ func providerRegistrationRetryWait(settings *providerRegistrationRetrySettings, 
 	if spread := delay / 2; 0 < spread {
 		wait += time.Duration(draw(int64(spread)))
 	}
+	if retryAfter := providerRegistrationRetryAfter(err); wait < retryAfter {
+		wait = retryAfter
+	}
 	return wait
+}
+
+// The longest Retry-After taken as asked, the cap the sdk's request seam uses.
+// An api route's daily quota asks for more, and a slot that asks again after
+// an hour learns the rest of the wait.
+const providerRegistrationRetryAfterMax = time.Hour
+
+// The wait the failure's reply asked for, held to
+// providerRegistrationRetryAfterMax; zero when it named none. The connect pin
+// now carries HttpStatusError.RetryAfter (net_http_rate_limit.go), which is
+// the floor this backoff was waiting for.
+func providerRegistrationRetryAfter(err error) time.Duration {
+	var status *connect.HttpStatusError
+	if !errors.As(err, &status) {
+		return 0
+	}
+	return min(max(status.RetryAfter, 0), providerRegistrationRetryAfterMax)
 }
 
 // Refresh identity is checked before the existing persistence callback. A
