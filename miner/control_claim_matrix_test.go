@@ -294,14 +294,22 @@ func TestControlClaimCrashAndFailureMatrix(t *testing.T) {
 			t.Fatalf("applied = %+v, want the queued op", applied)
 		}
 		claimPath := onlyClaimPath(t, dir)
-		controlClaimStageHook = nil
 
 		// The operator's next command lands while the receipted file is still
 		// there. It is newer than the batch, so the restart must not replay 7.
+		// The delete keeps failing through the command, so the file survives it.
+		origRemove := controlClaimRemove
+		controlClaimRemove = func(string) error { return os.ErrPermission }
+		t.Cleanup(func() { controlClaimRemove = origRemove })
 		if resp := handleControlRequest(state, controlRequest{Cmd: "set", Key: "proxy_url_max", Value: "11"}); !resp.OK {
 			t.Fatalf("set after the failed delete was refused: %+v", resp)
 		}
 		wantValue(t, state, "proxy_url_max", "11")
+		if _, err := os.Stat(claimPath); err != nil {
+			t.Fatalf("the receipted claimed file must still be on disk before the restart: %v", err)
+		}
+		controlClaimStageHook = nil
+		controlClaimRemove = origRemove
 
 		restarted, applied := restart(t)
 		if len(applied) != 0 {

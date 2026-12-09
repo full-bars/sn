@@ -35,6 +35,10 @@ type controlClaimFile struct {
 // cannot be asked for on every platform.
 var controlClaimRename = os.Rename
 
+// controlClaimRemove deletes a claimed file. Tests replace it to keep a
+// receipted file on disk.
+var controlClaimRemove = os.Remove
+
 // claimControlQueue is called with the queue lock held. It only claims after
 // every older file has been finalized or proven unusable; callers must drain
 // those files first. A claimed file that is provably malformed does not block a
@@ -487,7 +491,7 @@ func readRegularControlFile(path string) ([]byte, error) {
 // directory sync is not fatal - the file is gone either way, and the next start
 // only has to find no file.
 func removeControlClaim(dir, path string) error {
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	if err := controlClaimRemove(path); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	// Best effort: the delete has happened, and the next start only has to
