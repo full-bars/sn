@@ -86,8 +86,12 @@ func TestReadStoredControlValueRefusesAnOversizedFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, providerStateFile), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if v, ok := readStoredControlValue(dir, "node_name"); ok {
+	v, ok, err := readStoredControlValue(dir, "node_name")
+	if ok {
 		t.Fatalf("read %q from a %d byte state file", v, len(body))
+	}
+	if err == nil {
+		t.Fatalf("a %d byte state file read as a clean miss, want an error so status does not report it as unset", len(body))
 	}
 }
 
