@@ -3,6 +3,7 @@ package miner
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -57,7 +58,7 @@ func TestProxySlotUdpDroppedAssociationMakesTheSlotTcpOnly(t *testing.T) {
 	waitForAssociations(t, server, 1)
 
 	// the proxy drops the association
-	close(server.dropAssoc)
+	server.drop()
 
 	// the whole slot is tcp only at once
 	if got := nextSlotUdpReport(t, reports); got.mode != proxySlotUdpTcpOnly {
@@ -134,7 +135,7 @@ func TestProxySlotUdpChecksAgainAfterADroppedAssociation(t *testing.T) {
 	}
 	waitForAssociations(t, server, 1)
 
-	close(server.dropAssoc)
+	server.drop()
 
 	// the slot demotes and waits one ladder step on its clock
 	if got := nextSlotUdpReport(t, reports); got.mode != proxySlotUdpTcpOnly || got.retry != 10*time.Second {
@@ -157,6 +158,89 @@ func TestProxySlotUdpChecksAgainAfterADroppedAssociation(t *testing.T) {
 		t.Fatalf("dial after the re-check: %v", err)
 	}
 	next.Close()
+}
+
+// An association that fails while the check is unknown is not an opening once
+// that check passes: the slot carries udp, the log says udp, and the failure
+// costs no backoff step.
+func TestProxySlotUdpOptimisticFailureIsNotAnOpeningAfterAPass(t *testing.T) {
+	identityJitter(t)
+	release := make(chan struct{})
+	started := make(chan struct{})
+	var startedOnce sync.Once
+	checkStore := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
+		startedOnce.Do(func() { close(started) })
+		<-release
+		return proxyUDPResult{Status: proxyUDPOK}
+	})
+	server := startFakeSocks5(t, "", "", false)
+	echo, _ := startEchoUdp(t)
+	proxySettings := &connect.ProxySettings{Network: "tcp", Address: server.address()}
+	clock := newSlotUdpTestClock()
+	settings := testProxySlotUdpSettings()
+	settings.After = clock.After
+	reports, report := slotUdpReports()
+	slotUdp := newProxySlotUdp(context.Background(), proxySettings, settings, checkStore, report)
+	t.Cleanup(slotUdp.close)
+
+	// a flow joins while the first check is still running
+	conn, err := slotUdp.dialUdp(context.Background(), "udp", echo.LocalAddr().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("ping")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	waitForAssociations(t, server, 1)
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the slot never checked its proxy")
+	}
+
+	// the association fails while the slot is optimistic
+	server.drop()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if mode, _ := slotUdp.currentMode(); mode == proxySlotUdpTcpOnly {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the slot stayed optimistic after its association dropped")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// the check passes: the slot carries udp, and the stale failure is not an
+	// opening
+	close(release)
+	if got := nextSlotUdpReport(t, reports); got.mode != proxySlotUdpEnabled {
+		t.Fatalf("mode = %s after the check passed, want udp", got.mode)
+	}
+	select {
+	case got := <-reports:
+		t.Fatalf("the slot reported %s after the check passed, want no second report", got.mode)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if mode, _ := slotUdp.currentMode(); mode != proxySlotUdpEnabled {
+		t.Fatalf("mode = %s after the check passed, want udp", mode)
+	}
+
+	// the ladder is untouched: the next real drop waits the first step
+	next, err := slotUdp.dialUdp(context.Background(), "udp", echo.LocalAddr().String())
+	if err != nil {
+		t.Fatalf("dial after the check passed: %v", err)
+	}
+	defer next.Close()
+	if _, err := next.Write([]byte("ping")); err != nil {
+		t.Fatalf("write after the check passed: %v", err)
+	}
+	waitForAssociations(t, server, 1)
+	server.drop()
+	if got := nextSlotUdpReport(t, reports); got.mode != proxySlotUdpTcpOnly || got.retry != 10*time.Millisecond {
+		t.Fatalf("report = %s retry %s after a real drop, want tcp-only retry 10ms", got.mode, got.retry)
+	}
 }
 
 // The backoff schedule is pure: transient failures wait 10 s doubling to

@@ -523,10 +523,21 @@ func (self *proxySlotUdp) run() {
 			// udp is carried: wait for the slot to end, or for an association
 			// to fail and open the circuit
 			var cause error
-			select {
-			case <-self.ctx.Done():
-				return
-			case cause = <-self.failures:
+			for {
+				select {
+				case <-self.ctx.Done():
+					return
+				case cause = <-self.failures:
+				}
+				// The failure that opens the circuit sets tcp-only before it
+				// is sent, so a failure seen while the slot still carries udp
+				// was recorded while the check was unknown, and this check
+				// then passed: the check is the newer answer, and reporting
+				// tcp-only for it would be wrong and would spend a step.
+				if mode, _ := self.currentMode(); mode == proxySlotUdpEnabled {
+					continue
+				}
+				break
 			}
 			// endpointFailed opened the circuit
 			timeout := backoff.next(false)

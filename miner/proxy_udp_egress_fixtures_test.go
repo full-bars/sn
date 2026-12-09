@@ -96,6 +96,23 @@ func (self *fakeSocks5) waitRelayPort(t *testing.T) int {
 	return self.relayPort
 }
 
+// drop closes the control connection of every association open now. An
+// association opened later is not dropped, so a test can drop twice.
+func (self *fakeSocks5) drop() {
+	self.mu.Lock()
+	drop := self.dropAssoc
+	self.dropAssoc = make(chan struct{})
+	self.mu.Unlock()
+	close(drop)
+}
+
+// dropChan is the channel that drops the associations of this moment.
+func (self *fakeSocks5) dropChan() chan struct{} {
+	self.mu.Lock()
+	defer self.mu.Unlock()
+	return self.dropAssoc
+}
+
 func (self *fakeSocks5) serve(conn net.Conn) {
 	defer self.controls.Add(-1)
 	defer conn.Close()
@@ -200,9 +217,10 @@ func (self *fakeSocks5) serve(conn net.Conn) {
 		io.Copy(io.Discard, conn)
 		close(done)
 	}()
+	dropAssoc := self.dropChan()
 	go func() {
 		select {
-		case <-self.dropAssoc:
+		case <-dropAssoc:
 			conn.Close()
 		case <-done:
 		}
