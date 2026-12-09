@@ -95,6 +95,8 @@ func TestSocketMutationsLandWhileAClaimedBatchCannotCommit(t *testing.T) {
 	writeQueueFile(t, dir,
 		`[{"op":"set","key":"proxy_url_max","value":"7"},{"op":"set","key":"proxy_url_max","value":"notanumber"}]`)
 	plantArchiveWriteFailure(t, dir)
+	// The live audit switch is process-wide; a stub keeps it out of later tests.
+	stubControlLiveSideEffect(t)
 
 	state := newControlState()
 	mergePendingControlOverrides(state)

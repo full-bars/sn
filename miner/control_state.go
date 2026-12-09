@@ -2,7 +2,6 @@ package miner
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -80,6 +79,28 @@ type controlStateEnvelope struct {
 	Superseded []supersededControlOp `json:"superseded_claims,omitempty"`
 }
 
+// controlQueueNotice reports a persistent queue problem. It is tlog in
+// production and a var so a test can count the lines.
+var controlQueueNotice = tlog
+
+// noticeQueueProblemOnce reports one queue problem per file per process. The
+// same malformed or unprovable file is seen by every drain (each socket
+// mutation runs one), and a line per mutation would drown the log; the restart
+// is the unit an operator cares about.
+func (s *controlState) noticeQueueProblemOnce(path, format string, args ...any) {
+	s.queueNoticeMu.Lock()
+	if s.queueNotices == nil {
+		s.queueNotices = map[string]bool{}
+	}
+	if s.queueNotices[path] {
+		s.queueNoticeMu.Unlock()
+		return
+	}
+	s.queueNotices[path] = true
+	s.queueNoticeMu.Unlock()
+	controlQueueNotice(format, args...)
+}
+
 // controlState is the provider's own in-memory record of every runtime
 // setting an operator can change via the control socket. All access goes
 // through this type's methods, which hold mu for their whole body.
@@ -92,6 +113,10 @@ type controlState struct {
 	// persisted with the values, so a claimed batch that survives a failed
 	// commit cannot replay them at the next start.
 	superseded []supersededControlOp
+	// queueNoticeMu guards queueNotices, the queue files already reported to
+	// the log in this process.
+	queueNoticeMu sync.Mutex
+	queueNotices  map[string]bool
 	// passthrough preserves unrecognized keys from v2 envelopes across
 	// load to persist round-trips so a rollback does not drop them.
 	passthroughValues map[string]string
@@ -109,16 +134,6 @@ type controlState struct {
 	// order these, because the socket transaction can finish before the merge
 	// reads the queue.
 	serveGate sync.RWMutex
-	// queueStuckMu guards queueStuck. It is separate from mu because the
-	// recovery retry writes files and must not hold the value lock while it
-	// does.
-	queueStuckMu sync.Mutex
-	// queueStuck is set when the merge can neither archive the ops it refused
-	// nor rewrite the queue down to just them. The queue then still holds ops
-	// the merge applied, so the next start would replay them over any newer
-	// acknowledged write. Socket mutations retry the rewrite once and are
-	// refused until it works; reads are never blocked.
-	queueStuck *stuckControlQueue
 	// shutdownFn triggers the same graceful shutdown path as SIGTERM: it is
 	// set by the provide run before the socket is opened.
 	shutdownFn func()
@@ -159,132 +174,6 @@ func (s *controlState) beginMutation() { s.serveGate.RLock() }
 
 // endMutation releases the mutation mark.
 func (s *controlState) endMutation() { s.serveGate.RUnlock() }
-
-// stuckControlQueue is a batch the merge could not finalize: the file a
-// refusal names, the refused ops the retry writes back into it, and the head of
-// the file the merge read (how many ops, and their hash) so the retry can tell
-// those apart from a command a client appended after the read. The ops this
-// merge already applied stay in the queue until that write lands.
-type stuckControlQueue struct {
-	queuePath string
-	// claim is the claimed queue file a failed batch left behind, with the ops
-	// it holds. The retry finalizes exactly that batch: the archive, the
-	// receipt and the persist are one transaction, so a command must not be
-	// acknowledged while an older batch is uncommitted.
-	claim    *controlClaimFile
-	ops      []pendingControlOp
-	rejected []rejectedPendingOverride
-	// consumed is how many ops at the head of the queue the merge read, and
-	// consumedHash is those ops. The retry drops exactly them, so a command
-	// appended after the merge read survives the recovery write.
-	consumed     int
-	consumedHash [sha256.Size]byte
-}
-
-// markClaimStuck records a claimed batch the merge could not finalize. Every
-// socket mutation from then on retries the batch before it changes anything,
-// because the batch holds the operator's queued values and a newer
-// acknowledged write would be replayed over by it on the next start.
-func (s *controlState) markClaimStuck(claim *controlClaimFile, ops []pendingControlOp, rejected []rejectedPendingOverride) {
-	s.queueStuckMu.Lock()
-	defer s.queueStuckMu.Unlock()
-	s.queueStuck = &stuckControlQueue{
-		queuePath: claim.Path,
-		claim:     claim,
-		ops:       ops,
-		rejected:  rejected,
-	}
-}
-
-// markQueueStuck records a queue the merge could not finalize. Every socket
-// mutation from then on retries the recovery rewrite before it changes
-// anything, because the queue still holds ops the merge applied and the next
-// start would replay them over the newer write. consumed is the whole queue
-// the merge read.
-func (s *controlState) markQueueStuck(queuePath string, rejected []rejectedPendingOverride, consumed []pendingControlOp) {
-	if len(rejected) == 0 {
-		return
-	}
-	s.queueStuckMu.Lock()
-	defer s.queueStuckMu.Unlock()
-	s.queueStuck = &stuckControlQueue{
-		queuePath:    queuePath,
-		rejected:     rejected,
-		consumed:     len(consumed),
-		consumedHash: pendingControlOpsHash(consumed),
-	}
-}
-
-// clearQueueStuck drops the mark once the queue no longer holds applied ops.
-func (s *controlState) clearQueueStuck() {
-	s.queueStuckMu.Lock()
-	defer s.queueStuckMu.Unlock()
-	s.queueStuck = nil
-}
-
-// resolveStuckQueue is the mutation class's gate on a queue the merge could
-// not finalize. It retries the recovery rewrite once, under the same
-// cross-process lock the merge and urnet-tools take, and clears the condition
-// when that works: the queue then holds the refused ops plus anything queued
-// after the merge read it, and none of the ops this process applied, so a
-// later write cannot be replayed over. A non-nil error names the queue file and
-// the state directory, and the caller must refuse its command without applying
-// or persisting anything. Reads never call this, so get, status and diag keep
-// answering while the queue is stuck.
-func (s *controlState) resolveStuckQueue() error {
-	s.queueStuckMu.Lock()
-	stuck := s.queueStuck
-	s.queueStuckMu.Unlock()
-	if stuck == nil {
-		return nil
-	}
-	if stuck.claim != nil {
-		applied, ok := s.finalizeControlClaim(stuck.claim, stuck.ops)
-		if !ok {
-			tlog("❌ [control] the claimed queue file %s in %s still cannot be saved, refusing the change\n",
-				stuck.queuePath, filepath.Dir(stuck.queuePath))
-			return fmt.Errorf("the control queue file %s in state directory %s holds overrides this process already applied and cannot be saved (%d refused); the change was refused and not applied. Fix the state directory and repeat the command",
-				stuck.queuePath, filepath.Dir(stuck.queuePath), len(stuck.rejected))
-		}
-		s.clearQueueStuck()
-		tlog("⚙️ [control] saved the queued overrides in %s and cleared the stuck queue\n", stuck.queuePath)
-		applyMergedControlOverrideEffects(applied)
-		return nil
-	}
-	err := rewriteStuckControlQueue(stuck)
-	if err != nil {
-		tlog("❌ [control] the queue %s in %s still cannot be saved, refusing the change: %s\n",
-			stuck.queuePath, filepath.Dir(stuck.queuePath), err)
-		return fmt.Errorf("the control queue %s in state directory %s holds overrides this process already applied and cannot be rewritten (%v); the change was refused and not applied. Fix the state directory and repeat the command",
-			stuck.queuePath, filepath.Dir(stuck.queuePath), err)
-	}
-	s.clearQueueStuck()
-	tlog("⚙️ [control] saved the refused overrides in %s and cleared the stuck queue\n", stuck.queuePath)
-	return nil
-}
-
-// rewriteStuckControlQueue performs the recovery write. It takes the queue's
-// cross-process lock and re-reads the file first, because a client whose socket
-// command got ENOENT can append to the queue after the merge read it and
-// writing the refused ops alone would drop that command. The write keeps the
-// refused ops and every op after the head the merge consumed, and drops only
-// that head, which the merge already applied. It is a var so a test can prove
-// the gate retries exactly once per mutation.
-var rewriteStuckControlQueue = func(stuck *stuckControlQueue) error {
-	release, err := acquireFileLock(stuck.queuePath)
-	if err != nil {
-		return err
-	}
-	defer release()
-	kept, err := keptStuckQueueOps(stuck)
-	if err != nil {
-		return err
-	}
-	if appended := len(kept) - len(stuck.rejected); appended > 0 {
-		tlog("[control] kept %d override(s) queued in %s after the merge read it\n", appended, stuck.queuePath)
-	}
-	return writePendingControlOverridesFile(stuck.queuePath, kept)
-}
 
 // controlKeys are the settings the socket accepts. This is the v33 key
 // surface, unchanged, so the unmodified urnet-tools client validates and
@@ -728,8 +617,19 @@ func (s *controlState) drainControlQueue(path string) controlDrain {
 
 	var drain controlDrain
 	plan := planControlOverlay(dir, s.claimReceipts())
+	for _, skipped := range plan.Skipped {
+		// Provably malformed, so it can never apply; it stays for inspection
+		// and is reported once per process rather than once per drain.
+		s.noticeQueueProblemOnce(skipped.Path,
+			"[control] %s, leaving %s in place; it is not a batch this provider can apply\n",
+			skipped.Err, filepath.Base(skipped.Path))
+	}
 	if plan.StopErr != nil {
-		tlog("[control] %s, leaving %s in place for inspection\n", plan.StopErr, filepath.Base(plan.StopPath))
+		// Unprovable: it may hold a value, so nothing newer is applied over it.
+		// It never blocks a socket mutation or the provider, only the queue.
+		s.noticeQueueProblemOnce(plan.StopPath,
+			"[control] %s, leaving %s in place for inspection\n",
+			plan.StopErr, filepath.Base(plan.StopPath))
 		return drain
 	}
 	// The old merge queued an op between its read and its delete; the plan is
@@ -758,8 +658,6 @@ func (s *controlState) drainControlQueue(path string) controlDrain {
 				drain.recordUnapplied(claim, batch.Ops)
 				return drain
 			}
-			// Nothing is left to replay from this queue.
-			s.clearQueueStuck()
 			continue
 		}
 		if batch.Landed {
@@ -776,12 +674,6 @@ func (s *controlState) drainControlQueue(path string) controlDrain {
 			drain.recordUnapplied(batch.Claim, batch.Ops)
 			return drain
 		}
-	}
-	if !planHasFreshQueue(plan) {
-		// Nothing is left to replay: every claimed batch is committed or
-		// receipted, and there is no fresh queue. A mark from an earlier
-		// failed batch no longer describes this state directory.
-		s.clearQueueStuck()
 	}
 	return drain
 }
@@ -914,9 +806,9 @@ func planHasFreshQueue(plan controlOverlayPlan) bool {
 // effects for the caller to run after txMu is released, never inside it.
 //
 // ok=false means the batch is not committed: its values are rolled back in
-// memory, its claimed file stays on disk and the caller must not claim a newer
-// batch. The batch's ops are recalled so a later mutation in this process
-// retries them before it acknowledges anything (markClaimStuck).
+// memory, its claimed file stays on disk and the caller must not apply a newer
+// batch. A socket mutation that lands afterwards supersedes the ops for the keys
+// it writes, so nothing replays over it.
 func (s *controlState) finalizeControlClaim(claim *controlClaimFile, ops []pendingControlOp) ([]mergedControlOverride, bool) {
 	s.txMu.Lock()
 	defer s.txMu.Unlock()
@@ -927,7 +819,6 @@ func (s *controlState) finalizeControlClaim(claim *controlClaimFile, ops []pendi
 	appliedOps, appliedDesc, rejected := applyPendingControlOps(s, ops, claim)
 	if err := runControlClaimStageHook(controlClaimAfterApply, claim); err != nil {
 		tlog("[control] stopped after applying the claimed queue file %s; nothing was persisted: %s\n", claim.Path, err)
-		s.markClaimStuck(claim, ops, rejected)
 		return nil, false
 	}
 	// A refused op exists nowhere else once the claimed file is removed, so
@@ -937,13 +828,11 @@ func (s *controlState) finalizeControlClaim(claim *controlClaimFile, ops []pendi
 	if len(rejected) > 0 {
 		if err := recordRejectedPendingOverrides(claim.Path, rejected); err != nil {
 			tlog("[control] could not archive the refused overrides in %s, leaving the claimed queue file in place to retry next start: %s\n", claim.Path, err)
-			s.markClaimStuck(claim, ops, rejected)
 			return appliedOps, false
 		}
 	}
 	if err := runControlClaimStageHook(controlClaimAfterArchive, claim); err != nil {
 		tlog("[control] stopped after archiving the refusals of %s; the batch is not committed and its values are left in memory: %s\n", claim.Path, err)
-		s.markClaimStuck(claim, ops, rejected)
 		return nil, false
 	}
 	s.recordClaimReceipt(claim.Seq, claim.ID)
@@ -952,7 +841,6 @@ func (s *controlState) finalizeControlClaim(claim *controlClaimFile, ops []pendi
 		// could write without the other half of the pair.
 		s.restoreValues(before)
 		tlog("[control] applied %d queued override(s) in memory but failed to persist, rolled the values back and left the claimed queue file %s in place to retry next start: %s\n", len(appliedOps), claim.Path, err)
-		s.markClaimStuck(claim, ops, rejected)
 		return nil, false
 	}
 	if err := runControlClaimStageHook(controlClaimAfterPersist, claim); err != nil {
@@ -1065,66 +953,6 @@ func applyPendingControlOps(state *controlState, ops []pendingControlOp, claim *
 		}
 	}
 	return appliedOps, appliedDesc, rejected
-}
-
-// rewritePendingControlOverrides replaces the queue with the ops the merge
-// refused, so a start that could not record them in
-// pending_overrides.rejected.json still retries exactly those. Only the merge
-// calls this, and it holds the lock for its whole body, so no command can have
-// been appended since its read; the mutation gate uses keptStuckQueueOps
-// instead. The write is temp-file-and-rename.
-func rewritePendingControlOverrides(queuePath string, rejected []rejectedPendingOverride) error {
-	ops := make([]pendingControlOp, 0, len(rejected))
-	for _, r := range rejected {
-		ops = append(ops, pendingControlOp{Op: r.Op, Key: r.Key, Value: r.Value})
-	}
-	return writePendingControlOverridesFile(queuePath, ops)
-}
-
-// pendingControlOpsHash is the identity of a run of queued ops: the merge
-// records it for the head of the queue it consumed, and the recovery retry
-// checks it before dropping that head, so an op appended after the merge read
-// is never mistaken for one the merge already applied. The ops are hashed after
-// parsing, so a re-encoded file with the same ops still matches.
-func pendingControlOpsHash(ops []pendingControlOp) [sha256.Size]byte {
-	encoded, err := json.Marshal(ops)
-	if err != nil {
-		// Every field is a string, so Marshal cannot fail; a zero hash then
-		// matches the empty head and the retry keeps the whole file.
-		return [sha256.Size]byte{}
-	}
-	return sha256.Sum256(encoded)
-}
-
-// keptStuckQueueOps re-reads the queue for the recovery write and returns every
-// op it must keep: the refused ops, then anything a client appended after the
-// merge read the file. It drops the head the merge consumed, and only when that
-// head still holds exactly the ops the merge read. If the file changed
-// underneath (a hand edit, or a second process), nothing is dropped: an error
-// says so and the caller leaves the queue alone, because the applied ops can no
-// longer be told apart from new ones. The caller holds the queue lock.
-func keptStuckQueueOps(stuck *stuckControlQueue) ([]pendingControlOp, error) {
-	kept := make([]pendingControlOp, 0, len(stuck.rejected))
-	for _, r := range stuck.rejected {
-		kept = append(kept, pendingControlOp{Op: r.Op, Key: r.Key, Value: r.Value})
-	}
-	data, err := os.ReadFile(stuck.queuePath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			// The queue was removed after the merge failed to finalize it, so
-			// the refused ops are all that is left to save.
-			return kept, nil
-		}
-		return nil, err
-	}
-	var ops []pendingControlOp
-	if err := json.Unmarshal(data, &ops); err != nil {
-		return nil, fmt.Errorf("%s is not readable as a list of overrides (%w); left untouched", stuck.queuePath, err)
-	}
-	if len(ops) < stuck.consumed || pendingControlOpsHash(ops[:stuck.consumed]) != stuck.consumedHash {
-		return nil, fmt.Errorf("%s changed since the merge read it: it does not start with the %d override(s) this process consumed, so the ones it applied cannot be told apart from newer ones; left untouched", stuck.queuePath, stuck.consumed)
-	}
-	return append(kept, ops[stuck.consumed:]...), nil
 }
 
 // writePendingControlOverridesFile replaces the queue file with ops. The caller

@@ -349,7 +349,7 @@ func TestControlClaimCrashAndFailureMatrix(t *testing.T) {
 		}
 	})
 
-	t.Run("malformed claimed file is left in place", func(t *testing.T) {
+	t.Run("malformed claimed file is left in place and blocks nothing", func(t *testing.T) {
 		dir := t.TempDir()
 		t.Setenv("URNETWORK_STATE_DIR", dir)
 		bad := controlClaimPath(dir, 1, "33333333333333333333333333333333")
@@ -358,18 +358,19 @@ func TestControlClaimCrashAndFailureMatrix(t *testing.T) {
 		}
 		writeQueueFile(t, dir, queueBody)
 
+		// A malformed batch holds no value, so it is provable that nothing it
+		// contains can replay: the fresh queue behind it is applied in its
+		// turn, and the file stays for inspection.
 		state, applied := newState(t)
-		if len(applied) != 0 {
-			t.Fatalf("a malformed backlog applied %+v", applied)
+		if len(applied) != 1 || applied[0].Value != "7" {
+			t.Fatalf("a malformed backlog blocked the fresh queue: applied %+v", applied)
 		}
-		if _, ok := state.get("proxy_url_max"); ok {
-			t.Fatal("a newer batch was applied over a malformed older one")
-		}
+		wantValue(t, state, "proxy_url_max", "7")
 		if _, err := os.Stat(bad); err != nil {
 			t.Fatalf("the malformed claimed file was removed: %v", err)
 		}
-		if _, err := os.Stat(filepath.Join(dir, "pending_overrides.json")); err != nil {
-			t.Fatalf("the fresh queue was claimed over a malformed backlog: %v", err)
+		if _, err := os.Stat(filepath.Join(dir, "pending_overrides.json")); !os.IsNotExist(err) {
+			t.Fatalf("the fresh queue was not consumed: %v", err)
 		}
 	})
 }

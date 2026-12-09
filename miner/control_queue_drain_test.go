@@ -116,6 +116,8 @@ func TestSocketAuditSwitchDrainsTheQueueFirst(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("URNETWORK_STATE_DIR", dir)
 	path := writeQueueFile(t, dir, `[{"op":"set","key":"proxy_audit","value":"off"}]`)
+	// The live audit switch is process-wide; a stub keeps it out of later tests.
+	stubControlLiveSideEffect(t)
 
 	state := newControlState()
 	resp := handleControlRequest(state, controlRequest{Cmd: "audit", Action: "on"})
