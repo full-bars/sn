@@ -105,14 +105,19 @@ func identityJitter(t *testing.T) {
 type slotUdpTestClock struct {
 	mu     sync.Mutex
 	now    time.Duration
+	seq    uint64
 	timers []*slotUdpTestTimer
+	// waits registered up to here are abandoned: the loop took another path
+	mark    uint64
+	pending *slotUdpTestTimer
 	// signalled when a wait is registered, so WaitFor never spins
 	signal chan struct{}
 }
 
 type slotUdpTestTimer struct {
-	at time.Duration
-	ch chan time.Time
+	seq uint64
+	at  time.Duration
+	ch  chan time.Time
 }
 
 func newSlotUdpTestClock() *slotUdpTestClock {
@@ -123,7 +128,8 @@ func newSlotUdpTestClock() *slotUdpTestClock {
 func (self *slotUdpTestClock) After(d time.Duration) <-chan time.Time {
 	ch := make(chan time.Time, 1)
 	self.mu.Lock()
-	self.timers = append(self.timers, &slotUdpTestTimer{at: self.now + d, ch: ch})
+	self.seq += 1
+	self.timers = append(self.timers, &slotUdpTestTimer{seq: self.seq, at: self.now + d, ch: ch})
 	self.mu.Unlock()
 	select {
 	case self.signal <- struct{}{}:
@@ -139,15 +145,33 @@ func (self *slotUdpTestClock) Now() time.Duration {
 	return self.now
 }
 
-// WaitFor waits for the run loop to park on its next wait and returns that
-// wait's length from the present.
+// Mark forgets every wait registered so far, so WaitFor waits for the one the
+// run loop parks on next. A test that drops an association while the loop is
+// waiting on a re-check or a stable period needs it: those waits are abandoned
+// when the drop takes the loop down another path.
+func (self *slotUdpTestClock) Mark() {
+	self.mu.Lock()
+	defer self.mu.Unlock()
+	self.mark = self.seq
+}
+
+// WaitFor waits for the run loop to register the wait it parks on next and
+// returns that wait's length from the present.
 func (self *slotUdpTestClock) WaitFor(t *testing.T) time.Duration {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		self.mu.Lock()
-		if 0 < len(self.timers) {
-			wait := self.timers[0].at - self.now
+		var newest *slotUdpTestTimer
+		for _, timer := range self.timers {
+			if self.mark < timer.seq && (newest == nil || newest.seq < timer.seq) {
+				newest = timer
+			}
+		}
+		if newest != nil {
+			self.mark = newest.seq
+			self.pending = newest
+			wait := newest.at - self.now
 			self.mu.Unlock()
 			return wait
 		}
@@ -162,17 +186,24 @@ func (self *slotUdpTestClock) WaitFor(t *testing.T) time.Duration {
 	}
 }
 
-// Fire releases the run loop's earliest wait and moves the clock to it.
+// Fire releases the wait WaitFor reported and moves the clock to it.
 func (self *slotUdpTestClock) Fire(t *testing.T) time.Duration {
 	t.Helper()
 	self.mu.Lock()
-	if len(self.timers) == 0 {
+	timer := self.pending
+	if timer == nil {
 		self.mu.Unlock()
 		t.Fatalf("the slot has no wait to release")
 	}
-	timer := self.timers[0]
-	self.timers = self.timers[1:]
+	self.pending = nil
+	for i, candidate := range self.timers {
+		if candidate == timer {
+			self.timers = append(self.timers[:i], self.timers[i+1:]...)
+			break
+		}
+	}
 	self.now = timer.at
+	self.mark = timer.seq
 	self.mu.Unlock()
 	timer.ch <- time.Time{}
 	return self.now

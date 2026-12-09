@@ -283,6 +283,84 @@ func TestProxySlotUdpRechecksWhileItCarriesUdp(t *testing.T) {
 	}
 }
 
+// A proxy that reaps an association now and then must not hold the slot at the
+// short retry step: a pass right after a drop does not reset the ladder, only a
+// stable period of carrying udp does.
+func TestProxySlotUdpReapedAssociationsGrowTheBackoff(t *testing.T) {
+	identityJitter(t)
+	clock := newSlotUdpTestClock()
+	settings := testProxySlotUdpSettings()
+	settings.ReprobeTimeout = 10 * time.Second
+	settings.ReprobeMaxTimeout = 30 * time.Minute
+	settings.StableTimeout = 10 * time.Minute
+	settings.After = clock.After
+	checkStore := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
+		return proxyUDPResult{Status: proxyUDPOK}
+	})
+	server := startFakeSocks5(t, "", "", false)
+	echo, _ := startEchoUdp(t)
+	proxySettings := &connect.ProxySettings{Network: "tcp", Address: server.address()}
+	reports, report := slotUdpReports()
+	slotUdp := newProxySlotUdp(context.Background(), proxySettings, settings, checkStore, report)
+	t.Cleanup(slotUdp.close)
+
+	if got := nextSlotUdpReport(t, reports); got.mode != proxySlotUdpEnabled {
+		t.Fatalf("mode = %s, want udp", got.mode)
+	}
+
+	// the proxy reaps each association a minute after it is set up: the slot
+	// demotes, the quick re-check passes, and the next drop waits longer
+	for _, want := range []time.Duration{10 * time.Second, 20 * time.Second, 40 * time.Second} {
+		// the pass armed the stable period, which the drop abandons
+		if wait := clock.WaitFor(t); wait != 10*time.Minute {
+			t.Fatalf("the stable period is %s away, want 10m", wait)
+		}
+		clock.Mark()
+		conn, err := slotUdp.dialUdp(context.Background(), "udp", echo.LocalAddr().String())
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		defer conn.Close()
+		if _, err := conn.Write([]byte("ping")); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		waitForAssociations(t, server, 1)
+		server.drop()
+		if got := nextSlotUdpReport(t, reports); got.mode != proxySlotUdpTcpOnly || got.retry != want {
+			t.Fatalf("report = %s retry %s after a reap, want tcp-only retry %s", got.mode, got.retry, want)
+		}
+		waitForAssociations(t, server, 0)
+		// the quick re-check passes, a fraction of the stable period later
+		if wait := clock.WaitFor(t); wait != want {
+			t.Fatalf("the quick re-check is %s away, want %s", wait, want)
+		}
+		clock.Fire(t)
+		if got := nextSlotUdpReport(t, reports); got.mode != proxySlotUdpEnabled {
+			t.Fatalf("mode = %s after the quick re-check passed, want udp", got.mode)
+		}
+	}
+
+	// ten clean minutes put the ladder back at the short end
+	if wait := clock.WaitFor(t); wait != 10*time.Minute {
+		t.Fatalf("the stable period is %s away, want 10m", wait)
+	}
+	clock.Fire(t)
+
+	conn, err := slotUdp.dialUdp(context.Background(), "udp", echo.LocalAddr().String())
+	if err != nil {
+		t.Fatalf("dial after the stable period: %v", err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("ping")); err != nil {
+		t.Fatalf("write after the stable period: %v", err)
+	}
+	waitForAssociations(t, server, 1)
+	server.drop()
+	if got := nextSlotUdpReport(t, reports); got.mode != proxySlotUdpTcpOnly || got.retry != 10*time.Second {
+		t.Fatalf("report = %s retry %s after a stable period, want tcp-only retry 10s", got.mode, got.retry)
+	}
+}
+
 // The backoff schedule is pure: transient failures wait 10 s doubling to
 // 30 minutes, a refusal that names the command waits 30 minutes doubling to
 // three hours, and both ladders reset when the slot carries udp again.
