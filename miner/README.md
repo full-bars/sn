@@ -40,6 +40,24 @@ xattr -d com.apple.quarantine provider
 ```
 
 
+## Package-manager installs
+
+A package manager that installed this binary also updates it: a Homebrew
+formula or keg, a `.deb` or `.rpm` package behind apt or dnf, a Windows package
+manager, or a distribution or third-party package that repackages this
+release. `provider update` and the background service's automatic update never
+replace such a binary. They print the package manager's command instead, and
+`provider status`, `provider doctor` and the update report name it.
+
+A package marks its binary with `<prefix>/share/urnetwork-provider/managed-by`,
+where `<prefix>` is the parent of the binary's directory (`/usr` for
+`/usr/bin/urnetwork-provider`, the Homebrew keg, Chocolatey's package folder).
+Its first non-empty line is the update command, which is printed and never run.
+A winget install needs no file: the miner recognizes its folder,
+`...\WinGet\Packages\URnetwork.Provider_...`. A binary with neither the file
+nor the winget folder, such as the official installer's, updates itself as
+before.
+
 ## Mining every listed operator
 
 `provider provide --all-operators` mines every operator in the operator list
@@ -114,8 +132,8 @@ delegation of the miner's network there to the chain's head. The coldkey never
 signs per operator.
 
 ```
-provider wallet hotkey challenge <coldkey_ss58> --hotkey_seed_file=<path>    # prints the statement to sign
-provider wallet hotkey set <coldkey_ss58> --hotkey_seed_file=<path> --message='<printed statement>' --signature=0x<128 hex chars>
+provider wallet hotkey challenge <coldkey_ss58> --hotkey_seed_file=<path>    # prints the statement to sign, and saves it
+provider wallet hotkey set <coldkey_ss58> --hotkey_seed_file=<path> --message-file=<the file it names> --signature=0x<128 hex chars>
 provider wallet hotkey set <coldkey_ss58> --hotkey_seed_file=<path> --coldkey_seed_file=<path>    # or sign here
 provider wallet hotkey status
 ```
@@ -170,19 +188,29 @@ failure is reported while traffic provisioning continues.
 Signed elsewhere (btcli, a hardware wallet, a browser extension):
 
 ```
-provider wallet challenge <coldkey_ss58>     # prints the message to sign
-provider wallet set <coldkey_ss58> --message='<exact printed statement>' --signature=0x<128 hex chars>
+provider wallet challenge <coldkey_ss58>     # prints the message to sign, and saves it
+provider wallet set <coldkey_ss58> --message-file=<the file it names> --signature=0x<128 hex chars>
 ```
 
 Use the command printed by `wallet challenge`: it preserves the selected
-credential and API URL. The bytes to sign are the UTF-8 statement exactly as
-printed, with the sr25519 key in the
-`"substrate"` signing context; a Polkadot extension `signRaw` of type
-`"bytes"`, which wraps them in `<Bytes>...</Bytes>`, is accepted too. The
-signature is the 64-byte sr25519 signature as hex (`0x` optional). The
-challenge has a bounded lifetime of at most five minutes from issuance, so
-sign and submit within that window. In `--message` a literal
-`\n` stands for a line break.
+credential and API URL. The challenge prints the message between marker lines,
+as the exact bytes it will submit, plus the same bytes as hex for a signing
+tool that takes hex. It also saves the message beside the selected credential
+(`<credential>.wallet-challenge.txt`), and `--message-file` reads it back, so
+no shell carries the message: Windows PowerShell 5.1 drops the double quotes of
+an argument and cmd.exe does not take single quotes, and either changes the
+message on the way. `--message-file` removes CRLF line endings and a final line
+break that an editor adds. In `--message` a literal `\n` stands for a line
+break. The bytes to sign are the UTF-8 statement exactly as printed, with the
+sr25519 key in the `"substrate"` signing context; a Polkadot extension
+`signRaw` of type `"bytes"`, which wraps them in `<Bytes>...</Bytes>`, is
+accepted too. The signature is the 64-byte sr25519 signature as hex (`0x`
+optional). The challenge has a bounded lifetime of at most five minutes from
+issuance, so sign and submit within that window. A consent signed elsewhere
+that is refused on this host says which check refused it: the signature does
+not verify for the coldkey over the message, the message changed on the way,
+or it was issued for another coldkey or provider. A refusal retains and sends
+nothing.
 
 Fresh provider consent always requires a signature. Its default interval starts
 at the next earning epoch and covers 65,536 epochs. The paired

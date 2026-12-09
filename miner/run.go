@@ -204,7 +204,7 @@ Usage:
 		[--test-egress-source-ip=<source_ip>]
         [--max-memory=<mem>]
         [-v...]
-    provider wallet set <coldkey_ss58> [--provider-jwt=<path> | --legacy-network-wallet] [--wallet-from-epoch=<epoch> --wallet-through-epoch=<epoch>] [--coldkey_seed_file=<path> | --message=<text> --signature=<hex>]
+    provider wallet set <coldkey_ss58> [--provider-jwt=<path> | --legacy-network-wallet] [--wallet-from-epoch=<epoch> --wallet-through-epoch=<epoch>] [--coldkey_seed_file=<path> | (--message=<text> | --message-file=<path>) --signature=<hex>]
         [--api_url=<api_url>]
         [-v...]
     provider wallet challenge <coldkey_ss58> [--provider-jwt=<path> | --legacy-network-wallet] [--wallet-from-epoch=<epoch> --wallet-through-epoch=<epoch>]
@@ -220,7 +220,7 @@ Usage:
         [--wallet-from-epoch=<epoch> --wallet-through-epoch=<epoch>] [--operators-url=<url>]
         [-v...]
     provider wallet hotkey set <coldkey_ss58> --hotkey_seed_file=<path>
-        [--coldkey_seed_file=<path> | --message=<text> --signature=<hex>]
+        [--coldkey_seed_file=<path> | (--message=<text> | --message-file=<path>) --signature=<hex>]
         [--wallet-from-epoch=<epoch> --wallet-through-epoch=<epoch>] [--operators-url=<url>]
         [-v...]
     provider wallet hotkey status [--hotkey_seed_file=<path>] [--operators-url=<url>] [-v...]
@@ -382,6 +382,9 @@ Options:
     --message=<text>                 With --wallet / wallet set: the challenge printed by "provider wallet challenge",
                                      signed elsewhere (a literal \n stands for a newline). Needs --signature.
                                      With wallet hotkey set: the statement "provider wallet hotkey challenge" printed.
+    --message-file=<path>            With wallet set / wallet hotkey set: read the message from this file, the one
+                                     "provider wallet challenge" or "provider wallet hotkey challenge" saves it in,
+                                     so no shell changes it on the way. Instead of --message; needs --signature.
     --signature=<hex>                The coldkey's 64-byte sr25519 signature over --message, hex (0x optional), made
                                      in the "substrate" signing context over the exact UTF-8 text (LF line endings,
                                      no trailing newline) or over that text wrapped in <Bytes>...</Bytes> (what a
@@ -1788,7 +1791,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			// for another client is never reused or written over the slot.
 			Retained: retained,
 			Mint: func(mintCtx context.Context) (string, connect.Id, error) {
-				return authenticateProvider(mintCtx, api, networkJwtPath, clientJwtPath, keyOwner, slot, allowCreate, retained, output, index, func(outcome clientauth.IdentityOutcome, reason string) {
+				return authenticateProvider(mintCtx, api, networkJwtPath, clientJwtPath, keyOwner, slot, allowCreate, self.registrationRetry, retained, output, index, func(outcome clientauth.IdentityOutcome, reason string) {
 					// The registration path is the only observer of what happened
 					// to this slot's identity; hand it to the start's aggregate
 					// rather than re-deriving it from the credential or a line.
@@ -1796,7 +1799,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 				})
 			},
 			FreshMint: func(mintCtx context.Context) (string, connect.Id, error) {
-				return authenticateProviderFresh(mintCtx, api, networkJwtPath, clientJwtPath, keyOwner, slot, allowCreate, output, index)
+				return authenticateProviderFresh(mintCtx, api, networkJwtPath, clientJwtPath, keyOwner, slot, allowCreate, self.registrationRetry, output, index)
 			},
 		})
 		release()

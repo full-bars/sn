@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"time"
 
@@ -182,15 +183,16 @@ func providerAuthenticationRecoveryEvent(err error) providerDiagnosticEvent {
 // Each attempt is finite. Later attempts replay the same durably retained
 // operation and never fall back to the legacy allocating endpoint. A non-nil
 // retained identity is the capture launch's required client: an operation that
-// has not bound one is refused rather than submitted as an allocation.
-func authenticateProvider(ctx context.Context, api *sdk.Api, networkPath, clientPath string, keyOwner *clientauth.ProviderClientKeyOwner, slot string, allowCreate bool, retained *clientauth.RetainedClientIdentity, output *providerDiagnostics, index uint64, observe clientauth.IdentityObserver) (string, connect.Id, error) {
-	return authenticateProviderWith(ctx, api, networkPath, clientPath, keyOwner, slot, allowCreate, retained, false, output, index, observe)
+// has not bound one is refused rather than submitted as an allocation. The
+// waits of retrySettings follow an availability failure; nil uses the defaults.
+func authenticateProvider(ctx context.Context, api *sdk.Api, networkPath, clientPath string, keyOwner *clientauth.ProviderClientKeyOwner, slot string, allowCreate bool, retrySettings *providerRegistrationRetrySettings, retained *clientauth.RetainedClientIdentity, output *providerDiagnostics, index uint64, observe clientauth.IdentityObserver) (string, connect.Id, error) {
+	return authenticateProviderWith(ctx, api, networkPath, clientPath, keyOwner, slot, allowCreate, retrySettings, retained, false, output, index, observe)
 }
 
 // reproveRevokedStoredProof attempts an immediate re-proof of the existing identity
 // without requiring allowCreate permission to allocate a new client.
 func reproveRevokedStoredProof(ctx context.Context, api *sdk.Api, networkPath, clientPath string, keyOwner *clientauth.ProviderClientKeyOwner, slot string, retained *clientauth.RetainedClientIdentity, output *providerDiagnostics, index uint64, observe clientauth.IdentityObserver) (string, connect.Id, error) {
-	return authenticateProvider(ctx, api, networkPath, clientPath, keyOwner, slot, false, retained, output, index, observe)
+	return authenticateProvider(ctx, api, networkPath, clientPath, keyOwner, slot, false, nil, retained, output, index, observe)
 }
 
 // authenticateProviderFresh registers a new client for one slot. It is the
@@ -199,16 +201,20 @@ func reproveRevokedStoredProof(ctx context.Context, api *sdk.Api, networkPath, c
 // new client_id (the v33 off contract). The attempt loop, retry
 // classification and diagnostics are shared with the retained-custody path;
 // only the registration entry differs.
-func authenticateProviderFresh(ctx context.Context, api *sdk.Api, networkPath, clientPath string, keyOwner *clientauth.ProviderClientKeyOwner, slot string, allowCreate bool, output *providerDiagnostics, index uint64) (string, connect.Id, error) {
-	return authenticateProviderWith(ctx, api, networkPath, clientPath, keyOwner, slot, allowCreate, nil, true, output, index, nil)
+func authenticateProviderFresh(ctx context.Context, api *sdk.Api, networkPath, clientPath string, keyOwner *clientauth.ProviderClientKeyOwner, slot string, allowCreate bool, retrySettings *providerRegistrationRetrySettings, output *providerDiagnostics, index uint64) (string, connect.Id, error) {
+	return authenticateProviderWith(ctx, api, networkPath, clientPath, keyOwner, slot, allowCreate, retrySettings, nil, true, output, index, nil)
 }
 
 // One attempt loop serves both mints. The retained-custody path owns its
 // durable replay on a typed availability failure; the fresh path does not
 // yield those, so a lost fresh reply is left to the caller's backoff instead
 // of being replayed into a second client.
-func authenticateProviderWith(ctx context.Context, api *sdk.Api, networkPath, clientPath string, keyOwner *clientauth.ProviderClientKeyOwner, slot string, allowCreate bool, retained *clientauth.RetainedClientIdentity, freshIdentity bool, output *providerDiagnostics, index uint64, observe clientauth.IdentityObserver) (string, connect.Id, error) {
+func authenticateProviderWith(ctx context.Context, api *sdk.Api, networkPath, clientPath string, keyOwner *clientauth.ProviderClientKeyOwner, slot string, allowCreate bool, retrySettings *providerRegistrationRetrySettings, retained *clientauth.RetainedClientIdentity, freshIdentity bool, output *providerDiagnostics, index uint64, observe clientauth.IdentityObserver) (string, connect.Id, error) {
 	hooks, _ := ctx.Value(providerRegistrationHooksKey{}).(providerRegistrationHooks)
+	if retrySettings == nil {
+		retrySettings = defaultProviderRegistrationRetrySettings()
+	}
+	failures := 0
 	register := func(registerCtx context.Context) (string, connect.Id, error) {
 		if freshIdentity {
 			// A fresh start mints by contract and keeps no retained identity to
@@ -244,13 +250,58 @@ func authenticateProviderWith(ctx context.Context, api *sdk.Api, networkPath, cl
 		if !providerRegistrationRetryable(err, 0) {
 			return "", connect.Id{}, fmt.Errorf("provider client identity requires recovery: %w", err)
 		}
-		output.observe(providerAuthenticationWait, index, true, err, time.Second, nil)
+		failures += 1
+		wait := providerRegistrationRetryWait(retrySettings, failures, rand.Int64N)
+		output.observe(providerAuthenticationWait, index, true, err, wait, nil)
 		select {
 		case <-ctx.Done():
 			return "", connect.Id{}, errors.Join(err, ctx.Err())
-		case <-time.After(time.Second):
+		case <-time.After(wait):
 		}
 	}
+}
+
+// The waits between a provider's registration attempts after an availability
+// failure (providerRegistrationRetryable). They double from BaseDelay up to
+// MaxDelay with equal jitter, half fixed and half drawn at random, so slots
+// that fail together spread apart and back off rather than each asking again
+// every second; a fleet of tens of thousands of slots refused together kept
+// the api's rate limit answering thousands of 429s a second.
+type providerRegistrationRetrySettings struct {
+	// the first wait, before jitter
+	BaseDelay time.Duration
+	// the longest wait, before jitter
+	MaxDelay time.Duration
+}
+
+// A second to start, as before, doubling to five minutes.
+func defaultProviderRegistrationRetrySettings() *providerRegistrationRetrySettings {
+	return &providerRegistrationRetrySettings{
+		BaseDelay: time.Second,
+		MaxDelay:  5 * time.Minute,
+	}
+}
+
+// The wait after the failures-th availability failure in a row: the doubled
+// delay, in [delay/2, delay) by draw, which returns a value in [0, n).
+//
+// The reply's Retry-After is not yet a floor on the wait: the pinned connect
+// keeps an HttpStatusError as status and body without its headers. The floor
+// joins when the connect pin carries HttpStatusError.RetryAfter, held to an
+// hour as the sdk's own request seam allows.
+func providerRegistrationRetryWait(settings *providerRegistrationRetrySettings, failures int, draw func(n int64) int64) time.Duration {
+	delay := max(settings.BaseDelay, 1)
+	for doubled := 1; doubled < failures && delay < settings.MaxDelay; doubled += 1 {
+		delay *= 2
+	}
+	// a zero or inverted setting still waits a nanosecond rather than
+	// spinning, which is the failure this backoff exists to stop
+	delay = max(min(delay, max(settings.MaxDelay, settings.BaseDelay)), time.Nanosecond)
+	wait := delay - delay/2
+	if spread := delay / 2; 0 < spread {
+		wait += time.Duration(draw(int64(spread)))
+	}
+	return wait
 }
 
 // Refresh identity is checked before the existing persistence callback. A
