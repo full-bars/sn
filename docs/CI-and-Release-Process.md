@@ -21,6 +21,8 @@ The repository ships 24 workflows in `.github/workflows/`.
 
 Docs-only changes skip CI through `paths-ignore`.
 
+A check that fails once and passes on a re-run is a flaky test. See [Known Flaky Tests](https://github.com/full-bars/sn/wiki/Known-Flaky-Tests) for the list, the cause where it is known, and how to re-run one.
+
 ### The churn soak
 
 `pr-soak-churn.yml` builds the provider with the `soaknopublic` tag. That build serves only the test account's own network, so public traffic cannot move the counts. Public client sessions are therefore not part of this check. Release builds never use the tag. The workflow starts a provider with three anchor proxies and a test account. It waits two minutes. Then it adds and removes one more proxy three times each, one minute apart.
