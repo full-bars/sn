@@ -40,6 +40,24 @@ xattr -d com.apple.quarantine provider
 ```
 
 
+## Package-manager installs
+
+A package manager that installed this binary also updates it: a Homebrew
+formula or keg, a `.deb` or `.rpm` package behind apt or dnf, a Windows package
+manager, or a distribution or third-party package that repackages this
+release. `provider update` and the background service's automatic update never
+replace such a binary. They print the package manager's command instead, and
+`provider status`, `provider doctor` and the update report name it.
+
+A package marks its binary with `<prefix>/share/urnetwork-provider/managed-by`,
+where `<prefix>` is the parent of the binary's directory (`/usr` for
+`/usr/bin/urnetwork-provider`, the Homebrew keg, Chocolatey's package folder).
+Its first non-empty line is the update command, which is printed and never run.
+A winget install needs no file: the miner recognizes its folder,
+`...\WinGet\Packages\URnetwork.Provider_...`. A binary with neither the file
+nor the winget folder, such as the official installer's, updates itself as
+before.
+
 ## Mining every listed operator
 
 `provider provide --all-operators` mines every operator in the operator list
