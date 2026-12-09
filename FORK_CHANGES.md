@@ -14,6 +14,25 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 
 ---
 
+## Proxy slot UDP check runs apart from its flows
+
+**Purpose**: A proxy slot's UDP verdict used to be produced by the flow that needed it, inside the NAT's UDP buffer mutex, and a relay that died after the verdict kept failing every flow for up to 30 minutes. The slot now decides in the background, sets each association up on first use, and demotes itself to TCP only the moment one of its associations fails or drops.
+
+**Files changed**: `miner/proxy_slot_udp.go` (new), `miner/socks5_udp.go`, `miner/proxy_udp_check.go`, `miner/proxy_udp_egress.go`, `miner/h3_packet_conn.go`, `miner/run.go`, `miner/provider_diagnostics.go`, `miner/provider_lifecycle.go`.
+
+**Tests changed**: `miner/proxy_slot_udp_test.go` (new), `miner/proxy_slot_udp_demotion_test.go` (new), `miner/proxy_udp_egress_test.go`, `miner/proxy_udp_egress_wiring_test.go`, `miner/proxy_udp_exit_path_test.go`, `miner/h3_packet_conn_test.go`.
+
+**Behavior**:
+- **No flow waits for the proxy.** A flow that finds no verdict is refused at once and starts the slot's check in the background. A verdict the store already holds (including one restored from the persisted state) is used at once. The check still runs only for a proxy that sees UDP traffic.
+- **Lazy association.** Each flow's endpoint opens its SOCKS5 UDP association on the first datagram, so the nat's flow-open path never waits on the proxy.
+- **Demotion and backoff.** An association that fails to set up or drops makes the slot TCP only at once and closes every association of the slot. The slot checks again after 10 seconds, doubling to 30 minutes. A refusal that holds (command or address type not supported, not allowed, credentials refused) is asked again only by a restart, using the typed SOCKS5 reply error now returned by the relay client.
+- **Seams.** The slot manager is both the PacketConnFactory the identity's QUIC and connect's packet endpoint use, and the PacketDial the exit nat's datagram dials take. The direct slot gets neither.
+- **Reporting.** `[proxy][udp] slot=proxy:<host>:<port> udp goes through the proxy` and `... tcp only, no udp: <cause> (<next check>)`, plus the `proxy_udp_enabled` and `proxy_udp_tcp_only` diagnostics records.
+
+**Parity**: the same mechanism is ported to `urnetwork-3.23-fix`, `meso-miner` and `urfoundation/meso-miner`, adapted to their `provider/main.go` slot construction.
+
+---
+
 ## urnet-docker exec target and help corrections
 
 **Purpose**: Make `urnet-docker exec` honor a container name and correct help statements that the code did not match.

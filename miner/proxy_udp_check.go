@@ -623,6 +623,19 @@ func (self *proxyUDPCheckStore) fresh(key string, now time.Time) bool {
 	return entry != nil && entry.done == nil && now.Sub(entry.at) < proxyUDPTTL(entry.result.Status)
 }
 
+// invalidate forgets the lifetime of a remembered verdict, so the next check
+// asks the proxy again instead of answering from the store. The verdict itself
+// stays readable (cached) until a fresh one replaces it, so the h3 gate keeps
+// its last answer. A check already in flight keeps its entry: its result is
+// the fresher answer.
+func (self *proxyUDPCheckStore) invalidate(key string) {
+	self.mu.Lock()
+	defer self.mu.Unlock()
+	if entry := self.cachedEntryLocked(key); entry != nil && entry.done == nil {
+		entry.at = time.Time{}
+	}
+}
+
 // refreshProxyUDPChecks checks the UDP path of the candidates an h3 setting
 // admits, in the background, so the verdict is there when eligibility is asked
 // for. Candidates with a fresh verdict, or a check already running, are left

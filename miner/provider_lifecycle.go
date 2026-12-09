@@ -36,6 +36,9 @@ type providerRunSettings struct {
 	maxMemory        connect.ByteCount
 	memoryPlan       providerMemoryPlan
 	testEgressDialer *connect.DialContextSettings
+	// the udp check of each proxy slot (proxy_slot_udp.go); nil uses
+	// defaultProxySlotUdpSettings
+	proxyUdp *proxySlotUdpSettings
 	// fork-only: creating a provider client is always permitted, so a unit needs
 	// no flag and a slot that cannot use its saved identity mints one. The old
 	// --allow-client-registration is accepted and ignored (run.go,

@@ -101,7 +101,7 @@ func newH3PacketConnFactory(proxySettings *connect.ProxySettings, bw *bandwidth.
 
 // providerSlotDialSettings is the one place a slot's provider carrier dial
 // settings are assembled: the bandwidth wrap around the slot's base dial, plus
-// the H3 endpoint seam when the slot is proxied.
+// the slot's udp seams when the slot is proxied.
 //
 // It exists as a function rather than two statements at the call site so the
 // wiring can be asserted without a live socket (see h3_packet_conn_test.go):
@@ -112,27 +112,34 @@ func newH3PacketConnFactory(proxySettings *connect.ProxySettings, bw *bandwidth.
 // struct to wrap DialContext, so a wrap that did not carry PacketConnFactory
 // through would silently drop it here — and the identity's QUIC would go back
 // out of the host socket with nothing failing. bandwidth.WrapDialContextSettings
-// carries it; a test pins both halves.
+// carries it, along with PacketDial and UdpIdleTimeout; a test pins both halves.
 //
 // A proxied slot's factory replaces any base PacketConnFactory the caller
 // supplied (the test-egress seam's bound-source endpoint): the identity has to
 // leave through its proxy, and the base seam is for the direct identity. A
 // direct slot's base factory is left exactly as the caller set it, which is how
 // a test-egress run keeps its bound source address on the H3 carriers too.
-func providerSlotDialSettings(base *connect.DialContextSettings, proxySettings *connect.ProxySettings, bw *bandwidth.ProxyBandwidth, proxyAddr string) *connect.DialContextSettings {
-	if factory := newH3PacketConnFactory(proxySettings, bw, proxyAddr); factory != nil {
-		checkStore := globalProxyUDPCheck
+//
+// A proxied slot passes its slotUdp manager (proxy_slot_udp.go): the manager is
+// both the packet endpoint the identity's QUIC and connect's proxied datagram
+// dial take, and the gate that refuses every flow while the proxy's udp check
+// does not admit udp. A slot with no manager gets no udp seam, which is right
+// for the direct slot and a wiring bug for a proxied one.
+func providerSlotDialSettings(base *connect.DialContextSettings, proxySettings *connect.ProxySettings, bw *bandwidth.ProxyBandwidth, proxyAddr string, slotUdp *proxySlotUdp) *connect.DialContextSettings {
+	if proxySettings != nil && slotUdp != nil {
 		next := &connect.DialContextSettings{
-			PacketConnFactory: factory,
+			// the identity's QUIC endpoint: one association through the
+			// proxy's udp relay per carrier dial, while the slot carries udp
+			PacketConnFactory: slotUdp.packetConnFactory(bw, proxyAddr),
 			// A client udp flow of a proxied provider's exit nat reaches
 			// connect's DialContext, which sends a datagram dial of a proxied
 			// space to the owner's packet dial, or to the packet endpoint when
 			// there is none, and never to the injected dialer below. The
-			// packet dial is dialProxiedUdp: the destination and the proxy's udp
-			// check are gated before the proxy is contacted, the relay dial is
-			// bounded, and every refusal is counted.
+			// packet dial is the slot's: the destination and the proxy's udp
+			// verdict are gated before the proxy is contacted, and every
+			// refusal is counted.
 			PacketDial: func(ctx context.Context, network string, addr string) (net.Conn, error) {
-				return dialProxiedUdp(ctx, proxySettings, checkStore, network, addr)
+				return slotUdp.dialUdp(ctx, network, addr)
 			},
 			UdpIdleTimeout: proxiedUdpFlowIdleTimeout,
 		}
@@ -140,11 +147,10 @@ func providerSlotDialSettings(base *connect.DialContextSettings, proxySettings *
 		// dial must fail closed; falling back to the base/direct dial is the
 		// egress leak this wiring prevents.
 		forward := &net.Dialer{Timeout: socks5HandshakeTimeout}
-		// Client udp for this identity leaves through the proxy's udp relay,
-		// one association per flow, gated on the proxy's udp check
-		// (proxy_udp_egress.go). The nat's udp sockets dial through this same
-		// settings object, and the CONNECT dialer cannot carry udp.
-		next.DialContext = proxiedUdpDialContext(proxySettings.NewDialContext(context.Background(), forward), proxySettings, checkStore)
+		// Streams keep the proxy's CONNECT path. The udp branch is for a
+		// connect that still sends a proxied space's datagram dials to the
+		// injected dialer rather than to PacketDial.
+		next.DialContext = proxiedUdpDialContext(proxySettings.NewDialContext(context.Background(), forward), slotUdp)
 		base = next
 	}
 	return bandwidth.WrapDialContextSettings(base, bw, proxyAddr)

@@ -22,17 +22,21 @@ func TestProxiedSlotDialSettingsCarryClientUdpThroughTheRelay(t *testing.T) {
 	stubH3UDPVerdict(t, proxySettings, proxyUDPOK)
 	bw := &bandwidth.ProxyBandwidth{}
 
-	settings := providerSlotDialSettings(nil, proxySettings, bw, server.address())
+	settings := providerSlotDialSettings(nil, proxySettings, bw, server.address(), testSlotUdp(t, proxySettings))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	conn, err := settings.DialContext(ctx, "udp", echo.LocalAddr().String())
 	if err != nil {
 		t.Fatalf("udp dial through the proxied slot: %v", err)
 	}
-	relayPort := server.waitRelayPort(t)
+	// the association is set up on the flow's first datagram, not by the dial
+	if n := server.associations.Load(); n != 0 {
+		t.Fatalf("the dial opened %d associations, want none until the first datagram", n)
+	}
 	if _, err := conn.Write([]byte("ping")); err != nil {
 		t.Fatalf("write: %v", err)
 	}
+	relayPort := server.waitRelayPort(t)
 	select {
 	case from := <-seen:
 		if from.Port != relayPort {
@@ -62,7 +66,7 @@ func TestProxiedSlotDialSettingsRefuseClientUdpWithoutARelay(t *testing.T) {
 	proxySettings := &connect.ProxySettings{Network: "tcp", Address: server.address()}
 	stubH3UDPVerdict(t, proxySettings, proxyUDPNoRelay)
 
-	settings := providerSlotDialSettings(nil, proxySettings, &bandwidth.ProxyBandwidth{}, server.address())
+	settings := providerSlotDialSettings(nil, proxySettings, &bandwidth.ProxyBandwidth{}, server.address(), testSlotUdp(t, proxySettings))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if conn, err := settings.DialContext(ctx, "udp", echo.LocalAddr().String()); err == nil {
