@@ -747,7 +747,11 @@ func queryControlOverride(p Provider, canonicalKey string) (value string, source
 	// and no lock: the provider is the file's only writer and replaces it with
 	// a rename, so a reader sees the old or the new file, never a torn one.
 	if !socketAnswered {
-		if v, ok := readStoredControlValue(p.StateDir, canonicalKey); ok {
+		v, ok, serr := readStoredControlValue(p.StateDir, canonicalKey)
+		if serr != nil {
+			return "", "", false, serr
+		}
+		if ok {
 			return v, "stored", true, nil
 		}
 	}

@@ -865,6 +865,11 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		if req.Key == "" {
 			return controlResponse{OK: false, Error: "key is required"}
 		}
+		// Before the drain, as get and clear do: the drain can rewrite the
+		// queue for this key, and an unknown key is refused later by the state.
+		if !controlKeys[req.Key] {
+			return controlResponse{OK: false, Error: fmt.Sprintf("unknown control key %q", req.Key)}
+		}
 		if err := validateControlValue(req.Key, req.Value); err != nil {
 			return controlResponse{OK: false, Error: err.Error()}
 		}
