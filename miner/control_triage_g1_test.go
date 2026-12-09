@@ -194,3 +194,31 @@ func TestTriageG1UnknownSocketKeyLeavesTheQueueAlone(t *testing.T) {
 		t.Fatalf("the refused set changed the queue: before %q after %q (%v)", before, after, err)
 	}
 }
+
+// The drain keeps a receipted claim it cannot read and still applies the fresh
+// queue behind it.
+func TestTriageG1DrainKeepsAnUnreadableReceiptedClaimAndAppliesTheQueue(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("URNETWORK_STATE_DIR", dir)
+	kept := controlClaimPath(dir, 1, triageG1ID)
+	if err := os.Mkdir(kept, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	queue := writeQueueFile(t, dir, `[{"op":"set","key":"node_name","value":"x"}]`)
+	state := newControlState()
+	state.appliedClaims = &controlAppliedClaims{HighWater: 1, Receipts: []controlClaimReceipt{{Seq: 1, ID: triageG1ID}}}
+
+	drain := state.drainControlQueue(queue)
+	if drain.Stopped || drain.FreshClaimFailed {
+		t.Fatalf("the drain stopped behind a receipted claim: %+v", drain)
+	}
+	if v, ok := state.get("node_name"); !ok || v != "x" {
+		t.Fatalf("the fresh queue was not applied: %q %v", v, ok)
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Fatalf("the unreadable receipted claim must be kept: %v", err)
+	}
+	if state.claimReceipts() == nil || len(state.claimReceipts().Receipts) < 1 {
+		t.Fatal("the kept claim's receipt was dropped")
+	}
+}
