@@ -1453,9 +1453,11 @@ func (o *hotSwapControlSocketOwner) start() error {
 	// before this listener bound: urnet-tools then finds no socket, queues the
 	// op and reports success, and a running provider reads the queue only at
 	// start. Read it again now that the socket answers, under the same lock and
-	// with the same validation as the startup merge, so that command applies
-	// now instead of waiting for the next restart.
-	mergePendingControlOverrides(o.state)
+	// with the same validation as the startup merge, and apply each op's live
+	// part exactly as the socket's own set/clear would: the startup replay
+	// (applyStartupMemoryTuning, replayH3ModeAtStartup and the rest) already ran
+	// and does not repeat, so an op merged now has no other consumer.
+	applyMergedControlOverrideEffects(mergePendingControlOverrides(o.state))
 	// The hotswap commit point quiesces (closes) this socket so no command
 	// accepted after the audit flush can be lost in the parent's memory. The
 	// wrapper nils the closure on the way out, so a later graceful exit cannot

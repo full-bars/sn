@@ -533,6 +533,25 @@ func isExtenderCarrierKey(key string) bool {
 	}
 }
 
+// carrierChangeOnSet reports whether storing value for key flips whether the
+// extender carriers should be running. A carrier key is on unless it is
+// exactly "off", so an unset key counts as on. The control socket's set and the
+// queued-override merge both decide the restart from this one function.
+func carrierChangeOnSet(key, value, oldValue string, hadOld bool) bool {
+	if !isExtenderCarrierKey(key) {
+		return false
+	}
+	oldOn := !hadOld || !strings.EqualFold(oldValue, "off")
+	return oldOn != !strings.EqualFold(value, "off")
+}
+
+// carrierChangeOnClear reports whether clearing key flips whether the extender
+// carriers should be running. Clearing a key that was "off" returns it to the
+// on default, so the role has to come back; any other clear changes nothing.
+func carrierChangeOnClear(key, oldValue string, hadOld bool) bool {
+	return isExtenderCarrierKey(key) && hadOld && strings.EqualFold(oldValue, "off")
+}
+
 // applyControlLiveDefault reapplies the runtime default for a live-applied
 // key when it is cleared. Manager-owned proxy keys drop the in-process
 // override so the P1 resolvers fall through to the legacy override file and
@@ -893,8 +912,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			return controlResponse{OK: false, Error: err.Error()}
 		}
 		if isExtenderCarrierKey(req.Key) {
-			oldOn := !hadOld || !strings.EqualFold(oldValue, "off")
-			restartCarrier = oldOn != !strings.EqualFold(req.Value, "off")
+			restartCarrier = carrierChangeOnSet(req.Key, req.Value, oldValue, hadOld)
 		}
 		if err := state.persist(); err != nil {
 			persistFailed = true
@@ -959,8 +977,8 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			tlog("❌ [control] clear %s rejected: %s\n", req.Key, err)
 			return controlResponse{OK: false, Error: err.Error()}
 		}
-		if isExtenderCarrierKey(req.Key) && hadOld && strings.EqualFold(oldValue, "off") {
-			restartCarrier = true
+		if isExtenderCarrierKey(req.Key) {
+			restartCarrier = carrierChangeOnClear(req.Key, oldValue, hadOld)
 		}
 		if err := state.persist(); err != nil {
 			persistFailed = true
@@ -1282,8 +1300,9 @@ var diagRunner = handleDiagRequest
 
 // applyControlLiveSideEffect runs the immediate, no-restart-needed part of a
 // socket set. Keys with no miner consumer are logged explicitly and left for
-// the restart path.
-func applyControlLiveSideEffect(key, value string) error {
+// the restart path. A var rather than a func so the listen-time queue apply can
+// be proven to run exactly what a socket set runs, with the value it stored.
+var applyControlLiveSideEffect = func(key, value string) error {
 	switch key {
 	case "p2p_source_binding":
 		// Read by connect on the next frame, so the mode is live with no

@@ -363,6 +363,21 @@ type pendingControlOp struct {
 	Value string `json:"value,omitempty"`
 }
 
+// mergedControlOverride is one queued op the merge applied to the state. The
+// caller uses it to run the op's live part, because a queued op must reach a
+// running miner the same way a socket set/clear does, not wait for the next
+// restart. The merge itself cannot run it: the live side effects and a carrier
+// restart must not hold txMu.
+type mergedControlOverride struct {
+	Op    string
+	Key   string
+	Value string
+	// RestartCarrier is true when this op changes whether the extender
+	// carriers should be running, the same decision the socket's set/clear
+	// makes (carrierChangeOnSet, carrierChangeOnClear).
+	RestartCarrier bool
+}
+
 // loadPendingControlOps reads the queue urnet-tools writes while the provider is
 // stopped, without applying, persisting, or removing anything. Callers that need
 // a resolved value before the normal control-state load (the baseline flag at
@@ -401,21 +416,21 @@ var pendingOverridesAfterReadHook func()
 // acquireFileLock takes the same path+".lock"). A command queued and reported
 // as accepted after this read but before the delete would otherwise be deleted
 // with the file and never applied.
-func mergePendingControlOverrides(state *controlState) {
+func mergePendingControlOverrides(state *controlState) []mergedControlOverride {
 	path, err := providerStatePath("pending_overrides.json")
 	if err != nil {
-		return
+		return nil
 	}
 	// The lock file lives in the state dir; create it first so the acquire does
 	// not fail on a home that has none yet, mirroring the client's MkdirAll.
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		tlog("[control] failed to create %s dir, skipping merge: %s\n", filepath.Dir(path), err)
-		return
+		return nil
 	}
 	release, err := acquireFileLock(path)
 	if err != nil {
 		tlog("[control] failed to acquire pending_overrides.json lock, skipping merge: %s\n", err)
-		return
+		return nil
 	}
 	defer release()
 	data, err := os.ReadFile(path)
@@ -423,12 +438,12 @@ func mergePendingControlOverrides(state *controlState) {
 		if !os.IsNotExist(err) {
 			tlog("[control] failed to read pending_overrides.json, leaving it in place: %s\n", err)
 		}
-		return
+		return nil
 	}
 	var ops []pendingControlOp
 	if err := json.Unmarshal(data, &ops); err != nil {
 		tlog("[control] pending_overrides.json is malformed, leaving it in place for inspection: %s\n", err)
-		return
+		return nil
 	}
 	if pendingOverridesAfterReadHook != nil {
 		pendingOverridesAfterReadHook()
@@ -443,9 +458,15 @@ func mergePendingControlOverrides(state *controlState) {
 	// `urnet-tools set` while the provider was stopped needs to see THEIR
 	// setting registered on the next start.
 	applied := 0
+	var appliedOps []mergedControlOverride
 	var appliedDesc []string
 	var rejected []rejectedPendingOverride
 	for _, op := range ops {
+		// The old value decides whether the op flips the extender carriers,
+		// exactly as the socket's set/clear computes it, so read it before
+		// the op lands.
+		oldValue, _, hadOld := state.getWithMeta(op.Key)
+		restartCarrier := false
 		var applyErr error
 		switch op.Op {
 		case "set":
@@ -458,9 +479,15 @@ func mergePendingControlOverrides(state *controlState) {
 				applyErr = fmt.Errorf("value too large (max %d bytes)", maxControlSetValue)
 			} else if applyErr = validateControlValue(op.Key, op.Value); applyErr == nil {
 				applyErr = state.setWithValue(op.Key, op.Value, SourcePending)
+				if applyErr == nil {
+					restartCarrier = carrierChangeOnSet(op.Key, op.Value, oldValue, hadOld)
+				}
 			}
 		case "clear":
 			applyErr = state.clear(op.Key)
+			if applyErr == nil {
+				restartCarrier = carrierChangeOnClear(op.Key, oldValue, hadOld)
+			}
 		default:
 			applyErr = fmt.Errorf("unknown op %q", op.Op)
 		}
@@ -475,6 +502,12 @@ func mergePendingControlOverrides(state *controlState) {
 			})
 			continue
 		}
+		appliedOps = append(appliedOps, mergedControlOverride{
+			Op:             op.Op,
+			Key:            op.Key,
+			Value:          op.Value,
+			RestartCarrier: restartCarrier,
+		})
 		if op.Op == "clear" {
 			appliedDesc = append(appliedDesc, "cleared "+op.Key)
 		} else {
@@ -485,7 +518,7 @@ func mergePendingControlOverrides(state *controlState) {
 	if applied > 0 {
 		if err := state.persist(); err != nil {
 			tlog("[control] applied %d pending override(s) in memory but failed to persist; leaving pending_overrides.json in place to retry next start: %s\n", applied, err)
-			return
+			return appliedOps
 		}
 		tlog("⚙️ [control] applied %d queued override(s) from pending_overrides.json: %s\n",
 			applied, strings.Join(appliedDesc, ", "))
@@ -496,6 +529,57 @@ func mergePendingControlOverrides(state *controlState) {
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		tlog("[control] applied pending overrides but failed to remove pending_overrides.json: %s\n", err)
 	}
+	return appliedOps
+}
+
+// applyMergedControlOverrideEffects gives each op the merge just applied the
+// same live part the socket's set or clear runs after it persists: the live
+// side effect for a set, the runtime default for a cleared live key, and the
+// extender carrier restart a carrier-key change asks for. It is the miner's
+// answer to the v33 applyPersistedRuntimeTuning replay: the startup merge is
+// followed by that replay, but the re-read at listen time has nothing after
+// it, so a queued live setting would otherwise wait for the next restart. The
+// merge holds txMu for its whole body, so this runs after it returns: a
+// carrier restart drains roles and must not happen under that lock.
+func applyMergedControlOverrideEffects(ops []mergedControlOverride) {
+	restartCarrier := false
+	for _, op := range ops {
+		var err error
+		if op.Op == "clear" {
+			// The socket only reapplies a default for a live key; a clear of
+			// a restart-only key means "back to what startup reads", which the
+			// next start does.
+			if controlLiveEffectKeys[op.Key] {
+				err = applyControlLiveDefault(op.Key)
+			}
+		} else {
+			// The socket calls this for every set: it is where the live keys
+			// act and where a restart-only or no-effect key says so in one
+			// line, so the queued path reports the same thing.
+			err = applyControlLiveSideEffect(op.Key, op.Value)
+		}
+		if err != nil {
+			// Persisted and in memory, so the next restart still applies it;
+			// say so rather than failing a command nobody is waiting on.
+			tlog("⚠️ [control] queued %s %s: live apply failed, takes effect on restart: %s\n", op.Op, op.Key, err)
+		}
+		if op.RestartCarrier {
+			restartCarrier = true
+		}
+	}
+	if !restartCarrier {
+		return
+	}
+	if err := restartExtenderRoleCarriers(); err != nil {
+		tlog("⚠️ [control] carrier live apply failed: %s\n", err)
+	}
+}
+
+// restartExtenderRoleCarriers replaces the running extender role after a queued
+// op changed a carrier key. A var so the listen-time apply can be proven to
+// ask for it, and only when the key's on/off actually moved.
+var restartExtenderRoleCarriers = func() error {
+	return globalExtenderToggle.RestartCarriers()
 }
 
 // pendingOverridesRejectedFile holds the queued ops the merge refused. It sits
