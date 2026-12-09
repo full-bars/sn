@@ -12,6 +12,16 @@ go test ./miner/ -run '^TestApplyPprofModeOnOffAndMove$' -count=100
 
 `-count=100` repeats the test 100 times, because a flake shows in the repeat and not in one run. Add `-race` to check for shared state between goroutines, and `-cpu=1,2,8` to change the scheduler. `taskset -c 0 go test ...` limits the run to one core, which models a small busy runner.
 
+## Run the suite with a private TMPDIR
+
+`TestProductionBootstrapCommittedProtectedStatePath` in `validator` fails with `protected physical control committed prefix state has an unprotected or differently owned ancestor` when `TMPDIR` is a shared directory such as `/tmp`. This is by design: the test proves that the state path check refuses a root under a world writable parent. Give the run a private directory:
+
+```sh
+mkdir -p "$HOME/private-run" && TMPDIR="$HOME/private-run" go test ./validator/
+```
+
+CI sets a private `TMPDIR` for the test jobs, so this only bites a local run.
+
 ## The list
 
 | Test | What you see | Cause | Status |
