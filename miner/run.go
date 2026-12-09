@@ -1289,7 +1289,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		return startupRefusal(ctx, err)
 	}
 	queueMergedAt := time.Now()
-	mergePendingControlOverrides(controlState)
+	mergePendingOverridesAtStartup(controlState)
 	globalControlState = controlState
 	_ = applyControlLiveSideEffect("tls_hello", onOffLabel(resolveTlsHelloChrome(controlState)))
 	// The profile tiers' Go runtime knobs (profiles/memory, PM-04) and the

@@ -1519,3 +1519,23 @@ func (s *controlState) persist() error {
 	}
 	return nil
 }
+
+// mergePendingOverridesAtStartup is the startup path's merge. It runs no live
+// effects in general: the replays that follow it (applyStartupMemoryTuning for
+// gomemlimit and gogc, the tls_hello apply, replayH3ModeAtStartup,
+// replaySmartDialerAtStartup and replayP2PSourcePolicyAtStartup) and the later
+// readers of the state all see the final stored values.
+//
+// The one effect a final value cannot reproduce is the reset an oom_cap off
+// performs: it forgets the standing automatic cap, so a queued off followed by
+// on or a clear has to run it here, in queue order, before the start decision
+// reads the cap.
+func mergePendingOverridesAtStartup(state *controlState) {
+	for _, op := range mergePendingControlOverrides(state) {
+		if op.Op == "set" && op.Key == "oom_cap" && oomCapModeWithValue(op.Value) == oomCapOff {
+			for _, line := range oomCapResetOnOff(time.Now()) {
+				importantLogf("%s\n", line)
+			}
+		}
+	}
+}
