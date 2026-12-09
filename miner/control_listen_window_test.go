@@ -16,6 +16,9 @@ import (
 func TestControlSocketStartAppliesQueueQueuedBeforeListen(t *testing.T) {
 	dir := shortStateDir(t)
 	t.Setenv("URNETWORK_STATE_DIR", dir)
+	// The queued proxy_url_max op runs a live effect that writes the process-wide
+	// proxy control state. Stub it so the value cannot reach a later test.
+	calls := stubControlLiveSideEffect(t)
 
 	state := newControlState()
 	queue := `[{"op":"set","key":"proxy_url_max","value":"9"}]`
@@ -34,6 +37,10 @@ func TestControlSocketStartAppliesQueueQueuedBeforeListen(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "pending_overrides.json")); !os.IsNotExist(err) {
 		t.Fatalf("queue not consumed when the socket started listening: %v", err)
+	}
+	// The value is stored and also applied live, not only persisted.
+	if got := calls(); len(got) != 1 || got[0].Key != "proxy_url_max" || got[0].Value != "9" {
+		t.Fatalf("live applies = %+v, want proxy_url_max=9", got)
 	}
 }
 
