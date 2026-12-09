@@ -31,6 +31,7 @@ type registrationTestFixture struct {
 	test          *testing.T
 	stateLock     sync.Mutex
 	api           *sdk.Api
+	serverUrl     string
 	scope         RegistrationScope
 	networkPath   string
 	clientPath    string
@@ -66,6 +67,7 @@ func newRegistrationTestFixture(t *testing.T) *registrationTestFixture {
 	self := &registrationTestFixture{test: t, networkPath: filepath.Join(dir, "network.jwt"), clientPath: filepath.Join(dir, "client.jwt"), responseId: testClientId}
 	server := httptest.NewServer(http.HandlerFunc(self.serveHttp))
 	t.Cleanup(server.Close)
+	self.serverUrl = server.URL
 	api, closeApi := testApi(t, server.URL)
 	t.Cleanup(closeApi)
 	self.api = api
@@ -266,7 +268,13 @@ func TestClientRegistrationExpiredRefreshRetainsReadWait(t *testing.T) {
 }
 
 func (self *registrationTestFixture) register(ctx context.Context, allowCreate bool, hooks registrationHooks) (string, error) {
-	token, _, err := loadOrRegisterClientJwt(ctx, self.api, self.networkPath, self.clientPath, "synthetic validator", self.scope, allowCreate, hooks)
+	return self.registerWith(self.api, ctx, allowCreate, hooks)
+}
+
+// registerWith registers through the given api, so a test can model a new
+// process: an api holds no earlier attempt's state.
+func (self *registrationTestFixture) registerWith(api *sdk.Api, ctx context.Context, allowCreate bool, hooks registrationHooks) (string, error) {
+	token, _, err := loadOrRegisterClientJwt(ctx, api, self.networkPath, self.clientPath, "synthetic validator", self.scope, allowCreate, hooks)
 	return token, err
 }
 
@@ -319,6 +327,8 @@ func TestClientRegistrationPersistsRequestBeforeMutation(t *testing.T) {
 
 // A stored server binding survives a failure before credential installation.
 // The next owner must recover the same client/device rather than mint another.
+// The next owner is a new process, which holds no completed reply and so
+// replays the exact retained operation.
 func TestClientRegistrationBindingSurvivesCredentialHandoffFailure(t *testing.T) {
 	fixture := newRegistrationTestFixture(t)
 	canary := errors.New("synthetic failure after durable server binding")
@@ -332,15 +342,50 @@ func TestClientRegistrationBindingSurvivesCredentialHandoffFailure(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fixture.register(t.Context(), false, registrationHooks{}); err != nil {
-		t.Fatal(err)
+	restarted, closeRestarted := testApi(t, fixture.serverUrl)
+	token, err := fixture.registerWith(restarted, t.Context(), false, registrationHooks{})
+	closeRestarted()
+	if err != nil || token == "" || fixture.postCount() != 2 {
+		t.Fatalf("restart did not replay the retained operation: %v", err)
 	}
 	after, err := os.ReadFile(fixture.clientPath + ".registration")
-	if err != nil || !bytes.Equal(before, after) || fixture.postCount() != 2 {
-		t.Fatal("credential recovery rewrote original binding or skipped exact replay")
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("credential recovery rewrote the original binding")
+	}
+	stored, err := ReadToken(fixture.clientPath)
+	identity, identityErr := registrationIdentity(stored)
+	if err != nil || stored != token || identityErr != nil || identity.clientId != testClientId || identity.deviceId != testDeviceId {
+		t.Fatalf("recovery installed a credential other than the bound one: %v", err)
 	}
 	if _, err := fixture.register(t.Context(), false, registrationHooks{}); err != nil || fixture.postCount() != 2 {
 		t.Fatalf("known credential restart attempted allocation: %v", err)
+	}
+}
+
+// The api that completed a registration is never asked for it again: the
+// retry after a credential handoff failure is answered from the api's own
+// completed reply, spends no request, and installs the bound identity.
+func TestClientRegistrationCompletedReplyIsNotSentAgain(t *testing.T) {
+	fixture := newRegistrationTestFixture(t)
+	canary := errors.New("synthetic failure after durable server binding")
+	if _, err := fixture.register(t.Context(), true, registrationHooks{afterBinding: func() error { return canary }}); !errors.Is(err, canary) {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(fixture.clientPath + ".registration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := fixture.register(t.Context(), false, registrationHooks{})
+	if err != nil || token == "" || fixture.postCount() != 1 {
+		t.Fatalf("same-owner recovery spent a registration request: %v", err)
+	}
+	after, err := os.ReadFile(fixture.clientPath + ".registration")
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("the completed reply rewrote the original binding")
+	}
+	identity, identityErr := registrationIdentity(token)
+	if identityErr != nil || identity.clientId != testClientId || identity.deviceId != testDeviceId {
+		t.Fatalf("the completed reply installed another identity: %v", identityErr)
 	}
 }
 
@@ -389,8 +434,14 @@ func TestClientRegistrationRejectsChangedScopeAndBoundIdentity(t *testing.T) {
 	fixture.stateLock.Lock()
 	fixture.responseId = "00000000-0000-0000-0000-000000000501"
 	fixture.stateLock.Unlock()
-	if _, err := fixture.register(t.Context(), false, registrationHooks{}); err == nil || fixture.postCount() != 2 {
-		t.Fatal("completed replay changed a bound server identity")
+	// A new process holds no completed reply, so the platform answers this
+	// replay and its changed identity must be refused.
+	restarted, closeRestarted := testApi(t, fixture.serverUrl)
+	_, err = fixture.registerWith(restarted, t.Context(), false, registrationHooks{})
+	closeRestarted()
+	var identityError *RegistrationResponseIdentityError
+	if err == nil || !errors.As(err, &identityError) || fixture.postCount() != 2 {
+		t.Fatalf("completed replay changed a bound server identity: %v", err)
 	}
 	after, err := os.ReadFile(fixture.clientPath + ".registration")
 	if err != nil || !bytes.Equal(before, after) {

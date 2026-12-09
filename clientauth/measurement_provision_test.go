@@ -551,8 +551,22 @@ func TestProviderSlotFailedCredentialWriteDoesNotMintAgain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the read-only directory did not open its retained key: %v", err)
 	}
+	// A retry in the same process is answered from the api's own completed
+	// registration, so it writes no request and still cannot install a
+	// credential it may not write.
+	if _, _, err := readOnly.LoadOrRegisterClientJwt(t.Context(), fixture.api, fixture.networkPath, clientPath, "direct", true); err == nil {
+		t.Fatal("a same-process retry reported a credential it could not write")
+	}
+	if fixture.postCount() != posts {
+		t.Fatalf("a same-process retry wrote a registration request: %d, want %d", fixture.postCount(), posts)
+	}
+	// A new process holds no completed reply: each restart replays the
+	// retained operation to the platform, and still cannot install it.
 	for i := 0; i < 2; i++ {
-		if _, _, err := readOnly.LoadOrRegisterClientJwt(t.Context(), fixture.api, fixture.networkPath, clientPath, "direct", true); err == nil {
+		restarted, closeRestarted := testApi(t, fixture.serverUrl)
+		_, _, err := readOnly.LoadOrRegisterClientJwt(t.Context(), restarted, fixture.networkPath, clientPath, "direct", true)
+		closeRestarted()
+		if err == nil {
 			t.Fatalf("attempt %d reported a credential it could not write", i)
 		}
 	}
@@ -575,15 +589,18 @@ func TestProviderSlotFailedCredentialWriteDoesNotMintAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer recovered.Close()
-	token, id, err := recovered.LoadOrRegisterClientJwt(t.Context(), fixture.api, fixture.networkPath, clientPath, "direct", true)
+	recoveredApi, closeRecoveredApi := testApi(t, fixture.serverUrl)
+	token, id, err := recovered.LoadOrRegisterClientJwt(t.Context(), recoveredApi, fixture.networkPath, clientPath, "direct", true)
+	closeRecoveredApi()
 	if err != nil || token == "" || id.String() != testClientId {
 		t.Fatalf("the retained operation did not complete after the write recovered: %v", err)
 	}
 	if after, readErr := os.ReadFile(clientPath + ".registration"); readErr != nil || !bytes.Equal(request, after) {
 		t.Fatal("recovery replaced the retained operation", readErr)
 	}
-	// One request per attempt, all of them the same operation: never a second
-	// registration because a write failed.
+	// One request per restart, all of them the same operation: never a second
+	// registration because a write failed, and none at all for the retry the
+	// api had already completed.
 	if fixture.postCount() != posts+3 {
 		t.Fatalf("registration requests = %d, want %d replays of one operation", fixture.postCount(), posts+3)
 	}
