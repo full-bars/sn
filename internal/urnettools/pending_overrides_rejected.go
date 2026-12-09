@@ -3,10 +3,7 @@ package urnettools
 import (
 	"encoding/json"
 	"fmt"
-	"io"
-	"os"
 	"path/filepath"
-	"syscall"
 )
 
 // maxRejectedFileBytes caps the read of the provider's archive. The provider
@@ -16,31 +13,6 @@ const maxRejectedFileBytes = 4 << 20
 
 // maxProviderStateReadBytes caps the read of provider_state.json for the same reason.
 const maxProviderStateReadBytes = 32 << 20
-
-// readFileCapped reads at most max bytes. A longer file is an error, and no
-// more than max+1 bytes are ever held.
-func readFileCapped(path string, max int64) ([]byte, error) {
-	// A FIFO or a device would block the open or the read, so look first.
-	if info, err := os.Stat(path); err != nil {
-		return nil, err
-	} else if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", path)
-	}
-	// O_NONBLOCK makes a FIFO or device safe to open before its type is known.
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, max+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > max {
-		return nil, fmt.Errorf("%s is larger than %d bytes", path, max)
-	}
-	return data, nil
-}
 
 // rejectedPendingOverridesFile is where the provider keeps the queued
 // overrides it refused at startup, beside pending_overrides.json. It is a
