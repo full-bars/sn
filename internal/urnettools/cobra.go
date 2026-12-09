@@ -526,7 +526,7 @@ func newGetCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:                "get [key]",
 		Short:              "show the current value of a runtime override",
-		Long:               "Show the current value of one runtime override for the targeted provider. With\nno key, this lists every active override. This command is read-only and accepts\nat most one key. Use 'set <key> <value>' to change a value. Run 'set help' to\nlist available keys.",
+		Long:               "Show the current value of one runtime override for the targeted provider. With\nno key, this lists every active override. With the provider stopped it reads the\nqueued commands and the saved settings, and labels the answer (queued) or\n(stored). This command is read-only and accepts at most one key. Use 'set <key> <value>' to change a value. Run 'set help' to\nlist available keys.",
 		Example:            "  urnet-tools get gomemlimit\n  urnet-tools get --unit urnetwork-native.service\n  urnet-tools show gomemlimit",
 		Aliases:            []string{"show"},
 		DisableFlagParsing: true,
