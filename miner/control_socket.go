@@ -936,7 +936,10 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			persistFailed = true
 			// The supersession records must not outlive a value nobody wrote:
 			// a later persist would drop the queued op with no replacement.
+			// The fresh queue rewrite is undone for the same reason: the
+			// queued value it removed is still the operator's newest.
 			state.restoreSuperseded(supersededBefore)
+			drain.restoreFreshQueue()
 			state.mu.Lock()
 			if hadOld {
 				state.values[req.Key] = oldValue
@@ -1018,6 +1021,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		if err := state.persist(); err != nil {
 			persistFailed = true
 			state.restoreSuperseded(supersededBefore)
+			drain.restoreFreshQueue()
 			if hadOld {
 				state.mu.Lock()
 				state.values[req.Key] = oldValue
@@ -1104,6 +1108,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			}
 			if err := state.persist(); err != nil {
 				state.restoreSuperseded(supersededBefore)
+				drain.restoreFreshQueue()
 				state.mu.Lock()
 				if hadOld {
 					state.values["proxy_audit"] = oldValue
