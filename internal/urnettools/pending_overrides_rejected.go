@@ -3,9 +3,36 @@ package urnettools
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 )
+
+// maxRejectedFileBytes caps the read of the provider's archive. The provider
+// keeps at most 50 entries of a few KiB each, so a file past this is not its
+// archive and is treated as absent rather than read into memory.
+const maxRejectedFileBytes = 4 << 20
+
+// maxProviderStateReadBytes caps the read of provider_state.json for the same reason.
+const maxProviderStateReadBytes = 32 << 20
+
+// readFileCapped reads at most max bytes. A longer file is an error, and no
+// more than max+1 bytes are ever held.
+func readFileCapped(path string, max int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > max {
+		return nil, fmt.Errorf("%s is larger than %d bytes", path, max)
+	}
+	return data, nil
+}
 
 // rejectedPendingOverridesFile is where the provider keeps the queued
 // overrides it refused at startup, beside pending_overrides.json. It is a
@@ -28,7 +55,7 @@ func readRejectedPendingOverrides(stateDir string) []rejectedPendingOverrideEntr
 	if stateDir == "" {
 		return nil
 	}
-	data, err := os.ReadFile(filepath.Join(stateDir, rejectedPendingOverridesFile))
+	data, err := readFileCapped(filepath.Join(stateDir, rejectedPendingOverridesFile), maxRejectedFileBytes)
 	if err != nil || len(data) == 0 {
 		return nil
 	}
@@ -59,10 +86,10 @@ func printRejectedOverridesWarning(p Provider) {
 			fmt.Printf("  ... and %d more\n", len(entries)-show)
 			break
 		}
-		key := e.Key
+		key := sanitizeSummary(e.Key)
 		if key == "" {
 			key = "(no key)"
 		}
-		fmt.Printf("  %s %s: %s\n", e.Op, key, e.Reason)
+		fmt.Printf("  %s %s: %s\n", sanitizeSummary(e.Op), key, sanitizeSummary(e.Reason))
 	}
 }

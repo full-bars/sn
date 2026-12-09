@@ -901,10 +901,13 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		drain, err := state.beginQueueDrain(map[string]bool{req.Key: true})
 		if err != nil {
 			tlog("❌ [control] set %s=%s refused: %s\n", req.Key, req.Value, err)
+			if drain != nil {
+				applyMergedControlOverrideEffects(drain.Effects)
+			}
 			return controlResponse{OK: false, Error: err.Error()}
 		}
 		defer drain.finish()
-		applyMergedControlOverrideEffects(drain.Effects)
+		drainedRestart := applyMergedControlOverrideEffectsDeferringRestart(drain.Effects)
 		state.txMu.Lock()
 		supersededBefore := state.supersededSnapshot()
 		drain.supersede(state, req.Key)
@@ -912,6 +915,16 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		persistFailed := false
 		defer func() {
 			state.txMu.Unlock()
+			// The drained restart waited for the queue lock to go: the lock is
+			// held only for the queue check and the commit.
+			drain.finish()
+			if drainedRestart && !restartCarrier {
+				// Own restart, when there is one, also covers the drained
+				// ops: it reads the final state.
+				if err := restartExtenderRoleCarriers(); err != nil {
+					tlog("⚠️ [control] carrier live apply failed: %s\n", err)
+				}
+			}
 			if restartCarrier {
 				var err error
 				if persistFailed {
@@ -995,10 +1008,13 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		drain, err := state.beginQueueDrain(map[string]bool{req.Key: true})
 		if err != nil {
 			tlog("❌ [control] clear %s refused: %s\n", req.Key, err)
+			if drain != nil {
+				applyMergedControlOverrideEffects(drain.Effects)
+			}
 			return controlResponse{OK: false, Error: err.Error()}
 		}
 		defer drain.finish()
-		applyMergedControlOverrideEffects(drain.Effects)
+		drainedRestart := applyMergedControlOverrideEffectsDeferringRestart(drain.Effects)
 		state.txMu.Lock()
 		supersededBefore := state.supersededSnapshot()
 		drain.supersede(state, req.Key)
@@ -1006,6 +1022,16 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		persistFailed := false
 		defer func() {
 			state.txMu.Unlock()
+			// The drained restart waited for the queue lock to go: the lock is
+			// held only for the queue check and the commit.
+			drain.finish()
+			if drainedRestart && !restartCarrier {
+				// Own restart, when there is one, also covers the drained
+				// ops: it reads the final state.
+				if err := restartExtenderRoleCarriers(); err != nil {
+					tlog("⚠️ [control] carrier live apply failed: %s\n", err)
+				}
+			}
 			if restartCarrier {
 				var err error
 				if persistFailed {
@@ -1110,10 +1136,22 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			drain, err := state.beginQueueDrain(map[string]bool{"proxy_audit": true})
 			if err != nil {
 				tlog("❌ [control] audit %s refused: %s\n", req.Action, err)
+				if drain != nil {
+					applyMergedControlOverrideEffects(drain.Effects)
+				}
 				return controlResponse{OK: false, Error: err.Error()}
 			}
 			defer drain.finish()
-			applyMergedControlOverrideEffects(drain.Effects)
+			drainedRestart := applyMergedControlOverrideEffectsDeferringRestart(drain.Effects)
+			// Runs after txMu and the queue lock are released (defers are LIFO).
+			defer func() {
+				drain.finish()
+				if drainedRestart {
+					if err := restartExtenderRoleCarriers(); err != nil {
+						tlog("⚠️ [control] carrier live apply failed: %s\n", err)
+					}
+				}
+			}()
 			state.txMu.Lock()
 			defer state.txMu.Unlock()
 			supersededBefore := state.supersededSnapshot()

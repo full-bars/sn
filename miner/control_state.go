@@ -699,7 +699,7 @@ func (s *controlState) drainControlQueue(path string) controlDrain {
 				drain.recordUnapplied(claim, batch.Ops)
 				return drain
 			}
-			applied, ok := s.finalizeControlClaim(claim, batch.Ops, archiveErr)
+			applied, ok := s.finalizeControlClaim(claim, batch.Ops, &archiveErr)
 			drain.Effects = append(drain.Effects, applied...)
 			if !ok {
 				drain.recordUnapplied(claim, batch.Ops)
@@ -727,6 +727,7 @@ func (s *controlState) drainControlQueue(path string) controlDrain {
 					continue
 				}
 				if err := recordRejectedPendingOverrides(batch.Claim.Path, refusals); err != nil {
+					archiveErr = err
 					s.noticeQueueProblemOnce(batch.Claim.Path+"#refusals",
 						"[control] keeping the claimed queue file %s: its refusals are not archived yet: %s\n",
 						batch.Claim.Path, err)
@@ -740,7 +741,7 @@ func (s *controlState) drainControlQueue(path string) controlDrain {
 			tlog("[control] removed the claimed queue file %s, already applied\n", batch.Claim.Path)
 			continue
 		}
-		applied, ok := s.finalizeControlClaim(batch.Claim, batch.Ops, archiveErr)
+		applied, ok := s.finalizeControlClaim(batch.Claim, batch.Ops, &archiveErr)
 		drain.Effects = append(drain.Effects, applied...)
 		if !ok {
 			drain.recordUnapplied(batch.Claim, batch.Ops)
@@ -821,7 +822,10 @@ func (s *controlState) beginQueueDrain(keys map[string]bool) (*controlMutationDr
 	changed, err := supersedeFreshQueueOps(path, keys)
 	if err != nil {
 		release()
-		return nil, fmt.Errorf("the control queue %s in state directory %s holds overrides this process could not settle or rewrite: %w", path, dir, err)
+		// Older claimed batches may already have committed: their values and
+		// receipts are durable and no later drain replays them, so the caller
+		// runs these effects (queue lock already released) before it refuses.
+		return &controlMutationDrain{Effects: drain.Effects}, fmt.Errorf("the control queue %s in state directory %s holds overrides this process could not settle or rewrite: %w", path, dir, err)
 	}
 	if changed {
 		tlog("[control] dropped the queued override(s) for the key(s) this change writes from %s: the socket value is newer\n", filepath.Base(path))
@@ -898,7 +902,10 @@ func supersedeFreshQueueOps(path string, keys map[string]bool) (bool, error) {
 	}
 	kept := make([]pendingControlOp, 0, len(ops))
 	for _, op := range ops {
-		if keys[op.Key] {
+		// An invalid op can never apply, so it cannot replay over the socket
+		// value. Keep it: the next drain refuses and archives it, and the
+		// operator sees why the value they queued never landed.
+		if keys[op.Key] && validateQueuedControlOp(op) == nil {
 			continue
 		}
 		kept = append(kept, op)
@@ -954,7 +961,7 @@ func planHasFreshQueue(plan controlOverlayPlan) bool {
 // memory, its claimed file stays on disk and the caller must not apply a newer
 // batch. A socket mutation that lands afterwards supersedes the ops for the keys
 // it writes, so nothing replays over it.
-func (s *controlState) finalizeControlClaim(claim *controlClaimFile, ops []pendingControlOp, archiveErr error) ([]mergedControlOverride, bool) {
+func (s *controlState) finalizeControlClaim(claim *controlClaimFile, ops []pendingControlOp, archiveErr *error) ([]mergedControlOverride, bool) {
 	s.txMu.Lock()
 	defer s.txMu.Unlock()
 	before := s.snapshotValues()
@@ -972,7 +979,7 @@ func (s *controlState) finalizeControlClaim(claim *controlClaimFile, ops []pendi
 	// an entry it already wrote.
 	archiveFailed := false
 	if len(rejected) > 0 {
-		if archiveErr != nil {
+		if *archiveErr != nil {
 			// The drain probed the archive once and it cannot be used, so
 			// this batch is committed and kept without a second attempt and
 			// without a second line: every kept file shares the one notice.
@@ -986,6 +993,8 @@ func (s *controlState) finalizeControlClaim(claim *controlClaimFile, ops []pendi
 			// its receipt and keep the claimed file: a later drain retries the
 			// archive and removes it once the refusal lands.
 			archiveFailed = true
+			// The failure is the archive's, so the rest of this drain skips it.
+			*archiveErr = err
 			tlog("[control] could not archive the refused overrides from %s (%s); committing the batch and keeping the claimed file until the refusals are archived\n",
 				filepath.Base(claim.Path), err)
 		}
@@ -1195,6 +1204,20 @@ var controlLiveEffectHook func(op mergedControlOverride)
 // merge holds txMu for its whole body, so this runs after it returns: a
 // carrier restart drains roles and must not happen under that lock.
 func applyMergedControlOverrideEffects(ops []mergedControlOverride) {
+	if applyMergedControlOverrideEffectsDeferringRestart(ops) {
+		if err := restartExtenderRoleCarriers(); err != nil {
+			tlog("⚠️ [control] carrier live apply failed: %s\n", err)
+		}
+	}
+}
+
+// applyMergedControlOverrideEffectsDeferringRestart runs the per-op live
+// effects and reports whether the drained ops need an extender carrier restart,
+// without running it. A socket mutation runs the restart itself once the queue
+// lock and txMu are released, because a role restart binds sockets and can take
+// seconds. The restart reads the final state, so running it after the
+// mutation's own persist is correct.
+func applyMergedControlOverrideEffectsDeferringRestart(ops []mergedControlOverride) bool {
 	restartCarrier := false
 	for _, op := range ops {
 		if controlLiveEffectHook != nil {
@@ -1223,12 +1246,7 @@ func applyMergedControlOverrideEffects(ops []mergedControlOverride) {
 			restartCarrier = true
 		}
 	}
-	if !restartCarrier {
-		return
-	}
-	if err := restartExtenderRoleCarriers(); err != nil {
-		tlog("⚠️ [control] carrier live apply failed: %s\n", err)
-	}
+	return restartCarrier
 }
 
 // restartExtenderRoleCarriers replaces the running extender role after a queued
@@ -1318,6 +1336,13 @@ func recordRejectedPendingOverrides(queuePath string, rejected []rejectedPending
 		return nil
 	}
 	path := filepath.Join(filepath.Dir(queuePath), pendingOverridesRejectedFile)
+	// Only the newest entries survive the trim below, so older ones of this
+	// batch are never written. A retry then finds every entry it would write
+	// already archived, and the identity scan stays bounded however large the
+	// batch is.
+	if len(rejected) > maxRejectedPendingOverrides {
+		rejected = rejected[len(rejected)-maxRejectedPendingOverrides:]
+	}
 	var existing []rejectedPendingOverride
 	data, err := os.ReadFile(path)
 	switch {
