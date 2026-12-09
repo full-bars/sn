@@ -40,6 +40,12 @@ func (self *productionAuthenticationTestOutput) Write([]byte) (int, error) {
 	panic("operator authentication used synchronous diagnostics")
 }
 
+// releaseRunStallBound bounds one RunRelease call in these authentication
+// tests. The run finishes in seconds when it makes progress, and a stall here
+// otherwise spends the package's whole test timeout and fails every test
+// behind it.
+const releaseRunStallBound = 2 * time.Minute
+
 func (self *productionAuthenticationTestOutput) WriteContext(ctx context.Context, raw []byte) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
@@ -96,11 +102,20 @@ func TestProductionAuthenticationRunReleaseInvalidApiKeepsObservation(t *testing
 			}
 		}})
 		ctx, cancel := context.WithCancel(context.WithValue(observed, releaseDiagnosticHooksKey{}, releaseDiagnosticHooks{writer: output}))
+		// A release run that stalls in the connect platform transport has held
+		// this test for minutes, and a package-wide -timeout then fails the
+		// whole shard instead of this case. Bound the run so a stall fails
+		// here, with its own message, and the rest of the shard still runs.
+		runCtx, runCancel := context.WithTimeout(ctx, releaseRunStallBound)
+		defer runCancel()
 		done := make(chan error, 1)
-		go func() { done <- RunRelease(fixture.storageContext(ctx), fixture.configPath) }()
+		go func() { done <- RunRelease(fixture.storageContext(runCtx), fixture.configPath) }()
 		select {
 		case err := <-done:
 			cancel()
+			if errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("release run did not finish within %s (admitted=%v)", releaseRunStallBound, admitted)
+			}
 			t.Fatalf("API-local malformed reply stopped retained native observation: admitted=%v error=%v", admitted, err)
 		case <-output.wait:
 		case <-t.Context().Done():
@@ -131,6 +146,9 @@ func TestProductionAuthenticationRunReleaseInvalidApiKeepsObservation(t *testing
 		}
 		cancel()
 		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+			if errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("release run did not finish within %s: %v", releaseRunStallBound, err)
+			}
 			t.Fatal(err)
 		}
 		var stored steeringIntentFile
