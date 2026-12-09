@@ -2,6 +2,7 @@ package miner
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,25 +10,41 @@ import (
 
 const triageG1ID = "00112233445566778899aabbccddeeff"
 
-// inconclusiveStatDir returns a directory path under which every Stat fails
-// with ENOTDIR. Such an error says nothing about whether a claimed file exists.
+// inconclusiveStatDir returns a valid directory for injected Stat errors.
 func inconclusiveStatDir(t *testing.T) string {
 	t.Helper()
-	file := filepath.Join(t.TempDir(), "plainfile")
-	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
+	return t.TempDir()
+}
+
+func setInconclusiveClaimStat(path string) func() {
+	previous := controlClaimStat
+	controlClaimStat = func(got string) (os.FileInfo, error) {
+		if got == path {
+			return nil, fmt.Errorf("injected stat error: %w", fs.ErrPermission)
+		}
+		return previous(got)
 	}
-	return filepath.Join(file, "state")
+	return func() { controlClaimStat = previous }
 }
 
 // L4, L23, L39, L56, G77, G90: a Stat error that is not "does not exist" must
 // keep the receipt of a claim that may still be on disk.
 func TestTriageG1ReceiptKeptWhenStatIsInconclusive(t *testing.T) {
+	dir := inconclusiveStatDir(t)
+	statPath := controlClaimPath(dir, 1, triageG1ID)
+	restore := setInconclusiveClaimStat(statPath)
+	_, statErr := controlClaimStat(statPath)
+	if statErr == nil || os.IsNotExist(statErr) {
+		restore()
+		t.Fatalf("fixture error = %v, want a non-missing Stat error", statErr)
+	}
 	state := newControlState()
 	state.appliedClaims = &controlAppliedClaims{HighWater: 1, Receipts: []controlClaimReceipt{{Seq: 1, ID: triageG1ID}}}
-	if dropped := state.pruneClaimReceipts(inconclusiveStatDir(t)); dropped != 0 {
+	if dropped := state.pruneClaimReceipts(dir); dropped != 0 {
+		restore()
 		t.Fatalf("a Stat error that does not prove absence dropped %d receipt(s)", dropped)
 	}
+	restore()
 	// A confirmed absence still drops the receipt.
 	if dropped := state.pruneClaimReceipts(t.TempDir()); dropped != 1 {
 		t.Fatalf("a missing file must drop its receipt, dropped %d", dropped)
@@ -36,12 +53,22 @@ func TestTriageG1ReceiptKeptWhenStatIsInconclusive(t *testing.T) {
 
 // L5, L55, G76, G89: the same rule for the exact supersession records.
 func TestTriageG1SupersessionRecordKeptWhenStatIsInconclusive(t *testing.T) {
+	dir := inconclusiveStatDir(t)
+	statPath := controlClaimPath(dir, 1, triageG1ID)
+	restore := setInconclusiveClaimStat(statPath)
+	_, statErr := controlClaimStat(statPath)
+	if statErr == nil || os.IsNotExist(statErr) {
+		restore()
+		t.Fatalf("fixture error = %v, want a non-missing Stat error", statErr)
+	}
 	state := newControlState()
 	state.superseded = []supersededControlOp{{Seq: 1, ID: triageG1ID, Index: 0, Key: "node_name"}}
-	state.pruneSupersededOps(inconclusiveStatDir(t))
+	state.pruneSupersededOps(dir)
 	if len(state.superseded) != 1 {
+		restore()
 		t.Fatalf("a Stat error that does not prove absence dropped the record: %+v", state.superseded)
 	}
+	restore()
 	state.pruneSupersededOps(t.TempDir())
 	if len(state.superseded) != 0 {
 		t.Fatalf("a missing file must drop its record: %+v", state.superseded)
@@ -209,12 +236,8 @@ func TestTriageG1SharedValidatorRejectsUnknownSetKey(t *testing.T) {
 
 // L15: a set for an unknown key is refused before the drain touches the queue.
 func TestTriageG1UnknownSocketKeyLeavesTheQueueAlone(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("URNETWORK_STATE_DIR", dir)
-	if err := os.Mkdir(controlClaimPath(dir, 1, triageG1ID), 0o700); err != nil { // stops the drain
-		t.Fatal(err)
-	}
-	queue := writeQueueFile(t, dir, `[{"op":"set","key":"no_such_key","value":"q"}]`)
+	dir := withTempHome(t)
+	queue := writeQueueFile(t, dir, `[{"op":"set","key":"node_name","value":"queued"}]`)
 	before, _ := os.ReadFile(queue)
 	state := newControlState()
 	if resp := handleControlRequest(state, controlRequest{Cmd: "set", Key: "no_such_key", Value: "v"}); resp.OK {
@@ -223,6 +246,9 @@ func TestTriageG1UnknownSocketKeyLeavesTheQueueAlone(t *testing.T) {
 	after, err := os.ReadFile(queue)
 	if err != nil || string(after) != string(before) {
 		t.Fatalf("the refused set changed the queue: before %q after %q (%v)", before, after, err)
+	}
+	if value, ok := state.get("node_name"); ok {
+		t.Fatalf("the queue was drained before socket key validation: node_name=%q", value)
 	}
 }
 

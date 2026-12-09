@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // The queue lock is held while a claimed batch commits. A claimed batch that
@@ -180,8 +181,10 @@ func TestG2DrainedCarrierRestartRunsAfterTheQueueLockIsReleased(t *testing.T) {
 
 	var mu sync.Mutex
 	lockHeldDuringRestart := false
+	hookDone := make(chan struct{})
 	prev := restartExtenderRoleCarriers
 	restartExtenderRoleCarriers = func() error {
+		defer close(hookDone)
 		release, err := tryFileLock(queue)
 		mu.Lock()
 		defer mu.Unlock()
@@ -197,6 +200,11 @@ func TestG2DrainedCarrierRestartRunsAfterTheQueueLockIsReleased(t *testing.T) {
 	state := newControlState()
 	if resp := handleControlRequest(state, controlRequest{Cmd: "set", Key: "node_name", Value: "zz"}); !resp.OK {
 		t.Fatalf("set refused: %+v", resp)
+	}
+	select {
+	case <-hookDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("carrier restart hook did not complete")
 	}
 	mu.Lock()
 	defer mu.Unlock()

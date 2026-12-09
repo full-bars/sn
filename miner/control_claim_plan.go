@@ -24,6 +24,8 @@ const maxLiveControlClaims = 8
 // claimed file cannot reserve. It is far above any number the provider issues.
 const maxStrayClaimReservation = uint64(1) << 62
 
+var controlClaimStat = os.Stat
+
 type controlClaimFile struct {
 	Path string
 	Seq  uint64
@@ -748,7 +750,7 @@ func controlSupersededSeen(list []supersededControlOp, claim controlClaimFile, i
 // I/O error) says nothing, and a record or receipt dropped on it would be
 // missing when the file turns out to survive.
 func controlClaimGone(path string) bool {
-	_, err := os.Stat(path)
+	_, err := controlClaimStat(path)
 	return err != nil && errors.Is(err, fs.ErrNotExist)
 }
 

@@ -99,6 +99,20 @@ func TestReadRejectedPendingOverridesPinsStateDirectory(t *testing.T) {
 	}
 }
 
+func TestReadRejectedPendingOverridesRefusesLeafSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(t.TempDir(), "elsewhere.json")
+	if err := os.WriteFile(target, []byte(`[{"op":"set","key":"k","reason":"r","at":"t"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, rejectedPendingOverridesFile)); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	if got := readRejectedPendingOverrides(Provider{StateDir: dir}); got != nil {
+		t.Fatalf("followed a leaf symlink and read %d entries", len(got))
+	}
+}
+
 func TestReadStoredControlValueRefusesAnOversizedFile(t *testing.T) {
 	dir := t.TempDir()
 	body := `{"version":2,"values":{"node_name":"x"},"pad":"` + strings.Repeat("y", 40<<20) + `"}`
