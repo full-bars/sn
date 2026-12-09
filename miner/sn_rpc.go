@@ -66,7 +66,7 @@ func ethRpcHexView(ctx context.Context, rpcUrl string, expectedChainId uint64, p
 // Marshal once before retry admission so every attempt retains the same
 // method, selector, contract and calldata, even if caller data later changes.
 func ethRpcHexResultWithRetry(ctx context.Context, client *http.Client, rpcUrl string, method string, params []any, hooks ethRpcRetryHooks) (string, error) {
-	if ctx == nil || client == nil || (method != "eth_chainId" && method != "eth_call") {
+	if ctx == nil || client == nil || (method != "eth_chainId" && method != "eth_call" && method != "eth_blockNumber") {
 		return "", errors.New("EVM read-only RPC owner or method is unavailable")
 	}
 	if err := ctx.Err(); err != nil {
@@ -161,7 +161,7 @@ func ethRpcHexRequest(ctx context.Context, client *http.Client, rpcUrl string, m
 	if err := json.Unmarshal(rpcResponse.Result, &hexResult); err != nil {
 		return refuse(fmt.Errorf("%s: non-string result", method))
 	}
-	if method == "eth_chainId" {
+	if method == "eth_chainId" || method == "eth_blockNumber" {
 		_, err = parseEthHexQuantity(hexResult)
 	} else {
 		_, err = parseEthHexBytes(hexResult)

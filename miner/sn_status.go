@@ -38,6 +38,7 @@ type SnStatusOutput struct {
 	CurrentEpoch      uint64  `json:"current_epoch,omitempty"`
 	StartBlock        uint64  `json:"start_block,omitempty"`
 	FinalizeBlock     uint64  `json:"finalize_block,omitempty"`
+	ClaimableFrom     string  `json:"claimable_from,omitempty"`
 	ContractAddress   string  `json:"contract_address,omitempty"`
 	ChainID           uint64  `json:"chain_id,omitempty"`
 	PayoutShareBps    int     `json:"payout_share_bps,omitempty"`
@@ -102,6 +103,8 @@ func snStatusCmd(opts docopt.Opts) {
 
 	out := SnStatusOutput{}
 	var errs []string
+	var claimableFrom time.Time
+	now := time.Now()
 
 	rankingRes, err := networkGetRankingSync(ctx, clientStrategy, apiUrl, byJwt)
 	if err != nil {
@@ -131,18 +134,31 @@ func snStatusCmd(opts docopt.Opts) {
 		}
 	}
 
-	epochRes, err := api.SnEpochSync()
+	epochRes, err := readSnEpochStatus(ctx, clientStrategy, apiUrl, byJwt)
 	if err != nil {
 		errs = append(errs, fmt.Sprintf("subnet epoch: %v", err))
 	} else if epochRes != nil {
-		out.CurrentEpoch = epochRes.Epoch
-		out.StartBlock = epochRes.StartBlock
-		out.FinalizeBlock = epochRes.FinalizeBlock
+		out.CurrentEpoch = uint64(epochRes.Epoch)
+		out.StartBlock = uint64(epochRes.StartBlock)
+		out.FinalizeBlock = uint64(epochRes.FinalizeBlock)
 		out.ContractAddress = epochRes.ContractAddress
-		out.ChainID = epochRes.ChainId
+		out.ChainID = uint64(epochRes.ChainID)
+
+		// Date this epoch's payout, from the settlement endpoint the epoch
+		// route publishes. A read that fails leaves the date out; the block
+		// numbers above are still exact.
+		if 0 < out.FinalizeBlock && epochRes.RpcUrl != "" {
+			readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			currentBlock := claimBlockNumber(readCtx, nil, epochRes.RpcUrl, out.ChainID)
+			cancel()
+			if open, ok := claimOpenTime(out.FinalizeBlock, currentBlock, now); ok && open.After(now) {
+				claimableFrom = open
+				out.ClaimableFrom = open.UTC().Format(time.RFC3339)
+			}
+		}
 
 		if epochRes.Epoch > 0 {
-			targetEpoch := epochRes.Epoch - 1
+			targetEpoch := uint64(epochRes.Epoch - 1)
 			if claimRes, err := api.SnPoolClaimSync(&connect.SnPoolClaimArgs{Epoch: targetEpoch}); err == nil && claimRes != nil {
 				out.ClaimEpoch = claimRes.Epoch
 				out.PayoutShareBps = claimRes.ShareBps
@@ -215,6 +231,9 @@ func snStatusCmd(opts docopt.Opts) {
 	if out.CurrentEpoch > 0 {
 		fmt.Printf("  \x1b[1mSubnet Epoch:\x1b[0m     #%d (Start: #%d, Finalize: #%d)\n",
 			out.CurrentEpoch, out.StartBlock, out.FinalizeBlock)
+		if !claimableFrom.IsZero() {
+			fmt.Printf("  \x1b[1mClaimable From:\x1b[0m  about %s UTC\n", claimableFrom.UTC().Format("2006-01-02 15:04"))
+		}
 	}
 	if out.ContractAddress != "" {
 		fmt.Printf("  \x1b[1mContract:\x1b[0m         %s (Chain ID: %d)\n", out.ContractAddress, out.ChainID)
