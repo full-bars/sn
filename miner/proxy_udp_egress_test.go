@@ -485,11 +485,10 @@ func TestProxiedIdentityUdpRefusesIpv6Fast(t *testing.T) {
 	}
 }
 
-// The check result is remembered for the slot, so a flow that arrives after it
-// carries udp (or is refused by the verdict) without starting another check. No
-// flow waits for the check: the flow that finds no verdict is refused at once
-// and the check runs apart from it.
-func TestProxiedIdentityUdpCheckRunsApartFromTheFlow(t *testing.T) {
+// The check starts at slot start and the slot carries flows optimistically
+// until it answers. A check that fails opens the circuit: the flows it carried
+// are closed and new flows are refused at once, never from a host socket.
+func TestProxiedIdentityUdpOptimisticWindowClosesOnAFailedCheck(t *testing.T) {
 	probes := atomic.Int64{}
 	release := make(chan struct{})
 	var releaseOnce sync.Once
@@ -504,37 +503,49 @@ func TestProxiedIdentityUdpCheckRunsApartFromTheFlow(t *testing.T) {
 	globalProxyUDPCheck = checkStore
 	t.Cleanup(func() { globalProxyUDPCheck = previous })
 	server := startFakeSocks5(t, "", "", false)
+	echo, _ := startEchoUdp(t)
 	proxySettings := &connect.ProxySettings{Network: "tcp", Address: server.address()}
 	slotUdp := newTestSlotUdp(t, proxySettings)
 	udpSettings := proxiedUdpSettingsWithSlotUdp(t, proxySettings, slotUdp)
 
-	start := time.Now()
-	if _, err := udpSettings.DialContext(context.Background(), "udp", "192.0.2.1:53"); !errors.Is(err, errProxySlotUdpTcpOnly) {
-		t.Fatalf("err = %v, want the tcp-only refusal while the check runs", err)
+	// no answer yet: the flow is carried
+	conn, err := udpSettings.DialContext(context.Background(), "udp", echo.LocalAddr().String())
+	if err != nil {
+		t.Fatalf("an optimistic flow was refused: %v", err)
 	}
-	if elapsed := time.Since(start); time.Second < elapsed {
-		t.Fatalf("the refusal took %s, want it at once", elapsed)
+	defer conn.Close()
+	if _, err := conn.Write([]byte("ping")); err != nil {
+		t.Fatalf("write: %v", err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for probes.Load() == 0 {
 		if time.Now().After(deadline) {
-			t.Fatalf("the flow never asked for the check")
+			t.Fatalf("the slot never probed its proxy")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+
+	// the check fails: the circuit opens and the carried flow is closed
 	releaseProbe()
-	waitSlotUdpChecked(t, slotUdp)
-	if _, err := udpSettings.DialContext(context.Background(), "udp", "192.0.2.1:53"); !errors.Is(err, errProxiedUdpNoRelay) {
+	if mode, _ := waitSlotUdpChecked(t, slotUdp); mode != proxySlotUdpTcpOnly {
+		t.Fatalf("mode = %s after a failed check, want tcp-only", mode)
+	}
+	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := conn.Read(make([]byte, 64)); err == nil {
+		t.Fatalf("a flow survived the circuit opening")
+	}
+	if _, err := udpSettings.DialContext(context.Background(), "udp", echo.LocalAddr().String()); !errors.Is(err, errProxiedUdpNoRelay) {
 		t.Fatalf("err = %v, want the remembered no-relay", err)
 	}
 	if probes.Load() != 1 {
-		t.Fatalf("probes = %d, want the one check reused", probes.Load())
+		t.Fatalf("probes = %d, want the one check", probes.Load())
 	}
 }
 
-// A burst of flows on a slot whose check is still running is refused at once,
-// each, and the slot runs one check, not one per flow.
-func TestProxiedIdentityUdpBurstSharesOneCheck(t *testing.T) {
+// A burst of flows on a slot whose check has not answered is carried only up to
+// the optimistic cap: each carried flow holds a TCP connection on the proxy, so
+// the rest are refused at once, and the slot still runs one check.
+func TestProxiedIdentityUdpOptimisticBurstIsCapped(t *testing.T) {
 	probes := atomic.Int64{}
 	release := make(chan struct{})
 	var releaseOnce sync.Once
@@ -549,22 +560,45 @@ func TestProxiedIdentityUdpBurstSharesOneCheck(t *testing.T) {
 	globalProxyUDPCheck = checkStore
 	t.Cleanup(func() { globalProxyUDPCheck = previous })
 	server := startFakeSocks5(t, "", "", false)
+	echo, _ := startEchoUdp(t)
 	proxySettings := &connect.ProxySettings{Network: "tcp", Address: server.address()}
 	slotUdp := newTestSlotUdp(t, proxySettings)
 	udpSettings := proxiedUdpSettingsWithSlotUdp(t, proxySettings, slotUdp)
 
 	const flowCount = 50
 	results := make(chan error, flowCount)
+	conns := make(chan net.Conn, flowCount)
 	for i := 0; i < flowCount; i += 1 {
 		go func() {
-			_, err := udpSettings.DialContext(context.Background(), "udp", "192.0.2.1:53")
+			conn, err := udpSettings.DialContext(context.Background(), "udp", echo.LocalAddr().String())
+			conns <- conn
 			results <- err
 		}()
 	}
-	for i := 0; i < flowCount; i += 1 {
-		if err := <-results; !errors.Is(err, errProxySlotUdpTcpOnly) {
-			t.Fatalf("err = %v, want the tcp-only refusal", err)
+	defer func() {
+		for i := 0; i < flowCount; i += 1 {
+			if conn := <-conns; conn != nil {
+				conn.Close()
+			}
 		}
+	}()
+	carried := 0
+	refused := 0
+	for i := 0; i < flowCount; i += 1 {
+		switch err := <-results; {
+		case err == nil:
+			carried++
+		case errors.Is(err, errProxySlotUdpOptimisticCap):
+			refused++
+		default:
+			t.Fatalf("err = %v, want carried or the optimistic cap", err)
+		}
+	}
+	if carried == 0 || carried > proxySlotUdpOptimisticFlowCap {
+		t.Fatalf("carried = %d, want 1..%d", carried, proxySlotUdpOptimisticFlowCap)
+	}
+	if carried+refused != flowCount {
+		t.Fatalf("carried %d + refused %d != %d", carried, refused, flowCount)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for probes.Load() == 0 {

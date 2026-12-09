@@ -2,8 +2,10 @@ package miner
 
 import (
 	"context"
+	cryptorand "crypto/rand"
 	"errors"
 	"fmt"
+	"math/big"
 	"net"
 	"sync"
 	"time"
@@ -18,51 +20,89 @@ import (
 //
 // The answer is the shared check of proxy_udp_check.go: a STUN request through
 // the proxy's udp relay, answered, whose exit address is the proxy's tcp exit.
-// This file only decides WHEN the check runs and what the slot does with the
-// answer:
-//   - a verdict already remembered for the proxy is used at once; otherwise the
-//     first datagram a flow asks for starts the check, detached, and that flow
-//     is refused at once. The slot never makes a flow wait for the proxy, and
-//     never probes a proxy that carries no udp traffic.
-//   - while the verdict admits udp, every endpoint sets its socks5 association
-//     up on first use (socks5_udp.go), so the nat, which opens a flow's socket
-//     under its udp buffer mutex (connect ip.go), never waits there on the
-//     proxy either.
-//   - an association that fails to set up or drops makes the slot tcp only at
-//     once, closes every association of the slot, and starts the next check:
-//     after 10 s, doubling to 30 minutes. A refusal that holds for the proxy
-//     settings (command or address type not supported, not allowed, credentials
-//     refused) is asked again only by a restart.
-//   - nothing here ever falls back to a socket of this host. A refused flow is
-//     an error, and the nat answers the client with an unreachable.
+// This file decides WHEN the check runs, what the slot carries meanwhile, and
+// what it does when a check fails (owner decisions, 2026-12-09):
+//   - the first check starts at slot start, not at the first flow and not at
+//     the next sweep, spread by a small jitter so a fleet of hundreds never
+//     probes at the same instant. The checks themselves stay bounded by the
+//     store's own concurrency limit.
+//   - until the first answer the slot is OPTIMISTIC: flows are carried, each
+//     association is set up with a short bound, and only a small number of
+//     unproven flows may be in flight per proxy (each holds a TCP connection on
+//     the proxy). Past that cap a flow is refused at once, so a proxy that
+//     stalls costs a few connections, not one per flow.
+//   - a check that passes makes the slot carry udp. A check that fails opens the
+//     circuit: the slot is tcp only at once, every association of the slot is
+//     closed, and the next check waits on the backoff below. Nothing here ever
+//     falls back to a socket of this host.
+//   - there is no permanent refusal memory. Every failure is retried: a
+//     transient failure waits 10 s doubling to 30 minutes, and a refusal that
+//     names the command or its address type (SOCKS5 reply 0x07 or 0x08) starts
+//     near 30 minutes and doubles to a few hours, because such a proxy can still
+//     gain udp later and asking again costs one TCP connection. Both waits carry
+//     jitter. A restart, or a proxy settings change that relaunches the slot,
+//     starts the schedule again from the short end.
+//   - an association that fails to set up or drops opens the circuit too: it is
+//     the same evidence a failed check gives, and it arrives sooner.
 //
 // The mechanism is ported from upstream sn proxy_slot_udp.go (556b8a47e1); the
-// probe, the exit-address policy and the log lines stay this tree's
-// (proxy_udp_check.go, proxy_udp_egress.go).
+// probe, the exit-address policy, the ipv6 rule and the log lines stay this
+// tree's (proxy_udp_check.go, proxy_udp_egress.go).
 
 const (
-	// the wait before the next check after a failure that may pass later; it
-	// doubles after each failed check, up to proxySlotUdpReprobeMaxTimeout
+	// the wait before the next check after a transient failure; it doubles
+	// after each failed check, up to proxySlotUdpReprobeMaxTimeout
 	proxySlotUdpReprobeTimeout = 10 * time.Second
-	// the longest wait between checks, so a proxy that never relays udp costs
-	// little
+	// the longest transient wait, so a proxy that never relays udp costs little
 	proxySlotUdpReprobeMaxTimeout = 30 * time.Minute
+	// a refusal that names the command or the address type may be permanent for
+	// this proxy, but it can still gain udp later: it is asked again, starting
+	// near half an hour and doubling to a few hours
+	proxySlotUdpNotSupportedReprobeTimeout    = 30 * time.Minute
+	proxySlotUdpNotSupportedReprobeMaxTimeout = 3 * time.Hour
+	// the spread of the first check's start after slot launch, so a fleet of
+	// hundreds does not probe at the same instant
+	proxySlotUdpFirstProbeJitter = 5 * time.Second
+	// how many unproven flows a proxy may carry at once, before its first check
+	// answers. Each holds a TCP connection on the proxy
+	proxySlotUdpOptimisticFlowCap = 4
+	// the bound of an unproven flow's association setup. A proxy that stalls
+	// costs this much per flow, not the full relay bound
+	proxySlotUdpOptimisticSetupTimeout = 3 * time.Second
 )
 
-// errProxySlotUdpTcpOnly is the endpoint error of a slot that carries tcp only
-// now, whether because its proxy was refused, its association failed, or the
-// first check has not finished.
+// errProxySlotUdpTcpOnly is the endpoint error of a slot whose circuit is open:
+// its proxy's udp check failed, or an association of the slot did.
 var errProxySlotUdpTcpOnly = errors.New("the slot's proxy carries no udp now")
+
+// errProxySlotUdpOptimisticCap is the endpoint error of a slot that is still
+// optimistic and already carries its cap of unproven flows.
+var errProxySlotUdpOptimisticCap = errors.New("the slot's proxy has its unproven udp flows full")
+
+// proxySlotUdpJitter spreads a wait by up to a tenth either way, so a fleet of
+// slots does not retry in lockstep. A test replaces it with the identity.
+var proxySlotUdpJitter = func(d time.Duration) time.Duration {
+	if d <= 0 {
+		return d
+	}
+	span := d / 10
+	n, err := cryptorand.Int(cryptorand.Reader, big.NewInt(int64(2*span)+1))
+	if err != nil {
+		return d
+	}
+	return d - span + time.Duration(n.Int64())
+}
 
 // proxySlotUdpMode is what a slot carries.
 type proxySlotUdpMode int
 
 const (
-	// the first check has not ended: tcp only
-	proxySlotUdpChecking proxySlotUdpMode = iota
+	// no check has answered yet: flows are carried optimistically, up to the
+	// cap, with a short association bound
+	proxySlotUdpOptimistic proxySlotUdpMode = iota
 	// udp through the proxy's relay, and tcp
 	proxySlotUdpEnabled
-	// tcp only
+	// the circuit is open: tcp only
 	proxySlotUdpTcpOnly
 )
 
@@ -73,25 +113,80 @@ func (self proxySlotUdpMode) String() string {
 	case proxySlotUdpTcpOnly:
 		return "tcp-only"
 	default:
-		return "checking"
+		return "optimistic"
 	}
 }
 
 // proxySlotUdpSettings is the slot's check pacing.
 type proxySlotUdpSettings struct {
-	// The wait before the next check after a failure that may pass later.
-	// Non-positive checks no more after a failure.
+	// The wait before the next check after a transient failure.
 	ReprobeTimeout time.Duration
-	// The longest wait between checks. Non-positive keeps the wait at
-	// ReprobeTimeout.
+	// The longest transient wait.
 	ReprobeMaxTimeout time.Duration
+	// The wait before the next check after a refusal that names the command or
+	// the address type.
+	NotSupportedReprobeTimeout time.Duration
+	// The longest such wait.
+	NotSupportedReprobeMaxTimeout time.Duration
+	// The spread of the first check's start after slot launch.
+	FirstProbeJitter time.Duration
+	// How many unproven flows a slot may carry at once.
+	OptimisticFlowCap int
+	// The bound of an unproven flow's association setup.
+	OptimisticSetupTimeout time.Duration
 }
 
 func defaultProxySlotUdpSettings() *proxySlotUdpSettings {
 	return &proxySlotUdpSettings{
-		ReprobeTimeout:    proxySlotUdpReprobeTimeout,
-		ReprobeMaxTimeout: proxySlotUdpReprobeMaxTimeout,
+		ReprobeTimeout:                proxySlotUdpReprobeTimeout,
+		ReprobeMaxTimeout:             proxySlotUdpReprobeMaxTimeout,
+		NotSupportedReprobeTimeout:    proxySlotUdpNotSupportedReprobeTimeout,
+		NotSupportedReprobeMaxTimeout: proxySlotUdpNotSupportedReprobeMaxTimeout,
+		FirstProbeJitter:              proxySlotUdpFirstProbeJitter,
+		OptimisticFlowCap:             proxySlotUdpOptimisticFlowCap,
+		OptimisticSetupTimeout:        proxySlotUdpOptimisticSetupTimeout,
 	}
+}
+
+// proxySlotUdpBackoff is the schedule between checks. Transient and
+// not-supported failures keep separate ladders. Pure apart from the jitter.
+type proxySlotUdpBackoff struct {
+	settings     *proxySlotUdpSettings
+	transient    time.Duration
+	notSupported time.Duration
+}
+
+func newProxySlotUdpBackoff(settings *proxySlotUdpSettings) *proxySlotUdpBackoff {
+	return &proxySlotUdpBackoff{
+		settings:     settings,
+		transient:    settings.ReprobeTimeout,
+		notSupported: settings.NotSupportedReprobeTimeout,
+	}
+}
+
+// next is the wait before the next check after a failure, advancing that
+// failure's ladder to the next step.
+func (self *proxySlotUdpBackoff) next(notSupported bool) time.Duration {
+	var timeout time.Duration
+	if notSupported {
+		timeout = self.notSupported
+		if timeout < self.settings.NotSupportedReprobeMaxTimeout {
+			self.notSupported = min(2*timeout, self.settings.NotSupportedReprobeMaxTimeout)
+		}
+	} else {
+		timeout = self.transient
+		if timeout < self.settings.ReprobeMaxTimeout {
+			self.transient = min(2*timeout, self.settings.ReprobeMaxTimeout)
+		}
+	}
+	return proxySlotUdpJitter(timeout)
+}
+
+// reset starts both ladders again from the short end, for a slot that carries
+// udp again.
+func (self *proxySlotUdpBackoff) reset() {
+	self.transient = self.settings.ReprobeTimeout
+	self.notSupported = self.settings.NotSupportedReprobeTimeout
 }
 
 // proxySlotUdp is the udp of one proxy slot. Safe for concurrent use.
@@ -105,8 +200,6 @@ type proxySlotUdp struct {
 	// wait before the next check (0 for none); called by the run loop alone,
 	// never under a lock
 	report func(mode proxySlotUdpMode, cause error, retry time.Duration)
-	// a flow asked for an endpoint and there is no verdict yet
-	demand chan struct{}
 	// an association of the slot failed or dropped, and the slot became tcp
 	// only: the run loop reports it and checks again
 	failures chan error
@@ -120,6 +213,8 @@ type proxySlotUdp struct {
 	closed    bool
 	// the endpoints the slot handed out and that are not closed yet
 	endpoints map[*slotUdpEndpoint]bool
+	// the endpoints handed out while the check was unknown, which the cap counts
+	unproven map[*slotUdpEndpoint]bool
 }
 
 // newProxySlotUdp is the udp of the slot of `proxySettings`. A nil store is the
@@ -145,18 +240,18 @@ func newProxySlotUdp(
 		settings:      settings,
 		store:         store,
 		report:        report,
-		demand:        make(chan struct{}, 1),
 		failures:      make(chan error, 1),
 		done:          make(chan struct{}),
-		mode:          proxySlotUdpChecking,
+		mode:          proxySlotUdpOptimistic,
 		verdict:       proxyUDPUnknown,
 		endpoints:     map[*slotUdpEndpoint]bool{},
+		unproven:      map[*slotUdpEndpoint]bool{},
 	}
 	go slotUdp.run()
 	return slotUdp
 }
 
-// mode is what the slot carries now, and the verdict behind it.
+// currentMode is what the slot carries now, and the verdict behind it.
 func (self *proxySlotUdp) currentMode() (proxySlotUdpMode, proxyUDPStatus) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -164,7 +259,8 @@ func (self *proxySlotUdp) currentMode() (proxySlotUdpMode, proxyUDPStatus) {
 }
 
 // openPacketConn is the slot's packet endpoint: an unconnected udp endpoint
-// through the proxy's relay while the slot carries udp, else the refusal.
+// through the proxy's relay, else the refusal. While the check is unknown it is
+// carried optimistically up to the cap; once the circuit opens it is refused.
 // Nothing is dialed here; the endpoint sets its association up on first use.
 func (self *proxySlotUdp) openPacketConn(ctx context.Context) (net.PacketConn, error) {
 	self.stateLock.Lock()
@@ -172,26 +268,34 @@ func (self *proxySlotUdp) openPacketConn(ctx context.Context) (net.PacketConn, e
 		self.stateLock.Unlock()
 		return nil, errProxySlotUdpTcpOnly
 	}
-	if self.mode != proxySlotUdpEnabled {
-		checking := self.mode == proxySlotUdpChecking
+	mode := self.mode
+	setupTimeout := time.Duration(0)
+	switch mode {
+	case proxySlotUdpTcpOnly:
 		self.stateLock.Unlock()
-		if checking {
-			// the first flow of a proxy with no verdict starts the check
-			self.demandCheck()
-		}
 		return nil, errProxySlotUdpTcpOnly
+	case proxySlotUdpOptimistic:
+		if cap := self.settings.OptimisticFlowCap; 0 < cap && cap <= len(self.unproven) {
+			self.stateLock.Unlock()
+			return nil, errProxySlotUdpOptimisticCap
+		}
+		setupTimeout = self.settings.OptimisticSetupTimeout
 	}
 	var endpoint *slotUdpEndpoint
-	endpoint = newSlotUdpEndpoint(ctx, self.proxySettings, self.endpointFailed, func() {
+	endpoint = newSlotUdpEndpoint(ctx, self.proxySettings, setupTimeout, self.endpointFailed, func() {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		delete(self.endpoints, endpoint)
+		delete(self.unproven, endpoint)
 	})
 	// the slot ending ends every endpoint it handed out
 	endpoint.stopContextClose = context.AfterFunc(self.ctx, func() {
 		endpoint.Close()
 	})
 	self.endpoints[endpoint] = true
+	if mode == proxySlotUdpOptimistic {
+		self.unproven[endpoint] = true
+	}
 	self.stateLock.Unlock()
 	return endpoint, nil
 }
@@ -227,18 +331,16 @@ func (self *proxySlotUdp) dialUdp(ctx context.Context, network string, addr stri
 		return nil, err
 	}
 	mode, verdict := self.currentMode()
-	if mode != proxySlotUdpEnabled {
-		if mode == proxySlotUdpChecking {
-			// the first flow of a proxy with no verdict starts the check
-			self.demandCheck()
-		}
-		self.noteRefusal(verdict)
-		return nil, self.refusalError(verdict)
-	}
 	packetConn, err := self.openPacketConn(ctx)
 	if err != nil {
-		self.noteRefusal(verdict)
-		return nil, err
+		switch {
+		case errors.Is(err, errProxySlotUdpOptimisticCap):
+			// a proxy with no answer yet and its cap full: refused, never queued
+			return nil, err
+		case mode == proxySlotUdpTcpOnly:
+			self.noteRefusal(verdict)
+		}
+		return nil, self.refusalError(verdict, err)
 	}
 	return &proxiedUdpConn{
 		relayed:     packetConn,
@@ -248,7 +350,10 @@ func (self *proxySlotUdp) dialUdp(ctx context.Context, network string, addr stri
 
 // refusalError names why the slot refused a flow, in the terms the refusal
 // counts and the log lines use.
-func (self *proxySlotUdp) refusalError(verdict proxyUDPStatus) error {
+func (self *proxySlotUdp) refusalError(verdict proxyUDPStatus, err error) error {
+	if errors.Is(err, errProxySlotUdpOptimisticCap) {
+		return err
+	}
 	switch verdict {
 	case proxyUDPNoRelay:
 		return errProxiedUdpNoRelay
@@ -267,16 +372,8 @@ func (self *proxySlotUdp) noteRefusal(verdict proxyUDPStatus) {
 	}
 }
 
-// demandCheck asks the run loop for a check, without waiting for it.
-func (self *proxySlotUdp) demandCheck() {
-	select {
-	case self.demand <- struct{}{}:
-	default:
-	}
-}
-
-// One of the slot's associations failed to set up or dropped: the slot is tcp
-// only at once, with every association closed, and the run loop checks again.
+// One of the slot's associations failed to set up or dropped: the circuit
+// opens at once, with every association closed, and the run loop checks again.
 func (self *proxySlotUdp) endpointFailed(cause error) {
 	endpoints := self.setTcpOnly(cause)
 	if endpoints == nil {
@@ -292,12 +389,12 @@ func (self *proxySlotUdp) endpointFailed(cause error) {
 	}
 }
 
-// Makes a slot that carries udp tcp only, returning its endpoints to close, or
-// nil when it carried no udp.
+// setTcpOnly opens the circuit, returning its endpoints to close, or nil when
+// it was already open.
 func (self *proxySlotUdp) setTcpOnly(cause error) []*slotUdpEndpoint {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if self.mode != proxySlotUdpEnabled {
+	if self.mode == proxySlotUdpTcpOnly {
 		return nil
 	}
 	self.mode = proxySlotUdpTcpOnly
@@ -309,10 +406,11 @@ func (self *proxySlotUdp) setTcpOnly(cause error) []*slotUdpEndpoint {
 		endpoints = append(endpoints, endpoint)
 	}
 	clear(self.endpoints)
+	clear(self.unproven)
 	return endpoints
 }
 
-// Sets the mode a check came to, reporting whether it changed.
+// setMode sets the mode a check came to, reporting whether it changed.
 func (self *proxySlotUdp) setMode(mode proxySlotUdpMode, verdict proxyUDPStatus, cause error) bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -320,6 +418,10 @@ func (self *proxySlotUdp) setMode(mode proxySlotUdpMode, verdict proxyUDPStatus,
 		self.lastCause = cause
 	}
 	self.verdict = verdict
+	if mode == proxySlotUdpEnabled {
+		// every flow carried so far is proven by the check
+		clear(self.unproven)
+	}
 	if self.mode == mode {
 		return false
 	}
@@ -327,21 +429,12 @@ func (self *proxySlotUdp) setMode(mode proxySlotUdpMode, verdict proxyUDPStatus,
 	return true
 }
 
-// run checks the proxy when a flow needs it, carries udp while the verdict
-// admits it, and checks again after a failure that may pass later.
+// run checks the proxy from slot start, carries udp while a check passes, and
+// checks again on the backoff after a failure.
 func (self *proxySlotUdp) run() {
 	defer close(self.done)
-	reprobeTimeout := self.settings.ReprobeTimeout
-	// the wait before the next check, which doubles up to the cap;
-	// non-positive checks no more
-	nextReprobeTimeout := func() time.Duration {
-		timeout := reprobeTimeout
-		if timeout < self.settings.ReprobeMaxTimeout {
-			reprobeTimeout = min(2*timeout, self.settings.ReprobeMaxTimeout)
-		}
-		return timeout
-	}
-	// false when the slot ends, or when it checks no more
+	backoff := newProxySlotUdpBackoff(self.settings)
+	// false when the slot ends
 	wait := func(timeout time.Duration) bool {
 		if timeout <= 0 {
 			<-self.ctx.Done()
@@ -354,98 +447,77 @@ func (self *proxySlotUdp) run() {
 			return true
 		}
 	}
-	waitForDemand := func() bool {
-		select {
-		case <-self.ctx.Done():
-			return false
-		case <-self.demand:
-			return true
-		}
-	}
 
-	// the wait before the next check of a slot that carries tcp only; 0 means
-	// the refusal holds and only a restart asks again
-	tcpOnlyWait := time.Duration(0)
-
-	// applyVerdict is what a verdict means for the slot. announce is false for
-	// a check that repeats the verdict the slot already had.
+	// applyVerdict is what a check's answer means for the slot. announce is
+	// false for a check that repeats the verdict the slot already had.
 	applyVerdict := func(result proxyUDPResult, announce bool) {
 		if proxyUDPAllowsUdp(result.Status) {
 			changed := self.setMode(proxySlotUdpEnabled, result.Status, nil)
-			reprobeTimeout = self.settings.ReprobeTimeout
+			backoff.reset()
 			if announce || changed {
 				self.notify(proxySlotUdpEnabled, nil, 0)
 			}
 			return
 		}
-		timeout := nextReprobeTimeout()
-		if proxyUDPRefusalHolds(result) {
-			// asked again only by a restart
-			timeout = 0
+		// a failed check opens the circuit, and every association it carried
+		// goes with it
+		endpoints := self.setTcpOnly(result.Err)
+		for _, endpoint := range endpoints {
+			endpoint.Close()
 		}
-		tcpOnlyWait = timeout
+		timeout := backoff.next(socks5UdpRefusalHolds(result.Err))
 		// a verdict restored from the persisted state carries no error
 		cause := result.Err
 		if cause == nil {
 			cause = errProxySlotUdpTcpOnly
 		}
 		changed := self.setMode(proxySlotUdpTcpOnly, result.Status, cause)
-		if announce || changed || timeout <= 0 {
-			self.notify(proxySlotUdpTcpOnly, cause, max(0, timeout))
+		if announce || changed {
+			self.notify(proxySlotUdpTcpOnly, cause, timeout)
 		}
 	}
 
-	// a verdict already remembered for the proxy is used without a check, so a
-	// proxy the h3 gate already probed at launch carries udp at once
-	checkDue := false
-	if result, ok := self.store.cached(self.proxySettings.Key()); ok && self.store.fresh(self.proxySettings.Key(), time.Now()) {
-		applyVerdict(result, true)
+	// the first check starts at slot start, spread across the fleet
+	if firstProbeWait := proxySlotUdpJitter(self.settings.FirstProbeJitter); 0 < firstProbeWait {
+		if !wait(firstProbeWait) {
+			return
+		}
 	}
-
+	// the first check may answer from the store's own window; every retry after
+	// a failure asks the proxy again
+	force := false
 	for {
-		if checkDue {
-			// the check runs in this goroutine, never in a flow's
-			result := self.store.Check(self.ctx, self.proxySettings, time.Now())
-			if self.ctx.Err() != nil {
-				return
-			}
-			applyVerdict(result, true)
-			checkDue = false
-			continue
+		// the check runs in this goroutine, never in a flow's
+		checkCtx := self.ctx
+		if force {
+			checkCtx = withForceCheck(self.ctx)
 		}
-		mode, _ := self.currentMode()
-		switch mode {
-		case proxySlotUdpEnabled:
+		force = true
+		result := self.store.Check(checkCtx, self.proxySettings, time.Now())
+		if self.ctx.Err() != nil {
+			return
+		}
+		applyVerdict(result, true)
+		if proxyUDPAllowsUdp(result.Status) {
 			// udp is carried: wait for the slot to end, or for an association
-			// to fail and make the slot tcp only
+			// to fail and open the circuit
 			var cause error
 			select {
 			case <-self.ctx.Done():
 				return
 			case cause = <-self.failures:
 			}
-			// endpointFailed made the slot tcp only
-			self.store.invalidate(self.proxySettings.Key())
-			timeout := nextReprobeTimeout()
-			tcpOnlyWait = timeout
-			self.notify(proxySlotUdpTcpOnly, cause, max(0, timeout))
+			// endpointFailed opened the circuit
+			timeout := backoff.next(false)
+			self.notify(proxySlotUdpTcpOnly, cause, timeout)
 			if !wait(timeout) {
 				return
 			}
-			checkDue = true
-		case proxySlotUdpTcpOnly:
-			// a cached verdict, or one already reported: wait it out, then
-			// ask again
-			if !wait(tcpOnlyWait) {
-				return
-			}
-			checkDue = true
-		default:
-			// the first flow of a proxy with no verdict asks for one
-			if !waitForDemand() {
-				return
-			}
-			checkDue = true
+			continue
+		}
+		// the circuit is open: wait out this failure's ladder step
+		if !wait(backoff.next(socks5UdpRefusalHolds(result.Err))) {
+			return
 		}
 	}
 }
@@ -456,8 +528,8 @@ func (self *proxySlotUdp) notify(mode proxySlotUdpMode, cause error, retry time.
 	}
 }
 
-// Ends the check and every association of the slot, and refuses the endpoint
-// from now on.
+// close ends the check and every association of the slot, and refuses the
+// endpoint from now on.
 func (self *proxySlotUdp) close() {
 	self.cancel()
 	<-self.done
@@ -470,6 +542,7 @@ func (self *proxySlotUdp) close() {
 			endpoints = append(endpoints, endpoint)
 		}
 		clear(self.endpoints)
+		clear(self.unproven)
 		return endpoints
 	}()
 	for _, endpoint := range endpoints {
@@ -484,21 +557,16 @@ func proxyUDPAllowsUdp(status proxyUDPStatus) bool {
 	return status == proxyUDPOK || status == proxyUDPUnknown
 }
 
-// proxyUDPRefusalHolds is whether asking the proxy again gets the same answer:
-// a refusal that names the command, the address type, the proxy's rules or the
-// credentials. A silent relay, a timeout or a dropped association may pass.
-func proxyUDPRefusalHolds(result proxyUDPResult) bool {
-	return result.Status == proxyUDPNoRelay && socks5UdpRefusalHolds(result.Err)
-}
-
 // slotUdpEndpoint is one flow's udp endpoint through the slot's proxy. Its
 // socks5 association is set up on the first read or write, so opening it never
 // contacts the proxy; an endpoint closed unused never reaches it. It lives on
-// the slot's context, and its association lives exactly as long as its control
-// connection.
+// the owner's dial context, and its association lives exactly as long as its
+// control connection.
 type slotUdpEndpoint struct {
 	ctx           context.Context
 	proxySettings *connect.ProxySettings
+	// the bound of the association's setup; 0 uses proxiedUdpRelayDialTimeout
+	setupTimeout time.Duration
 	// told once when the association fails to set up or drops, not when the
 	// endpoint is closed on purpose; nil for none
 	onFailure func(error)
@@ -520,10 +588,14 @@ type slotUdpEndpoint struct {
 	stopContextClose func() bool
 }
 
-func newSlotUdpEndpoint(ctx context.Context, proxySettings *connect.ProxySettings, onFailure func(error), onClose func()) *slotUdpEndpoint {
+func newSlotUdpEndpoint(ctx context.Context, proxySettings *connect.ProxySettings, setupTimeout time.Duration, onFailure func(error), onClose func()) *slotUdpEndpoint {
+	if setupTimeout <= 0 {
+		setupTimeout = proxiedUdpRelayDialTimeout
+	}
 	return &slotUdpEndpoint{
 		ctx:           ctx,
 		proxySettings: proxySettings,
+		setupTimeout:  setupTimeout,
 		onFailure:     onFailure,
 		onClose:       onClose,
 	}
@@ -544,7 +616,7 @@ func (self *slotUdpEndpoint) setup() (net.PacketConn, error) {
 		}
 		// the association's connect and handshake are bounded, as the stream
 		// path bounds its proxy dials
-		ctx, cancel := context.WithTimeout(self.ctx, proxiedUdpRelayDialTimeout)
+		ctx, cancel := context.WithTimeout(self.ctx, self.setupTimeout)
 		defer cancel()
 		packetConn, err := dialSocks5UDPNotify(
 			ctx,
@@ -684,7 +756,7 @@ func reportProxySlotUdp(output *providerDiagnostics, index uint64, proxySettings
 			output.observe(providerProxyUdpEnabled, index, true, nil, 0, nil)
 		}
 	case proxySlotUdpTcpOnly:
-		next := "a restart of the provider checks the proxy again"
+		next := "the proxy is checked again"
 		if 0 < retry {
 			next = fmt.Sprintf("the proxy is checked again in %s", retry)
 		}
