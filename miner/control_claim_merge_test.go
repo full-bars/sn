@@ -1,7 +1,9 @@
 package miner
 
 import (
+	"fmt"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -187,6 +189,134 @@ func TestRefusalArchiveIsIdempotentAcrossAPersistRetry(t *testing.T) {
 	}
 	if v, ok := state.get("proxy_url_max"); !ok || v != "7" {
 		t.Fatalf("value after the committed retry = %q (%v), want 7", v, ok)
+	}
+}
+
+// A delete that fails leaves a receipted claimed file. The next merge must
+// remove it without applying it again: the receipt is the proof it landed.
+func TestClaimDeleteFailureLeavesAReceiptedFileTheNextMergeRemoves(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("URNETWORK_STATE_DIR", dir)
+	writeQueueFile(t, dir, `[{"op":"set","key":"proxy_url_max","value":"7"}]`)
+
+	attempts := 0
+	controlClaimStageHook = func(stage string, claim *controlClaimFile) error {
+		if stage == controlClaimBeforeDelete {
+			attempts++
+			return os.ErrPermission
+		}
+		return nil
+	}
+	t.Cleanup(func() { controlClaimStageHook = nil })
+
+	state := newControlState()
+	if applied := mergePendingControlOverrides(state); len(applied) != 1 {
+		t.Fatalf("applied = %+v, want the queued op", applied)
+	}
+	if attempts != 1 {
+		t.Fatalf("delete injection ran %d times, want 1", attempts)
+	}
+	claimPath := onlyClaimPath(t, dir)
+
+	// The value and the receipt are durable, so a restart deletes the file
+	// instead of replaying it.
+	controlClaimStageHook = nil
+	restarted, err := loadControlState()
+	if err != nil {
+		t.Fatalf("loadControlState: %v", err)
+	}
+	if v, ok := restarted.get("proxy_url_max"); !ok || v != "7" {
+		t.Fatalf("persisted value = %q (%v), want 7", v, ok)
+	}
+	if applied := mergePendingControlOverrides(restarted); len(applied) != 0 {
+		t.Fatalf("restart replayed the receipted batch: %+v", applied)
+	}
+	if _, err := os.Stat(claimPath); !os.IsNotExist(err) {
+		t.Fatalf("receipted claimed file survived the restart merge: %v", err)
+	}
+	if receipts := restarted.claimReceipts(); receipts != nil && len(receipts.Receipts) != 0 {
+		t.Fatalf("receipt for a removed file was kept in memory: %+v", receipts)
+	}
+}
+
+// No more than maxLiveControlClaims claimed files may be live at once; at the
+// bound the merge refuses to claim and leaves the fresh queue where it is.
+func TestClaimBoundOfEightRefusesANewClaim(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("URNETWORK_STATE_DIR", dir)
+	queue := writeQueueFile(t, dir, `[{"op":"set","key":"proxy_url_max","value":"7"}]`)
+	for seq := 1; seq <= maxLiveControlClaims; seq++ {
+		id := fmt.Sprintf("%032x", seq)
+		if err := os.WriteFile(controlClaimPath(dir, uint64(seq), id), []byte("[]"), 0o600); err != nil {
+			t.Fatalf("write claim %d: %v", seq, err)
+		}
+	}
+	if _, err := claimControlQueue(queue, nil); err == nil {
+		t.Fatal("claimed a batch at the bound of live claimed files")
+	} else if !strings.Contains(err.Error(), "bound of 8") {
+		t.Fatalf("refusal does not name the bound: %v", err)
+	}
+	if _, err := os.Stat(queue); err != nil {
+		t.Fatalf("the fresh queue was moved at the bound: %v", err)
+	}
+
+	// Below the bound the reason is the ordering invariant, not the bound.
+	if err := os.Remove(controlClaimPath(dir, 8, fmt.Sprintf("%032x", 8))); err != nil {
+		t.Fatalf("remove claim: %v", err)
+	}
+	if _, err := claimControlQueue(queue, nil); err == nil {
+		t.Fatal("claimed a batch while an older claimed file remained")
+	} else if !strings.Contains(err.Error(), "older claimed queue files remain") {
+		t.Fatalf("refusal does not name the older claim: %v", err)
+	}
+}
+
+// A receipt is kept exactly as long as its claimed file exists. Once the file is
+// gone the high-water mark alone keeps the sequence monotonic, so the receipt is
+// dropped and the envelope cannot grow with every batch ever applied.
+func TestClaimReceiptsAreKeptOnlyWhileTheFileExists(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("URNETWORK_STATE_DIR", dir)
+	const idLive = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const idGone = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	if err := os.WriteFile(controlClaimPath(dir, 1, idLive), []byte("[]"), 0o600); err != nil {
+		t.Fatalf("write live claim: %v", err)
+	}
+	state := newControlState()
+	state.appliedClaims = &controlAppliedClaims{
+		HighWater: 2,
+		Receipts:  []controlClaimReceipt{{Seq: 1, ID: idLive}, {Seq: 2, ID: idGone}},
+	}
+	if dropped := state.pruneClaimReceipts(dir); dropped != 1 {
+		t.Fatalf("pruned %d receipts, want only the one whose file is gone", dropped)
+	}
+	if receipts := state.claimReceipts(); len(receipts.Receipts) != 1 || receipts.Receipts[0].ID != idLive {
+		t.Fatalf("receipts after the prune = %+v, want only the live file's", receipts)
+	}
+
+	// The merge commits nothing here, but it removes the receipted live file
+	// and its receipt with it.
+	if applied := mergePendingControlOverrides(state); len(applied) != 0 {
+		t.Fatalf("merge applied %+v, want nothing", applied)
+	}
+	if receipts := state.claimReceipts(); receipts != nil && len(receipts.Receipts) != 0 {
+		t.Fatalf("receipts after the file was removed = %+v, want none", receipts)
+	}
+	if claims, err := listControlClaims(dir); err != nil || len(claims) != 0 {
+		t.Fatalf("claimed files = %+v (err %v), want none", claims, err)
+	}
+	if err := state.persist(); err != nil {
+		t.Fatalf("persist: %v", err)
+	}
+	reloaded, err := loadControlState()
+	if err != nil {
+		t.Fatalf("loadControlState: %v", err)
+	}
+	if reloaded.appliedClaims == nil || reloaded.appliedClaims.HighWater != 2 {
+		t.Fatalf("high-water after the prune = %+v, want 2", reloaded.appliedClaims)
+	}
+	if len(reloaded.appliedClaims.Receipts) != 0 {
+		t.Fatalf("persisted receipts = %+v, want none", reloaded.appliedClaims.Receipts)
 	}
 }
 
