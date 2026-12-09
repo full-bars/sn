@@ -12,6 +12,7 @@ import (
 
 	"github.com/urfoundation/sn/ss58"
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sdk"
 )
 
 // mockSnStatusAPI is a test double that returns pre-configured API responses.
@@ -19,8 +20,13 @@ type mockSnStatusAPI struct {
 	ranking *NetworkRankingResult
 	epoch   *connect.SnEpochResult
 	claim   *connect.SnPoolClaimResult
+	wallet  *sdk.SnGetWalletResult
+	// walletErr makes the wallet consent read fail.
+	walletErr error
 	// Track calls for assertions
 	byJwt string
+	// walletCalls counts the consent reads.
+	walletCalls int
 }
 
 func (m *mockSnStatusAPI) SetByJwt(jwt string) { m.byJwt = jwt }
@@ -41,6 +47,17 @@ func (m *mockSnStatusAPI) SnPoolClaimSync(args *connect.SnPoolClaimArgs) (*conne
 		return nil, fmt.Errorf("pool claim: 500 Internal Server Error")
 	}
 	return m.claim, nil
+}
+
+func (m *mockSnStatusAPI) SnGetWalletSyncWithContext(context.Context) (*sdk.SnGetWalletResult, error) {
+	m.walletCalls += 1
+	if m.walletErr != nil {
+		return nil, m.walletErr
+	}
+	if m.wallet == nil {
+		return &sdk.SnGetWalletResult{}, nil
+	}
+	return m.wallet, nil
 }
 
 func TestFetchSnStatus_MockEndpoints(t *testing.T) {
