@@ -147,6 +147,49 @@ func TestMergeFailedPersistRollsBackValuesAndReceipts(t *testing.T) {
 	}
 }
 
+// The archive is keyed by (claim id, index) and written before the persist, so
+// a batch that archives and then fails to persist is retried without appending
+// its refusals twice.
+func TestRefusalArchiveIsIdempotentAcrossAPersistRetry(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("URNETWORK_STATE_DIR", dir)
+	writeQueueFile(t, dir,
+		`[{"op":"set","key":"proxy_url_max","value":"7"},{"op":"set","key":"h3","value":"auto"}]`)
+	statePathAsDir := dir + "/provider_state.json"
+	if err := os.Mkdir(statePathAsDir, 0o700); err != nil {
+		t.Fatalf("plant state path directory: %v", err)
+	}
+
+	state := newControlState()
+	mergePendingControlOverrides(state)
+	recorded := readRejectedArchive(t, dir)
+	if len(recorded) != 1 || recorded[0].Key != "h3" || recorded[0].Index != 1 || recorded[0].ClaimID == "" {
+		t.Fatalf("archive after the failed persist = %+v, want the one h3 refusal keyed by claim and index", recorded)
+	}
+	if claims, err := listControlClaims(dir); err != nil || len(claims) != 1 {
+		t.Fatalf("claimed files after the failed persist = %+v (err %v), want the batch kept", claims, err)
+	}
+
+	// The retry archives the same batch again. The entry must not double.
+	if err := os.Remove(statePathAsDir); err != nil {
+		t.Fatalf("remove planted state path: %v", err)
+	}
+	mergePendingControlOverrides(state)
+	recorded = readRejectedArchive(t, dir)
+	if len(recorded) != 1 {
+		t.Fatalf("archive after the retry = %+v, want the single entry", recorded)
+	}
+	if recorded[0].ClaimID == "" || recorded[0].Index != 1 {
+		t.Fatalf("archive entry lost its claim identity: %+v", recorded[0])
+	}
+	if claims, err := listControlClaims(dir); err != nil || len(claims) != 0 {
+		t.Fatalf("claimed files after the committed retry = %+v (err %v), want none", claims, err)
+	}
+	if v, ok := state.get("proxy_url_max"); !ok || v != "7" {
+		t.Fatalf("value after the committed retry = %q (%v), want 7", v, ok)
+	}
+}
+
 // Claimed files are applied in sequence order, not in readdir or name order,
 // and the fresh queue is claimed and applied last. An operator's two batches
 // therefore land in the order the commands were accepted.
