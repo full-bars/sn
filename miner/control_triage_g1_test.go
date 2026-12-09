@@ -151,8 +151,11 @@ func TestTriageG1PlanDoesNotRetainLandedClaimOps(t *testing.T) {
 // blocking.
 func TestTriageG1UnreadableUnreceiptedClaimStillBlocks(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.Mkdir(controlClaimPath(dir, 1, triageG1ID), 0o700); err != nil {
-		t.Fatal(err)
+	// A symlink that points at itself cannot be opened, whoever runs the test.
+	// A directory would not do: the claim scan skips those on purpose.
+	claimPath := controlClaimPath(dir, 1, triageG1ID)
+	if err := os.Symlink(filepath.Base(claimPath), claimPath); err != nil {
+		t.Skipf("no symlinks here: %v", err)
 	}
 	queue := writeQueueFile(t, dir, `[{"op":"set","key":"node_name","value":"x"}]`)
 	if _, err := claimControlQueue(queue, nil, nil); err == nil {
