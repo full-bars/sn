@@ -14,6 +14,20 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 
 ---
 
+## Signed operator list: the owner key is pinned in-tree
+
+**Purpose**: record the one deviation in the signed operator list so a future upstream sync keeps it.
+
+**Files changed**: `operatorlist/signature.go`.
+
+**Behavior**:
+- Upstream's `MainnetSigner()` returns `pricesheet.SignerFor(964, 25)`. This fork carries no `demand/` package, so `MainnetSigner()` returns `common.HexToAddress("0x16C372dbBb24cd8473345ab13971E40814C8658F")` directly. The value is the same key and is asserted by `TestMainnetSignerIsThePriceSheetKey`.
+- Everything else in the signed list, the pins, the bound hotkey sign-in and `cli/operatorlist` is upstream's, taken whole. When this fork takes upstream's `demand/` package, switch `MainnetSigner()` back to `pricesheet.SignerFor` and delete the constant.
+
+**How to Identify in New Upstream**: `grep -n "MainnetSigner" operatorlist/signature.go` and compare with upstream's `demand/pricesheet`.
+
+---
+
 ## urnet-docker exec target and help corrections
 
 **Purpose**: Make `urnet-docker exec` honor a container name and correct help statements that the code did not match.
