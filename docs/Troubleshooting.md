@@ -390,12 +390,12 @@ urnet-tools logs | grep -E '\[control\]'
 | :--- | :--- |
 | `⚙️ [control] set <key>=<v> (was <old>)` | Applied live. Nothing more to do. |
 | `⚙️ [control] applied N queued override(s) from <file>: <keys>` | The miner was stopped when you ran the command. The change was queued and applied once when it started (the file is the claimed queue file it came from, which is removed after the values are saved). |
-| `[control] <reason>, leaving <file> in place for inspection` | A claimed queue file could not be proven new, or the queue file is malformed. The provider keeps serving, and a `set` command still lands unless the claim directory itself cannot be listed. Nothing newer is applied over that file. Read the file, then run the command again and remove the file. |
+| `[control] <reason>, leaving <file> in place for inspection` | A claimed queue file could not be proven new, or the queue file is malformed. The provider keeps serving, and a `set` command still lands unless the claim directory itself cannot be listed. Nothing newer is applied over that file. Read the file. It can hold several queued changes, so run each change you still need again before you remove the file. |
 | `⚠️ [control] ... persisted but live apply failed ...` | Saved, and it takes effect on the next restart. The live part failed. |
 | `❌ [control] set <key>=<v> rejected: ...` | Not applied. The message says why. |
 | `❌ [control] set <key>=<v> refused: the control queue <queue file> in state directory <dir> cannot settle this change: the claimed override files cannot be listed ...` | Not applied and not saved. The provider could not list the claim directory, so it cannot prove that no older unapplied claim would replay over this write. Check the permissions on the state directory and the open file limit of the provider process. Read commands keep answering. |
 | `[control] keeping the claimed override files whose refusals are not archived yet: <error>` | The refusal archive cannot be used. The queued values still apply, the claimed files are kept, and one line covers the whole process. Fix or remove `pending_overrides.rejected.json`. A later drain archives the refusals and removes the files. |
-| `[control] rejected queued override (key="<key>" op="<set|clear>"): value too large (max 4096 bytes)` | The queued value is over the 4 KiB cap. Change it to a shorter value and run the command again. |
+| `[control] rejected queued override (key="<key>" op="<set\|clear>"): value too large (max 4096 bytes)` | The queued value is over the 4 KiB cap. Change it to a shorter value and run the command again. |
 | `❌ [control] set <key>=<v> failed to persist, rolled back: ...` | The change could not be stored and was rolled back. |
 
 **No `[control]` line at all** means the miner never got the request. Check that it runs and that its control socket is up. The socket is the sign of life. A PID alone is not enough.
