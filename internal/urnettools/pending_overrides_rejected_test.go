@@ -111,3 +111,13 @@ func TestPrintRejectedOverridesWarningDropsTerminalControls(t *testing.T) {
 		t.Fatalf("the reason is missing from %q", out)
 	}
 }
+
+func TestReadStoredControlValueReportsACorruptStateFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, providerStateFile), []byte(`{"version":2,"values":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok, err := readStoredControlValue(dir, "node_name"); ok || err == nil {
+		t.Fatalf("a corrupt state file read as v=%q ok=%v err=%v, want an error", v, ok, err)
+	}
+}

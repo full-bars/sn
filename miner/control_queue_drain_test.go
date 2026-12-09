@@ -13,6 +13,7 @@ func TestSocketSetDrainsTheQueueBeforeItApplies(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("URNETWORK_STATE_DIR", dir)
 	path := writeQueueFile(t, dir, `[{"op":"set","key":"proxy_url_max","value":"7"}]`)
+	stubControlLiveSideEffect(t)
 
 	state := newControlState()
 	resp := handleControlRequest(state, controlRequest{Cmd: "set", Key: "proxy_url_max", Value: "11"})

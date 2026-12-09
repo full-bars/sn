@@ -19,6 +19,12 @@ const maxProviderStateReadBytes = 32 << 20
 // readFileCapped reads at most max bytes. A longer file is an error, and no
 // more than max+1 bytes are ever held.
 func readFileCapped(path string, max int64) ([]byte, error) {
+	// A FIFO or a device would block the open or the read, so look first.
+	if info, err := os.Stat(path); err != nil {
+		return nil, err
+	} else if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
