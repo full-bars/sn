@@ -1997,6 +1997,23 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		settings.DisablePlatformFamilyTransports = providerDisablesFamilyTransports(proxySettings)
 		settings.KeyMaterial = providerDeviceKeyMaterial(seed, certPem, keyPem, extenderKeySeed)
 		applyProviderMemoryTarget(settings, self.memoryPlan.DeviceMemoryTargetByteCount)
+		// The slot's udp: its proxy's relay while the proxy carries udp, and
+		// tcp only when it does not (proxy_slot_udp.go). It exists only for a
+		// proxied slot, so the direct slot keeps its own sockets and the
+		// extender role it alone can hold.
+		var slotUdp *proxySlotUdp
+		if proxySettings != nil {
+			slotUdp = newProxySlotUdp(
+				proxyCtx,
+				proxySettings,
+				self.proxySlotUdpSettings(),
+				globalProxyUDPCheck,
+				func(mode proxySlotUdpMode, cause error, retry time.Duration) {
+					reportProxySlotUdp(output, index, proxySettings, mode, cause, retry)
+				},
+			)
+			defer slotUdp.close()
+		}
 		// Wrap ProviderDialContextSettings with bandwidth tracking too.
 		// The SDK copies this into its buffer dial paths; only the TCP
 		// DialContext is wrapped, so this counts TCP egress.
@@ -2008,7 +2025,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		// slot gets none, so its H3 keeps the engine's own
 		// wildcard-plus-physical-egress socket. See h3_packet_conn.go.
 		settings.ProviderDialContextSettings = providerSlotDialSettings(
-			self.testEgressDialer, proxySettings, bw, proxyAddr,
+			self.testEgressDialer, proxySettings, bw, proxyAddr, slotUdp,
 		)
 		// The h3 mode reaches this slot's provider carrier as one read: the
 		// policy is built (and the launch row recorded) before

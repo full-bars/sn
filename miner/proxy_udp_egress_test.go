@@ -38,7 +38,7 @@ func proxiedIdentityNatSettings(t *testing.T, proxySettings *connect.ProxySettin
 	previous := globalProxyUDPCheck
 	globalProxyUDPCheck = checkStore
 	t.Cleanup(func() { globalProxyUDPCheck = previous })
-	dialContextSettings := providerSlotDialSettings(nil, proxySettings, &bandwidth.ProxyBandwidth{}, proxySettings.Address)
+	dialContextSettings := providerSlotDialSettings(nil, proxySettings, &bandwidth.ProxyBandwidth{}, proxySettings.Address, testSlotUdp(t, proxySettings))
 	localUserNatSettings := connect.DefaultLocalUserNatSettings()
 	localUserNatSettings.TcpBufferSettings.ProxySettings = proxySettings
 	localUserNatSettings.TcpBufferSettings.DialContextSettings = dialContextSettings
@@ -58,6 +58,65 @@ func waitForAssociations(t *testing.T, server *fakeSocks5, want int64) {
 	}
 }
 
+// waitForControls waits for the proxy to stop serving every control
+// connection, which is how a test sees that a closed endpoint closed its
+// association on the proxy.
+func waitForControls(t *testing.T, server *fakeSocks5, want int64) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for server.controls.Load() != want {
+		if time.Now().After(deadline) {
+			t.Fatalf("open control connections = %d, want %d", server.controls.Load(), want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// An endpoint closed while its association is still being set up closes the
+// association it just opened instead of keeping it: the proxy's control
+// connection ends and the write that started the setup fails closed.
+func TestProxiedIdentityUdpCloseDuringSetupLeavesNoAssociation(t *testing.T) {
+	gate := make(chan struct{})
+	var gateOnce sync.Once
+	releaseGate := func() { gateOnce.Do(func() { close(gate) }) }
+	t.Cleanup(releaseGate)
+	assocRequested := make(chan struct{}, 1)
+	server := startFakeSocks5With(t, &fakeSocks5{
+		assocRequest: assocRequested,
+		assocGate:    gate,
+	})
+	proxySettings := &connect.ProxySettings{Network: "tcp", Address: server.address()}
+	endpoint := newSlotUdpEndpoint(context.Background(), proxySettings, 10*time.Second, nil, nil)
+
+	result := make(chan error, 1)
+	go func() {
+		_, err := endpoint.WriteTo([]byte("ping"), &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9})
+		result <- err
+	}()
+	select {
+	case <-assocRequested:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the endpoint never asked the proxy for an association")
+	}
+
+	// the endpoint is closed while the proxy holds its ASSOCIATE reply
+	endpoint.Close()
+	releaseGate()
+
+	select {
+	case err := <-result:
+		if !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("write error = %v, want net.ErrClosed", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the write never returned")
+	}
+	// the association the setup opened went with the endpoint
+	waitForControls(t, server, 0)
+	waitForAssociations(t, server, 0)
+	endpoint.Close()
+}
+
 func TestProxiedIdentityClientUdpGoesThroughTheProxyRelay(t *testing.T) {
 	server := startFakeSocks5(t, "", "", false)
 	echo, seen := startEchoUdp(t)
@@ -71,11 +130,11 @@ func TestProxiedIdentityClientUdpGoesThroughTheProxyRelay(t *testing.T) {
 		t.Fatalf("udp dial through the proxied identity: %v", err)
 	}
 	defer conn.Close()
-	relayPort := server.waitRelayPort(t)
 
 	if _, err := conn.Write([]byte("ping")); err != nil {
 		t.Fatalf("write: %v", err)
 	}
+	relayPort := server.waitRelayPort(t)
 	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	buffer := make([]byte, 1500)
 	n, err := conn.Read(buffer)
@@ -130,7 +189,7 @@ func TestProxiedIdentityTcpKeepsTheConnectPath(t *testing.T) {
 // The direct identity keeps the engine's own udp socket: no proxy, no dial
 // settings from the slot.
 func TestDirectIdentityUdpSettingsAreUntouched(t *testing.T) {
-	if settings := providerSlotDialSettings(nil, nil, nil, ""); settings != nil && settings.PacketDial != nil {
+	if settings := providerSlotDialSettings(nil, nil, nil, "", nil); settings != nil && settings.PacketDial != nil {
 		t.Fatalf("the direct identity got a proxy udp dial")
 	}
 }
@@ -193,11 +252,14 @@ func TestProxiedIdentityUdpAssociationRefusedIsNotAHostSocket(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	conn, err := natSettings.UdpBufferSettings.DialContext(ctx, "udp", echo.LocalAddr().String())
-	if err == nil {
-		conn.Close()
-		t.Fatalf("got a conn although the proxy refused UDP ASSOCIATE")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
 	}
-	if !strings.Contains(err.Error(), "relay dial failed") {
+	defer conn.Close()
+	// the dial does not touch the proxy; the flow's first datagram does
+	if _, err := conn.Write([]byte("ping")); err == nil {
+		t.Fatalf("the write succeeded although the proxy refused UDP ASSOCIATE")
+	} else if !strings.Contains(err.Error(), "relay dial failed") {
 		t.Fatalf("err = %v, want a relay dial failure", err)
 	}
 	select {
@@ -224,6 +286,9 @@ func TestProxiedIdentityUdpCloseEndsTheAssociation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
+	if _, err := conn.Write([]byte("ping")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
 	server.waitRelayPort(t)
 	waitForAssociations(t, server, 1)
 	conn.Close()
@@ -233,48 +298,19 @@ func TestProxiedIdentityUdpCloseEndsTheAssociation(t *testing.T) {
 	}
 }
 
-// A canceled flow context ends the dial promptly, whether it is waiting for the
-// udp check or in the proxy handshake, and leaves no connection behind.
+// A canceled flow context ends the dial promptly and leaves no connection
+// behind, and a flow canceled while its association is being set up takes that
+// association down with it.
 func TestProxiedIdentityUdpCanceledDialJoins(t *testing.T) {
-	t.Run("waiting for the check", func(t *testing.T) {
-		started := make(chan struct{})
-		release := make(chan struct{})
-		t.Cleanup(func() { close(release) })
-		checkStore := newProxyUDPCheckStore(func(ctx context.Context, _ *connect.ProxySettings) proxyUDPResult {
-			close(started)
-			select {
-			case <-ctx.Done():
-			case <-release:
-			}
-			return proxyUDPResult{Status: proxyUDPNoRelay}
-		})
+	t.Run("canceled before it dials", func(t *testing.T) {
 		server := startFakeSocks5(t, "", "", false)
 		proxySettings := &connect.ProxySettings{Network: "tcp", Address: server.address()}
-		natSettings := proxiedIdentityNatSettings(t, proxySettings, checkStore)
+		natSettings := proxiedIdentityNatSettings(t, proxySettings, stubUdpCheckStore(proxyUDPOK))
 
 		ctx, cancel := context.WithCancel(context.Background())
-		result := make(chan error, 1)
-		go func() {
-			conn, err := natSettings.UdpBufferSettings.DialContext(ctx, "udp", "192.0.2.1:53")
-			if conn != nil {
-				conn.Close()
-			}
-			result <- err
-		}()
-		select {
-		case <-started:
-		case <-time.After(5 * time.Second):
-			cancel()
-			t.Fatalf("the dial never asked for the udp check")
-		}
 		cancel()
-		select {
-		case err := <-result:
-			if !errors.Is(err, context.Canceled) {
-				t.Fatalf("err = %v, want context.Canceled", err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatalf("the dial did not return after cancel")
+		if _, err := natSettings.UdpBufferSettings.DialContext(ctx, "udp", "192.0.2.1:53"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
 		}
 		if got := server.accepts.Load(); got != 0 {
 			t.Fatalf("a canceled flow connected to the proxy %d times", got)
@@ -304,18 +340,23 @@ func TestProxiedIdentityUdpCanceledDialJoins(t *testing.T) {
 		natSettings := proxiedIdentityNatSettings(t, proxySettings, stubUdpCheckStore(proxyUDPOK))
 
 		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		conn, err := natSettings.UdpBufferSettings.DialContext(ctx, "udp", "192.0.2.1:53")
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		defer conn.Close()
+		// the flow's first datagram sets the association up, and it never
+		// finishes against this proxy
 		result := make(chan error, 1)
 		go func() {
-			conn, err := natSettings.UdpBufferSettings.DialContext(ctx, "udp", "192.0.2.1:53")
-			if conn != nil {
-				conn.Close()
-			}
+			_, err := conn.Write([]byte("ping"))
 			result <- err
 		}()
 		select {
 		case <-accepted:
 		case <-time.After(5 * time.Second):
-			t.Fatalf("the dial never reached the proxy")
+			t.Fatalf("the flow never reached the proxy")
 		}
 		cancel()
 		select {
@@ -324,7 +365,7 @@ func TestProxiedIdentityUdpCanceledDialJoins(t *testing.T) {
 				t.Fatalf("err = %v, want context.Canceled", err)
 			}
 		case <-time.After(5 * time.Second):
-			t.Fatalf("the dial did not return after cancel")
+			t.Fatalf("the flow did not return after cancel")
 		}
 		select {
 		case <-controlClosed:
@@ -354,10 +395,12 @@ func TestProxiedIdentityUdpReadsOnlyTheDestination(t *testing.T) {
 		t.Fatalf("dial: %v", err)
 	}
 	defer conn.Close()
-	relayPort := server.waitRelayPort(t)
 
 	// teach the relay its client, then have another host write to the relay
-	conn.Write([]byte("first"))
+	if _, err := conn.Write([]byte("first")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	relayPort := server.waitRelayPort(t)
 	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	buffer := make([]byte, 1500)
 	if _, err := conn.Read(buffer); err != nil {
@@ -501,90 +544,140 @@ func TestProxiedIdentityUdpRefusesIpv6Fast(t *testing.T) {
 	}
 }
 
-// The check result is remembered for the identity even when the flow that
-// started it stopped waiting, so the next flow does not start over.
-func TestProxiedIdentityUdpCheckOutlivesTheFlow(t *testing.T) {
+// The check starts at slot start and the slot carries flows optimistically
+// until it answers. A check that fails opens the circuit: the flows it carried
+// are closed and new flows are refused at once, never from a host socket.
+func TestProxiedIdentityUdpOptimisticWindowClosesOnAFailedCheck(t *testing.T) {
 	probes := atomic.Int64{}
 	release := make(chan struct{})
-	var releaseOnce sync.Once
-	releaseProbe := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(releaseProbe)
+	started := make(chan struct{})
+	var startedOnce sync.Once
 	checkStore := newProxyUDPCheckStore(func(ctx context.Context, _ *connect.ProxySettings) proxyUDPResult {
 		probes.Add(1)
+		startedOnce.Do(func() { close(started) })
 		<-release
 		return proxyUDPResult{Status: proxyUDPNoRelay}
 	})
+	previous := globalProxyUDPCheck
+	globalProxyUDPCheck = checkStore
+	t.Cleanup(func() { globalProxyUDPCheck = previous })
 	server := startFakeSocks5(t, "", "", false)
+	echo, _ := startEchoUdp(t)
 	proxySettings := &connect.ProxySettings{Network: "tcp", Address: server.address()}
-	natSettings := proxiedIdentityNatSettings(t, proxySettings, checkStore)
+	clock := newSlotUdpTestClock()
+	settings := testProxySlotUdpSettings()
+	settings.After = clock.After
+	reports, report := slotUdpReports()
+	slotUdp := newTestSlotUdpWith(t, proxySettings, settings, checkStore, report)
+	udpSettings := proxiedUdpSettingsWithSlotUdp(t, proxySettings, slotUdp)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	if _, err := natSettings.UdpBufferSettings.DialContext(ctx, "udp", "192.0.2.1:53"); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("err = %v, want the flow's own deadline", err)
+	// no answer yet: the flow is carried
+	conn, err := udpSettings.DialContext(context.Background(), "udp", echo.LocalAddr().String())
+	if err != nil {
+		t.Fatalf("an optimistic flow was refused: %v", err)
 	}
-	releaseProbe()
-	deadline := time.Now().Add(5 * time.Second)
-	for checkStore.size() != 1 || checkStore.Check(context.Background(), proxySettings, time.Now()).Status != proxyUDPNoRelay {
-		if time.Now().After(deadline) {
-			t.Fatalf("the check result was not remembered")
-		}
-		time.Sleep(10 * time.Millisecond)
+	defer conn.Close()
+	if _, err := conn.Write([]byte("ping")); err != nil {
+		t.Fatalf("write: %v", err)
 	}
-	if _, err := natSettings.UdpBufferSettings.DialContext(context.Background(), "udp", "192.0.2.1:53"); !errors.Is(err, errProxiedUdpNoRelay) {
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the slot never probed its proxy")
+	}
+
+	// the check fails: the circuit opens and the carried flow is closed
+	close(release)
+	if report := nextSlotUdpReport(t, reports); report.mode != proxySlotUdpTcpOnly {
+		t.Fatalf("mode = %s after a failed check, want tcp-only", report.mode)
+	}
+	if mode, _ := slotUdp.currentMode(); mode != proxySlotUdpTcpOnly {
+		t.Fatalf("mode = %s after a failed check, want tcp-only", mode)
+	}
+	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := conn.Read(make([]byte, 64)); err == nil {
+		t.Fatalf("a flow survived the circuit opening")
+	}
+	if _, err := udpSettings.DialContext(context.Background(), "udp", echo.LocalAddr().String()); !errors.Is(err, errProxiedUdpNoRelay) {
 		t.Fatalf("err = %v, want the remembered no-relay", err)
 	}
 	if probes.Load() != 1 {
-		t.Fatalf("probes = %d, want the one check reused", probes.Load())
+		t.Fatalf("probes = %d, want the one check", probes.Load())
 	}
 }
 
-// A burst of flows on an identity whose check is still running shares one
-// detached check instead of starting one each.
-func TestProxiedIdentityUdpBurstSharesOneCheck(t *testing.T) {
+// A burst of flows on a slot whose check has not answered is carried only up to
+// the optimistic cap: each carried flow holds a TCP connection on the proxy, so
+// the rest are refused at once, and the slot still runs one check.
+func TestProxiedIdentityUdpOptimisticBurstIsCapped(t *testing.T) {
 	probes := atomic.Int64{}
 	release := make(chan struct{})
+	started := make(chan struct{})
+	var startedOnce sync.Once
 	checkStore := newProxyUDPCheckStore(func(ctx context.Context, _ *connect.ProxySettings) proxyUDPResult {
 		probes.Add(1)
+		startedOnce.Do(func() { close(started) })
 		<-release
 		return proxyUDPResult{Status: proxyUDPNoRelay}
 	})
+	previous := globalProxyUDPCheck
+	globalProxyUDPCheck = checkStore
+	t.Cleanup(func() { globalProxyUDPCheck = previous })
 	server := startFakeSocks5(t, "", "", false)
+	echo, _ := startEchoUdp(t)
 	proxySettings := &connect.ProxySettings{Network: "tcp", Address: server.address()}
-	natSettings := proxiedIdentityNatSettings(t, proxySettings, checkStore)
+	clock := newSlotUdpTestClock()
+	settings := testProxySlotUdpSettings()
+	settings.After = clock.After
+	reports, report := slotUdpReports()
+	slotUdp := newTestSlotUdpWith(t, proxySettings, settings, checkStore, report)
+	udpSettings := proxiedUdpSettingsWithSlotUdp(t, proxySettings, slotUdp)
 
 	const flowCount = 50
 	results := make(chan error, flowCount)
+	conns := make(chan net.Conn, flowCount)
 	for i := 0; i < flowCount; i += 1 {
 		go func() {
-			_, err := natSettings.UdpBufferSettings.DialContext(context.Background(), "udp", "192.0.2.1:53")
+			conn, err := udpSettings.DialContext(context.Background(), "udp", echo.LocalAddr().String())
+			conns <- conn
 			results <- err
 		}()
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for probes.Load() == 0 {
-		if time.Now().After(deadline) {
-			close(release)
-			t.Fatalf("no check started")
+	defer func() {
+		for i := 0; i < flowCount; i += 1 {
+			if conn := <-conns; conn != nil {
+				conn.Close()
+			}
 		}
-		time.Sleep(10 * time.Millisecond)
+	}()
+	carried := 0
+	refused := 0
+	for i := 0; i < flowCount; i += 1 {
+		switch err := <-results; {
+		case err == nil:
+			carried++
+		case errors.Is(err, errProxySlotUdpOptimisticCap):
+			refused++
+		default:
+			t.Fatalf("err = %v, want carried or the optimistic cap", err)
+		}
 	}
-	// let every flow reach the shared run
-	time.Sleep(100 * time.Millisecond)
-	if got := func() int {
-		checkStore.mu.Lock()
-		defer checkStore.mu.Unlock()
-		return len(checkStore.detachedRuns)
-	}(); got != 1 {
-		close(release)
-		t.Fatalf("detached checks in flight = %d, want 1", got)
+	if carried == 0 || carried > proxySlotUdpOptimisticFlowCap {
+		t.Fatalf("carried = %d, want 1..%d", carried, proxySlotUdpOptimisticFlowCap)
+	}
+	if carried+refused != flowCount {
+		t.Fatalf("carried %d + refused %d != %d", carried, refused, flowCount)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("no check started")
 	}
 	close(release)
-	for i := 0; i < flowCount; i += 1 {
-		if err := <-results; !errors.Is(err, errProxiedUdpNoRelay) {
-			t.Fatalf("err = %v, want no-relay", err)
-		}
+	if report := nextSlotUdpReport(t, reports); report.mode != proxySlotUdpTcpOnly {
+		t.Fatalf("mode = %s after a failed check, want tcp-only", report.mode)
 	}
+	// the next check waits on the slot's clock, so no second probe runs here
 	if probes.Load() != 1 {
 		t.Fatalf("probes = %d, want 1", probes.Load())
 	}

@@ -51,6 +51,10 @@ const (
 	providerLegacyImportFallback
 	providerLegacyImportSkipped
 	providerLegacyImportSummary
+	// a proxy slot's udp goes through its proxy (proxy_slot_udp.go)
+	providerProxyUdpEnabled
+	// a proxy slot carries tcp only: its proxy carries no udp now
+	providerProxyUdpTcpOnly
 )
 
 // LegacyImport reports the fork-only automatic import of 3.23-fix saved
@@ -331,6 +335,10 @@ func (self *providerDiagnostics) observeFile(event providerDiagnosticEvent, prov
 		domain, code = "authentication", "network_sign_in_renewal_stopped"
 	case providerNetworkSignInQuarantined:
 		domain, code = "authentication", "network_sign_in_quarantined"
+	case providerProxyUdpEnabled:
+		domain, code = "proxy", "proxy_udp_enabled"
+	case providerProxyUdpTcpOnly:
+		domain, code = "proxy", "proxy_udp_tcp_only"
 	}
 	// Count the failure codes where they are classified. This is the only
 	// producer of the persistent error store (metrics_errors.go): the event
@@ -376,6 +384,9 @@ func (self *providerDiagnostics) observeFile(event providerDiagnosticEvent, prov
 	}
 	if event == providerNetworkTokenRenewalStopped {
 		guidance = "Renewal of the network sign-in in the state directory's jwt stopped; it keeps working until it expires. " + providerNetworkSignInGuidance
+	}
+	if event == providerProxyUdpTcpOnly {
+		guidance = "This proxy slot's proxy carries no UDP now (SOCKS5 UDP ASSOCIATE), so the slot exits TCP only, never from this host's address, and fails the network's UDP checks. A proxy that supports UDP ASSOCIATE carries UDP; an extender needs a direct slot."
 	}
 	if event == providerContractCaptureRequired {
 		guidance = "Restore the approved original contract profile, provider key and prepared source custody. Supply --original-contract-capture and --original-contract-capture-sha256. See miner/PROVIDER-WHOLE-WORK.md."

@@ -27,7 +27,7 @@ func exitNatConnectSettings(t *testing.T, proxySettings *connect.ProxySettings, 
 	t.Cleanup(func() { globalProxyUDPCheck = previous })
 	connectSettings := connect.DefaultClientStrategySettings().ConnectSettings
 	connectSettings.ProxySettings = proxySettings
-	connectSettings.DialContextSettings = providerSlotDialSettings(nil, proxySettings, &bandwidth.ProxyBandwidth{}, proxySettings.Address)
+	connectSettings.DialContextSettings = providerSlotDialSettings(nil, proxySettings, &bandwidth.ProxyBandwidth{}, proxySettings.Address, testSlotUdp(t, proxySettings))
 	return &connectSettings
 }
 

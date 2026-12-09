@@ -31,6 +31,26 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 
 ---
 
+## Proxy slot UDP check runs from slot start, with an optimistic window
+
+**Purpose**: A proxy slot's UDP verdict used to be produced by the flow that needed it, inside the NAT's UDP buffer mutex, and a relay that died after the verdict kept failing every flow for up to 30 minutes. The slot now checks from slot start, carries flows optimistically until the first answer, and opens the circuit the moment a check or an association fails.
+
+**Files changed**: `miner/proxy_slot_udp.go` (new), `miner/socks5_udp.go`, `miner/proxy_udp_check.go`, `miner/proxy_udp_egress.go`, `miner/h3_packet_conn.go`, `miner/run.go`, `miner/provider_diagnostics.go`, `miner/provider_lifecycle.go`.
+
+**Tests changed**: `miner/proxy_slot_udp_test.go` (new), `miner/proxy_slot_udp_demotion_test.go` (new), `miner/proxy_udp_egress_test.go`, `miner/proxy_udp_egress_wiring_test.go`, `miner/proxy_udp_exit_path_test.go`, `miner/h3_packet_conn_test.go`.
+
+**Behavior** (owner decisions, 2026-12-09):
+- **Quick first probe, jittered.** The first check starts at slot start, spread by up to five seconds, so a fleet of hundreds does not probe at one instant. The checks stay bounded by the store's own concurrency limit.
+- **Optimistic window.** Until the first answer the slot carries flows, each association bounded at three seconds, up to four unproven flows per proxy. Past the cap a flow is refused at once. Each unproven flow holds a TCP connection on the proxy, which is what the cap bounds.
+- **Circuit open and close.** A failed check, or an association that fails to set up or drops, makes the slot TCP only at once and closes every association of the slot. Nothing falls back to a socket on this host.
+- **No permanent refusal.** Transient failures wait 10 seconds doubling to 30 minutes; a refusal that names the command or its address type (SOCKS5 reply 0x07 or 0x08) waits 30 minutes doubling to three hours. Both carry jitter. A restart, or a proxy settings change that relaunches the slot, starts the schedule again.
+- **Seams.** The slot manager is both the PacketConnFactory the identity's QUIC and connect's packet endpoint use, and the PacketDial the exit nat's datagram dials take. The direct slot gets neither.
+- **Reporting.** `[proxy][udp] slot=proxy:<host>:<port> udp goes through the proxy` and `... tcp only, no udp: <cause> (the proxy is checked again in <wait>)`, plus the `proxy_udp_enabled` and `proxy_udp_tcp_only` diagnostics records.
+
+**Parity**: the same mechanism is ported to `urnetwork-3.23-fix`, `meso-miner` and `urfoundation/meso-miner`, adapted to their `provider/main.go` slot construction.
+
+---
+
 ## urnet-docker exec target and help corrections
 
 **Purpose**: Make `urnet-docker exec` honor a container name and correct help statements that the code did not match.

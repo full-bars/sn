@@ -186,7 +186,7 @@ func TestH3FactoryLeavesTheDirectSlotAlone(t *testing.T) {
 // proxied slot is built with must carry the factory, and a direct slot's must
 // not — and both must survive the bandwidth wrap, which rebuilds the struct.
 func TestProviderSlotDialSettingsCarriesTheH3FactoryThroughTheWrap(t *testing.T) {
-	direct := providerSlotDialSettings(nil, nil, &bandwidth.ProxyBandwidth{}, "")
+	direct := providerSlotDialSettings(nil, nil, &bandwidth.ProxyBandwidth{}, "", nil)
 	if direct == nil || direct.DialContext == nil {
 		t.Fatal("the direct slot's dial settings were not wrapped")
 	}
@@ -197,7 +197,7 @@ func TestProviderSlotDialSettingsCarriesTheH3FactoryThroughTheWrap(t *testing.T)
 	proxy := newFakeSocks5Proxy(t, fakeUDPRelayWorking, "203.0.113.7", "203.0.113.7")
 	setVerdict := proxy.settings()
 	stubH3UDPVerdict(t, setVerdict, proxyUDPOK)
-	proxied := providerSlotDialSettings(nil, setVerdict, &bandwidth.ProxyBandwidth{}, proxy.address())
+	proxied := providerSlotDialSettings(nil, setVerdict, &bandwidth.ProxyBandwidth{}, proxy.address(), testSlotUdp(t, setVerdict))
 	if proxied == nil || proxied.DialContext == nil {
 		t.Fatal("the proxied slot's dial settings were not wrapped")
 	}
@@ -221,7 +221,7 @@ func TestProviderSlotDialSettingsCarriesTheH3FactoryThroughTheWrap(t *testing.T)
 			return nil, nil
 		},
 	}
-	conn, err := providerSlotDialSettings(base, setVerdict, nil, proxy.address()).DialContext(context.Background(), "tcp", "destination.invalid:443")
+	conn, err := providerSlotDialSettings(base, setVerdict, nil, proxy.address(), testSlotUdp(t, setVerdict)).DialContext(context.Background(), "tcp", "destination.invalid:443")
 	if err != nil {
 		t.Fatalf("proxied dial failed: %v", err)
 	}
@@ -235,7 +235,7 @@ func TestProviderSlotDialSettingsRoutesStreamsThroughProxy(t *testing.T) {
 	proxy := newFakeSocks5Proxy(t, fakeUDPRelayWorking, "203.0.113.7", "203.0.113.7")
 	settings := proxy.settings()
 	stubH3UDPVerdict(t, settings, proxyUDPOK)
-	proxied := providerSlotDialSettings(nil, settings, nil, proxy.address())
+	proxied := providerSlotDialSettings(nil, settings, nil, proxy.address(), testSlotUdp(t, settings))
 	if proxied.DialContext == nil {
 		t.Fatal("proxied slot has no stream dial")
 	}
@@ -254,7 +254,7 @@ func TestProviderSlotDialSettingsRoutesStreamsThroughProxy(t *testing.T) {
 	defer listener.Close()
 	accepted := make(chan net.Conn, 1)
 	go func() { c, _ := listener.Accept(); accepted <- c }()
-	direct := providerSlotDialSettings(nil, nil, nil, "")
+	direct := providerSlotDialSettings(nil, nil, nil, "", nil)
 	conn, err = direct.DialContext(ctx, "tcp", listener.Addr().String())
 	if err != nil {
 		t.Fatalf("direct slot did not dial directly: %v", err)
@@ -281,7 +281,7 @@ func TestProviderSlotDialSettingsKeepsADirectSlotsOwnEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	direct := providerSlotDialSettings(egress, nil, &bandwidth.ProxyBandwidth{}, "")
+	direct := providerSlotDialSettings(egress, nil, &bandwidth.ProxyBandwidth{}, "", nil)
 	if direct.PacketConnFactory == nil {
 		t.Fatal("the wrap dropped the test-egress slot's own H3 endpoint, so its QUIC would egress from the default source address")
 	}
@@ -301,12 +301,15 @@ func TestProviderSlotDialSettingsKeepsADirectSlotsOwnEndpoint(t *testing.T) {
 	if n := fake.associateCount(); n != 0 {
 		t.Fatalf("the fake proxy saw %d associations before the proxied endpoint was built", n)
 	}
-	proxied := providerSlotDialSettings(egress, settings, nil, fake.address())
+	proxied := providerSlotDialSettings(egress, settings, nil, fake.address(), testSlotUdp(t, settings))
 	ppc, err := proxied.PacketConnFactory(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ppc.Close()
+	// the endpoint sets its association up on the first datagram, so the
+	// datagram, not the construction, is what must reach the proxy
+	h3TestRelayedDatagram(t, ppc)
 	if n := fake.associateCount(); n != 1 {
 		t.Fatalf("the proxied slot's endpoint did not go to the proxy (associations = %d); it kept the test-egress endpoint", n)
 	}
@@ -379,10 +382,10 @@ func TestNetworkSpaceConnectSettingsPutsAProxiedSlotOnItsProxy(t *testing.T) {
 
 	// The provider-device path is unchanged by this seam: the same proxy gets
 	// the same kind of factory, and the direct slot still gets none.
-	if got := providerSlotDialSettings(nil, settings, bw, settings.Address); got == nil || got.PacketConnFactory == nil {
+	if got := providerSlotDialSettings(nil, settings, bw, settings.Address, testSlotUdp(t, settings)); got == nil || got.PacketConnFactory == nil {
 		t.Fatal("the provider-device path lost the proxied slot's H3 endpoint factory")
 	}
-	if got := providerSlotDialSettings(nil, nil, bw, ""); got == nil || got.PacketConnFactory != nil {
+	if got := providerSlotDialSettings(nil, nil, bw, "", nil); got == nil || got.PacketConnFactory != nil {
 		t.Fatal("the provider-device path grew an H3 endpoint factory for the direct slot")
 	}
 
@@ -628,7 +631,7 @@ func TestProxiedSlotQuicEndpointIsNotAHostSocket(t *testing.T) {
 			// run.go's provider device: the sdk copies this field into the
 			// platform carrier's H3PacketConnFactory.
 			name:     "provider device",
-			settings: providerSlotDialSettings(nil, proxySettings, bw, proxySettings.Address),
+			settings: providerSlotDialSettings(nil, proxySettings, bw, proxySettings.Address, testSlotUdp(t, proxySettings)),
 		},
 	}
 	for _, seam := range proxied {
@@ -650,7 +653,7 @@ func TestProxiedSlotQuicEndpointIsNotAHostSocket(t *testing.T) {
 	// would replace its pinned socket with an unpinned wildcard one, and a dial
 	// context would replace the engine's own dual-stack dial. The total-only
 	// wrap leaves a direct setting with no proxy and no dial untouched.
-	if settings := providerSlotDialSettings(nil, nil, bw, ""); settings == nil || settings.PacketConnFactory != nil {
+	if settings := providerSlotDialSettings(nil, nil, bw, "", nil); settings == nil || settings.PacketConnFactory != nil {
 		t.Fatal("the direct slot's provider device grew a QUIC endpoint factory")
 	}
 	if settings := networkSpaceConnectSettings(connect.DefaultClientStrategySettings().ConnectSettings, nil, bw, "").DialContextSettings; settings != nil {
@@ -662,7 +665,7 @@ func TestProxiedSlotQuicEndpointIsNotAHostSocket(t *testing.T) {
 // 300s direct default, and the bandwidth wrap must not reset it. A direct
 // slot sets nothing, so it keeps the SDK default.
 func TestProviderSlotDialSettingsProxiedUdpIdle(t *testing.T) {
-	direct := providerSlotDialSettings(nil, nil, &bandwidth.ProxyBandwidth{}, "")
+	direct := providerSlotDialSettings(nil, nil, &bandwidth.ProxyBandwidth{}, "", nil)
 	if direct.UdpIdleTimeout != 0 {
 		t.Fatalf("direct slot udp idle override = %s, want none", direct.UdpIdleTimeout)
 	}
@@ -670,7 +673,7 @@ func TestProviderSlotDialSettingsProxiedUdpIdle(t *testing.T) {
 	proxy := newFakeSocks5Proxy(t, fakeUDPRelayWorking, "203.0.113.7", "203.0.113.7")
 	settings := proxy.settings()
 	stubH3UDPVerdict(t, settings, proxyUDPOK)
-	proxied := providerSlotDialSettings(nil, settings, &bandwidth.ProxyBandwidth{}, proxy.address())
+	proxied := providerSlotDialSettings(nil, settings, &bandwidth.ProxyBandwidth{}, proxy.address(), testSlotUdp(t, settings))
 	if proxied.UdpIdleTimeout != 120*time.Second {
 		t.Fatalf("proxied slot udp idle override = %s, want 120s", proxied.UdpIdleTimeout)
 	}
