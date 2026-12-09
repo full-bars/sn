@@ -233,6 +233,10 @@ func authenticateProviderWith(ctx context.Context, api *sdk.Api, networkPath, cl
 				return "", connect.Id{}, errors.Join(err, hookErr)
 			}
 		}
+		// The reply's own wait belongs to the attempt, so it is read before a
+		// cause joined for evidence can wrap it: the joined graph is walked
+		// once, by the classification below.
+		retryAfter := providerRegistrationRetryAfter(err)
 		if err != nil && hooks.additionalAttemptError != nil {
 			err = errors.Join(err, hooks.additionalAttemptError(err))
 		}
@@ -251,7 +255,7 @@ func authenticateProviderWith(ctx context.Context, api *sdk.Api, networkPath, cl
 			return "", connect.Id{}, fmt.Errorf("provider client identity requires recovery: %w", err)
 		}
 		failures += 1
-		wait := providerRegistrationRetryWait(retrySettings, failures, rand.Int64N, err)
+		wait := providerRegistrationRetryWait(retrySettings, failures, rand.Int64N, retryAfter)
 		output.observe(providerAuthenticationWait, index, true, err, wait, nil)
 		select {
 		case <-ctx.Done():
@@ -283,11 +287,12 @@ func defaultProviderRegistrationRetrySettings() *providerRegistrationRetrySettin
 }
 
 // The wait after the failures-th availability failure in a row: the doubled
-// delay, in [delay/2, delay) by draw, which returns a value in [0, n). A
-// reply's own Retry-After is a floor on it, held to an hour as the sdk's
-// request seam holds it: once the server named when it admits the credential
-// again, asking inside that hold only spends the credential's rate.
-func providerRegistrationRetryWait(settings *providerRegistrationRetrySettings, failures int, draw func(n int64) int64, err error) time.Duration {
+// delay, in [delay/2, delay) by draw, which returns a value in [0, n). The
+// reply's own wait, providerRegistrationRetryAfter, is a floor on it, held to
+// an hour as the sdk's request seam holds it: once the server named when it
+// admits the credential again, asking inside that hold only spends the
+// credential's rate.
+func providerRegistrationRetryWait(settings *providerRegistrationRetrySettings, failures int, draw func(n int64) int64, retryAfter time.Duration) time.Duration {
 	delay := max(settings.BaseDelay, 1)
 	for doubled := 1; doubled < failures && delay < settings.MaxDelay; doubled += 1 {
 		delay *= 2
@@ -299,7 +304,8 @@ func providerRegistrationRetryWait(settings *providerRegistrationRetrySettings, 
 	if spread := delay / 2; 0 < spread {
 		wait += time.Duration(draw(int64(spread)))
 	}
-	if retryAfter := providerRegistrationRetryAfter(err); wait < retryAfter {
+	// a zero or negative reply wait names none
+	if 0 < retryAfter && wait < retryAfter {
 		wait = retryAfter
 	}
 	return wait
@@ -310,16 +316,71 @@ func providerRegistrationRetryWait(settings *providerRegistrationRetrySettings, 
 // an hour learns the rest of the wait.
 const providerRegistrationRetryAfterMax = time.Hour
 
-// The wait the failure's reply asked for, held to
-// providerRegistrationRetryAfterMax; zero when it named none. The connect pin
-// now carries HttpStatusError.RetryAfter (net_http_rate_limit.go), which is
-// the floor this backoff was waiting for.
+// The wait the failure named, held to providerRegistrationRetryAfterMax; zero
+// when it named none. The connect pin now carries HttpStatusError.RetryAfter
+// (net_http_rate_limit.go), which is the floor this backoff was waiting for.
+// A request refused behind an active hold carries HttpRateLimitedError, whose
+// RetryAfter is the time left in the hold and whose Unwrap returns the
+// original reply, so the hold wins: a slot that registers mid-hold waits the
+// rest of the hold instead of a second full one. The walk is bounded and
+// reads no foreign Is or As, like the retry classification's, so a cause
+// graph can neither grant a wait nor be walked without a limit.
 func providerRegistrationRetryAfter(err error) time.Duration {
-	var status *connect.HttpStatusError
-	if !errors.As(err, &status) {
-		return 0
+	budget := &minerReadCauseBudget{remaining: minerReadCauseMaximumNodes}
+	read := &providerRegistrationRetryAfterRead{}
+	providerRegistrationRetryAfterCause(err, 0, budget, read)
+	return read.wait()
+}
+
+// The first wait a failure named for each of the two replies that name one.
+// They are kept apart because the hold is the more precise: it is the time
+// left in the server's wait, where the reply it unwraps to asked for the
+// whole of it.
+type providerRegistrationRetryAfterRead struct {
+	held       time.Duration
+	hasHeld    bool
+	replied    time.Duration
+	hasReplied bool
+}
+
+// The hold when the chain named one, otherwise the reply's own value.
+func (self *providerRegistrationRetryAfterRead) wait() time.Duration {
+	wait := self.replied
+	if self.hasHeld {
+		wait = self.held
 	}
-	return min(max(status.RetryAfter, 0), providerRegistrationRetryAfterMax)
+	return min(max(wait, 0), providerRegistrationRetryAfterMax)
+}
+
+// One shared work budget bounds every branch, as the retry classification's.
+// A nil or typed nil cause is not read.
+func providerRegistrationRetryAfterCause(err error, depth int, budget *minerReadCauseBudget, read *providerRegistrationRetryAfterRead) {
+	if !budget.admit(err, depth) {
+		return
+	}
+	switch cause := err.(type) {
+	case *connect.HttpRateLimitedError:
+		if !read.hasHeld {
+			read.held, read.hasHeld = cause.RetryAfter, true
+		}
+	case *connect.HttpStatusError:
+		if !read.hasReplied {
+			read.replied, read.hasReplied = cause.RetryAfter, true
+		}
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		causes := joined.Unwrap()
+		if len(causes) == 0 || len(causes) > 32 || len(causes) > budget.remaining {
+			return
+		}
+		for _, cause := range causes {
+			providerRegistrationRetryAfterCause(cause, depth+1, budget, read)
+		}
+		return
+	}
+	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
+		providerRegistrationRetryAfterCause(wrapped.Unwrap(), depth+1, budget, read)
+	}
 }
 
 // Refresh identity is checked before the existing persistence callback. A
