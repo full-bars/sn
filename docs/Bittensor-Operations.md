@@ -53,7 +53,7 @@ Releases: <https://github.com/full-bars/sn/releases>.
 Options on that binary:
 
 - `provider wallet sign <coldkey_ss58> [--port=<port>] [--no-open]`. Supply the coldkey address.
-- `provider wallet challenge <coldkey_ss58>` prints a per-provider consent message for offline signing. Submit it with `provider wallet set <coldkey_ss58> --message="<text>" --signature=<hex>`. Quote the message because it contains spaces and shell-significant characters. These commands use the selected provider credential, so they do not create an account-wide network consent.
+- `provider wallet challenge <coldkey_ss58>` prints a per-provider consent message for offline signing and saves it beside the selected credential. Submit it with `provider wallet set <coldkey_ss58> --message-file=<the file it names> --signature=<hex>`: no shell carries the message, so Windows PowerShell and cmd.exe cannot change it. `--message="<text>" --signature=<hex>` still works, but the message must arrive exactly as printed. These commands use the selected provider credential, so they do not create an account-wide network consent.
 - `provider wallet set <coldkey_ss58> --coldkey_seed_file=<path>` signs a per-provider consent from a seed file. Use it only on your own computer, never on a node.
 - `--wallet-from-epoch=<e> --wallet-through-epoch=<e>` pick an exact window. The tool refuses a shortened window or a start more than two epochs ahead unless you set `URNETWORK_WALLET_ALLOW_ODD_INTERVAL=1`. These checks cannot prevent every gap. The window spans at most 65,536 epochs. A newer consent must start at a later epoch than the one it replaces.
 
