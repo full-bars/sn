@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -96,22 +97,35 @@ func TestTriageG1InvalidNameCannotExhaustTheSequence(t *testing.T) {
 // a read error on its file must not stop later batches. The file is kept.
 func TestTriageG1UnreadableReceiptedClaimDoesNotBlock(t *testing.T) {
 	dir := t.TempDir()
-	// A directory under a claim name reads with EISDIR on every platform and
-	// for every user, so the test does not depend on file modes.
-	if err := os.Mkdir(controlClaimPath(dir, 1, triageG1ID), 0o700); err != nil {
-		t.Fatal(err)
+	t.Setenv("URNETWORK_STATE_DIR", dir)
+	stubControlLiveSideEffect(t)
+	// A symlink that points at itself cannot be opened, whoever runs the test.
+	// A directory would not do: the claim scan skips those on purpose.
+	claimPath := controlClaimPath(dir, 1, triageG1ID)
+	if err := os.Symlink(filepath.Base(claimPath), claimPath); err != nil {
+		t.Skipf("no symlinks here: %v", err)
 	}
 	receipts := &controlAppliedClaims{HighWater: 1, Receipts: []controlClaimReceipt{{Seq: 1, ID: triageG1ID}}}
-	queue := writeQueueFile(t, dir, `[{"op":"set","key":"node_name","value":"x"}]`)
+	writeQueueFile(t, dir, `[{"op":"set","key":"node_name","value":"x"}]`)
 
 	plan := planControlOverlay(dir, receipts)
 	if plan.StopErr != nil {
 		t.Fatalf("plan stopped at a receipted claim: %v", plan.StopErr)
 	}
-	if _, err := claimControlQueue(queue, receipts, nil); err != nil {
-		t.Fatalf("fresh claim blocked by a receipted, unreadable claim: %v", err)
+	if len(plan.Batches) != 2 {
+		t.Fatalf("plan = %+v, want the landed claim and the fresh queue", plan.Batches)
 	}
-	if _, err := os.Stat(controlClaimPath(dir, 1, triageG1ID)); err != nil {
+	if b := plan.Batches[0]; !b.Landed || b.Claim == nil || b.Claim.Path != claimPath || b.ReadErr == nil {
+		t.Fatalf("first batch = %+v, want %s landed with its read error", b, claimPath)
+	}
+
+	state := newControlState()
+	state.recordClaimReceipt(1, triageG1ID)
+	mergePendingControlOverrides(state)
+	if v, _ := state.get("node_name"); v != "x" {
+		t.Fatalf("the fresh queue was not applied past the receipted claim: node_name=%q", v)
+	}
+	if _, err := os.Lstat(claimPath); err != nil {
 		t.Fatalf("the kept file must stay: %v", err)
 	}
 }
@@ -196,8 +210,11 @@ func TestTriageG1ValidUnappliedClaimsStillHitTheBound(t *testing.T) {
 		}
 	}
 	queue := writeQueueFile(t, dir, `[{"op":"set","key":"node_name","value":"y"}]`)
-	if _, err := claimControlQueue(queue, nil, nil); err == nil {
-		t.Fatal("the bound of live claims did not hold")
+	// Older unapplied claims refuse a new claim for a second reason too, so
+	// the error has to be the bound's own.
+	want := fmt.Sprintf("at the bound of %d", maxLiveControlClaims)
+	if _, err := claimControlQueue(queue, nil, nil); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("the bound of live claims did not hold: err = %v, want %q", err, want)
 	}
 }
 
