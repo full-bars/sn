@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/urnetwork/connect"
 )
 
 // TestAuthRateLimiter_DecreasesOn429 is a regression test for the live
@@ -396,5 +398,43 @@ func TestAuthRateLimiter_LogLinesStateTheRateOnce(t *testing.T) {
 	})
 	if n := strings.Count(increase, "6.00"); n != 1 {
 		t.Fatalf("the increase line must state the new rate once, got %d:\n%s", n, increase)
+	}
+}
+
+// The connect library holds a request back, unsent, while a 429's Retry-After
+// wait is running, and says so with an HttpRateLimitedError. The API was not
+// asked, so the result says nothing new about its load: the 429 that started
+// the wait already cut the rate once, and the held request must not cut it
+// again. Its message carries "429", so the string match alone would cut.
+func TestAuthRateLimiter_NotSentRefusalDoesNotCutTheRate(t *testing.T) {
+	refusal := &connect.HttpRateLimitedError{
+		RetryAfter: time.Second,
+		Refusal: &connect.HttpStatusError{
+			StatusCode: 429,
+			Status:     "429 Too Many Requests",
+			Body:       []byte("rate"),
+		},
+	}
+	// the fixture must look like a 429 to the string match, or the test
+	// proves nothing
+	if !isRateLimitedError(refusal) {
+		t.Fatalf("the fixture is not read as a 429: %v", refusal)
+	}
+
+	l := newAuthRateLimiter(1, 10, 15)
+	l.lastAdjustedAt = time.Now().Add(-authRateAdjustCooldown - time.Second)
+	l.ReportResult(refusal)
+	if got := l.CurrentRate(); got != 10 {
+		t.Fatalf("an unsent refusal cut the direct rate to %v, want it unchanged at 10", got)
+	}
+	l.ReportResultForProxy(refusal, true)
+	if got := l.CurrentRate(); got != 10 {
+		t.Fatalf("an unsent refusal cut the proxy rate to %v, want it unchanged at 10", got)
+	}
+
+	// a genuine 429 still cuts, so the early return is the only change
+	l.ReportResult(errors.New("429 Too Many Requests"))
+	if got := l.CurrentRate(); got != 5 {
+		t.Fatalf("a genuine 429 left the rate at %v, want 5", got)
 	}
 }

@@ -189,6 +189,9 @@ func (a *authRateLimiter) ReportResult(err error) {
 		a.recordSuccessAndMaybeIncrease()
 		return
 	}
+	if isNotSentRateLimited(err) {
+		return
+	}
 	if isRateLimitedError(err) {
 		a.decrease("429 received")
 		return
@@ -239,6 +242,9 @@ func (a *authRateLimiter) ReportResultForProxy(err error, proxyHasSucceeded bool
 		a.recordSuccessAndMaybeIncrease()
 		return
 	}
+	if isNotSentRateLimited(err) {
+		return
+	}
 	if isRateLimitedError(err) {
 		a.clearUnprovenOverloadStreak()
 		a.decrease("429 received")
@@ -255,6 +261,17 @@ func (a *authRateLimiter) ReportResultForProxy(err error, proxyHasSucceeded bool
 	if a.bumpUnprovenOverloadStreak() {
 		a.decrease(fmt.Sprintf("%d unproven timeouts in a row with no success in between", authUnprovenOverloadThreshold))
 	}
+}
+
+// isNotSentRateLimited reports whether err is the connect library's own
+// refusal to send a request while the process holds a 429 Retry-After wait for
+// the same credential and route (connect net_http_rate_limit.go). The API was
+// not asked, so the result says nothing new about its load. The 429 that
+// started the wait already cut the rate once, and cutting again for every
+// request the library holds back would stack a second back-off on the first.
+func isNotSentRateLimited(err error) bool {
+	var notSent *connect.HttpRateLimitedError
+	return errors.As(err, &notSent)
 }
 
 func (a *authRateLimiter) clearUnprovenOverloadStreak() {
