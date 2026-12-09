@@ -89,6 +89,8 @@ Run the tests with the same scope as CI:
 go test -short -timeout 900s ./miner/... ./internal/urnettools/... ./cli/... ./cmd/...
 ```
 
+A check that fails once and passes on a re-run is a flaky test. [Known Flaky Tests](https://github.com/full-bars/sn/wiki/Known-Flaky-Tests) lists them, the cause where it is known, and how to re-run one.
+
 Static checks, with the same scope as CI:
 
 ```sh
