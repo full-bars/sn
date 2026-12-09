@@ -1149,6 +1149,11 @@ func writePendingControlOverridesFile(queuePath string, ops []pendingControlOp) 
 	return nil
 }
 
+// controlLiveEffectHook is nil in production. Tests set it to record the live
+// effects a merge hands back: it is called once per applied op, in plan order,
+// before that op's live part runs.
+var controlLiveEffectHook func(op mergedControlOverride)
+
 // applyMergedControlOverrideEffects gives each op the merge just applied the
 // same live part the socket's set or clear runs after it persists: the live
 // side effect for a set, the runtime default for a cleared live key, and the
@@ -1161,6 +1166,9 @@ func writePendingControlOverridesFile(queuePath string, ops []pendingControlOp) 
 func applyMergedControlOverrideEffects(ops []mergedControlOverride) {
 	restartCarrier := false
 	for _, op := range ops {
+		if controlLiveEffectHook != nil {
+			controlLiveEffectHook(op)
+		}
 		var err error
 		if op.Op == "clear" {
 			// The socket only reapplies a default for a live key; a clear of
