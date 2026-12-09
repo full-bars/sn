@@ -266,6 +266,10 @@ Usage:
         [--mainnet-runtime-authority=<path> --mainnet-runtime-authority-sha256=<hex>]
         [--durable-volumes=<path> --durable-volumes-sha256=<hash>]
         [-v...]
+    provider head-status [--manifest=<path>] [--client_id=<hex>] [--substrate=<url>...] [--rpc=<url>...] [--json]
+        [--provisional-runtime-compatibility=<profile> --runtime-observation-dir=<path>]
+        [--mainnet-runtime-authority=<path> --mainnet-runtime-authority-sha256=<hex>]
+        [-v...]
     provider fleet storage request --mount_path=<path> --filesystem_uuid=<uuid> --filesystem_type=<type>
         --former-writers-stopped --no-previous-owner-state --evidence=<text>
         [-v...]
@@ -665,6 +669,8 @@ func Run(args []string) {
 		}
 	} else if snStatus, _ := opts.Bool("sn-status"); snStatus {
 		snStatusCmd(opts)
+	} else if headStatus, _ := opts.Bool("head-status"); headStatus {
+		os.Exit(headStatusCmd(opts, os.Stdout))
 	} else if claim_, _ := opts.Bool("claim"); claim_ {
 		claim(opts)
 	} else if claimDaemon, _ := opts.Bool("claim-daemon"); claimDaemon {

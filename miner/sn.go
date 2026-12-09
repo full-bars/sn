@@ -158,6 +158,7 @@ func runFiniteClaim(parent context.Context, opts docopt.Opts, hooks finiteClaimH
 
 	epoch := int64(0)
 	epochNote := ""
+	var epochResult *sdk.SnEpochResult
 	if epochStr, epochErr := opts.String("--epoch"); epochErr == nil && epochStr != "" {
 		epoch, err = strconv.ParseInt(epochStr, 10, 64)
 		if err != nil {
@@ -167,15 +168,18 @@ func runFiniteClaim(parent context.Context, opts docopt.Opts, hooks finiteClaimH
 			return fmt.Errorf("bad --epoch %q: must be non-negative", epochStr)
 		}
 	} else {
-		epochResult, err := retryClaimApiRead(ctx, hooks.retry, api.SnEpochSyncWithContext)
+		epochResult, err = retryClaimApiRead(ctx, hooks.retry, api.SnEpochSyncWithContext)
 		if err != nil {
 			return err
 		}
 		if epochResult == nil || epochResult.Epoch <= 0 {
+			for _, line := range noFinishedEpochLines() {
+				fmt.Println(line)
+			}
 			return fmt.Errorf("current epoch is 0; no finalized epoch to claim yet")
 		}
 		epoch = epochResult.Epoch - 1
-		epochNote = fmt.Sprintf(" (last finalized; current epoch is %d. Use --epoch to override)", epochResult.Epoch)
+		epochNote = fmt.Sprintf(" (newest claimable epoch; current epoch is %d. Use --epoch to override)", epochResult.Epoch)
 	}
 
 	poolClaim, err := retryClaimApiRead(ctx, hooks.retry, func(readCtx context.Context) (*sdk.SnPoolClaimResult, error) {
@@ -189,6 +193,8 @@ func runFiniteClaim(parent context.Context, opts docopt.Opts, hooks finiteClaimH
 		return errors.New("claim response is null")
 	}
 	if poolClaim.Error != nil {
+		// say when the claim can open, when the epoch is not final yet
+		printClaimWait(ctx, epoch, epochResult, rpcUrls)
 		return fmt.Errorf("claim refused by platform: %s", poolClaim.Error.Message)
 	}
 	if poolClaim.Epoch != epoch {

@@ -44,6 +44,9 @@ func newSnStatusFakeApi(t *testing.T) *httptest.Server {
 				"share_bps": 250,
 				"coldkey":   base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)),
 			})
+		case "/sn/wallet":
+			// this platform holds no wallet consent
+			_ = json.NewEncoder(w).Encode(map[string]any{"wallets": []any{}})
 		default:
 			http.NotFound(w, r)
 		}
