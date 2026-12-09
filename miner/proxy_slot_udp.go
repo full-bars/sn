@@ -629,8 +629,6 @@ func (self *slotUdpEndpoint) setup() (net.PacketConn, error) {
 	self.setupOnce.Do(func() {
 		self.stateLock.Lock()
 		closed := self.closed
-		readDeadline := self.readDeadline
-		writeDeadline := self.writeDeadline
 		self.stateLock.Unlock()
 		if closed {
 			self.setupErr = net.ErrClosed
@@ -654,15 +652,31 @@ func (self *slotUdpEndpoint) setup() (net.PacketConn, error) {
 			self.fail(self.setupErr)
 			return
 		}
+		// the endpoint can be closed while the association is being set up,
+		// and a close then sees no packetConn to close. Publish under the
+		// lock, and close the new association instead of keeping one that
+		// nothing owns: it holds a control connection on the proxy, a relay
+		// socket and the drop watcher.
+		self.stateLock.Lock()
+		if self.closed {
+			self.stateLock.Unlock()
+			packetConn.Close()
+			self.setupErr = net.ErrClosed
+			return
+		}
 		self.packetConn = packetConn
-		// the deadlines set while the association was being set up
-		if !readDeadline.IsZero() {
-			self.packetConn.SetReadDeadline(readDeadline)
+		// the deadlines set while the association was being set up, applied
+		// under the same lock so a later SetDeadline cannot be overtaken
+		if !self.readDeadline.IsZero() {
+			packetConn.SetReadDeadline(self.readDeadline)
 		}
-		if !writeDeadline.IsZero() {
-			self.packetConn.SetWriteDeadline(writeDeadline)
+		if !self.writeDeadline.IsZero() {
+			packetConn.SetWriteDeadline(self.writeDeadline)
 		}
+		self.stateLock.Unlock()
 	})
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
 	return self.packetConn, self.setupErr
 }
 

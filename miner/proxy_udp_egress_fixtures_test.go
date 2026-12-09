@@ -32,6 +32,15 @@ type fakeSocks5 struct {
 	// associations that are open right now
 	accepts      atomic.Int64
 	associations atomic.Int64
+	// controls counts the control connections that are still being served
+	controls atomic.Int64
+
+	// assocRequest, when set, is told that a UDP ASSOCIATE request arrived
+	// (one non-blocking send), so a test can act while its reply is held
+	assocRequest chan struct{}
+	// assocGate, when set, holds the ASSOCIATE reply until a test releases it
+	// (closes the channel)
+	assocGate chan struct{}
 
 	mu        sync.Mutex
 	relayPort int
@@ -40,19 +49,24 @@ type fakeSocks5 struct {
 }
 
 func startFakeSocks5(t *testing.T, user, password string, refuseUDP bool) *fakeSocks5 {
+	return startFakeSocks5With(t, &fakeSocks5{
+		user:      user,
+		password:  password,
+		refuseUDP: refuseUDP,
+	})
+}
+
+// startFakeSocks5With is startFakeSocks5 for a server a test has configured
+// first, so a test can set a field without racing the accept loop.
+func startFakeSocks5With(t *testing.T, server *fakeSocks5) *fakeSocks5 {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := &fakeSocks5{
-		listener:  listener,
-		user:      user,
-		password:  password,
-		refuseUDP: refuseUDP,
-		relayOnce: make(chan struct{}),
-		dropAssoc: make(chan struct{}),
-	}
+	server.listener = listener
+	server.relayOnce = make(chan struct{})
+	server.dropAssoc = make(chan struct{})
 	t.Cleanup(func() { listener.Close() })
 	go func() {
 		for {
@@ -61,6 +75,7 @@ func startFakeSocks5(t *testing.T, user, password string, refuseUDP bool) *fakeS
 				return
 			}
 			server.accepts.Add(1)
+			server.controls.Add(1)
 			go server.serve(conn)
 		}
 	}()
@@ -82,6 +97,7 @@ func (self *fakeSocks5) waitRelayPort(t *testing.T) int {
 }
 
 func (self *fakeSocks5) serve(conn net.Conn) {
+	defer self.controls.Add(-1)
 	defer conn.Close()
 	head := make([]byte, 2)
 	if _, err := io.ReadFull(conn, head); err != nil || head[0] != 5 {
@@ -141,6 +157,17 @@ func (self *fakeSocks5) serve(conn net.Conn) {
 	if request[1] != 3 || self.refuseUDP {
 		conn.Write([]byte{5, 7, 0, 1, 0, 0, 0, 0, 0, 0})
 		return
+	}
+	if self.assocRequest != nil {
+		select {
+		case self.assocRequest <- struct{}{}:
+		default:
+		}
+	}
+	if self.assocGate != nil {
+		// hold the reply so a test can close the endpoint while the
+		// association is still being set up
+		<-self.assocGate
 	}
 
 	relay, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})

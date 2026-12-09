@@ -58,6 +58,65 @@ func waitForAssociations(t *testing.T, server *fakeSocks5, want int64) {
 	}
 }
 
+// waitForControls waits for the proxy to stop serving every control
+// connection, which is how a test sees that a closed endpoint closed its
+// association on the proxy.
+func waitForControls(t *testing.T, server *fakeSocks5, want int64) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for server.controls.Load() != want {
+		if time.Now().After(deadline) {
+			t.Fatalf("open control connections = %d, want %d", server.controls.Load(), want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// An endpoint closed while its association is still being set up closes the
+// association it just opened instead of keeping it: the proxy's control
+// connection ends and the write that started the setup fails closed.
+func TestProxiedIdentityUdpCloseDuringSetupLeavesNoAssociation(t *testing.T) {
+	gate := make(chan struct{})
+	var gateOnce sync.Once
+	releaseGate := func() { gateOnce.Do(func() { close(gate) }) }
+	t.Cleanup(releaseGate)
+	assocRequested := make(chan struct{}, 1)
+	server := startFakeSocks5With(t, &fakeSocks5{
+		assocRequest: assocRequested,
+		assocGate:    gate,
+	})
+	proxySettings := &connect.ProxySettings{Network: "tcp", Address: server.address()}
+	endpoint := newSlotUdpEndpoint(context.Background(), proxySettings, 10*time.Second, nil, nil)
+
+	result := make(chan error, 1)
+	go func() {
+		_, err := endpoint.WriteTo([]byte("ping"), &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9})
+		result <- err
+	}()
+	select {
+	case <-assocRequested:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the endpoint never asked the proxy for an association")
+	}
+
+	// the endpoint is closed while the proxy holds its ASSOCIATE reply
+	endpoint.Close()
+	releaseGate()
+
+	select {
+	case err := <-result:
+		if !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("write error = %v, want net.ErrClosed", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the write never returned")
+	}
+	// the association the setup opened went with the endpoint
+	waitForControls(t, server, 0)
+	waitForAssociations(t, server, 0)
+	endpoint.Close()
+}
+
 func TestProxiedIdentityClientUdpGoesThroughTheProxyRelay(t *testing.T) {
 	server := startFakeSocks5(t, "", "", false)
 	echo, seen := startEchoUdp(t)
