@@ -34,16 +34,7 @@ func snWalletStatus(ctx context.Context, out io.Writer, api snWalletStatusApi) e
 		epoch = e
 	}
 	var entries []*sdk.SnWallet
-	if result.Wallets != nil {
-		for i := 0; i < result.Wallets.Len(); i += 1 {
-			if wallet := result.Wallets.Get(i); wallet != nil {
-				entries = append(entries, wallet)
-			}
-		}
-	}
-	if len(entries) == 0 && result.Wallet != nil {
-		entries = []*sdk.SnWallet{result.Wallet}
-	}
+	entries = walletEntries(result)
 	if len(entries) == 0 {
 		fmt.Fprintf(out, "no wallet is set for this network\n")
 		return nil
