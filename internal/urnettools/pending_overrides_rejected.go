@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // maxRejectedFileBytes caps the read of the provider's archive. The provider
@@ -25,7 +26,8 @@ func readFileCapped(path string, max int64) ([]byte, error) {
 	} else if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
-	f, err := os.Open(path)
+	// O_NONBLOCK makes a FIFO or device safe to open before its type is known.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -57,11 +59,16 @@ type rejectedPendingOverrideEntry struct {
 // readRejectedPendingOverrides reads the provider's record of queued overrides
 // it refused. It takes no lock and writes nothing: the provider replaces the
 // file with a rename, so a reader sees either the old or the new list.
-func readRejectedPendingOverrides(stateDir string) []rejectedPendingOverrideEntry {
-	if stateDir == "" {
+func readRejectedPendingOverrides(p Provider) []rejectedPendingOverrideEntry {
+	if p.StateDir == "" {
 		return nil
 	}
-	data, err := readFileCapped(filepath.Join(stateDir, rejectedPendingOverridesFile), maxRejectedFileBytes)
+	h, err := openProviderStateDir(p)
+	if err != nil {
+		return nil
+	}
+	defer h.Close()
+	data, err := h.readFile(rejectedPendingOverridesFile, maxRejectedFileBytes)
 	if err != nil || len(data) == 0 {
 		return nil
 	}
@@ -76,7 +83,7 @@ func readRejectedPendingOverrides(stateDir string) []rejectedPendingOverrideEntr
 // queued override at startup. The operator queued it and was told the queue
 // accepted it, so the reason has to be visible without hunting for the file.
 func printRejectedOverridesWarning(p Provider) {
-	entries := readRejectedPendingOverrides(p.StateDir)
+	entries := readRejectedPendingOverrides(p)
 	if len(entries) == 0 {
 		return
 	}

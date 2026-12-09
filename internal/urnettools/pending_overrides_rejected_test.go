@@ -75,8 +75,27 @@ func TestReadRejectedPendingOverridesRefusesAnOversizedFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, rejectedPendingOverridesFile), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := readRejectedPendingOverrides(dir); got != nil {
+	if got := readRejectedPendingOverrides(Provider{StateDir: dir}); got != nil {
 		t.Fatalf("read %d entries from a %d byte file", len(got), len(body))
+	}
+}
+
+func TestReadRejectedPendingOverridesPinsStateDirectory(t *testing.T) {
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real")
+	if err := os.Mkdir(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := `[{"op":"set","key":"k","reason":"r","at":"t"}]`
+	if err := os.WriteFile(filepath.Join(realDir, rejectedPendingOverridesFile), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stateDir := filepath.Join(root, "state")
+	if err := os.Symlink(realDir, stateDir); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	if got := readRejectedPendingOverrides(Provider{StateDir: stateDir}); got != nil {
+		t.Fatalf("read %d entries through a state-directory symlink", len(got))
 	}
 }
 
