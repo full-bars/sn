@@ -174,6 +174,13 @@ var cliCommandHelp = map[string]struct {
 	"fleet storage": {
 		summary: "Prepare this machine for mainnet fleet writes: two private journal directories below\nthe state directory, and the one declaration that names them. Every\nfleet register, publish, bind and revoke takes it as --durable-volumes and\n--durable-volumes-sha256. Nothing here reads a key or touches the chain.\nEach step takes the exact file and digest the last one printed:\n\n    request  says what to prepare, from what you state about this machine\n    plan     checks that against the filesystem; the journal directories don't change\n    apply    prepares them durably; if interrupted, run the same command again",
 	},
+	"head-status": {
+		summary: "Answer whether this node is in the head tier: the fleet seat with its UID, the\npublished commitment, and the binding window, with the one next step. Read only. A\ndevice with no fleet manifest is an ordinary pool operator and has nothing to do.",
+		examples: []string{
+			"provider head-status --manifest=fleet.json --substrate=<ws_url> --rpc=<rpc_url>",
+			"provider head-status --json     # for scripts and monitoring",
+		},
+	},
 	"proxy": {
 		summary: "Add or remove SOCKS5 exits. Each exit gets its own provider slot.",
 		examples: []string{
