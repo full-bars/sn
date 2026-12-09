@@ -884,6 +884,10 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		// Apply, try to persist, roll back the in-memory change if persisting
 		// fails - keeping memory and disk from disagreeing about what is
 		// "set". txMu makes the whole get-old/set/persist/rollback unit atomic.
+		// beginMutation keeps this out of a listen-time merge, which would
+		// otherwise overwrite this acknowledged write with an older queued op.
+		state.beginMutation()
+		defer state.endMutation()
 		state.txMu.Lock()
 		restartCarrier := false
 		persistFailed := false
@@ -950,6 +954,8 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		if !controlKeys[req.Key] {
 			return controlResponse{OK: false, Error: fmt.Sprintf("unknown control key %q", req.Key)}
 		}
+		state.beginMutation()
+		defer state.endMutation()
 		state.txMu.Lock()
 		restartCarrier := false
 		persistFailed := false
@@ -1043,7 +1049,10 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			}
 			// Same persist-then-commit transaction as "set": apply, persist,
 			// roll back memory on failure so disk and memory never disagree
-			// about whether audit is on.
+			// about whether audit is on, and the same hold against a
+			// listen-time merge.
+			state.beginMutation()
+			defer state.endMutation()
 			state.txMu.Lock()
 			defer state.txMu.Unlock()
 			oldValue, oldMeta, hadOld := state.getWithMeta("proxy_audit")
