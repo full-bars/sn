@@ -583,3 +583,9 @@ Exit 79 is the terminal stop after repeated authentication failures. The start s
 By default, Docker bridges provide only IPv4, so a container runs IPv4-only unless you use host networking, enable IPv6 on the default bridge, or attach a user-defined IPv6 network. That applies to any provider container, whether or not the extender role is enabled. Compose creates its own network: enable IPv6 on that network with `enable_ipv6: true`, or set `network_mode: bridge` to follow the daemon's default-bridge setting.
 
 See the [Docker IPv6 setup and verification steps](https://github.com/full-bars/sn/wiki/Extender#docker) in the Extender guide for host checks, `docker run` and Compose examples, container checks, and firewall notes.
+
+## Supported image platforms
+
+The published `ghcr.io/full-bars/sn` image supports `linux/amd64` and `linux/arm64`. The container scripts do not support 32-bit ARM.
+
+The host installer creates `urtop` and `urlogs` shortcuts when those names are available. `urnet-docker proxy scan` forwards scan options to the selected container. The host commands `show-ip`, `history`, `metrics`, `config` and `diag` run inside the selected container.

@@ -111,7 +111,7 @@ docker run -d \
 
 Auth codes are single-use, and the volume keeps the identity, so later starts reuse the stored session. The image publishes no ports and has no vnStat dashboard. Add `-e ALL_OPERATORS=Y` to mine every listed operator. Options such as `OPERATOR`, `HOTKEY_SEED_FILE` and `AUTO_REGISTER` are in [Miner Image](docs/Miner-Image.md). More run and compose examples are in [Docker Deployment](docs/Docker-Deployment.md).
 
-Install `urnet-docker` once on the Docker host, then manage containers from outside:
+Install `urnet-docker` once on the Docker host, then manage containers from outside. Use `urnet-docker update --unit urnet-miner` to update the miner in place without recreating the container:
 
 ```sh
 curl -fSsL https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/scripts/install-urnet-docker.sh | sh
