@@ -14,7 +14,7 @@ go test ./miner/ -run '^TestApplyPprofModeOnOffAndMove$' -count=100
 
 ## Tests that fail under the race detector
 
-CI runs the race detector on `miner` only for tests whose names match `Test.*(Proxy|Budget|Concurrent|State)`. None of the tests below match, so they pass in CI. Without `-race`, all of them passed three runs in a row on a WSL2 host on 2026-12-09.
+The miner race job in CI selects tests whose names match `Test.*(Proxy|Budget|Concurrent|State)`. The state-directory proxy test below matches that filter. The other tests in this section fall outside that race job. The first five tests passed three runs in a row without `-race` on WSL2 on 2026-12-09.
 
 | Test in `miner` | Command that shows it | What you see | Cause |
 | --- | --- | --- | --- |
@@ -22,12 +22,15 @@ CI runs the race detector on `miner` only for tests whose names match `Test.*(Pr
 | `TestProviderBringUpCapsPerSlotControlWarnings` | `go test ./miner/ -race -run '^TestProviderBringUpCapsPerSlotControlWarnings$' -count=100` | `WARNING: DATA RACE`, about once in 100 runs | VERIFIED, test only. The cleanup restores the log writer while a bring-up goroutine of the test still writes to it. |
 | `TestIncidentCaptureDoesNotWaitOnAStuckNote` and `TestIncidentCaptureAbandonsAStuckWriter` | `go test ./miner/ -race -run '^TestIncidentCapture' -count=3` | `WARNING: DATA RACE` | VERIFIED, test only. The cleanup restores the capture settings while the abandoned writer goroutine still reads them. |
 | `TestContainerExecStopsBeforeTeardownWhenALateRefusalIsUnjournaled` | `go test ./miner/ -race -run '^TestContainerExecStopsBeforeTeardown' -count=3` | `WARNING: DATA RACE` | VERIFIED, test only. The cleanup restores the retry interval while the goroutine that retries the journal still reads it. |
+| `TestLegacyImportUnreachableApiStopsHammering` | On main `15067d032f`, run `go test -race ./miner -run '^TestLegacyImportUnreachableApiStopsHammering$' -count=8`. On release head `e5467e68c8`, use `-count=6`. | It failed 4 of 8 runs on main and 3 of 6 on the release head. The log showed `refresh_unavailable` while the test expected `left for the next start (api_unreachable)`. A CI rerun passed. | The cause is UNVERIFIED. A fix is planned on its own branch after the release. |
+| `TestContainerExecAbortsWhenTeardownRefusalCannotBeJournaled` | Run `go test -race ./miner -run '^TestContainerExecAbortsWhenTeardownRefusalCannotBeJournaled$' -count=11` to repeat the test in isolation. | The recorded runs include a data race in `miner/extender_refusal_pending.go` during journal cleanup. The field report gives one failure in 11 runs. | The trace shows the same retry worker and cleanup path as the late-refusal test above. The exact trigger is UNVERIFIED. |
 
 ## Tests that fail under load
 
 | Test in `miner` | Command | What you see | Cause |
 | --- | --- | --- | --- |
 | `TestProfilingServesEndpoints` | `go test ./miner/ -run '^TestProfilingServesEndpoints$' -count=3` | Failed in a run of the whole package, and passes alone | UNVERIFIED. Load on the host is the likely cause. The test asks for a free port, so a fixed port clash is unlikely. |
+| `TestMinerStateDirectoryProxyCommandsStaySelected` | Run `go test -race -timeout 500s ./miner -run 'Proxy\|UDP\|HeadStatus\|Slot\|Fleet'` for the broader group. Run `go test -race ./miner -run '^TestMinerStateDirectoryProxyCommandsStaySelected$' -count=3` for the isolated test. | It failed once in the loaded 500 s run and passed 3 of 3 runs alone. | The cause is UNVERIFIED. |
 
 ## Run the suite with a private TMPDIR
 
