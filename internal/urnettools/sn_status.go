@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/urfoundation/sn/ss58"
 	"github.com/urfoundation/sn/walletsign"
@@ -279,7 +280,10 @@ func FetchSnStatus(p Provider) (*SnStatusInfo, error) {
 	// before the first payout: the local file is never written by the tree
 	// and the previous claim is empty.
 	if len(errs) < 2 {
-		walletRes, walletErr := api.SnGetWalletSyncWithContext(context.Background())
+		// its own bound: a stalled wallet read keeps the status already collected
+		walletCtx, cancelWallet := context.WithTimeout(context.Background(), 15*time.Second)
+		walletRes, walletErr := api.SnGetWalletSyncWithContext(walletCtx)
+		cancelWallet()
 		switch {
 		case walletErr != nil:
 			warnings = append(warnings, fmt.Sprintf("wallet consent: %v", walletErr))
