@@ -109,6 +109,7 @@ Proxy Management [target]:
   proxy refresh             hot-reload proxy sources inside container
   proxy add-source <url>    add URL proxy source
   proxy remove-source <url> remove URL proxy source
+  proxy scan                scan proxies inside the selected container
   proxy health              show dead/degraded proxy health and live event log
   proxy traffic             real-time bandwidth & client session load
   proxy remove-dead         prune dead/degraded proxies
@@ -1015,7 +1016,7 @@ func cmdDockerSession(args []string) error {
 // in-container urnet-tools proxy invocation.
 func cmdDockerProxy(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("proxy requires a subcommand: add <file> | paste | clear | remove | refresh | add-source <url> | remove-source <url> | remove-dead | trim <N> | exclude | audit")
+		return fmt.Errorf("proxy requires a subcommand: add <file> | paste | clear | remove | refresh | add-source <url> | remove-source <url> | remove-dead | scan | trim <N> | exclude | audit")
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -1183,6 +1184,9 @@ func cmdDockerProxy(args []string) error {
 	case "remove-dead":
 		inner := append([]string{"urnet-tools", "proxy", "remove-dead"}, rest2...)
 		return containerExecByName(container, inner...)
+	case "scan":
+		inner := append([]string{"urnet-tools", "proxy", "scan"}, rest2...)
+		return containerExecByName(container, inner...)
 	case "health":
 		inner := append([]string{"urnet-tools", "proxy", "health"}, rest2...)
 		return containerExecByName(container, inner...)
@@ -1224,10 +1228,13 @@ func dockerCopyInto(container, hostFile, destPath string) error {
 
 // cmdDockerSnStatus queries Subnet 25 telemetry inside the targeted container.
 func cmdDockerSnStatus(args []string) error {
+	return cmdDockerDelegate("sn-status", args)
+}
+
+// cmdDockerDelegate resolves the target container while preserving pass-through
+// flags for the in-container command, then runs `urnet-tools <subcmd> ...`.
+func cmdDockerDelegate(subcmd string, args []string) error {
 	providers := DiscoverDocker()
-	// Lenient parse so pass-through flags for the container command
-	// (auth: --api_url=/--source; session: --allow-different-account/-f/-n;
-	// sn-status: --json) survive and are forwarded to the container command.
 	t, rest, err := parseTargetFlagsLenient(args)
 	if err != nil {
 		return err
@@ -1237,6 +1244,6 @@ func cmdDockerSnStatus(args []string) error {
 	if err != nil {
 		return err
 	}
-	inner := append([]string{"urnet-tools", "sn-status"}, rest...)
+	inner := append([]string{"urnet-tools", subcmd}, rest...)
 	return containerExecByName(p.Unit, inner...)
 }

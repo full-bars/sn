@@ -26,9 +26,57 @@ API_BASE="https://api.github.com/repos/full-bars/sn"
 REPO="full-bars/sn"
 
 no_modify_bashrc=0
+uninstall=0
 TOOL=""
 
 pr_err() { printf "install-urnet-docker: %s\n" "$*" >&2; }
+
+install_shortcut_links() {
+    _dir="$1"
+    _tool="$2"
+    case "$_tool" in
+        urnet-docker|urnet-tools) ;;
+        *) return 0 ;;
+    esac
+    for _link in urtop urlogs; do
+        _path="$_dir/$_link"
+        if [ -L "$_path" ]; then
+            _target="$(readlink "$_path" 2>/dev/null || true)"
+            if [ "$_target" = "$_tool" ] || [ "$_target" = "$_dir/$_tool" ]; then
+                ln -sf "$_tool" "$_path"
+            else
+                echo "NOTE: keeping existing $_path -> $_target (skipping $_tool shortcut)"
+            fi
+        elif [ -e "$_path" ]; then
+            echo "NOTE: keeping existing $_path (skipping $_tool shortcut)"
+        else
+            ln -s "$_tool" "$_path"
+            echo "Linked $_path -> $_tool"
+        fi
+    done
+}
+
+uninstall_tool() {
+    _dir="$1"
+    _tool="$2"
+    if [ -e "$_dir/$_tool" ] || [ -L "$_dir/$_tool" ]; then
+        rm -f "$_dir/$_tool"
+        echo "Removed $_dir/$_tool"
+    fi
+    for _link in urtop urlogs; do
+        _path="$_dir/$_link"
+        if [ -L "$_path" ]; then
+            _target="$(readlink "$_path" 2>/dev/null || true)"
+            if [ "$_target" = "$_tool" ] || [ "$_target" = "$_dir/$_tool" ]; then
+                rm -f "$_path"
+                echo "Removed $_path"
+            else
+                echo "NOTE: keeping $_path -> $_target (points elsewhere)"
+            fi
+        fi
+    done
+}
+
 
 # --- flag parsing ---
 # -B/--no-modify-bashrc may appear before or after the tool name, e.g.
@@ -39,6 +87,7 @@ for arg in "$@"; do
         -B|--no-modify-bashrc)
             no_modify_bashrc=1
             ;;
+        -u|--uninstall) uninstall=1 ;;
         -*)
             # unknown flag: warn (a mistyped opt-out must not silently
             # no-op) but never treat it as the tool name
@@ -88,6 +137,10 @@ if [ "$(id -u)" != "0" ]; then
 fi
 
 # --- resolve latest release tag ---
+if [ "$uninstall" -eq 1 ]; then
+    uninstall_tool "$INSTALL_DIR" "$TOOL"
+    exit 0
+fi
 echo "Resolving latest release..."
 LATEST_JSON="$(curl -fsSL --connect-timeout 10 --retry 3 --retry-delay 2 "$API_BASE/releases/latest" 2>/dev/null || true)"
 if [ -z "$LATEST_JSON" ]; then
@@ -159,6 +212,7 @@ mkdir -p "$INSTALL_DIR"
 chmod 755 "$TMPBIN"
 mv -f "$TMPBIN" "$INSTALL_DIR/$TOOL"
 echo "Installed $INSTALL_DIR/$TOOL ($TAG)"
+install_shortcut_links "$INSTALL_DIR" "$TOOL"
 
 # --- put the install dir on PATH ---
 case ":$PATH:" in
