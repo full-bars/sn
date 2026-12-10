@@ -282,6 +282,20 @@ func newProxySlotUdp(
 		endpoints:     map[*slotUdpEndpoint]bool{},
 		unproven:      map[*slotUdpEndpoint]bool{},
 	}
+	// A fresh rejection the store already holds closes the slot's circuit
+	// before the first flow, so no datagram goes through a known bad exit
+	// while the slot waits for its jittered first check. A proxy without a
+	// fresh result keeps the optimistic start. The read does not block.
+	if key := proxySettings.Key(); store.fresh(key, time.Now()) {
+		if cached, ok := store.cached(key); ok && !proxyUDPAllowsUdp(cached.Status) {
+			cause := cached.Err
+			if cause == nil {
+				cause = errProxySlotUdpTcpOnly
+			}
+			verdict := cached.Status
+			slotUdp.openCircuit(nil, cause, &verdict)
+		}
+	}
 	go slotUdp.run()
 	return slotUdp
 }
