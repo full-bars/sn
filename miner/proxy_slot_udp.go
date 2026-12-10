@@ -427,18 +427,27 @@ func (self *proxySlotUdp) endpointFailed(failed *slotUdpEndpoint, cause error) {
 // holds is stale: that association was closed by an earlier opening, so it
 // says nothing about the circuit now. failed is nil for a failed check.
 func (self *proxySlotUdp) setTcpOnly(failed *slotUdpEndpoint, cause error) []*slotUdpEndpoint {
+	return self.openCircuit(failed, cause, nil)
+}
+
+// openCircuit is setTcpOnly that can publish the check's verdict with the
+// mode, in one step, so a flow never sees tcp-only with the old verdict.
+func (self *proxySlotUdp) openCircuit(failed *slotUdpEndpoint, cause error, verdict *proxyUDPStatus) []*slotUdpEndpoint {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if self.mode == proxySlotUdpTcpOnly {
-		return nil
-	}
 	if failed != nil && !self.endpoints[failed] {
 		return nil
 	}
-	self.mode = proxySlotUdpTcpOnly
+	if verdict != nil {
+		self.verdict = *verdict
+	}
 	if cause != nil {
 		self.lastCause = cause
 	}
+	if self.mode == proxySlotUdpTcpOnly {
+		return nil
+	}
+	self.mode = proxySlotUdpTcpOnly
 	endpoints := make([]*slotUdpEndpoint, 0, len(self.endpoints))
 	for endpoint := range self.endpoints {
 		endpoints = append(endpoints, endpoint)
@@ -506,18 +515,18 @@ func (self *proxySlotUdp) run() {
 		}
 		// a failed check opens the circuit, and every association it carried
 		// goes with it
-		endpoints := self.setTcpOnly(nil, result.Err)
-		for _, endpoint := range endpoints {
-			endpoint.Close()
-		}
-		timeout := backoff.next(socks5UdpRefusalHolds(result.Err))
 		// a verdict restored from the persisted state carries no error
 		cause := result.Err
 		if cause == nil {
 			cause = errProxySlotUdpTcpOnly
 		}
-		changed := self.setMode(proxySlotUdpTcpOnly, result.Status, cause)
-		if announce || changed {
+		verdict := result.Status
+		endpoints := self.openCircuit(nil, cause, &verdict)
+		for _, endpoint := range endpoints {
+			endpoint.Close()
+		}
+		timeout := backoff.next(socks5UdpRefusalHolds(result.Err))
+		if announce {
 			self.notify(proxySlotUdpTcpOnly, cause, timeout)
 		}
 		return timeout

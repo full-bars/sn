@@ -95,3 +95,16 @@ func TestProxySlotUdpAdmitsNothingAfterItsContextEnds(t *testing.T) {
 		t.Fatalf("an endpoint was admitted after the slot's context ended")
 	}
 }
+
+// The circuit opens with the check's verdict in one step, so no flow sees
+// tcp-only with the verdict still unknown.
+func TestProxySlotUdpOpensTheCircuitWithItsVerdict(t *testing.T) {
+	proxySettings := &connect.ProxySettings{Network: "tcp", Address: "127.0.0.1:1"}
+	slotUdp := newTestSlotUdp(t, proxySettings)
+	verdict := proxyUDPNoRelay
+	slotUdp.openCircuit(nil, errors.New("no relay"), &verdict)
+	mode, got := slotUdp.currentMode()
+	if mode != proxySlotUdpTcpOnly || got != proxyUDPNoRelay {
+		t.Fatalf("mode = %v, verdict = %v", mode, got)
+	}
+}
