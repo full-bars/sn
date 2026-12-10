@@ -52,6 +52,21 @@ func headStatusTestRead() headStatusRead {
 	}
 }
 
+// A binding in effect is not enough: an unregistered seat or a commitment of
+// another manifest generation means the node is not in the head tier now.
+func TestHeadStatusNeedsSeatAndCommitment(t *testing.T) {
+	read := headStatusTestRead()
+	read.SeatRegistered = false
+	if report := newHeadStatusReport("0x59", read); report.HeadTier {
+		t.Fatalf("an unregistered seat reported the head tier: %+v", report)
+	}
+	read = headStatusTestRead()
+	read.CommitmentCurrent = false
+	if report := newHeadStatusReport("0x59", read); report.HeadTier {
+		t.Fatalf("a stale commitment reported the head tier: %+v", report)
+	}
+}
+
 func TestHeadStatusReport(t *testing.T) {
 	report := newHeadStatusReport("0x59", headStatusTestRead())
 	if !report.HeadTier || report.BindingState != headBindingNow || report.EpochsRemaining == nil || *report.EpochsRemaining != 5 {
