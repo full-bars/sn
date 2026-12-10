@@ -393,14 +393,25 @@ func cliParseErrorFor(all []string) string {
 		return "Options need a command after them.\n  All commands: provider --help"
 	}
 	known := usageOptionNames(mainUsage())
+	valued := usageValueOptionNames(mainUsage())
+	// the word after a bare value option is its value, even when it starts
+	// with a dash, and the message must never print it (it can be a password)
+	skipNext := false
 	for _, arg := range all {
+		if skipNext {
+			skipNext = false
+			continue
+		}
 		if arg == "--" {
 			break
 		}
 		if !strings.HasPrefix(arg, "-") || arg == "-" {
 			continue
 		}
-		name, _, _ := strings.Cut(arg, "=")
+		name, _, hasValue := strings.Cut(arg, "=")
+		if valued[name] && !hasValue {
+			skipNext = true
+		}
 		if isVerbosityArg(name) || known[name] {
 			continue
 		}
@@ -805,6 +816,16 @@ func usageOptionNames(usage string) map[string]bool {
 		if strings.HasPrefix(name, "-") {
 			out[name] = true
 		}
+	}
+	return out
+}
+
+// usageValueOptionNames is the options a usage text writes with a value
+// (`--name=<value>`), so the word after one typed bare is its value.
+func usageValueOptionNames(usage string) map[string]bool {
+	out := map[string]bool{}
+	for _, match := range regexp.MustCompile(`(--?[A-Za-z][A-Za-z0-9_-]*)=<`).FindAllStringSubmatch(usage, -1) {
+		out[match[1]] = true
 	}
 	return out
 }
