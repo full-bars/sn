@@ -31,6 +31,60 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 
 ---
 
+## Queued control changes are applied once
+
+**Purpose**: A change made while the provider is stopped must be applied one time, across a crash, a restart, a hot swap and a concurrent socket write.
+
+**Files changed**: `miner/control_claim_plan.go` (new), `miner/control_state.go`, `miner/control_socket.go`, `miner/startup_env_seed.go`, `internal/urnettools/pending_overrides_rejected.go` (new), `internal/urnettools/provider_state_read.go` (new), `internal/urnettools/restore_delegate.go`.
+
+**Behavior**:
+- **Claim and receipt**: the queue file is renamed to `pending_overrides.claimed.<seq>.<id>` before anything is applied. The values and a receipt for that file are saved in one write.
+- **Order**: a socket change drains the queue first. At most 8 claimed files can wait for an apply.
+- **Refusals**: a refused op is kept in `pending_overrides.rejected.json`, and `urnet-tools status` shows it.
+- **Tool**: `urnet-tools get` shows queued and stored values while the provider is stopped, and `urnet-tools unset <key>` clears a key.
+- **Limit**: the guarantee covers a process crash and does not cover a power loss.
+
+---
+
+## TLS ClientHello setting
+
+**Purpose**: Let an operator switch to Go's TLS hello when a network device mishandles Chrome's.
+
+**Files changed**: `miner/tls_hello.go` (new), `miner/control_socket.go`, `miner/metrics_provider.go`, `internal/urnettools/cli.go`.
+
+**Behavior**: `urnet-tools set tls-hello go|chrome` applies to new connect TCP dials. `URNETWORK_TLS_HELLO` is the default source. The Chrome profile and the trust anchors retry come with the connect pin.
+
+---
+
+## Head tier status, claim timing and wallet consent
+
+**Purpose**: Answer "am I in the head tier", "when can I claim" and "which wallet is paid" in plain words, and make an offline signature verify.
+
+**Files changed**: `miner/head_status.go` (new), `miner/head_status_defaults.go` (new), `miner/sn_wait.go` (new), `miner/sn.go`, `miner/sn_status.go`, `miner/sn_wallet.go`, `miner/hotkey_wallet_cmd.go`, `miner/cli_setup.go`, `miner/cli_front.go`, `walletsign/payee.go` (new), `internal/urnettools/sn_status.go`.
+
+**Behavior**:
+- **`provider head-status`**: read only, with public mainnet endpoints as the default.
+- **Claim timing**: `provider claim` and `provider sn-status` estimate the date at 12 seconds a block.
+- **Coldkey**: `sn-status` takes it from the wallet consent and names the source.
+- **Consent signing**: the message is shown as it is signed, and `--message-file` reads it from the saved file.
+- **Usage errors**: they name the missing flags.
+
+---
+
+## Registration, ledger reads and package-managed installs
+
+**Purpose**: Stop a refused fleet from asking in a tight loop, and never replace a binary that a package manager owns.
+
+**Files changed**: `miner/provider_registration.go`, `miner/provider_diagnostics.go`, `clientauth/registration.go`, `clientauth/fresh_registration.go`, `miner/onchain/v2_get.go` (new), `miner/onchain/v2.go`, `miner/onchain/v2_claim.go`, `miner/cli_package_manager.go` (new), `miner/cli_update.go`.
+
+**Behavior**:
+- **Backoff**: a refused registration waits from half a second up to five minutes and honors a longer `Retry-After`.
+- **Client limit**: it is reported as `client_limit_refused`. A provider install falls back once to the provide-intent mint, and an unanswered fallback blocks a second client.
+- **Ledger**: `snclaim v2` retries a refusal that asks for it and names a pool the ledger cannot read.
+- **Packages**: `provider update` prints the package manager's command.
+
+---
+
 ## Proxy slot UDP check runs from slot start, with an optimistic window
 
 **Purpose**: A proxy slot's UDP verdict used to be produced by the flow that needed it, inside the NAT's UDP buffer mutex, and a relay that died after the verdict kept failing every flow for up to 30 minutes. The slot now checks from slot start, carries flows optimistically until the first answer, and opens the circuit the moment a check or an association fails.
