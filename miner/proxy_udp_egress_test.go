@@ -595,9 +595,10 @@ func TestProxiedIdentityUdpOptimisticWindowClosesOnAFailedCheck(t *testing.T) {
 		t.Fatalf("mode = %s after a failed check, want tcp-only", mode)
 	}
 	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, err := conn.Read(make([]byte, 64)); err == nil {
-		t.Fatalf("a flow survived the circuit opening")
+	if _, err := conn.Read(make([]byte, 64)); err == nil || (!errors.Is(err, net.ErrClosed) && !errors.Is(err, io.EOF)) {
+		t.Fatalf("read error = %v, want the flow closed by the circuit opening", err)
 	}
+	waitForAssociations(t, server, 0)
 	if _, err := udpSettings.DialContext(context.Background(), "udp", echo.LocalAddr().String()); !errors.Is(err, errProxiedUdpNoRelay) {
 		t.Fatalf("err = %v, want the remembered no-relay", err)
 	}

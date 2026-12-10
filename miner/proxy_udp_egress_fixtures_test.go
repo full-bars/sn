@@ -193,6 +193,9 @@ func (self *fakeSocks5) serve(conn net.Conn) {
 		return
 	}
 	defer relay.Close()
+	// the drop channel of this moment, taken before the association is
+	// counted or answered, so a drop made after a test sees it cannot be missed
+	dropAssoc := self.dropChan()
 	self.associations.Add(1)
 	defer self.associations.Add(-1)
 	port := relay.LocalAddr().(*net.UDPAddr).Port
@@ -217,7 +220,6 @@ func (self *fakeSocks5) serve(conn net.Conn) {
 		io.Copy(io.Discard, conn)
 		close(done)
 	}()
-	dropAssoc := self.dropChan()
 	go func() {
 		select {
 		case <-dropAssoc:
