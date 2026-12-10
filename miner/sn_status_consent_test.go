@@ -25,6 +25,10 @@ const (
 // and the wallets given.
 func newSnStatusConsentApi(t *testing.T, wallets []map[string]any) *httptest.Server {
 	t.Helper()
+	// Normalize once here. The handler runs on one goroutine per request, so it must not assign.
+	if wallets == nil {
+		wallets = []map[string]any{}
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -38,9 +42,6 @@ func newSnStatusConsentApi(t *testing.T, wallets []map[string]any) *httptest.Ser
 			// no payout yet: the claim names no coldkey
 			_ = json.NewEncoder(w).Encode(map[string]any{"epoch": 9, "share_bps": 0})
 		case "/sn/wallet":
-			if wallets == nil {
-				wallets = []map[string]any{}
-			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"wallets": wallets})
 		default:
 			http.NotFound(w, r)
