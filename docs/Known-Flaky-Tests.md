@@ -17,7 +17,7 @@ go test ./miner/ -run '^TestApplyPprofModeOnOffAndMove$' -count=100
 `TestProductionBootstrapCommittedProtectedStatePath` in `validator` fails with `protected physical control committed prefix state has an unprotected or differently owned ancestor` when `TMPDIR` is a shared directory such as `/tmp`. This is by design: the test proves that the state path check refuses a root under a world writable parent. Give the run a private directory:
 
 ```sh
-mkdir -p "$HOME/private-run" && TMPDIR="$HOME/private-run" go test ./validator/
+mkdir -p "$HOME/private-run" && chmod 700 "$HOME/private-run" && TMPDIR="$HOME/private-run" go test ./validator/
 ```
 
 CI sets a private `TMPDIR` for the test jobs, so this only bites a local run.
