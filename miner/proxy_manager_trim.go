@@ -407,7 +407,9 @@ func healthRank(health string) int {
 		return 3
 	case "recently_offline":
 		return 4
-	default: // "up" and unknown shed last
+	case "up", "held":
+		return 5
+	default: // unknown sheds last
 		return 5
 	}
 }

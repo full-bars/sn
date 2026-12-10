@@ -4,6 +4,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ## [Unreleased]
 
+- Status shows identities held by the platform and their retry times separately from dropped proxies.
 - Added `urlogs` as a shortcut for provider logs. The installer and `urnet-tools update` create its link.
 - Fixed URL source labels for safe paths containing `@` and gave hidden sources distinct position labels.
 

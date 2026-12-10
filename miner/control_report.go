@@ -67,7 +67,7 @@ type nodeSnapshot struct {
 
 // total is the pool size the state derivation and hints use.
 func (p snapshotProxies) total() int {
-	return p.Up + p.Degraded + p.Connecting + p.Dead
+	return p.Up + p.Degraded + p.Connecting + p.Dead + p.Held
 }
 
 // snapshotUniqueClients counts distinct source client IDs observed while
@@ -178,7 +178,10 @@ type snapshotProxies struct {
 	// running and not down, so they stay out of the four counts above and out
 	// of total(), which is the pool the state derivation judges. Zero means
 	// nothing is held back, or the provider has not published its running set.
-	Parked int `json:"parked,omitempty"`
+	Parked       int   `json:"parked,omitempty"`
+	Held         int   `json:"held,omitempty"`
+	HeldUntilMin int64 `json:"held_until_min,omitempty"`
+	HeldUntilMax int64 `json:"held_until_max,omitempty"`
 
 	// A provider that predates trim reporting omits these; zeros then mean
 	// "not reported", never "uncapped". TrimReported is the presence flag that

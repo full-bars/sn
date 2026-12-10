@@ -1976,7 +1976,7 @@ func proxyHeldOrConnecting(entry ProxyURLEntry, addr string, liveHealth map[stri
 		key = (&connect.ProxySettings{Network: "tcp", Address: addr, Auth: &proxy.Auth{User: entry.User}}).Key()
 	}
 	h, ok := liveHealth[key]
-	return ok && h.Health == "connecting"
+	return ok && (h.Health == "connecting" || h.Health == "held")
 }
 
 type holdLogGate struct {

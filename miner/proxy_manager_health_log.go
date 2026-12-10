@@ -157,12 +157,20 @@ func formatStateFileWithHeartbeat(r proxyHealthReport, now time.Time, hb *health
 	// "Down" is the total of the two down buckets. Name them inline (dropped =
 	// was up, now down; never-up = never connected) so the sum is obvious and
 	// the word "degraded" is not reused for a hard gone state.
-	fmt.Fprintf(&b, " Up: %d | Down: %d (dropped %d, never-up %d)\n", r.Up, down, len(r.Degraded), len(r.Dead))
+	fmt.Fprintf(&b, " Up: %d | Down: %d (dropped %d, never-up %d) | Held by the platform: %d\n", r.Up, down, len(r.Degraded), len(r.Dead), len(r.Held))
 	fmt.Fprintf(&b, " Lifetime Recovered: %d | Lifetime Lost: %d\n", r.LifetimeRecovered, r.LifetimeLost)
 	fmt.Fprintf(&b, "=======================================================================\n")
 	fmt.Fprintf(&b, "+----------+------------------+-----------------------------------------+------------+\n")
 	fmt.Fprintf(&b, "| STATUS   | PROXY ID         | IP ADDRESS                              | AUTH ERRS  |\n")
 	fmt.Fprintf(&b, "+----------+------------------+-----------------------------------------+------------+\n")
+	for _, held := range r.Held {
+		p, ip := parseProxyString(held.Entry)
+		until := ""
+		if !held.Until.IsZero() {
+			until = "until " + held.Until.Local().Format("15:04")
+		}
+		fmt.Fprintf(&b, "| %-8s | %-16s | %-39s | %-10s |\n", "HELD", p, ip, until)
+	}
 	for _, s := range r.Dead {
 		p, ip := parseProxyString(s)
 		fmt.Fprintf(&b, "| %-8s | %-16s | %-39s | %-10s |\n", "NEVER UP", p, ip, "")
@@ -776,9 +784,16 @@ type proxyEvent struct {
 	After   time.Duration
 }
 
+// heldProxy identifies a platform-held proxy and its retry time.
+type heldProxy struct {
+	Entry string
+	Until time.Time
+}
+
 // proxyHealthReport is the full per-heartbeat health result, shaped exactly
 // like v33's connect.ProxyHealthReport.
 type proxyHealthReport struct {
+	Held     []heldProxy
 	Up       int
 	Dead     []string // formatted "proxy[idx] (addr)", index-sorted, complete (uncapped)
 	Degraded []string

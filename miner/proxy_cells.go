@@ -116,7 +116,7 @@ func proxyDownLongEnough(downSince string, now time.Time) bool {
 
 func proxyEntryCellState(health, downSince string, now time.Time) uint8 {
 	switch health {
-	case "parked":
+	case "parked", "held":
 		return ProxyCellParked
 	case "up":
 		return ProxyCellUp

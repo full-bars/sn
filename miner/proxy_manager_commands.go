@@ -887,6 +887,9 @@ func effectiveRemoveDeadSource(state *ProxyState, e ProxyEntry) string {
 // a live provider that has been running past the 65-minute uptime gate.
 func collectRemoveDeadCandidates(state *ProxyState, o removeDeadOptions, uptime time.Duration) (dead, inactive, degraded, authFailing []removedProxy) {
 	for addr, e := range state.Proxies {
+		if e.Health == "held" {
+			continue
+		}
 		if o.sourceFilter != "" && effectiveRemoveDeadSource(state, e) != o.sourceFilter {
 			continue
 		}

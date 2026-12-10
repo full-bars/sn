@@ -264,6 +264,7 @@ func snapshotProxyCounts() (snapshotProxies, string) {
 			running[key] = struct{}{}
 		}
 	}
+	now := time.Now()
 	for key, entry := range state.Proxies {
 		if 0 < len(running) {
 			if _, isRunning := running[key]; !isRunning {
@@ -279,6 +280,17 @@ func snapshotProxyCounts() (snapshotProxies, string) {
 		// urnet_proxy_pool_size and urnet_proxy_pool_scope cannot disagree
 		// about which member went in which bucket.
 		switch proxyPoolMemberBucket(health) {
+		case proxyPoolHealthHeld:
+			counts.Held++
+			if until := proxyLivePlatformHoldUntil(key, now); !until.IsZero() {
+				u := until.Unix()
+				if counts.HeldUntilMin == 0 || u < counts.HeldUntilMin {
+					counts.HeldUntilMin = u
+				}
+				if u > counts.HeldUntilMax {
+					counts.HeldUntilMax = u
+				}
+			}
 		case proxyPoolHealthUp:
 			counts.Up++
 		case proxyPoolHealthDead:

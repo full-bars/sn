@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/urfoundation/sn/internal/tui"
@@ -215,12 +216,19 @@ func renderLiveBlock(s *NodeSnapshot, o liveOpts, pressureSummary string) string
 		fmt.Sprintf("%d (sessions: %d pqe, %d classical)", s.Clients, s.Sessions.PQE, classicalSessions(s.Clients, s.Sessions.PQE, s.Sessions.Classical)),
 	}})
 
-	emit(liveRow{label: "proxies", sep: ", ", segs: []string{
+	proxyRow := liveRow{label: "proxies", sep: ", ", segs: []string{
 		fmt.Sprintf("%d up", s.Proxies.Up),
 		fmt.Sprintf("%d dropped", s.Proxies.Degraded),
 		fmt.Sprintf("%d connecting", s.Proxies.Connecting),
 		fmt.Sprintf("%d dead", s.Proxies.Dead),
-	}})
+	}}
+	if s.Proxies.Held > 0 {
+		proxyRow.segs = append(proxyRow.segs, fmt.Sprintf("%d held by the platform", s.Proxies.Held))
+	}
+	emit(proxyRow)
+	if s.Proxies.Held > 0 && s.Proxies.HeldUntilMin > 0 && s.Proxies.HeldUntilMax > 0 {
+		emit(liveRow{label: "held by the platform", segs: []string{fmt.Sprintf("%d, retry between %s and %s", s.Proxies.Held, time.Unix(s.Proxies.HeldUntilMin, 0).Local().Format("15:04"), time.Unix(s.Proxies.HeldUntilMax, 0).Local().Format("15:04"))}})
+	}
 
 	// One-shot capability scan progress and the native direct identity. Both
 	// are omitted entirely by providers that do not report them.

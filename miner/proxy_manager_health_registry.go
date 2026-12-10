@@ -74,6 +74,54 @@ type proxyLiveHealthEntry struct {
 	// under-performance, and reaping on it shrinks the pool exactly when the
 	// network is struggling (see isTimeoutFamilyError).
 	LastFailureTimeout bool
+	PlatformHoldUntil  time.Time
+}
+
+func (e proxyLiveHealthEntry) platformHoldUntil(now time.Time) time.Time {
+	if !e.PlatformHoldUntil.IsZero() && e.PlatformHoldUntil.After(now) {
+		return e.PlatformHoldUntil
+	}
+	return time.Time{}
+}
+
+// noteLiveProxyPlatformHold records an active platform client-limit hold for
+// the identity key so health snapshots, status and cleanup treat it as held
+// until the hold expires.
+func noteLiveProxyPlatformHold(key string, until time.Time) {
+	if key == "" || until.IsZero() {
+		return
+	}
+	proxyLiveHealthRegistry.Lock()
+	defer proxyLiveHealthRegistry.Unlock()
+	entry := proxyLiveHealthRegistry.byKey[key]
+	if until.After(entry.PlatformHoldUntil) {
+		entry.PlatformHoldUntil = until
+	}
+	entry.LastSeen = time.Now()
+	proxyLiveHealthRegistry.byKey[key] = entry
+}
+
+// clearLiveProxyPlatformHold clears an active platform hold for the identity key.
+func clearLiveProxyPlatformHold(key string) {
+	if key == "" {
+		return
+	}
+	proxyLiveHealthRegistry.Lock()
+	defer proxyLiveHealthRegistry.Unlock()
+	entry, ok := proxyLiveHealthRegistry.byKey[key]
+	if !ok {
+		return
+	}
+	entry.PlatformHoldUntil = time.Time{}
+	proxyLiveHealthRegistry.byKey[key] = entry
+}
+
+// proxyLivePlatformHoldUntil returns the active platform hold expiry for key,
+// or zero if no active hold is recorded.
+func proxyLivePlatformHoldUntil(key string, now time.Time) time.Time {
+	proxyLiveHealthRegistry.Lock()
+	defer proxyLiveHealthRegistry.Unlock()
+	return proxyLiveHealthRegistry.byKey[key].platformHoldUntil(now)
 }
 
 // proxyLiveHealthRegistry is the process-wide live health, keyed by proxy
@@ -117,6 +165,7 @@ func noteLiveProxyTransportUp(key string) {
 	entry := proxyLiveHealthRegistry.byKey[key]
 	entry.Health = "up"
 	entry.DownSince = time.Time{}
+	entry.PlatformHoldUntil = time.Time{}
 	entry.LastSeen = time.Now()
 	proxyLiveHealthRegistry.byKey[key] = entry
 }
@@ -277,9 +326,14 @@ func proxyLiveHealthSnapshot() map[string]proxyHealthStatus {
 	if len(proxyLiveHealthRegistry.byKey) == 0 {
 		return nil
 	}
+	now := time.Now()
 	out := make(map[string]proxyHealthStatus, len(proxyLiveHealthRegistry.byKey))
 	for key, entry := range proxyLiveHealthRegistry.byKey {
-		out[key] = proxyHealthStatus{Health: entry.Health}
+		health := entry.Health
+		if !entry.platformHoldUntil(now).IsZero() {
+			health = "held"
+		}
+		out[key] = proxyHealthStatus{Health: health}
 	}
 	return out
 }
@@ -349,6 +403,7 @@ func overlayLiveProxyHealth(proxies map[string]ProxyEntry) int {
 		return 0
 	}
 	changed := 0
+	now := time.Now()
 	proxyLiveHealthRegistry.Lock()
 	defer proxyLiveHealthRegistry.Unlock()
 	for key, entry := range proxies {
@@ -356,11 +411,12 @@ func overlayLiveProxyHealth(proxies map[string]ProxyEntry) int {
 		if !ok {
 			continue
 		}
+		heldActive := !live.platformHoldUntil(now).IsZero()
 		// A leg-only entry carries no health opinion. Merge its counter and
 		// leave every field it has no information about exactly as persisted:
 		// copying a zero AuthFailures or an empty DownSince would erase what
 		// the last real health observation recorded.
-		if live.Health == "" {
+		if live.Health == "" && !heldActive {
 			if entry.ProxyLegFailures == live.ProxyLegFailures {
 				continue
 			}
@@ -370,6 +426,9 @@ func overlayLiveProxyHealth(proxies map[string]ProxyEntry) int {
 			continue
 		}
 		health := live.Health
+		if heldActive {
+			health = "held"
+		}
 		downSince := ""
 		if !live.DownSince.IsZero() {
 			downSince = live.DownSince.Format(time.RFC3339)
@@ -399,6 +458,8 @@ func overlayLiveProxyHealth(proxies map[string]ProxyEntry) int {
 // degraded (dropped) entry.
 func proxyHealthBucket(health string) string {
 	switch health {
+	case "held":
+		return "held"
 	case "up":
 		return "up"
 	case "", "dead", "inactive":
@@ -429,6 +490,11 @@ func buildProxyHealthReport(state *ProxyState, now time.Time) proxyHealthReport 
 		bucket := proxyHealthBucket(entry.Health)
 		current[key] = bucketEntry{id: entry.ID, bucket: bucket}
 		switch bucket {
+		case "held":
+			report.Held = append(report.Held, heldProxy{
+				Entry: fmt.Sprintf("proxy[%d] (%s)", entry.ID, proxyKeyDisplay(key)),
+				Until: proxyLivePlatformHoldUntil(key, now),
+			})
 		case "up":
 			report.Up++
 		case "dead":
@@ -437,6 +503,7 @@ func buildProxyHealthReport(state *ProxyState, now time.Time) proxyHealthReport 
 			report.Degraded = append(report.Degraded, fmt.Sprintf("proxy[%d] (%s)", entry.ID, proxyKeyDisplay(key)))
 		}
 	}
+	sort.Slice(report.Held, func(i, j int) bool { return report.Held[i].Entry < report.Held[j].Entry })
 	sort.Strings(report.Dead)
 	sort.Strings(report.Degraded)
 
@@ -444,7 +511,7 @@ func buildProxyHealthReport(state *ProxyState, now time.Time) proxyHealthReport 
 		prev, seen := proxyHealthRegistrySeen[key]
 		addr := proxyKeyDisplay(key)
 		switch {
-		case seen && prev == "up" && cur.bucket != "up":
+		case seen && prev == "up" && cur.bucket != "up" && cur.bucket != "held":
 			if cur.bucket == "dead" {
 				report.NewlyDead = append(report.NewlyDead, proxyEvent{Index: cur.id, Address: addr})
 			} else {
@@ -601,8 +668,14 @@ func runProxyHealthLog(ctx context.Context, interval time.Duration) {
 func proxyHealthRegistryCounts() (up, degraded, dead int, authFailures int64) {
 	proxyLiveHealthRegistry.Lock()
 	defer proxyLiveHealthRegistry.Unlock()
+	now := time.Now()
 	for _, entry := range proxyLiveHealthRegistry.byKey {
-		switch proxyHealthBucket(entry.Health) {
+		health := entry.Health
+		if !entry.platformHoldUntil(now).IsZero() {
+			health = "held"
+		}
+		switch proxyHealthBucket(health) {
+		case "held":
 		case "up":
 			up++
 		case "dead":
@@ -645,9 +718,12 @@ func trimLiveHealthOverlay() map[string]string {
 	if len(proxyLiveHealthRegistry.byKey) == 0 {
 		return nil
 	}
+	now := time.Now()
 	out := make(map[string]string, len(proxyLiveHealthRegistry.byKey))
 	for key, entry := range proxyLiveHealthRegistry.byKey {
-		if entry.Health != "" {
+		if !entry.platformHoldUntil(now).IsZero() {
+			out[key] = "held"
+		} else if entry.Health != "" {
 			out[key] = entry.Health
 		}
 	}

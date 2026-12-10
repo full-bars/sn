@@ -273,8 +273,10 @@ func watchProxyClientLimitHold(src clientLimitStatusSource, clientId connect.Id,
 	}
 	return watchProxyClientLimitHoldWithHandler(src, clientId.String(), proxyKey, func(id, key string, st connect.ClientLimitStatus) {
 		if st.Exceeded {
+			noteLiveProxyPlatformHold(key, st.RetryTime)
 			persistNewClientLimitHold(id, st, []string{key})
 		} else {
+			clearLiveProxyPlatformHold(key)
 			if err := persistClientLimitHold(id, st, time.Now()); err != nil {
 				tlog("[client-limit] could not clear the hold: %v\n", err)
 			}

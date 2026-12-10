@@ -186,10 +186,13 @@ type SnapshotSessions struct {
 }
 
 type SnapshotProxies struct {
-	Up         int `json:"up"`
-	Degraded   int `json:"degraded"`
-	Connecting int `json:"connecting"`
-	Dead       int `json:"dead"`
+	Held         int   `json:"held,omitempty"`
+	HeldUntilMin int64 `json:"held_until_min,omitempty"`
+	HeldUntilMax int64 `json:"held_until_max,omitempty"`
+	Up           int   `json:"up"`
+	Degraded     int   `json:"degraded"`
+	Connecting   int   `json:"connecting"`
+	Dead         int   `json:"dead"`
 	// Parked is the proxies the trim cap holds back on purpose: not running and
 	// not down, so they are not part of the four counts above. A provider that
 	// does not report it omits the field.

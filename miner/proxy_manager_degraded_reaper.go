@@ -150,6 +150,9 @@ func proxyLiveDegradedProxies(now time.Time) []minerDegradedProxyEntry {
 
 	var out []minerDegradedProxyEntry
 	for key, entry := range proxyLiveHealthRegistry.byKey {
+		if !entry.platformHoldUntil(now).IsZero() {
+			continue
+		}
 		if proxyHealthBucket(entry.Health) != "degraded" {
 			continue
 		}

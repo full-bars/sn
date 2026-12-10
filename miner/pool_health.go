@@ -97,6 +97,8 @@ const (
 	// health failure. Counting it as degraded made a deliberate hold-out read
 	// as a broken proxy and dragged the verdict down with it.
 	proxyPoolHealthParked = "parked"
+	// proxyPoolHealthHeld is a client identity held off by the platform.
+	proxyPoolHealthHeld = "held"
 )
 
 // proxyPoolMemberBucket classifies one member's persisted-or-live health the way
@@ -117,6 +119,8 @@ func proxyPoolMemberBucket(health string) string {
 		return proxyPoolHealthDead
 	case "parked":
 		return proxyPoolHealthParked
+	case "held":
+		return proxyPoolHealthHeld
 	case "recently_offline", "offline", "long_offline":
 		return proxyPoolHealthDegraded
 	default:
@@ -156,6 +160,8 @@ func countProxyPoolMembers(members map[string]string) proxyPoolMemberCounts {
 			counts.Dead++
 		case proxyPoolHealthParked:
 			counts.Parked++
+		case proxyPoolHealthHeld:
+			counts.Held++
 		default:
 			counts.Connecting++
 		}
@@ -251,7 +257,7 @@ func readProxyPoolComposition() proxyPoolComposition {
 		}
 	}
 	counts := countProxyPoolMembers(admitted)
-	counts.Held = len(held)
+	counts.Held += len(held)
 	comp := proxyPoolComposition{
 		Counts:   counts,
 		StateErr: stateErr,
