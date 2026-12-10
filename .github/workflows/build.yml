@@ -337,6 +337,8 @@ jobs:
 
       - name: Docker offline shell tests
         run: |
+          bash docker/scripts/test_jwt_auth_env.sh
+          bash docker/scripts/test_nightly_tarball_extract.sh
           bash docker/miner/test_healthcheck.sh
           bash docker/miner/test_urnet_tools_status.sh
           bash docker/miner/test_miner_entrypoint.sh
