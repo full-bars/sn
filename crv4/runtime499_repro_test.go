@@ -94,6 +94,7 @@ func TestRuntime499ProducerApiDeclaration(t *testing.T) {
 	}{
 		{name: "runtime499 version5", version: 5, reply: runtime499TestVersionReply, want: "consumed SubnetInfoRuntimeApi is not version2"},
 		{name: "runtime499 version3", version: 3, reply: runtime499TestVersionReply, want: "SubnetInfoRuntimeApi version3 requires the reviewed"},
+		{name: "runtime499 version2", version: 2, reply: runtime499TestVersionReply, want: "version2 is not carried by runtime498 or runtime499"},
 	} {
 		if err := validateValidatorProducerRuntimeApis(runtime499TestDeclaration(t, test.reply, test.version)); err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Fatalf("%s refusal %v does not carry %q", test.name, err, test.want)
