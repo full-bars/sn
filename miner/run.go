@@ -2105,6 +2105,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			proxyTransport = device
 		}
 		defer watchProxySlotSampler(proxyCtx, proxyKey, proxyTransport, bw, device, providerBillingSampleInterval)()
+		defer watchProxyClientLimitHold(device, clientId, jwtStoreKey(proxySettings))()
 
 		// Fork hook: count this slot's acquired contracts for
 		// urnet_contracts_total. The provider reads its own per-index registry,

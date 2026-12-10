@@ -1,0 +1,196 @@
+package miner
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sdk"
+)
+
+const clientLimitHoldFileName = "client_limit_hold.json"
+
+// Proxy keys also track the source identity so cleanup can find holds after
+// the saved JWT is replaced. Only client IDs are used to restore a transport.
+const clientLimitProxyKeyPrefix = "proxy:"
+
+// clientLimitHoldFile maps a client ID or prefixed proxy key to a retry unix timestamp.
+type clientLimitHoldFile map[string]int64
+
+// clientLimitHoldPath returns the path to client_limit_hold.json in oomCapDir().
+func clientLimitHoldPath() (string, error) {
+	dir, err := oomCapDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, clientLimitHoldFileName), nil
+}
+
+// persistClientLimitHold updates the hold file atomically under its store lock.
+func persistClientLimitHold(clientId string, st connect.ClientLimitStatus, now time.Time, proxyKeys ...string) error {
+	path, err := clientLimitHoldPath()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+
+	release, err := acquireJWTStoreLock(path)
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	file, err := readClientLimitHoldFileForUpdate(path)
+	if err != nil {
+		return err
+	}
+
+	for k, retryUnix := range file {
+		if retryUnix <= now.Unix() {
+			delete(file, k)
+		}
+	}
+
+	if st.Exceeded {
+		retryUnix := st.RetryTime.Unix()
+		file[clientId] = max(file[clientId], retryUnix)
+		// Round up source protection through the live expiry's fractional second.
+		if st.RetryTime.Nanosecond() != 0 {
+			retryUnix++
+		}
+		for _, key := range proxyKeys {
+			if key == "" {
+				continue
+			}
+			prefixed := clientLimitProxyKeyPrefix + key
+			file[prefixed] = max(file[prefixed], retryUnix)
+		}
+	} else {
+		delete(file, clientId)
+	}
+
+	return oomWriteJSONLocked(path, file)
+}
+
+// readClientLimitHoldFileForUpdate reads the hold file for a read-modify-write.
+// A missing file is an empty one, and invalid JSON is replaced. Any other read
+// failure is returned so a transient error cannot wipe standing holds.
+func readClientLimitHoldFileForUpdate(path string) (clientLimitHoldFile, error) {
+	file := make(clientLimitHoldFile)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return file, nil
+		}
+		return nil, err
+	}
+	if json.Unmarshal(b, &file) != nil || file == nil {
+		tlog("[client-limit] %s is not valid JSON, replacing it\n", filepath.Base(path))
+		return make(clientLimitHoldFile), nil
+	}
+	return file, nil
+}
+
+// clientLimitStatusSource is the subset of *sdk.DeviceLocal that the miner
+// observes for platform client-limit holds.
+type clientLimitStatusSource interface {
+	GetClientLimitStatus() *sdk.ClientLimitStatus
+	AddClientLimitStatusChangeListener(listener sdk.ClientLimitStatusChangeListener) sdk.Sub
+}
+
+var _ clientLimitStatusSource = (*sdk.DeviceLocal)(nil)
+
+type proxyClientLimitHoldListener struct {
+	mu       sync.Mutex
+	clientId string
+	proxyKey string
+	stopped  bool
+	onStatus func(clientId, proxyKey string, st connect.ClientLimitStatus)
+}
+
+func (l *proxyClientLimitHoldListener) ClientLimitStatusChanged(status *sdk.ClientLimitStatus) {
+	l.handle(status)
+}
+
+func (l *proxyClientLimitHoldListener) handle(status *sdk.ClientLimitStatus) {
+	l.mu.Lock()
+	if l.stopped {
+		l.mu.Unlock()
+		return
+	}
+	clientId := l.clientId
+	proxyKey := l.proxyKey
+	onStatus := l.onStatus
+	l.mu.Unlock()
+
+	var st connect.ClientLimitStatus
+	if status != nil && status.Status == sdk.ClientLimitStatusExceeded && status.RetryTime > 0 {
+		st = connect.ClientLimitStatus{
+			Exceeded:  true,
+			RetryTime: time.UnixMilli(status.RetryTime),
+		}
+	}
+	onStatus(clientId, proxyKey, st)
+}
+
+func (l *proxyClientLimitHoldListener) stop() {
+	l.mu.Lock()
+	l.stopped = true
+	l.mu.Unlock()
+}
+
+// watchProxyClientLimitHold observes client-limit hold changes on a slot's
+// device and persists them to client_limit_hold.json with both the client ID
+// and the source identity key.
+//
+// The pinned connect and sdk packages do not yet expose a synchronous
+// pre-publish persistence hook on DeviceLocalSettings, so the miner observes
+// holds through DeviceLocal.AddClientLimitStatusChangeListener as soon as the
+// SDK publishes them.
+func watchProxyClientLimitHold(src clientLimitStatusSource, clientId connect.Id, proxyKey string) (stop func()) {
+	if src == nil {
+		return func() {}
+	}
+	return watchProxyClientLimitHoldWithHandler(src, clientId.String(), proxyKey, func(id, key string, st connect.ClientLimitStatus) {
+		if st.Exceeded {
+			if err := persistClientLimitHold(id, st, time.Now(), key); err != nil {
+				tlog("[client-limit] could not persist the hold: %v\n", err)
+			}
+		} else {
+			if err := persistClientLimitHold(id, st, time.Now()); err != nil {
+				tlog("[client-limit] could not clear the hold: %v\n", err)
+			}
+		}
+	})
+}
+
+func watchProxyClientLimitHoldWithHandler(
+	src clientLimitStatusSource,
+	clientId string,
+	proxyKey string,
+	onStatus func(clientId, proxyKey string, st connect.ClientLimitStatus),
+) (stop func()) {
+	listener := &proxyClientLimitHoldListener{
+		clientId: clientId,
+		proxyKey: proxyKey,
+		onStatus: onStatus,
+	}
+	sub := src.AddClientLimitStatusChangeListener(listener)
+	if initial := src.GetClientLimitStatus(); initial != nil && initial.Status == sdk.ClientLimitStatusExceeded && initial.RetryTime > 0 {
+		listener.handle(initial)
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			listener.stop()
+			if sub != nil {
+				sub.Close()
+			}
+		})
+	}
+}

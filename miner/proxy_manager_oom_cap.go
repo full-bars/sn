@@ -414,10 +414,6 @@ func oomReadJSONChecked(path string, v any) (ok bool, warning string) {
 }
 
 func oomWriteJSON(path string, v any) error {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
 	// A HotSwap parent and candidate both write these files at start. Without
 	// the lock one can truncate the shared .tmp while the other renames it, and
 	// the state file ends up holding a partial write.
@@ -426,6 +422,14 @@ func oomWriteJSON(path string, v any) error {
 		return err
 	}
 	defer release()
+	return oomWriteJSONLocked(path, v)
+}
+
+func oomWriteJSONLocked(path string, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
