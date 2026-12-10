@@ -286,15 +286,13 @@ func newProxySlotUdp(
 	// before the first flow, so no datagram goes through a known bad exit
 	// while the slot waits for its jittered first check. A proxy without a
 	// fresh result keeps the optimistic start. The read does not block.
-	if key := proxySettings.Key(); store.fresh(key, time.Now()) {
-		if cached, ok := store.cached(key); ok && !proxyUDPAllowsUdp(cached.Status) {
-			cause := cached.Err
-			if cause == nil {
-				cause = errProxySlotUdpTcpOnly
-			}
-			verdict := cached.Status
-			slotUdp.openCircuit(nil, cause, &verdict)
+	if cached, ok := store.priorResult(proxySettings.Key(), time.Now()); ok && !proxyUDPAllowsUdp(cached.Status) {
+		cause := cached.Err
+		if cause == nil {
+			cause = errProxySlotUdpTcpOnly
 		}
+		verdict := cached.Status
+		slotUdp.openCircuit(nil, cause, &verdict)
 	}
 	go slotUdp.run()
 	return slotUdp

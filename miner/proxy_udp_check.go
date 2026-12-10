@@ -517,6 +517,19 @@ func (self *proxyUDPCheckStore) cached(key string) (proxyUDPResult, bool) {
 	return entry.result, true
 }
 
+// priorResult is the last completed result of one identity while it is still
+// inside its window, even when a recheck is running. A first-ever probe has no
+// prior result. It never starts a check and never waits for one.
+func (self *proxyUDPCheckStore) priorResult(key string, now time.Time) (proxyUDPResult, bool) {
+	self.mu.Lock()
+	defer self.mu.Unlock()
+	entry := self.cachedEntryLocked(key)
+	if entry == nil || entry.at.IsZero() || now.Sub(entry.at) >= proxyUDPTTL(entry.result.Status) {
+		return proxyUDPResult{}, false
+	}
+	return entry.result, true
+}
+
 // inFlight reports whether a check for the identity is running.
 func (self *proxyUDPCheckStore) inFlight(key string) bool {
 	self.mu.Lock()
@@ -550,12 +563,21 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 			return result
 		}
 		var previous *proxyUDPResult
+		var previousAt time.Time
 		if entry != nil {
 			copyOf := entry.result
 			previous = &copyOf
+			previousAt = entry.at
 		}
 		self.prune(now)
 		running := &proxyUDPCheckEntry{done: make(chan struct{})}
+		if previous != nil {
+			// the last completed result stays readable while the recheck runs,
+			// so a slot that starts now still sees a fresh rejection. Readers
+			// that need a finished check test done first.
+			running.result = *previous
+			running.at = previousAt
+		}
 		self.entries[key] = running
 		self.mu.Unlock()
 
