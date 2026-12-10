@@ -11,7 +11,7 @@ jobs:
   sampler-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: python3 .github/scripts/test-soak-growth.py
       - run: bash .github/scripts/test-stop-provider.sh
       - run: python3 .github/scripts/test-check-churn-reload.py
@@ -38,8 +38,8 @@ jobs:
       PROXY_URL_REFRESH: 1m
       PROXY_URL_MAX: '5'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Build provider
@@ -107,7 +107,7 @@ jobs:
           python3 .github/scripts/soak_settled.py check "$pid" http://127.0.0.1:19100/metrics http://127.0.0.1:19101 /tmp/soak
       - name: Keep the goroutine profiles
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: churn-goroutines
           path: |

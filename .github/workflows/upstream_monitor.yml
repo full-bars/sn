@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repo (for helper script)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Monitor critical file changes
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -136,7 +136,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repo (for helper script)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Monitor all upstream PRs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -186,7 +186,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repo (for helper script)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Monitor upstream commits to main
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -290,7 +290,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repo (for helper script)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Detect sibling-fork commits to critical files not yet ported
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -386,7 +386,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repo (for helper script)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Watch urnetwork/build for new releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -569,7 +569,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repo (for helper script)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Watch urfoundation/sn for provider-relevant changes
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

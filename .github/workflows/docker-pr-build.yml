@@ -43,7 +43,7 @@ jobs:
       WANT_VERSION: pr-docker-build
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Syntax-check the image scripts
         run: |

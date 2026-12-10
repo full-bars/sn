@@ -37,8 +37,8 @@ jobs:
       # (config-not-found, even once .github/labeler.yml existed on main) —
       # a real checkout sidesteps it entirely and is what every other job
       # in this workflow file already does.
-      - uses: actions/checkout@v4
-      - uses: actions/labeler@v5
+      - uses: actions/checkout@v7
+      - uses: actions/labeler@v7
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
           sync-labels: true
