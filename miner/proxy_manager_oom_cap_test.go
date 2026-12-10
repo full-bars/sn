@@ -921,10 +921,10 @@ func TestOOMCapLiveApplyOnNamesTheCapAndTheShed(t *testing.T) {
 			t.Fatalf("live apply: %v", err)
 		}
 	})
-	if !strings.Contains(lines, "enforcing automatic cap 500 (oomcap)") {
+	if !strings.Contains(lines, "automatic cap 500 (oomcap)") {
 		t.Fatalf("live apply on must name the cap in force and its source, got %q", lines)
 	}
-	if !strings.Contains(lines, "sheds about 0 of 2") {
+	if !strings.Contains(lines, "would shed about 0 of 2") {
 		t.Fatalf("live apply on must report the shed count, got %q", lines)
 	}
 

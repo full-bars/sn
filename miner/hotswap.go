@@ -1433,6 +1433,11 @@ type hotSwapControlSocketOwner struct {
 	finished bool
 }
 
+// controlSocketBoundHook is nil in production. Tests set it to act in the gap
+// between the control socket accepting and the listen-time queue merge, which
+// is where a socket mutation used to overtake the queued backlog.
+var controlSocketBoundHook func(path string)
+
 // start binds the control socket if this process does not own one yet and
 // installs the handoff's quiesce hook and coordinator closer for it.
 func (o *hotSwapControlSocketOwner) start() error {
@@ -1444,11 +1449,31 @@ func (o *hotSwapControlSocketOwner) start() error {
 	if o.finished || o.ctx.Err() != nil {
 		return errors.New("control socket owner is finished")
 	}
+	// Hold socket mutations back from before the listener binds until the
+	// listen-time merge and its live effects are done. A set or clear served
+	// in that gap is acknowledged and persisted, and the merge would then
+	// apply an older queued op on top of it.
+	releaseMutations := o.state.holdMutations()
+	defer releaseMutations()
 	cleanup, err := startControlSocket(o.ctx, o.state)
 	if err != nil {
 		return err
 	}
 	o.closer = cleanup
+	if controlSocketBoundHook != nil {
+		if path, perr := controlSocketPath(); perr == nil {
+			controlSocketBoundHook(path)
+		}
+	}
+	// A command can arrive after the startup merge consumed the queue but
+	// before this listener bound: urnet-tools then finds no socket, queues the
+	// op and reports success, and a running provider reads the queue only at
+	// start. Read it again now that the socket answers, under the same lock and
+	// with the same validation as the startup merge, and apply each op's live
+	// part exactly as the socket's own set/clear would: the startup replay
+	// (applyStartupMemoryTuning, replayH3ModeAtStartup and the rest) already ran
+	// and does not repeat, so an op merged now has no other consumer.
+	applyMergedControlOverrideEffects(mergePendingControlOverrides(o.state))
 	// The hotswap commit point quiesces (closes) this socket so no command
 	// accepted after the audit flush can be lost in the parent's memory. The
 	// wrapper nils the closure on the way out, so a later graceful exit cannot

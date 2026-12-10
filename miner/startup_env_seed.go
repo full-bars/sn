@@ -3,6 +3,7 @@ package miner
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 )
 
 // seedEnvFromControlState ports the 3.23-fix v33 provider's startup env seed
@@ -42,6 +43,9 @@ import (
 // exist - never blocks or fails startup.
 func seedEnvFromControlState() {
 	values := map[string]string{}
+	var applied *controlAppliedClaims
+	var superseded []supersededControlOp
+	var supersededKeys []supersededKeyOp
 
 	if data, err := os.ReadFile(mustControlStatePath()); err == nil {
 		// Try the v2 envelope first (detected by the "version" field), then
@@ -51,6 +55,9 @@ func seedEnvFromControlState() {
 		var envelope controlStateEnvelope
 		if json.Unmarshal(data, &envelope) == nil && envelope.Version > 0 && envelope.Values != nil {
 			values = envelope.Values
+			applied = envelope.AppliedClaims
+			superseded = envelope.Superseded
+			supersededKeys = envelope.SupersededKeys
 		} else {
 			// Decode into a temporary map first: json.Unmarshal can populate
 			// fields decoded before a later UnmarshalTypeError, so
@@ -68,21 +75,13 @@ func seedEnvFromControlState() {
 	}
 
 	// Overlay anything urnet-tools queued while the miner wasn't running -
-	// this is the common "set profile before first start" case. Applied on
-	// top of the persisted snapshot, in order, same precedence as the real
-	// mergePendingControlOverrides().
-	if data, err := os.ReadFile(mustPendingOverridesPath()); err == nil {
-		var ops []pendingControlOp
-		if json.Unmarshal(data, &ops) == nil {
-			for _, op := range ops {
-				switch op.Op {
-				case "set":
-					values[op.Key] = op.Value
-				case "clear":
-					delete(values, op.Key)
-				}
-			}
-		}
+	// this is the common "set profile before first start" case. The overlay is
+	// computed by the same read-only planner the mutating merge executes, so
+	// the two paths cannot disagree about order or precedence, and nothing
+	// here renames, persists or deletes: the merge still owns the file
+	// lifecycle once the process is providing.
+	if dir, err := controlStateDir(); err == nil {
+		values = controlOverlayValues(values, planControlOverlay(dir, applied), superseded, supersededKeys)
 	}
 
 	if profile, ok := values["profile"]; ok && profile != "" {
@@ -122,6 +121,16 @@ func mustControlStatePath() string {
 		return ""
 	}
 	return path
+}
+
+// controlStateDir is the directory the queue and the state file share. The
+// planner takes it directly so the seed can read the same files the merge will.
+func controlStateDir() (string, error) {
+	path, err := controlStatePath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Dir(path), nil
 }
 
 // mustPendingOverridesPath is mustControlStatePath's counterpart for
