@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"testing"
 	"time"
 
@@ -78,6 +79,14 @@ func TestMergeToListenWindowMeasurement(t *testing.T) {
 	// The tls_hello apply changes a process-wide flag, so put it back.
 	tlsBefore := connect.TlsClientHelloChrome()
 	t.Cleanup(func() { connect.SetTlsClientHelloChrome(tlsBefore) })
+	// So do the memory tuning and the h3 replay.
+	limitBefore := debug.SetMemoryLimit(-1) // negative only reads
+	h3Before, rankingBefore := h3AppliedSetting.Load(), h3RankingValue.Load()
+	t.Cleanup(func() {
+		debug.SetMemoryLimit(limitBefore)
+		h3AppliedSetting.Store(h3Before)
+		h3RankingValue.Store(rankingBefore)
+	})
 	_ = applyControlLiveSideEffect("tls_hello", onOffLabel(resolveTlsHelloChrome(state)))
 	applyStartupMemoryTuning(0, 0)
 	replayH3ModeAtStartup(state)
