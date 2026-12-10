@@ -1071,11 +1071,17 @@ func proxyRemoveDead(opts docopt.Opts) {
 		return
 	}
 
-	if err := removeDeadProxies(state, removalBucketsBySource(state, toRemove)); err != nil {
+	addrsBySource := removalBucketsBySource(state, toRemove)
+	if err := removeDeadProxies(state, addrsBySource); err != nil {
 		proxyCommandFatal(62, "%v", err)
 	}
 
-	fmt.Printf("Removed %d proxies. Reload triggered.\n", len(toRemove))
+	removed := countProxyRemovalCandidates(addrsBySource)
+	if removed == 0 {
+		fmt.Println("Nothing to remove after checking platform holds.")
+		return
+	}
+	fmt.Printf("Removed %d proxies. Reload triggered.\n", removed)
 }
 
 // updateProxyConfig runs change on a fresh read of the internal config while
