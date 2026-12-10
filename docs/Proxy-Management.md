@@ -15,7 +15,7 @@ This is a financial incentive. A connection that fails the UDP check does not qu
 
 ### What the provider checks
 
-The provider checks the relay the first time an identity tries HTTP/3 or client UDP. It remembers the result and checks again later. The check reports one of four states:
+The provider checks each proxy's relay when its slot starts, with a few seconds of random delay. It remembers the result and checks again later. The check reports one of four states:
 
 - `ok` means the relay answers and its exit address matches the TCP exit address.
 - `no-relay` means the proxy refuses UDP ASSOCIATE or the relay does not answer.
@@ -23,6 +23,8 @@ The provider checks the relay the first time an identity tries HTTP/3 or client 
 - `unknown` means the relay answers but the TCP exit address could not be learned.
 
 For `ok` and `unknown`, the provider allows HTTP/3 and client UDP. For `no-relay` and `exit-mismatch`, it refuses both and uses TCP.
+
+Until the first answer, the slot carries up to four UDP flows as a trial, and refuses more. A failed check, or a UDP connection through the proxy that fails or drops, makes the slot TCP only at once. The slot asks again after 10 seconds, doubling up to 30 minutes. A proxy that answers that it does not support the command is asked again after about 30 minutes, doubling up to three hours. A restart starts this schedule again. UDP never goes out from the host's own address.
 
 Run `urnet-tools proxy scan` to refresh UDP relay and IPv6 TCP capability for online proxies without waiting for the background sweep. The bounded scan shares the existing proxy state. Its UDP relay probe uses IPv4; proxied IPv6 UDP is unsupported. Check progress and results with `urnet-tools status` or in `urnet-tools top`. If a scan stops partway through, run `urnet-tools proxy scan` again to resume from saved progress.
 
@@ -32,7 +34,7 @@ Choose a SOCKS5 proxy that relays UDP and uses the same exit address for UDP and
 
 ### Seeing the result
 
-Search the provider logs for `[proxy][udp]`. Each line names the proxy and gives the relay result. A new line appears when the result changes. A proxy that has not tried HTTP/3 or client UDP yet may have no result.
+Search the provider logs for `[proxy][udp]`. Each line names the proxy and gives the relay result or what the slot carries now. A new line appears when it changes. The lines are explained in the [log message reference](https://github.com/full-bars/sn/blob/main/docs/Log-Message-Reference.md).
 
 ### Testing a proxy by hand
 

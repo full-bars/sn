@@ -97,7 +97,7 @@ provider claim --store-client=direct --epoch=<epoch>
 
 To submit it yourself, add `--rpc=<rpc_url> --key_file=<path>`. Add `--dry-run` to check without sending. `snclaim` is a separate low-level binary that takes the calldata (`snclaim --help` lists its commands, including `v2 status`, `v2 claim` and `v2 check`).
 
-When the epoch is not final yet, `provider claim` says so in plain words. It names the epoch, its finalize block and the date that block is expected at 12 seconds a block, then the time from now. The block number is exact and the date is an estimate. Run the command again after that time.
+When the epoch is not final yet, `provider claim` says so in plain words. It names the epoch, its finalize block and the date that block is expected at 12 seconds a block, then the time from now. The block number is exact and the date is an estimate. Run the command again after that time. With `--epoch`, or when no RPC endpoint answers, it only says when the epoch finalizes.
 
 ## The status dashboard (`sn-status`)
 
@@ -108,7 +108,7 @@ provider sn-status
 provider sn-status --json
 ```
 
-In this fork it reads the old-style wallet record. It may say the coldkey is "Not configured" even after you signed the consent. That is **UNCONFIRMED** at the current head, so use `provider wallet status` to check the consent. The 3.23-fix dashboard has a green `Wallet consent` line; this fork's may not.
+It shows the coldkey from your wallet consent, so it appears before the first payout. The `Coldkey source` line says where the coldkey came from and whether the consent is in effect for the current epoch. A wallet marked `login-proof, not paid` only proves the account, so sign the consent with `provider wallet sign`. `provider wallet status` lists every consent.
 
 When the epoch route publishes a settlement rpc url, `sn-status` also dates the current epoch's payout: under `Subnet Epoch` it prints `Claimable From: about <date>`. The block numbers are exact and the date is an estimate at 12 seconds a block. If that read fails, the line is left out and nothing else changes.
 
