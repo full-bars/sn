@@ -4,6 +4,9 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ## [Unreleased]
 
+- Added `urlogs` as a shortcut for provider logs. The installer and `urnet-tools update` create its link.
+- Fixed URL source labels for safe paths containing `@` and gave hidden sources distinct position labels.
+
 ### Security
 
 - **Required post-quantum encryption is enforced** (connect pin). A session in required mode allows TLS 1.3 with a post-quantum key exchange only. It refuses a TLS 1.2 ceiling or a per-connection config callback, and it checks the negotiated version and group again after the handshake. A provider advertises post-quantum support only when its own server config can deliver it. The provider binary keeps running opportunistic encryption, and no provider option turns required mode on.
