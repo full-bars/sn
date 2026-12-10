@@ -78,7 +78,8 @@ func isLongRunningSubcommand(args []string) bool {
 	if len(args) < 2 {
 		return false
 	}
-	if args[1] != "provide" && args[1] != "auth-provide" {
+	// `start` is the friendly alias of `provide`, rewritten only after this runs
+	if args[1] != "provide" && args[1] != "auth-provide" && args[1] != "start" {
 		return false
 	}
 	for _, arg := range args[2:] {

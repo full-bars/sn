@@ -906,6 +906,29 @@ func (self providerRunSettings) proxySlotUdpSettings() *proxySlotUdpSettings {
 	return defaultProxySlotUdpSettings()
 }
 
+// proxySlotUdpLogCause is the part of a failure the operator log may carry.
+// A raw dial error can quote the proxy address, so only the slot's own
+// reasons and the SOCKS5 replies are written as they are, and every other
+// error is written as its failure class. The raw error still picks the retry
+// ladder.
+func proxySlotUdpLogCause(cause error) string {
+	var replyErr *socks5ReplyError
+	switch {
+	case cause == nil:
+		return "unknown"
+	case errors.Is(cause, errProxySlotUdpTcpOnly), errors.Is(cause, errProxySlotUdpOptimisticCap), errors.Is(cause, errSocks5NoAcceptableMethod):
+		return cause.Error()
+	case errors.As(cause, &replyErr):
+		return replyErr.Error()
+	default:
+		class := dialFailureClass(cause)
+		if class == "dial error" {
+			return "check failed"
+		}
+		return class
+	}
+}
+
 // reportProxySlotUdp tells the person running the provider what a proxy slot
 // carries now: one line, and one diagnostics record. The proxy's address names
 // the slot; its credentials are never written.
@@ -921,7 +944,7 @@ func reportProxySlotUdp(output *providerDiagnostics, index uint64, proxySettings
 		if 0 < retry {
 			next = fmt.Sprintf("the proxy is checked again in %s", retry)
 		}
-		tlog("[proxy][udp] slot=%s tcp only, no udp: %v (%s)\n", providerSlotDisplay(proxySettings), cause, next)
+		tlog("[proxy][udp] slot=%s tcp only, no udp: %s (%s)\n", providerSlotDisplay(proxySettings), proxySlotUdpLogCause(cause), next)
 		if output != nil {
 			output.observe(providerProxyUdpTcpOnly, index, true, cause, retry, nil)
 		}
