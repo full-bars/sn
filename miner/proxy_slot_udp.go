@@ -298,21 +298,30 @@ func (self *proxySlotUdp) currentMode() (proxySlotUdpMode, proxyUDPStatus) {
 // carried optimistically up to the cap; once the circuit opens it is refused.
 // Nothing is dialed here; the endpoint sets its association up on first use.
 func (self *proxySlotUdp) openPacketConn(ctx context.Context) (net.PacketConn, error) {
+	packetConn, _, err := self.admit(ctx)
+	return packetConn, err
+}
+
+// admit is openPacketConn that also returns the verdict of the same locked
+// decision that refused or admitted the endpoint, so a refusal is named for
+// the state that caused it and not for an earlier read.
+func (self *proxySlotUdp) admit(ctx context.Context) (net.PacketConn, proxyUDPStatus, error) {
 	self.stateLock.Lock()
+	verdict := self.verdict
 	if self.closed || self.ctx.Err() != nil {
 		self.stateLock.Unlock()
-		return nil, errProxySlotUdpTcpOnly
+		return nil, verdict, errProxySlotUdpTcpOnly
 	}
 	mode := self.mode
 	setupTimeout := time.Duration(0)
 	switch mode {
 	case proxySlotUdpTcpOnly:
 		self.stateLock.Unlock()
-		return nil, errProxySlotUdpTcpOnly
+		return nil, verdict, errProxySlotUdpTcpOnly
 	case proxySlotUdpOptimistic:
 		if cap := self.settings.OptimisticFlowCap; 0 < cap && cap <= len(self.unproven) {
 			self.stateLock.Unlock()
-			return nil, errProxySlotUdpOptimisticCap
+			return nil, verdict, errProxySlotUdpOptimisticCap
 		}
 		setupTimeout = self.settings.OptimisticSetupTimeout
 	}
@@ -330,7 +339,7 @@ func (self *proxySlotUdp) openPacketConn(ctx context.Context) (net.PacketConn, e
 		self.unproven[endpoint] = true
 	}
 	self.stateLock.Unlock()
-	return endpoint, nil
+	return endpoint, verdict, nil
 }
 
 // packetConnFactory is the slot's packet endpoint as the provider carrier's
@@ -363,16 +372,13 @@ func (self *proxySlotUdp) dialUdp(ctx context.Context, network string, addr stri
 		}
 		return nil, err
 	}
-	mode, verdict := self.currentMode()
-	packetConn, err := self.openPacketConn(ctx)
+	packetConn, verdict, err := self.admit(ctx)
 	if err != nil {
-		switch {
-		case errors.Is(err, errProxySlotUdpOptimisticCap):
+		if errors.Is(err, errProxySlotUdpOptimisticCap) {
 			// a proxy with no answer yet and its cap full: refused, never queued
 			return nil, err
-		case mode == proxySlotUdpTcpOnly:
-			self.noteRefusal(verdict)
 		}
+		self.noteRefusal(verdict)
 		return nil, self.refusalError(verdict, err)
 	}
 	return &proxiedUdpConn{
