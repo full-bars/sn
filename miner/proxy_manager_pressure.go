@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/urnetwork/connect"
 )
 
 // This file ports the pure pacing math of the v33 provider's resource-pressure
@@ -604,14 +606,29 @@ func shedPoolToTarget(target int) pressureShedResult {
 	// running set, restricted to URL-sourced identities. A state entry the
 	// reloader is not running holds no slot, so cancelling it would free no
 	// memory and removing it from the cache would be unreported eviction.
+	liveHealth := liveProxyHealthByKey()
+	held, releaseHolds, err := lockProxyPlatformHolds()
+	if err != nil {
+		tlog("[proxy][pressure] warn: could not check platform holds: %v\n", err)
+		return result
+	}
+	heldAddresses := heldProxyAddresses(held)
+	releaseHolds()
+
 	live := &ProxyState{Proxies: map[string]ProxyEntry{}}
+	runningCount := 0
 	for _, key := range reloader.runningKeys() {
 		if entry, ok := state.Proxies[key]; ok && entry.Source == "url" {
+			runningCount++
+			address, _ := connect.SplitProxyKey(key)
+			if entry.Health == "held" || liveHealth[key].Health == "held" || heldAddresses[address] {
+				continue
+			}
 			live.Proxies[key] = entry
 		}
 	}
 	result.Applied = true
-	result.Running = len(live.Proxies)
+	result.Running = runningCount
 	result.Pool = result.Running
 	excess := result.Running - target
 	if excess <= 0 {

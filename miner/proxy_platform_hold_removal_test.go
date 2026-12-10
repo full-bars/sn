@@ -76,3 +76,94 @@ func TestURLCleanupRechecksPlatformHoldAfterLiveSnapshot(t *testing.T) {
 		t.Fatal("held address was removed from URL cache")
 	}
 }
+
+func TestURLRemovalProtectsAnyHeldIdentityAtAddress(t *testing.T) {
+	withTempHome(t)
+	const addr = "4.4.4.4:1080"
+	const other = "5.5.5.5:1080"
+	if err := writeProxyURLState(&ProxyURLState{Cache: map[string]ProxyURLEntry{addr: {}, other: {}}}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+	status := connect.ClientLimitStatus{Exceeded: true, RetryTime: now.Add(time.Hour)}
+	if err := persistClientLimitHold(connect.NewId().String(), status, now, identityKey(addr, "held")); err != nil {
+		t.Fatal(err)
+	}
+	candidates := map[string][]string{"url": {identityKey(addr, "dead"), other}}
+	if err := removeDeadProxies(&ProxyState{}, candidates); err != nil {
+		t.Fatal(err)
+	}
+	state, err := readProxyURLState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := state.Cache[addr]; !ok {
+		t.Fatal("cleanup removed the address of a different held identity")
+	}
+	if _, ok := state.Cache[other]; ok {
+		t.Fatal("cleanup kept the unrelated dead address")
+	}
+}
+
+func TestEvictProxyURLAddressProtectsHeldAddress(t *testing.T) {
+	withTempHome(t)
+	const addr = "4.4.4.4:1080"
+	if err := writeProxyURLState(&ProxyURLState{Cache: map[string]ProxyURLEntry{addr: {}}}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+	status := connect.ClientLimitStatus{Exceeded: true, RetryTime: now.Add(time.Hour)}
+	if err := persistClientLimitHold(connect.NewId().String(), status, now, identityKey(addr, "held")); err != nil {
+		t.Fatal(err)
+	}
+	if err := evictProxyURLAddress(addr); err == nil {
+		t.Fatal("evictProxyURLAddress succeeded for an address with a held identity")
+	}
+	state, err := readProxyURLState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := state.Cache[addr]; !ok {
+		t.Fatal("held address was evicted from URL cache")
+	}
+}
+
+func TestShedPoolProtectsHeldAddress(t *testing.T) {
+	withTempHome(t)
+	const heldAddr = "10.0.0.1:1080"
+	const freeAddr = "10.0.0.2:1080"
+	if err := writeProxyState(&ProxyState{Proxies: map[string]ProxyEntry{
+		heldAddr: {ID: 1, Health: "dead", Source: "url"},
+		freeAddr: {ID: 2, Health: "up", Source: "url"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeProxyURLState(&ProxyURLState{Cache: map[string]ProxyURLEntry{
+		heldAddr: {},
+		freeAddr: {},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+	status := connect.ClientLimitStatus{Exceeded: true, RetryTime: now.Add(time.Hour)}
+	if err := persistClientLimitHold(connect.NewId().String(), status, now, identityKey(heldAddr, "held")); err != nil {
+		t.Fatal(err)
+	}
+	pool := installShedPool(t, heldAddr, freeAddr)
+	result := shedPoolToTarget(1)
+	if result.Cancelled != 1 {
+		t.Fatalf("cancelled = %d, want 1", result.Cancelled)
+	}
+	for _, key := range pool.cancelledKeys() {
+		if key == heldAddr {
+			t.Fatal("pressure shed cancelled the held address")
+		}
+	}
+	urlState, err := readProxyURLState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := urlState.Cache[heldAddr]; !ok {
+		t.Fatal("pressure shed removed the held address from URL cache")
+	}
+}
