@@ -353,9 +353,9 @@ func TestDockerUnsupportedCommandRefusals(t *testing.T) {
 		{"reinstall", "urnet-docker update --unit"},
 		{"uninstall", "docker rm"},
 		{"auto-start", "--restart"},
-		{"auto-update", "BUILD=nightly"},
+		{"auto-update", "urnet-docker update --unit"},
 		{"hotswap", "urnet-docker update --unit"},
-		{"extender", "urnet-docker set extender"},
+		{"extender", "urnet-docker exec --unit"},
 		{"ramlogs", "RAMLOGS=true"},
 	}
 
