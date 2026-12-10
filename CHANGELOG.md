@@ -4,6 +4,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ## [Unreleased]
 
+- **`urnet-tools usage direct` shows direct traffic.** The command displays direct-only cards and graphs from tracked hourly snapshots. The aggregate usage view includes the direct share since tracking began.
 - Status shows identities held by the platform and their retry times separately from dropped proxies.
 - Added `urlogs` as a shortcut for provider logs. The installer and `urnet-tools update` create its link.
 - Fixed URL source labels for safe paths containing `@` and gave hidden sources distinct position labels.
