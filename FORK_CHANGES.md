@@ -14,6 +14,97 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 
 ---
 
+## Chain runtime 499
+
+**Purpose**: Admit subtensor runtime 499 (Finney from block 9,679,903 on 2026-12-08) and publish its reviewed mainnet fleet authority document, so fleet commands and the validator's production successor path cross the upgrade without a stop.
+
+**Files changed**: `crv4/runtime_transaction_version.go` (new), `crv4/runtime_profile.go`, `crv4/runtime_succession.go`, `crv4/validator_producer_runtime.go`, `crv4/validator_stake_runtime.go`, `crv4/source_commitment.go`, `crv4/source_runtime_capability.go`, `mainnet/fleet-runtime-authority/runtime-499.json` (new), `mainnet/fleet-runtime-authority/README.md`, `miner/FLEET-MAINNET-RUNTIME.md`, `docs/Bittensor-Head-Tier.md`.
+
+**Tests changed**: `crv4/runtime499_repro_test.go` (new, with `crv4/testdata/runtime499-metadata.scale.gz.base64`), `validator/production_runtime_successor499_test.go` (new), `miner/fleet_runtime_499_test.go` (new).
+
+**Behavior**:
+- **Admission**: `node-subtensor/499/2/1` is admitted at `SubnetInfoRuntimeApi` version 4, next to 498/2/1. Runtime 499 keeps every API at runtime 498's version and appends one call, one event, one error and one storage item, so the consumed interfaces and the 13 signed extensions are unchanged.
+- **Transaction version 2**: a raised transaction version is admitted only as one of the reviewed identities 494, 495, 497, 498 and 499. The production successor policy accepts a successor at a raised version when its anchor is at version 1, and every other raised version stays refused.
+- **Fleet authority**: `mainnet/fleet-runtime-authority/runtime-499.json` is the owner-approved document, SHA-256 `21ee32adcdbcd8a4ecca649cab9152183dd7ef184eeecae8ab0cca84d769cbb7`. The fleet mainnet path selects the chain's runtime from the document alone, so this one file is what makes fleet reads and writes work on runtime 499.
+
+**Parity**: `urnetwork-3.23-fix`, `meso-miner` and `urf-meso-miner` need no admission change. They carry no `crv4` of their own: their fleet code calls the pinned `github.com/urfoundation/sn/crv4`, whose mainnet selection takes the runtime from the authority document, and none of them ships a `mainnet/fleet-runtime-authority/` directory. Each got the same document-path test against its own fixture and names the 499 document and digest in its docs.
+
+---
+
+## Queued control changes are applied once
+
+**Purpose**: A change made while the provider is stopped must be applied one time, across a crash, a restart, a hot swap and a concurrent socket write.
+
+**Files changed**: `miner/control_claim_plan.go` (new), `miner/control_state.go`, `miner/control_socket.go`, `miner/startup_env_seed.go`, `internal/urnettools/pending_overrides_rejected.go` (new), `internal/urnettools/provider_state_read.go` (new), `internal/urnettools/restore_delegate.go`.
+
+**Behavior**:
+- **Claim and receipt**: the queue file is renamed to `pending_overrides.claimed.<seq>.<id>` before anything is applied. The values and a receipt for that file are saved in one write.
+- **Order**: a socket change drains the queue first. At most 8 claimed files can wait for an apply.
+- **Refusals**: a refused op is kept in `pending_overrides.rejected.json`, and `urnet-tools status` shows it.
+- **Tool**: `urnet-tools get` shows queued and stored values while the provider is stopped, and `urnet-tools unset <key>` clears a key.
+- **Limit**: the guarantee covers a process crash and does not cover a power loss.
+
+---
+
+## TLS ClientHello setting
+
+**Purpose**: Let an operator switch to Go's TLS hello when a network device mishandles Chrome's.
+
+**Files changed**: `miner/tls_hello.go` (new), `miner/control_socket.go`, `miner/metrics_provider.go`, `internal/urnettools/cli.go`.
+
+**Behavior**: `urnet-tools set tls-hello go|chrome` applies to new connect TCP dials. `URNETWORK_TLS_HELLO` is the default source. The Chrome profile and the trust anchors retry come with the connect pin.
+
+---
+
+## Head tier status, claim timing and wallet consent
+
+**Purpose**: Answer "am I in the head tier", "when can I claim" and "which wallet is paid" in plain words, and make an offline signature verify.
+
+**Files changed**: `miner/head_status.go` (new), `miner/head_status_defaults.go` (new), `miner/sn_wait.go` (new), `miner/sn.go`, `miner/sn_status.go`, `miner/sn_wallet.go`, `miner/hotkey_wallet_cmd.go`, `miner/cli_setup.go`, `miner/cli_front.go`, `walletsign/payee.go` (new), `internal/urnettools/sn_status.go`.
+
+**Behavior**:
+- **`provider head-status`**: read only, with public mainnet endpoints as the default.
+- **Claim timing**: `provider claim` and `provider sn-status` estimate the date at 12 seconds a block.
+- **Coldkey**: `sn-status` takes it from the wallet consent and names the source.
+- **Consent signing**: the message is shown as it is signed, and `--message-file` reads it from the saved file.
+- **Usage errors**: they name the missing flags.
+
+---
+
+## Registration, ledger reads and package-managed installs
+
+**Purpose**: Stop a refused fleet from asking in a tight loop, and never replace a binary that a package manager owns.
+
+**Files changed**: `miner/provider_registration.go`, `miner/provider_diagnostics.go`, `clientauth/registration.go`, `clientauth/fresh_registration.go`, `miner/onchain/v2_get.go` (new), `miner/onchain/v2.go`, `miner/onchain/v2_claim.go`, `miner/cli_package_manager.go` (new), `miner/cli_update.go`.
+
+**Behavior**:
+- **Backoff**: a retryable registration failure waits from half a second up to five minutes and honors a longer `Retry-After`. A client-limit refusal has no wait and tells the operator to remove a client and restart.
+- **Client limit**: it is reported as `client_limit_refused`. A provider install falls back once to the provide-intent mint, and an unanswered fallback blocks a second client.
+- **Ledger**: `snclaim v2` retries a refusal that asks for it and names a pool the ledger cannot read.
+- **Packages**: `provider update` prints the package manager's command.
+
+---
+
+## Proxy slot UDP check runs from slot start, with an optimistic window
+
+**Purpose**: A proxy slot's UDP verdict used to be produced by the flow that needed it, inside the NAT's UDP buffer mutex, and a relay that died after the verdict kept failing every flow for up to 30 minutes. The slot now checks from slot start, carries flows optimistically until the first answer, and opens the circuit the moment a check or an association fails.
+
+**Files changed**: `miner/proxy_slot_udp.go` (new), `miner/socks5_udp.go`, `miner/proxy_udp_check.go`, `miner/proxy_udp_egress.go`, `miner/h3_packet_conn.go`, `miner/run.go`, `miner/provider_diagnostics.go`, `miner/provider_lifecycle.go`.
+
+**Tests changed**: `miner/proxy_slot_udp_test.go` (new), `miner/proxy_slot_udp_demotion_test.go` (new), `miner/proxy_udp_egress_test.go`, `miner/proxy_udp_egress_wiring_test.go`, `miner/proxy_udp_exit_path_test.go`, `miner/h3_packet_conn_test.go`.
+
+**Behavior** (owner decisions, 2026-12-09):
+- **Quick first probe, jittered.** The first check starts at slot start, spread by up to five seconds, so a fleet of hundreds does not probe at one instant. The checks stay bounded by the store's own concurrency limit.
+- **Optimistic window.** Until the first answer the slot carries flows, each association bounded at three seconds, up to four unproven flows per proxy. Past the cap a flow is refused at once. Each unproven flow holds a TCP connection on the proxy, which is what the cap bounds.
+- **Circuit open and close.** A failed check, or an association that fails to set up or drops, makes the slot TCP only at once and closes every association of the slot. Nothing falls back to a socket on this host.
+- **No permanent refusal.** Transient failures wait 10 seconds doubling to 30 minutes; a refusal that names the command or its address type (SOCKS5 reply 0x07 or 0x08) waits 30 minutes doubling to three hours. Both carry jitter. A restart, or a proxy settings change that relaunches the slot, starts the schedule again.
+- **Seams.** The slot manager is both the PacketConnFactory the identity's QUIC and connect's packet endpoint use, and the PacketDial the exit nat's datagram dials take. The direct slot gets neither.
+- **Reporting.** `[proxy][udp] slot=proxy:<host>:<port> udp goes through the proxy` and `... tcp only, no udp: <cause> (the proxy is checked again in <wait>)`, plus the `proxy_udp_enabled` and `proxy_udp_tcp_only` diagnostics records.
+
+**Parity**: the same mechanism is ported to `urnetwork-3.23-fix`, `meso-miner` and `urfoundation/meso-miner`, adapted to their `provider/main.go` slot construction.
+
+---
+
 ## urnet-docker exec target and help corrections
 
 **Purpose**: Make `urnet-docker exec` honor a container name and correct help statements that the code did not match.

@@ -18,6 +18,8 @@ func TestIsLongRunningSubcommand(t *testing.T) {
 		{"provide", []string{"miner", "provide"}, true},
 		{"provide with flags", []string{"miner", "provide", "--port=1234"}, true},
 		{"auth-provide", []string{"miner", "auth-provide", "--user_auth=u"}, true},
+		{"start alias", []string{"miner", "start"}, true},
+		{"start --help", []string{"miner", "start", "--help"}, false},
 		{"proxy subcommand", []string{"miner", "proxy", "summary"}, false},
 		{"proxy remove-dead", []string{"miner", "proxy", "remove-dead", "--yes"}, false},
 		{"no subcommand", []string{"miner"}, false},

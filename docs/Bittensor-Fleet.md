@@ -168,6 +168,23 @@ It prints the manifest commitment, the native commitment with its block and fina
 
 The last line, `counts_from_epoch`, states the settlement epoch the binding counts from. For a binding whose valid-from epoch is 9 on the mainnet coordinator it also reports whether the binding landed inside the epoch 8 late-binding window, and says that the window only applies when the client has no other binding in force for epoch 8. When the `FleetBound` event cannot be read, the line says so and gives that condition in place of a result.
 
+## head-status
+
+`head-status` is the plain-language check: is this node in the head tier, and is the binding still good? It reads the same chain state as `fleet status` and answers four questions in short sentences:
+
+```bash
+provider head-status --manifest=/path/to/fleet-manifest.json [mainnet flags]
+```
+
+`--substrate` and `--rpc` are optional. Without them the command reads `URNETWORK_SUBSTRATE` and `URNETWORK_RPC` (comma separated, in priority order), then tries the public mainnet endpoints `lite.chain.opentensor.ai`, `entrypoint-finney.opentensor.ai` and `archive.chain.opentensor.ai`. The public list is used only when the variable is empty. A variable that names an unreachable endpoint makes the command try that list alone and then fail. On mainnet it also needs the two [runtime authority](#the-runtime-authority-pin) flags.
+
+- Is this node in the head tier now?
+- Is the fleet seat registered, and with which UID?
+- Is the commitment published, and is it this manifest generation?
+- For this node: not bound, starting in N epochs, in effect now with N epochs left before renewal, or ended at epoch N.
+
+A node counts as in the head tier only when it is a member of the manifest, the seat is registered, the commitment is this manifest generation and the binding is in effect and signed for this generation. It ends with one next step, such as `Not bound yet. Run provider fleet bind.` or `Re-sign soon. Run provider fleet bind with a later --valid_to_epoch.` It only reads, and `--json` prints the same answer for scripts. `--client_id` is optional: without it the command uses this device's client id from the state directory. Without `--manifest` it answers that the device is not in the head tier and that an ordinary pool operator has nothing to do, without touching a chain.
+
 ## revoke
 
 `revoke` ends one member's binding at a future epoch. The command reads the revocation digest from the coordinator, checks it against the locally built signing domain, signs with the member's `--client_seed_file`, and relays through `--relayer_key_file`:
@@ -186,7 +203,7 @@ Networked fleet lifecycle commands authenticate the native runtime before they s
 - Testnet (chain 945): the release runtime artifact is the default. `--provisional-runtime-compatibility=<profile>` with `--runtime-observation-dir=<path>` selects the explicit consumed-runtime profile (`urnetwork-subtensor-consumed-interface-v1`), with an absolute observation directory that receives the observations. The flags are presence-paired: giving one without a valid value for the other is refused.
 
 > [!WARNING]
-> Mainnet writes are refused without both mainnet authority flags and matching bytes, and the provisional testnet flags cannot be combined with them. The reviewed documents for runtime 491, runtime 497 and runtime 498 are in `mainnet/fleet-runtime-authority/` with their SHA-256 values. A chain on a runtime the document does not cover refuses mainnet writes and status; the refusal names the document's runtime and the runtime the chain runs, and asks for the document for that runtime without claiming one is published. If the document matches the chain but the build cannot consume the runtime's metadata shape, the refusal asks for a newer build and says a different document will not help. A missing, unreadable, malformed or wrong-digest document stays a file problem.
+> Mainnet writes are refused without both mainnet authority flags and matching bytes, and the provisional testnet flags cannot be combined with them. The reviewed documents for runtime 491, 497, 498 and 499 are in `mainnet/fleet-runtime-authority/` with their SHA-256 values. A chain on a runtime the document does not cover refuses mainnet writes and status; the refusal names the document's runtime and the runtime the chain runs, and asks for the document for that runtime without claiming one is published. If the document matches the chain but the build cannot consume the runtime's metadata shape, the refusal asks for a newer build and says a different document will not help. A missing, unreadable, malformed or wrong-digest document stays a file problem.
 
 ## Durable volumes for fleet writes
 

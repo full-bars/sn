@@ -30,6 +30,28 @@ This page lists the top-level folders, grouped by what they are for. The sibling
 > [!NOTE]
 > `cmd/provider/` and the `provider/` package were removed in commit `d79c04bf2`, which archived the relay. The provider entry point is now `cli/miner/` and its library is `miner/`. `Dockerfile.miner` was also removed, in commit `0d8c4604c`. `Dockerfile` is now the only image build. If a script or document still builds `./cmd/provider/` or tests `./provider/...`, switch it to the commands under [Build and test](#build-and-test).
 
+### Files inside `miner/`
+
+The package is large. These are the main files of the newer features.
+
+| File in `miner/` | What it does |
+|---|---|
+| `cli_front.go` | The friendly front of the command line: help, command aliases such as `start`, and short usage errors that name the missing flags. |
+| `cli_package_manager.go` | Finds a package-managed install, so `provider update` prints the package manager's command and leaves the binary alone. |
+| `cli_degraded_duration.go` | Accepts `proxy remove-dead --degraded=<duration>`. |
+| `control_socket.go`, `control_state.go` | The control socket and the saved settings, including the queue of changes made while the provider was stopped. |
+| `control_claim_plan.go` | Claims the queue file by renaming it and plans the apply order, so each queued change is applied once. |
+| `proxy_slot_udp.go` | The UDP of one proxy slot: when the proxy is checked, what the slot carries meanwhile and the retry schedule. The check itself is in `proxy_udp_check.go`. |
+| `tls_hello.go` | The `tls-hello` setting. |
+| `head_status.go`, `head_status_defaults.go` | `provider head-status` and its default chain endpoints. |
+| `sn_wait.go` | The estimate of when a claim can open, for `provider claim` and `provider sn-status`. |
+| `lifetime_metrics.go`, `lifetime_clients.go`, `lifetime_journal.go` | Lifetime traffic, unique client counts and their handoff between processes. |
+| `state_store.go` | The provider's one database for machine state, `provider_state.db`. |
+| `onchain/v2_get.go` | Reads of the public payout ledger, with retries. |
+| `provide_control_default.go`, `provide_control_soak.go` | Who a provider slot serves. The soak variant is a CI build tag and is never shipped. |
+
+In `internal/urnettools/`, `pending_overrides_rejected.go` shows the refused queued changes in `status`, and `provider_state_read.go` reads saved settings while the provider is stopped. `walletsign/payee.go` picks the coldkey that pays an epoch.
+
 ## Subnet code
 
 The subnet miner runs from the same code as the provider, so `miner/` and `cli/miner/` are listed above.
@@ -88,6 +110,8 @@ Run the tests with the same scope as CI:
 ```sh
 go test -short -timeout 900s ./miner/... ./internal/urnettools/... ./cli/... ./cmd/...
 ```
+
+A check that fails once and passes on a re-run is a flaky test. [Known Flaky Tests](https://github.com/full-bars/sn/wiki/Known-Flaky-Tests) lists them, the cause where it is known, and how to re-run one.
 
 Static checks, with the same scope as CI:
 

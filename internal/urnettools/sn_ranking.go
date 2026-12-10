@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sdk"
 )
 
 // NetworkRanking mirrors the fork-only connect.NetworkRanking, absent in v2026.
@@ -45,5 +46,18 @@ func (a *rankingAPI) NetworkGetRankingSync() (*NetworkRankingResult, error) {
 		a.byJwt,
 		&NetworkRankingResult{},
 		connect.NewNoopApiCallback[*NetworkRankingResult](),
+	)
+}
+
+// SnGetWalletSyncWithContext reads GET /sn/wallet, the same call
+// `provider wallet status` makes, with the sdk's response type.
+func (a *rankingAPI) SnGetWalletSyncWithContext(ctx context.Context) (*sdk.SnGetWalletResult, error) {
+	return connect.HttpGetWithStrategy(
+		ctx,
+		a.strategy,
+		fmt.Sprintf("%s/sn/wallet", a.apiUrl),
+		a.byJwt,
+		&sdk.SnGetWalletResult{},
+		connect.NewNoopApiCallback[*sdk.SnGetWalletResult](),
 	)
 }

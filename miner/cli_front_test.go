@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"os"
+	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
@@ -210,6 +212,84 @@ func TestCliCommandHelpShowsItsOwnOptions(t *testing.T) {
 	}
 }
 
+// A command typed without its required flags names them, from the usage line,
+// and keeps the exit non-zero. The full reference stays one flag away.
+func TestCliParseErrorNamesMissingFlags(t *testing.T) {
+	message := cliParseError([]string{"fleet", "status"}, []string{"fleet", "status"})
+	for _, want := range []string{`"provider fleet status" needs --manifest, --client_id, --substrate and --rpc.`, "provider fleet status --manifest=<path>", "Run `provider --help` for every command."} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("missing %q:\n%s", want, message)
+		}
+	}
+	// a flag the user did give is not named again
+	message = cliParseError([]string{"fleet", "status", "--manifest=m.json"}, []string{"fleet", "status", "--manifest=m.json"})
+	if !strings.Contains(message, `"provider fleet status" needs --client_id, --substrate and --rpc.`) {
+		t.Fatalf("given flag named again:\n%s", message)
+	}
+	// a flag typed before the command word counts as given
+	message = cliParseError([]string{"--manifest=m.json", "fleet", "status"}, []string{"--manifest=m.json", "fleet", "status"})
+	if strings.Contains(message, "needs --manifest") {
+		t.Fatalf("a flag typed before the command was named as missing:\n%s", message)
+	}
+	// the flags are named for a subcommand too
+	message = cliParseError([]string{"fleet", "bind"}, []string{"fleet", "bind"})
+	if !strings.Contains(message, `"provider fleet bind" needs --manifest, --client_id, --client_seed_file, --hotkey_seed_file`) {
+		t.Fatalf("flags not named for a subcommand:\n%s", message)
+	}
+	// a positional argument falls back to the usage form, which shows it better
+	message = cliParseError([]string{"wallet", "set"}, []string{"wallet", "set"})
+	if !strings.Contains(message, "needs more") || !strings.Contains(message, "provider wallet set <coldkey_ss58>") {
+		t.Fatalf("positional argument named as a flag:\n%s", message)
+	}
+	if lines := strings.Count(message, "\n"); 6 < lines {
+		t.Fatalf("missing-flag message is %d lines:\n%s", lines, message)
+	}
+}
+
+// The usage form is parsed as written: options in [ ] are never required, and
+// options in the required part are named without their value.
+func TestRequiredUsageWords(t *testing.T) {
+	form := "    provider fleet bind --manifest=<path> --client_id=<hex> [--dry-run] [--a=<x> | --b=<y>]\n        [-v...]"
+	if got := joinWords(missingRequiredWords(form, []string{"fleet", "bind"})); got != "--manifest and --client_id" {
+		t.Fatalf("required words = %q", got)
+	}
+	if words := missingRequiredWords("    provider provide", []string{"provide"}); len(words) != 0 {
+		t.Fatalf("provide requires %v", words)
+	}
+}
+
+// The real entry point exits non-zero on a usage error and zero on help, so a
+// script can tell a refused command from a printed one.
+func TestCliExitCodes(t *testing.T) {
+	if args := os.Getenv("URNETWORK_CLI_EXIT_CODE_CHILD"); args != "" {
+		Run(strings.Fields(args))
+		return
+	}
+	for _, c := range []struct {
+		args string
+		want int
+	}{
+		{"fleet status", 1},
+		{"fleet bind --manifest=m.json", 1},
+		{"provde", 1},
+		{"help all", 0},
+	} {
+		command := exec.Command(os.Args[0], "-test.run=^TestCliExitCodes$", "-test.count=1")
+		command.Env = append(os.Environ(), "URNETWORK_CLI_EXIT_CODE_CHILD="+c.args)
+		command.Stdout, command.Stderr = io.Discard, io.Discard
+		err := command.Run()
+		code := 0
+		if exit, ok := err.(*exec.ExitError); ok {
+			code = exit.ExitCode()
+		} else if err != nil {
+			t.Fatalf("%s: %v", c.args, err)
+		}
+		if code != c.want {
+			t.Fatalf("%s: exit %d, want %d", c.args, code, c.want)
+		}
+	}
+}
+
 func TestCliPanicMessage(t *testing.T) {
 	for _, err := range []error{io.EOF, errEmptyAuthCode} {
 		message := cliPanicMessage([]string{"login"}, err)
@@ -255,5 +335,18 @@ func TestCliCommandHelpLayout(t *testing.T) {
 	}
 	if stdout := cliHelpFor([]string{"fleet", "register"}); !strings.Contains(stdout, "register_limit") {
 		t.Fatalf("fleet register does not explain its --coldkey_seed_file:\n%s", stdout)
+	}
+}
+
+// A value that starts with a dash and follows a bare value option is the
+// option's value. The parse error never prints it, because it can be a password.
+func TestCliParseErrorNeverPrintsAnOptionValue(t *testing.T) {
+	args := []string{"auth", "--password", "-hunter2", "--bogus"}
+	message := cliParseError(args, args)
+	if strings.Contains(message, "hunter2") {
+		t.Fatalf("the error printed an option value:\n%s", message)
+	}
+	if !strings.Contains(message, "--bogus") {
+		t.Fatalf("the unknown option was not reported:\n%s", message)
 	}
 }

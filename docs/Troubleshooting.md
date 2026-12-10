@@ -23,6 +23,9 @@ Start with the symptom you see. Each entry says how to confirm the problem, how 
 | Proxies are dead, degraded or never come up | [Proxies](#proxies) |
 | `urnet-tools hotswap` restarts instead of handing off | [HotSwap declines on an existing node](#hotswap-declines-on-an-existing-node) |
 | Lifetime totals or unique client counts look wrong | [Lifetime totals and unique client counts](#lifetime-totals-and-unique-client-counts) |
+| `client_limit_refused` or `client_allocation_unresolved` | [Login and auth](#login-and-auth) |
+| `[proxy][udp] ... tcp only, no udp` | [A proxy slot is TCP only](#a-proxy-slot-is-tcp-only) |
+| `provider update` says the package manager updates this miner | [The package manager updates this miner](#the-package-manager-updates-this-miner) |
 | `extender setup` refuses to elevate | [Extender setup refuses to elevate](#extender-setup-refuses-to-elevate) |
 | `urnet-tools set` succeeds but nothing changes | [Confirming a settings change](#confirming-a-settings-change) |
 | `status` shows a PID but no control socket | [Confirming a settings change](#confirming-a-settings-change) |
@@ -237,6 +240,8 @@ More container setup help is in [Docker Deployment](https://github.com/full-bars
 | Exit 78 again and again in a container | The saved token is not kept between restarts. Mount `/root/.urnetwork` as a persistent volume and check the credentials in the environment. |
 | Exit 79 | The node parked after 30 refusals over at least two hours. Fix the credentials, then restart the unit or container. |
 | A command says you are not logged in | The token in `~/.urnetwork/jwt` belongs to one user. Run the command as the user that runs the miner. |
+| `client_limit_refused` | The network's client limit is reached. Remove an unused device or disconnect a client, then start again. The provider's key is intact, so no recovery flag is needed. |
+| `client_allocation_unresolved` | A request for a new client got no answer, so the provider will not create a second one. Check the network's client list. If it holds no client for this provider, delete the `.registration.allocation` file beside the credential, for example `~/.urnetwork/.provider.jwt.registration.allocation`, and start again. Keep the file while a client may exist. |
 
 To check that a token exists without printing it:
 
@@ -258,6 +263,14 @@ test -s ~/.urnetwork/jwt && echo present
 > `urnet-tools proxy remove-dead` removes proxies from your proxy source file and reloads the list. It asks before it removes each group. `urnet-tools proxy refresh --force` reloads the proxy list before the warmup is over. `urnet-tools proxy clear` removes every proxy from the list and reloads.
 
 Adding and managing proxies is covered in [Adding Proxies](https://github.com/full-bars/sn/wiki/Adding-Proxies) and [Proxy Management](https://github.com/full-bars/sn/wiki/Proxy-Management).
+
+### A proxy slot is TCP only
+
+**Symptom:** The log says `[proxy][udp] slot=proxy:<address> tcp only, no udp: <cause>`.
+
+**Cause:** The proxy's UDP relay failed a check or dropped a connection. The slot keeps serving over TCP and asks again later. The line says when.
+
+**Fix:** Run `urnet-tools proxy scan` to check the proxies now. If the proxy keeps failing, ask its provider for SOCKS5 UDP ASSOCIATE support or replace it. See [Proxy Management](https://github.com/full-bars/sn/wiki/Proxy-Management).
 
 ### Lifetime totals and unique client counts
 
@@ -327,6 +340,14 @@ A pegged CPU delays the miner's signalling and shows up as frequent timeout erro
 ---
 
 ## Updates and restarts
+
+### The package manager updates this miner
+
+**Symptom:** `provider update` prints `Not updated here: the package manager that installed this miner updates it.`
+
+**Cause:** The binary was installed by a package manager. The provider never replaces such a binary.
+
+**Fix:** Run the command the message prints.
 
 ### HotSwap declines on an existing node
 

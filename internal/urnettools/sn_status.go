@@ -8,9 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/urfoundation/sn/ss58"
+	"github.com/urfoundation/sn/walletsign"
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sdk"
 )
 
 // SnStatusInfo captures Subnet 25 and network performance telemetry.
@@ -25,16 +28,19 @@ type SnStatusInfo struct {
 	NetMibCount       float64 `json:"net_mib_count"`
 	ColdkeySs58       string  `json:"coldkey_ss58,omitempty"`
 	ColdkeyHex        string  `json:"coldkey_hex,omitempty"`
-	Top200Eligible    bool    `json:"top200_eligible"`
-	TierDescription   string  `json:"tier_description"`
-	CurrentEpoch      uint64  `json:"current_epoch,omitempty"`
-	StartBlock        uint64  `json:"start_block,omitempty"`
-	FinalizeBlock     uint64  `json:"finalize_block,omitempty"`
-	ContractAddress   string  `json:"contract_address,omitempty"`
-	ChainID           uint64  `json:"chain_id,omitempty"`
-	PayoutShareBps    int     `json:"payout_share_bps,omitempty"`
-	ClaimEpoch        uint64  `json:"claim_epoch,omitempty"`
-	Error             string  `json:"error,omitempty"`
+	// where the coldkey above came from: consent, login-proof, file or claim
+	ColdkeySource   string `json:"coldkey_source,omitempty"`
+	ColdkeyNote     string `json:"coldkey_note,omitempty"`
+	Top200Eligible  bool   `json:"top200_eligible"`
+	TierDescription string `json:"tier_description"`
+	CurrentEpoch    uint64 `json:"current_epoch,omitempty"`
+	StartBlock      uint64 `json:"start_block,omitempty"`
+	FinalizeBlock   uint64 `json:"finalize_block,omitempty"`
+	ContractAddress string `json:"contract_address,omitempty"`
+	ChainID         uint64 `json:"chain_id,omitempty"`
+	PayoutShareBps  int    `json:"payout_share_bps,omitempty"`
+	ClaimEpoch      uint64 `json:"claim_epoch,omitempty"`
+	Error           string `json:"error,omitempty"`
 }
 
 // snStatusAPI is the subset of BringYourApi used by FetchSnStatus, testable with a mock.
@@ -43,6 +49,7 @@ type snStatusAPI interface {
 	NetworkGetRankingSync() (*NetworkRankingResult, error)
 	SnEpochSync() (*connect.SnEpochResult, error)
 	SnPoolClaimSync(*connect.SnPoolClaimArgs) (*connect.SnPoolClaimResult, error)
+	SnGetWalletSyncWithContext(context.Context) (*sdk.SnGetWalletResult, error)
 }
 
 // newSnStatusAPI is a seam for testing; overridden in tests to inject a mock.
@@ -176,12 +183,16 @@ func FetchSnStatus(p Provider) (*SnStatusInfo, error) {
 		NetworkID:    p.NetworkID,
 	}
 
-	// Check local coldkey cache if available
+	// Check local coldkey cache if available. Nothing in the tree writes
+	// this file, so it can only be an explicit pin; a wallet consent below
+	// still outranks it, because the consent is what the server pays.
 	for _, fn := range []string{"coldkey", ".coldkey"} {
 		if ckBytes, err := os.ReadFile(filepath.Join(stateDir, fn)); err == nil {
 			trimmed := strings.TrimSpace(string(ckBytes))
 			if trimmed != "" {
 				info.ColdkeySs58 = trimmed
+				info.ColdkeySource = "file"
+				info.ColdkeyNote = "local state file"
 				if pubkey, err := ss58.DecodeWithPrefix(trimmed, ss58.BittensorPrefix); err == nil {
 					info.ColdkeyHex = fmt.Sprintf("0x%x", pubkey)
 				}
@@ -191,6 +202,10 @@ func FetchSnStatus(p Provider) (*SnStatusInfo, error) {
 	}
 
 	var errs []string
+	// Wallet consent problems are supplementary: they never make the whole
+	// status read fail, they show as a warning line.
+	var warnings []string
+	epochKnown := false
 	api := newSnStatusAPI(context.Background(), apiUrl, byJwt)
 
 	// 1. Fetch Network Ranking
@@ -227,6 +242,7 @@ func FetchSnStatus(p Provider) (*SnStatusInfo, error) {
 	if err != nil {
 		errs = append(errs, fmt.Sprintf("subnet epoch: %v", err))
 	} else if epochRes != nil {
+		epochKnown = true
 		info.CurrentEpoch = epochRes.Epoch
 		info.StartBlock = epochRes.StartBlock
 		info.FinalizeBlock = epochRes.FinalizeBlock
@@ -236,6 +252,7 @@ func FetchSnStatus(p Provider) (*SnStatusInfo, error) {
 		// 3. Fetch Payout Claim for latest finalized epoch (current - 1 if current > 0)
 		if epochRes.Epoch > 0 {
 			targetEpoch := epochRes.Epoch - 1
+			coldkeyBeforeClaim := info.ColdkeySs58
 			if claimRes, err := api.SnPoolClaimSync(&connect.SnPoolClaimArgs{Epoch: targetEpoch}); err == nil && claimRes != nil {
 				info.ClaimEpoch = claimRes.Epoch
 				info.PayoutShareBps = claimRes.ShareBps
@@ -250,21 +267,67 @@ func FetchSnStatus(p Provider) (*SnStatusInfo, error) {
 						info.ColdkeySs58 = encoded
 					}
 				}
+				if coldkeyBeforeClaim == "" && info.ColdkeySs58 != "" {
+					info.ColdkeySource = "claim"
+					info.ColdkeyNote = fmt.Sprintf("previous epoch claim, epoch %d", claimRes.Epoch)
+				}
 			}
 		}
 	}
 
-	if len(errs) > 0 {
-		info.Error = strings.Join(errs, "; ")
-		// Return error when both independent API calls failed (ranking + epoch).
-		// Claim is nested inside epoch success, so 2 errors = total failure.
-		// Partial failure: info has some data, info.Error explains what went wrong, nil error.
+	// 4. Fetch the wallet consent when the epoch read did not already fail
+	// the whole call. It is the only source that knows the paying coldkey
+	// before the first payout: the local file is never written by the tree
+	// and the previous claim is empty.
+	if len(errs) < 2 {
+		// its own bound: a stalled wallet read keeps the status already collected
+		walletCtx, cancelWallet := context.WithTimeout(context.Background(), 15*time.Second)
+		walletRes, walletErr := api.SnGetWalletSyncWithContext(walletCtx)
+		cancelWallet()
+		switch {
+		case walletErr != nil:
+			warnings = append(warnings, fmt.Sprintf("wallet consent: %v", walletErr))
+		case walletRes == nil:
+			warnings = append(warnings, "wallet consent: the platform returned no answer")
+		case walletRes.Error != nil && walletRes.Error.Message != "":
+			warnings = append(warnings, fmt.Sprintf("wallet consent: %s", walletRes.Error.Message))
+		default:
+			if payee := walletsign.PayeeAt(walletRes, info.CurrentEpoch, epochKnown); payee != nil {
+				applyColdkeyPayee(info, payee)
+			}
+		}
+	}
+
+	all := append(append([]string{}, errs...), warnings...)
+	if len(all) > 0 {
+		info.Error = strings.Join(all, "; ")
+		// Return error when both independent core API calls failed
+		// (ranking + epoch). Claim is nested inside epoch success, so 2 core
+		// errors = total failure. Partial failure: info has some data,
+		// info.Error explains what went wrong, nil error.
 		if len(errs) >= 2 {
 			return info, fmt.Errorf("all API calls failed: %s", info.Error)
 		}
 	}
 
 	return info, nil
+}
+
+// applyColdkeyPayee sets the coldkey from the wallet consent. A consent
+// outranks the local file and the previous claim because it is what the
+// server pays now; a login-proof wallet fills in only when nothing else
+// named a coldkey, and is labelled so it cannot pass for a payee.
+func applyColdkeyPayee(info *SnStatusInfo, payee *walletsign.Payee) {
+	if payee.Kind != walletsign.PayeeKindConsent && info.ColdkeySs58 != "" {
+		return
+	}
+	info.ColdkeySs58 = payee.ColdkeySs58
+	info.ColdkeyHex = ""
+	if pubkey, err := ss58.DecodeWithPrefix(payee.ColdkeySs58, ss58.BittensorPrefix); err == nil {
+		info.ColdkeyHex = fmt.Sprintf("0x%x", pubkey)
+	}
+	info.ColdkeySource = payee.Kind
+	info.ColdkeyNote = payee.Describe()
 }
 
 func renderSnStatusDashboard(s *SnStatusInfo) {
@@ -317,10 +380,16 @@ func renderSnStatusDashboard(s *SnStatusInfo) {
 		if s.ColdkeyHex != "" {
 			fmt.Printf("  \x1b[1mColdkey (Hex):\x1b[0m    \x1b[90m%s\x1b[0m\n", s.ColdkeyHex)
 		}
+		if s.ColdkeyNote != "" {
+			fmt.Printf("  \x1b[1mColdkey source:\x1b[0m   \x1b[90m%s\x1b[0m\n", s.ColdkeyNote)
+		}
 	} else if s.ColdkeyHex != "" {
 		fmt.Printf("  \x1b[1mColdkey (Hex):\x1b[0m    \x1b[33m%s\x1b[0m\n", s.ColdkeyHex)
+		if s.ColdkeyNote != "" {
+			fmt.Printf("  \x1b[1mColdkey source:\x1b[0m   \x1b[90m%s\x1b[0m\n", s.ColdkeyNote)
+		}
 	} else {
-		fmt.Printf("  \x1b[1mColdkey:\x1b[0m          \x1b[90m(Not configured — register with 'provider wallet set <coldkey>')\x1b[0m\n")
+		fmt.Printf("  \x1b[1mColdkey:\x1b[0m          \x1b[90m(Not configured. Register with 'provider wallet sign <coldkey_ss58>')\x1b[0m\n")
 	}
 
 	// Subnet Epoch & Contract

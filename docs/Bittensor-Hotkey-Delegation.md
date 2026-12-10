@@ -47,9 +47,9 @@ Run this on your own Linux or macOS computer, with the hotkey seed file there. `
 # 1. build the statement and print the message for the coldkey to sign
 provider wallet hotkey challenge 5FjfHgd4K3H5Vge2igPtBYyWRbRKdgH84roTCnWwwtNgAhU5 --hotkey_seed_file=/secure/hotkey.seed
 
-# 2. submit the signature; the challenge prints this exact command with the message filled in
+# 2. submit the signature; the challenge saves the message and prints this exact command
 provider wallet hotkey set 5FjfHgd4K3H5Vge2igPtBYyWRbRKdgH84roTCnWwwtNgAhU5 --hotkey_seed_file=/secure/hotkey.seed \
-    --message='<the one-line message from the challenge>' --signature=0x<128 hex chars>
+    --message-file=<the file the challenge names> --signature=0x<128 hex chars>
 
 # 3. check
 provider wallet hotkey status
@@ -119,7 +119,7 @@ provider wallet hotkey challenge <coldkey_ss58> --hotkey_seed_file=<path>
     [--wallet-from-epoch=<epoch>] [--wallet-through-epoch=<epoch>] [--operators-url=<url>]
     [-v...]
 provider wallet hotkey set <coldkey_ss58> --hotkey_seed_file=<path>
-    [--coldkey_seed_file=<path> | --message=<text> --signature=<hex>]
+    [--coldkey_seed_file=<path> | (--message=<text> | --message-file=<path>) --signature=<hex>]
     [--wallet-from-epoch=<epoch>] [--wallet-through-epoch=<epoch>] [--operators-url=<url>]
     [-v...]
 provider wallet hotkey status [--hotkey_seed_file=<path>] [--operators-url=<url>] [-v...]
@@ -129,7 +129,7 @@ provider wallet hotkey status [--hotkey_seed_file=<path>] [--operators-url=<url>
 |---|---|
 | `--hotkey_seed_file` | Required by `challenge` and `set`. `status` reads it only to check it against the chain's hotkey. |
 | `--coldkey_seed_file` | Local coldkey signing for `set`. Mode `0600`, never created by the tool. Use it on your own computer, never on a fleet node. |
-| `--message`, `--signature` | The offline signature, always together. The message is exactly what `challenge` printed, or its one-line form with a literal `\n` per line break. The signature is the coldkey's 64-byte sr25519 signature as hex (`0x` optional). |
+| `--message-file`, `--signature` | The offline signature, always together. `--message-file` reads the message from the file `challenge` saved, so no shell can change it. `--message=<text>` also works. Its text is exactly what `challenge` printed, or its one-line form with a literal `\n` per line break. The signature is the coldkey's 64-byte sr25519 signature as hex (`0x` optional). |
 | `--wallet-from-epoch`, `--wallet-through-epoch` | The consent's earning window, always together. At most 65,536 epochs: through is at most 65,535 after from. |
 | `--operators-url` | The operator list used to select the authenticated targets of the hotkey commands. |
 

@@ -109,6 +109,17 @@ checks again every five minutes.
   when its share changes.
 - A proxy file (`provider proxy add`) in the provider state directory is copied
   into each operator's directory when its provider starts.
+- A proxy slot carries its exit's UDP through its proxy's UDP relay (SOCKS5 UDP
+  ASSOCIATE, one association per flow). The slot checks its proxy at start,
+  spread by a small jitter, and carries flows optimistically until the answer,
+  up to a small cap of unproven flows. A proxy that refuses, whose relay is
+  silent, or whose association drops makes the slot TCP only, never UDP from
+  this host, and the slot asks again after 10 seconds, doubling to 30 minutes;
+  a refusal that names the command is asked again after about 30 minutes,
+  doubling to three hours. There is no permanent refusal, and a restart starts
+  the schedule again. The slot logs what it carries: `[proxy][udp]
+  slot=proxy:<host>:<port> udp goes through the proxy` or `... tcp only, no
+  udp: <cause> (the proxy is checked again in <wait>)`.
 - A provider that exits restarts after 30 seconds, doubling up to 10 minutes.
 - A delisted operator's provider gets SIGTERM, then SIGKILL after 60 seconds.
   Its directory is kept.

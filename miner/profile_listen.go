@@ -268,6 +268,12 @@ const (
 	pprofDefaultAddr = "127.0.0.1:6060"
 )
 
+// pprofFallbackWait is how long a taken default port is retried before the
+// fallback binds a free loopback port instead. It is a variable so a test that
+// cannot reserve the default port on its host can shorten the wait and still
+// exercise the fallback; production keeps the 90s hotswap window.
+var pprofFallbackWait = 90 * time.Second
+
 // profilingRunCtx is the run context a live `pprof` change binds under. The
 // box keeps the stored type the same, which atomic.Value requires.
 var profilingRunCtx atomic.Value
@@ -355,7 +361,7 @@ func startProfiling(ctx context.Context, spec string, fallback bool) {
 			cancelRetry()
 			close(loop.done)
 		}()
-		enableProfilingWithRetry(retryCtx, addr, enableProfiling, 90*time.Second, time.Second, tlog)
+		enableProfilingWithRetry(retryCtx, addr, enableProfiling, pprofFallbackWait, time.Second, tlog)
 		if fallback && retryCtx.Err() == nil && profilingAddr() == "" {
 			if err := enableProfiling(retryCtx, "127.0.0.1:0"); err == nil {
 				tlog("[profile] %s stayed in use, so diagnostics use %s\n", addr, profilingAddr())

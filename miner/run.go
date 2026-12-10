@@ -78,7 +78,8 @@ func isLongRunningSubcommand(args []string) bool {
 	if len(args) < 2 {
 		return false
 	}
-	if args[1] != "provide" && args[1] != "auth-provide" {
+	// `start` is the friendly alias of `provide`, rewritten only after this runs
+	if args[1] != "provide" && args[1] != "auth-provide" && args[1] != "start" {
 		return false
 	}
 	for _, arg := range args[2:] {
@@ -265,6 +266,10 @@ Usage:
     provider fleet revoke --manifest=<path> --client_id=<hex> --client_seed_file=<path> --effective_epoch=<e> --rpc=<rpc_url>... --relayer_key_file=<path> [--dry-run]
         [--mainnet-runtime-authority=<path> --mainnet-runtime-authority-sha256=<hex>]
         [--durable-volumes=<path> --durable-volumes-sha256=<hash>]
+        [-v...]
+    provider head-status [--manifest=<path>] [--client_id=<hex>] [--substrate=<url>...] [--rpc=<url>...] [--json]
+        [--provisional-runtime-compatibility=<profile> --runtime-observation-dir=<path>]
+        [--mainnet-runtime-authority=<path> --mainnet-runtime-authority-sha256=<hex>]
         [-v...]
     provider fleet storage request --mount_path=<path> --filesystem_uuid=<uuid> --filesystem_type=<type>
         --former-writers-stopped --no-previous-owner-state --evidence=<text>
@@ -665,6 +670,8 @@ func Run(args []string) {
 		}
 	} else if snStatus, _ := opts.Bool("sn-status"); snStatus {
 		snStatusCmd(opts)
+	} else if headStatus, _ := opts.Bool("head-status"); headStatus {
+		os.Exit(headStatusCmd(opts, os.Stdout))
 	} else if claim_, _ := opts.Bool("claim"); claim_ {
 		claim(opts)
 	} else if claimDaemon, _ := opts.Bool("claim-daemon"); claimDaemon {
@@ -1997,6 +2004,23 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		settings.DisablePlatformFamilyTransports = providerDisablesFamilyTransports(proxySettings)
 		settings.KeyMaterial = providerDeviceKeyMaterial(seed, certPem, keyPem, extenderKeySeed)
 		applyProviderMemoryTarget(settings, self.memoryPlan.DeviceMemoryTargetByteCount)
+		// The slot's udp: its proxy's relay while the proxy carries udp, and
+		// tcp only when it does not (proxy_slot_udp.go). It exists only for a
+		// proxied slot, so the direct slot keeps its own sockets and the
+		// extender role it alone can hold.
+		var slotUdp *proxySlotUdp
+		if proxySettings != nil {
+			slotUdp = newProxySlotUdp(
+				proxyCtx,
+				proxySettings,
+				self.proxySlotUdpSettings(),
+				globalProxyUDPCheck,
+				func(mode proxySlotUdpMode, cause error, retry time.Duration) {
+					reportProxySlotUdp(output, index, proxySettings, mode, cause, retry)
+				},
+			)
+			defer slotUdp.close()
+		}
 		// Wrap ProviderDialContextSettings with bandwidth tracking too.
 		// The SDK copies this into its buffer dial paths; only the TCP
 		// DialContext is wrapped, so this counts TCP egress.
@@ -2008,7 +2032,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		// slot gets none, so its H3 keeps the engine's own
 		// wildcard-plus-physical-egress socket. See h3_packet_conn.go.
 		settings.ProviderDialContextSettings = providerSlotDialSettings(
-			self.testEgressDialer, proxySettings, bw, proxyAddr,
+			self.testEgressDialer, proxySettings, bw, proxyAddr, slotUdp,
 		)
 		// The h3 mode reaches this slot's provider carrier as one read: the
 		// policy is built (and the launch row recorded) before
