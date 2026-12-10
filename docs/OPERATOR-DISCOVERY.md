@@ -280,7 +280,7 @@ provider operators [--operators-url=<url>] [-v...]
 provider wallet hotkey challenge <coldkey_ss58> --hotkey_seed_file=<path>
     [--wallet-from-epoch=<epoch> --wallet-through-epoch=<epoch>] [--operators-url=<url>] [-v...]
 provider wallet hotkey set <coldkey_ss58> --hotkey_seed_file=<path>
-    [--coldkey_seed_file=<path> | --message=<text> --signature=<hex>]
+    [--coldkey_seed_file=<path> | (--message=<text> | --message-file=<path>) --signature=<hex>]
     [--wallet-from-epoch=<epoch> --wallet-through-epoch=<epoch>] [--operators-url=<url>] [-v...]
 provider wallet hotkey status [--operators-url=<url>] [-v...]
 ```
