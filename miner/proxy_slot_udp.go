@@ -594,7 +594,7 @@ func (self *proxySlotUdp) run() {
 				continue
 			}
 			// endpointFailed opened the circuit
-			timeout := backoff.next(false)
+			timeout := backoff.next(socks5UdpRefusalHolds(cause))
 			self.notify(proxySlotUdpTcpOnly, cause, timeout)
 			if !wait(timeout) {
 				return
