@@ -56,16 +56,32 @@ var (
 	usageHistoryLastHour int64 // UTC hour magnitude: unix/3600
 )
 
+// isDirectUsageKey reports whether a bandwidth key belongs to the direct
+// transport. The report keys it as "direct", "proxy[0] (direct)" or with a port
+// suffix, so every form is recognised.
+func isDirectUsageKey(key string) bool {
+	return key == directProxyKey ||
+		strings.Contains(key, "("+directProxyKey+")") ||
+		strings.HasPrefix(key, directProxyKey+":")
+}
+
 // writeUsageHistory appends an aggregate usage snapshot if we haven't written
 // one for the current UTC hour bucket. Called from the health heartbeat with
 // the freshly-built ProxyHealthReport.
 func writeUsageHistory(dir string, r proxyHealthReport, now time.Time) {
 	var billableRx, billableTx, totalRx, totalTx uint64
-	for _, bw := range r.Bandwidth {
+	var directRx, directTx, directBillableRx, directBillableTx uint64
+	for key, bw := range r.Bandwidth {
 		billableRx += bw.BillableRx.Load()
 		billableTx += bw.BillableTx.Load()
 		totalRx += bw.TotalRx.Load()
 		totalTx += bw.TotalTx.Load()
+		if isDirectUsageKey(key) {
+			directRx += bw.TotalRx.Load()
+			directTx += bw.TotalTx.Load()
+			directBillableRx += bw.BillableRx.Load()
+			directBillableTx += bw.BillableTx.Load()
+		}
 	}
 
 	hour := now.Unix() / 3600
@@ -77,13 +93,18 @@ func writeUsageHistory(dir string, r proxyHealthReport, now time.Time) {
 	usageHistoryLastHour = hour
 
 	row := struct {
-		TS         time.Time `json:"ts"`
-		RX         uint64    `json:"rx"`
-		TX         uint64    `json:"tx"`
-		BillableRX uint64    `json:"billable_rx"`
-		BillableTX uint64    `json:"billable_tx"`
+		TS               time.Time `json:"ts"`
+		RX               uint64    `json:"rx"`
+		TX               uint64    `json:"tx"`
+		BillableRX       uint64    `json:"billable_rx"`
+		BillableTX       uint64    `json:"billable_tx"`
+		DirectRX         uint64    `json:"direct_rx"`
+		DirectTX         uint64    `json:"direct_tx"`
+		DirectBillableRX uint64    `json:"direct_billable_rx"`
+		DirectBillableTX uint64    `json:"direct_billable_tx"`
 	}{
 		TS: now.UTC(), RX: totalRx, TX: totalTx, BillableRX: billableRx, BillableTX: billableTx,
+		DirectRX: directRx, DirectTX: directTx, DirectBillableRX: directBillableRx, DirectBillableTX: directBillableTx,
 	}
 	b, err := json.Marshal(row)
 	if err != nil {
