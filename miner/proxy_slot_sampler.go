@@ -16,6 +16,28 @@ type proxyTransportTracker struct {
 	disconnectedSince time.Time
 }
 
+var proxyStatusTrackers = struct {
+	sync.Mutex
+	live map[*proxyTransportTracker]bool
+}{live: make(map[*proxyTransportTracker]bool)}
+
+func (t *proxyTransportTracker) updateSystemdStatus(connected, remove bool) {
+	proxyStatusTrackers.Lock()
+	defer proxyStatusTrackers.Unlock()
+	if remove {
+		delete(proxyStatusTrackers.live, t)
+	} else {
+		proxyStatusTrackers.live[t] = connected
+	}
+	for tracker, live := range proxyStatusTrackers.live {
+		if tracker.key == t.key && live {
+			markProxyStatusLive(t.key)
+			return
+		}
+	}
+	markProxyStatusDown(t.key)
+}
+
 func (t *proxyTransportTracker) sample(ctx context.Context) {
 	if t == nil || t.key == "" || t.transport == nil {
 		return
@@ -24,6 +46,7 @@ func (t *proxyTransportTracker) sample(ctx context.Context) {
 		return
 	}
 	now := t.transport.GetProviderConnected()
+	t.updateSystemdStatus(now, false)
 	switch {
 	case now:
 		t.disconnectedSince = time.Time{}
@@ -135,6 +158,9 @@ func watchProxySlotSampler(
 		stopOnce.Do(func() {
 			cancel()
 			<-done
+			if tracker != nil {
+				tracker.updateSystemdStatus(false, true)
+			}
 			if sampler != nil {
 				sampler.releaseClients()
 			}

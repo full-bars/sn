@@ -10,7 +10,7 @@ package miner
 // primitive (hotswap_unix.go). notifySystemdStatus had no non-test caller at
 // all, so the line never appeared and `systemctl status` showed the unit
 // description instead of the pool's state. This file is the composer and the
-// publisher, and the callers are the launch path, the auth path, the resolution
+// publisher, and the callers are the launch path, the slot sampler, the resolution
 // path and the proxy audit tick.
 //
 // The wording, the severity bands and the park/pause notes are the relay's,
@@ -22,11 +22,14 @@ package miner
 // there rather than gated out with a build tag.
 
 import (
+	"context"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/urnetwork/connect"
 )
@@ -44,16 +47,8 @@ var (
 	proxiesAuthenticated atomic.Int64
 )
 
-// proxyStatusState is the pool this process launched plus the subset of it
-// whose authentication has succeeded in this process.
-//
-// The relay keeps a bare incrementing counter for the live half. The miner
-// cannot: the same identity can authenticate again after a reconnect or a hot
-// restart, and park/backoff paths have no matching "went down" event in this
-// port, so an event tally drifts. A set keyed by identity is idempotent under
-// repeated successes and cannot go negative, and the launch set is kept beside
-// it so an identity that is no longer configured can never inflate the count
-// (the relay's live>configured case, which it clamped at render time).
+// proxyStatusState contains the launched pool and its connected identities.
+// The slot sampler updates the live set from the current transport state.
 var proxyStatusState = struct {
 	sync.Mutex
 	pool map[string]struct{}
@@ -91,10 +86,7 @@ func setProxyStatusPool(settings []*connect.ProxySettings) {
 	refreshProxySystemdStatus()
 }
 
-// markProxyStatusLive records that an identity authenticated. An identity the
-// process is not launching is ignored: the auth path also runs for settings
-// read by command subprocesses, and counting those would report proxies this
-// process does not run.
+// markProxyStatusLive records a connected identity from the launched pool.
 func markProxyStatusLive(key string) {
 	if key == "" {
 		return
@@ -132,16 +124,15 @@ func markProxyStatusDown(key string) {
 
 // refreshProxySystemdStatus recomputes the two counters from the published
 // pool and live sets and pushes the line. It is the periodic caller's entry
-// point (the proxy audit tick) and the auth transitions' entry point, so every
+// point and the slot sampler's entry point, so every
 // path renders from the same counters.
 func refreshProxySystemdStatus() {
 	proxyStatusState.Lock()
 	configured := len(proxyStatusState.pool)
 	live := len(proxyStatusState.live)
-	proxyStatusState.Unlock()
-
 	proxiesConfigured.Store(int64(configured))
 	proxiesAuthenticated.Store(int64(live))
+	proxyStatusState.Unlock()
 
 	reportProxyStatusToSystemd()
 }
@@ -277,14 +268,43 @@ func auditPauseNote() string {
 // between another caller's compose and send would put a stale reading on the
 // wire until the next event or audit tick.
 var proxyStatusSendMu sync.Mutex
+var systemdProxyStatusRetired bool
+
+func retireSystemdProxyStatus() {
+	proxyStatusSendMu.Lock()
+	systemdProxyStatusRetired = true
+	proxyStatusSendMu.Unlock()
+}
 
 // reportProxyStatusToSystemd pushes the current line to systemd. Errors are
 // discarded on purpose: this is cosmetic reporting, and a provider must never
 // fail or stall because a status datagram did not land.
 func reportProxyStatusToSystemd() {
+	publishSystemdProxyStatus(notifySystemdStatus)
+}
+
+func publishSystemdProxyStatus(send func(string) error) {
 	proxyStatusSendMu.Lock()
 	defer proxyStatusSendMu.Unlock()
-	_ = notifySystemdStatus(systemdStatusLine())
+	if !systemdProxyStatusRetired {
+		_ = send(systemdStatusLine())
+	}
+}
+
+func runSystemdProxyStatus(ctx context.Context) {
+	if os.Getenv("NOTIFY_SOCKET") == "" {
+		return
+	}
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			refreshProxySystemdStatus()
+		}
+	}
 }
 
 // announceStartupComplete tells systemd the unit has finished starting

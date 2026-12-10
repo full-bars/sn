@@ -8,6 +8,7 @@ package miner
 // state: same words, same severity bands, same park/pause notes.
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -43,6 +44,48 @@ func fabricatedPool(addrs ...string) []*connect.ProxySettings {
 		out = append(out, &connect.ProxySettings{Address: addr})
 	}
 	return out
+}
+
+func TestSystemdStatusTransportDrop(t *testing.T) {
+	resetSystemdStatusState(t)
+	setProxyStatusPool(fabricatedPool("a:1"))
+	markProxyStatusLive("a:1")
+	tracker := &proxyTransportTracker{key: "a:1", transport: &fakeProviderTransport{connected: false}}
+	t.Cleanup(func() { tracker.updateSystemdStatus(false, true) })
+	tracker.sample(context.Background())
+	refreshProxySystemdStatus()
+	if got, want := systemdStatusLine(), "critical: 0/1 proxies authenticated (0%), retrying"; got != want {
+		t.Fatalf("after transport drop: got %q, want %q", got, want)
+	}
+}
+
+func TestSystemdStatusHotSwap(t *testing.T) {
+	resetSystemdStatusState(t)
+	proxyStatusSendMu.Lock()
+	systemdProxyStatusRetired = false
+	proxyStatusSendMu.Unlock()
+	t.Cleanup(func() {
+		proxyStatusSendMu.Lock()
+		systemdProxyStatusRetired = false
+		proxyStatusSendMu.Unlock()
+	})
+	setProxyStatusPool(fabricatedPool("a:1"))
+	markProxyStatusLive("a:1")
+	var line string
+	send := func(s string) error { line = s; return nil }
+	retireSystemdProxyStatus()
+	publishSystemdProxyStatus(send)
+	if line != "" {
+		t.Fatalf("retired parent published %q", line)
+	}
+	proxyStatusSendMu.Lock()
+	systemdProxyStatusRetired = false
+	proxyStatusSendMu.Unlock()
+	line = "critical: 0/1 proxies authenticated (0%), retrying"
+	publishSystemdProxyStatus(send)
+	if want := "active: 1/1 proxies authenticated (100%)"; line != want {
+		t.Fatalf("candidate published %q, want %q", line, want)
+	}
 }
 
 // TestSystemdStatusLineMatchesTheRelay is the composer's band table, copied

@@ -87,8 +87,7 @@ func TestProxyStatusPoolPublishedByManagerStart(t *testing.T) {
 // success or failure changes the authenticated count, and v33 reported on
 // those transitions rather than waiting for the next tick.
 func TestProxyStatusRefreshesOnAuthTransitions(t *testing.T) {
-	requireCall(t, "proxy_manager_auth.go", "noteProviderAuthSuccess", "", "markProxyStatusLive(")
-	requireCall(t, "proxy_manager_auth.go", "noteProviderAuthFailure", "", "markProxyStatusDown(")
+	requireCall(t, "proxy_slot_sampler.go", "sample", "proxyTransportTracker", "t.updateSystemdStatus(")
 }
 
 // TestProxyStatusRefreshesOnResolutionChange covers the zero-configured
@@ -102,7 +101,8 @@ func TestProxyStatusRefreshesOnResolutionChange(t *testing.T) {
 // becoming dead code behind a second, divergent formatter: the publisher is
 // the only place the line is rendered.
 func TestSystemdStatusComposerIsUsedByThePublisher(t *testing.T) {
-	requireCall(t, "systemd_status.go", "reportProxyStatusToSystemd", "", "notifySystemdStatus(systemdStatusLine())")
+	requireCall(t, "systemd_status.go", "reportProxyStatusToSystemd", "", "publishSystemdProxyStatus(notifySystemdStatus)")
+	requireCall(t, "systemd_status.go", "publishSystemdProxyStatus", "", "send(systemdStatusLine())")
 }
 
 // TestProvideSignalsReady keeps READY=1 wired to the start of the provider run.
