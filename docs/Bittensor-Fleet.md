@@ -176,14 +176,18 @@ The last line, `counts_from_epoch`, states the settlement epoch the binding coun
 provider head-status --manifest=/path/to/fleet-manifest.json [mainnet flags]
 ```
 
-`--substrate` and `--rpc` are optional. Without them the command reads `URNETWORK_SUBSTRATE` and `URNETWORK_RPC` (comma separated, in priority order), then tries the public mainnet endpoints `lite.chain.opentensor.ai`, `entrypoint-finney.opentensor.ai` and `archive.chain.opentensor.ai`. The public list is used only when the variable is empty. A variable that names an unreachable endpoint makes the command try that list alone and then fail. On mainnet it also needs the two [runtime authority](#the-runtime-authority-pin) flags.
+`--substrate` and `--rpc` are optional. For each missing flag, the command reads the corresponding variable, `URNETWORK_SUBSTRATE` or `URNETWORK_RPC`, as a comma-separated list in priority order. An empty variable selects the public mainnet endpoint list. A value that names no usable endpoint, including a value made up of spaces, produces a configuration error. If the variable names unreachable endpoints, the command tries those endpoints alone. On mainnet, pass both [runtime authority flags](#the-runtime-authority-pin).
 
 - Is this node in the head tier now?
 - Is the fleet seat registered, and with which UID?
 - Is the commitment published, and is it this manifest generation?
 - For this node: not bound, starting in N epochs, in effect now with N epochs left before renewal, or ended at epoch N.
 
-A node counts as in the head tier only when it is a member of the manifest, the seat is registered, the commitment is this manifest generation and the binding is in effect and signed for this generation. It ends with one next step, such as `Not bound yet. Run provider fleet bind.` or `Re-sign soon. Run provider fleet bind with a later --valid_to_epoch.` It only reads, and `--json` prints the same answer for scripts. `--client_id` is optional: without it the command uses this device's client id from the state directory. Without `--manifest` it answers that the device is not in the head tier and that an ordinary pool operator has nothing to do, without touching a chain.
+The command reports `Head tier: yes` when the node belongs to the manifest, the seat is registered, the commitment matches the manifest generation and an active binding matches both the generation and the seat. A binding for another generation or another seat shows `Head tier: no`, even if its start epoch is in the future. The `Binding:` line still shows the epoch window.
+
+The `Next:` line gives one step. If the chain holds a binding for a newer generation, get the current manifest file and rerun the check. If the line names an earlier binding, run `provider fleet bind`. If it names another seat, publish a manifest with a higher generation using `provider fleet publish`, then run `provider fleet bind`.
+
+The command only reads chain state. With `--json`, it prints the answer as JSON. Errors go to stderr. With `--json`, stdout also carries an error object. If you omit `--client_id`, the command uses the device's client ID. If you omit `--manifest`, the command reports that the node is outside the head tier and skips the chain read.
 
 ## revoke
 
@@ -204,6 +208,8 @@ Networked fleet lifecycle commands authenticate the native runtime before they s
 
 > [!WARNING]
 > Mainnet writes are refused without both mainnet authority flags and matching bytes, and the provisional testnet flags cannot be combined with them. The reviewed documents for runtime 491, 497, 498 and 499 are in `mainnet/fleet-runtime-authority/` with their SHA-256 values. A chain on a runtime the document does not cover refuses mainnet writes and status; the refusal names the document's runtime and the runtime the chain runs, and asks for the document for that runtime without claiming one is published. If the document matches the chain but the build cannot consume the runtime's metadata shape, the refusal asks for a newer build and says a different document will not help. A missing, unreadable, malformed or wrong-digest document stays a file problem.
+
+The consumed runtime profile requires `SubnetInfoRuntimeApi` version 4 for runtimes 498 and 499. It rejects version 2 with an error that names both runtimes and the required version.
 
 ## Durable volumes for fleet writes
 

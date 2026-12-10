@@ -27,6 +27,8 @@
 
 A node earns in only one tier at a time. A binding to a live head UID that is active at either epoch boundary excludes the node from that epoch’s pool payout. If the head seat is lost, the node can return to the pool.
 
+Run `provider head-status --manifest=<path>` with the mainnet runtime authority flags to check the node's current head-tier status. The `Next:` line asks you to get the current manifest and rerun the command when the chain holds a newer binding. If it names a seat mismatch, publish a manifest with a higher generation and bind again. See [head-status in the fleet guide](https://github.com/full-bars/sn/wiki/Bittensor-Fleet#head-status).
+
 ## Claims, explained simply
 
 Your pool earnings are credited to your coldkey. A **claim** is a small blockchain transaction that moves the credit into your wallet.

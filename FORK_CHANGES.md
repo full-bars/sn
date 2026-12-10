@@ -63,7 +63,7 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 **Files changed**: `miner/head_status.go` (new), `miner/head_status_defaults.go` (new), `miner/sn_wait.go` (new), `miner/sn.go`, `miner/sn_status.go`, `miner/sn_wallet.go`, `miner/hotkey_wallet_cmd.go`, `miner/cli_setup.go`, `miner/cli_front.go`, `walletsign/payee.go` (new), `internal/urnettools/sn_status.go`.
 
 **Behavior**:
-- **`provider head-status`**: read only, with public mainnet endpoints as the default.
+- **`provider head-status`** reads chain state and gives one next step. It reports newer bindings before it recommends publishing. It rejects an endpoint environment value that names no endpoint when the corresponding flag is absent.
 - **Claim timing**: `provider claim` and `provider sn-status` estimate the date at 12 seconds a block.
 - **Coldkey**: `sn-status` takes it from the wallet consent and names the source.
 - **Consent signing**: the message is shown as it is signed, and `--message-file` reads it from the saved file.
@@ -97,6 +97,7 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 - **Quick first probe, jittered.** The first check starts at slot start, spread by up to five seconds, so a fleet of hundreds does not probe at one instant. The checks stay bounded by the store's own concurrency limit.
 - **Optimistic window.** Until the first answer the slot carries flows, each association bounded at three seconds, up to four unproven flows per proxy. Past the cap a flow is refused at once. Each unproven flow holds a TCP connection on the proxy, which is what the cap bounds.
 - **Circuit open and close.** A failed check, or an association that fails to set up or drops, makes the slot TCP only at once and closes every association of the slot. Nothing falls back to a socket on this host.
+- The slot reports an association failure as it opens the circuit, probes the proxy again if a failure arrived while the first check waited, and starts TCP-only if a fresh rejection is still in effect during a recheck.
 - **No permanent refusal.** Transient failures wait 10 seconds doubling to 30 minutes; a refusal that names the command or its address type (SOCKS5 reply 0x07 or 0x08) waits 30 minutes doubling to three hours. Both carry jitter. A restart, or a proxy settings change that relaunches the slot, starts the schedule again.
 - **Seams.** The slot manager is both the PacketConnFactory the identity's QUIC and connect's packet endpoint use, and the PacketDial the exit nat's datagram dials take. The direct slot gets neither.
 - **Reporting.** `[proxy][udp] slot=proxy:<host>:<port> udp goes through the proxy` and `... tcp only, no udp: <cause> (the proxy is checked again in <wait>)`, plus the `proxy_udp_enabled` and `proxy_udp_tcp_only` diagnostics records.
