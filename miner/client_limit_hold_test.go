@@ -2,8 +2,10 @@ package miner
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -121,5 +123,45 @@ func TestWatchProxyClientLimitHoldPersistsInitialAndUpdatedHold(t *testing.T) {
 	}
 	if got[clientId.String()] != later.Unix() || got[clientLimitProxyKeyPrefix+proxyKey] != later.Unix() {
 		t.Fatalf("unexpected updated hold file: %+v", got)
+	}
+}
+
+func TestRetryClientLimitHoldWriteKeepsLockUntilSuccess(t *testing.T) {
+	prevInterval := clientLimitHoldRetryInterval
+	clientLimitHoldRetryInterval = 2 * time.Millisecond
+	t.Cleanup(func() { clientLimitHoldRetryInterval = prevInterval })
+
+	var attempts atomic.Int32
+	allowSuccess := make(chan struct{})
+	released := make(chan struct{})
+
+	go retryClientLimitHoldWrite(
+		time.Now().Add(time.Minute),
+		func() error {
+			attempts.Add(1)
+			select {
+			case <-allowSuccess:
+				return nil
+			default:
+				return errors.New("disk full")
+			}
+		},
+		func() { close(released) },
+	)
+
+	select {
+	case <-released:
+		t.Fatal("lock was released while writes were still failing")
+	case <-time.After(15 * time.Millisecond):
+	}
+	if attempts.Load() == 0 {
+		t.Fatal("expected at least one retry attempt while failing")
+	}
+
+	close(allowSuccess)
+	select {
+	case <-released:
+	case <-time.After(time.Second):
+		t.Fatal("lock was not released after retry succeeded")
 	}
 }

@@ -31,22 +31,69 @@ func clientLimitHoldPath() (string, error) {
 	return filepath.Join(dir, clientLimitHoldFileName), nil
 }
 
+// persistNewClientLimitHold publishes the source guard. If the data write
+// fails, the lock itself guards removal until a retry succeeds or the hold
+// expires.
+func persistNewClientLimitHold(clientId string, st connect.ClientLimitStatus, proxyKeys []string) {
+	path, release, err := acquireClientLimitHoldLock(acquireJWTStoreLock)
+	if err != nil {
+		tlog("[client-limit] could not lock the hold store: %v\n", err)
+		return
+	}
+	write := func() error {
+		return writeClientLimitHoldLocked(path, clientId, st, time.Now(), proxyKeys)
+	}
+	if err := write(); err != nil {
+		tlog("[client-limit] could not persist the hold, pausing source cleanup: %v\n", err)
+		go retryClientLimitHoldWrite(st.RetryTime, write, release)
+		return
+	}
+	release()
+}
+
+var clientLimitHoldRetryInterval = time.Second
+
+func retryClientLimitHoldWrite(until time.Time, write func() error, release func()) {
+	defer release()
+	expiry := time.NewTimer(time.Until(until))
+	defer expiry.Stop()
+	retry := time.NewTicker(clientLimitHoldRetryInterval)
+	defer retry.Stop()
+	for {
+		select {
+		case <-expiry.C:
+			return
+		case <-retry.C:
+			if !time.Now().Before(until) || write() == nil {
+				return
+			}
+		}
+	}
+}
+
 // persistClientLimitHold updates the hold file atomically under its store lock.
 func persistClientLimitHold(clientId string, st connect.ClientLimitStatus, now time.Time, proxyKeys ...string) error {
-	path, err := clientLimitHoldPath()
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-
-	release, err := acquireJWTStoreLock(path)
+	path, release, err := acquireClientLimitHoldLock(acquireJWTStoreLock)
 	if err != nil {
 		return err
 	}
 	defer release()
+	return writeClientLimitHoldLocked(path, clientId, st, now, proxyKeys)
+}
 
+func acquireClientLimitHoldLock(acquire func(string) (func(), error)) (string, func(), error) {
+	path, err := clientLimitHoldPath()
+	if err != nil {
+		return "", nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", nil, err
+	}
+	release, err := acquire(path)
+	return path, release, err
+}
+
+func writeClientLimitHoldLocked(path, clientId string, st connect.ClientLimitStatus, now time.Time, proxyKeys []string) error {
 	file, err := readClientLimitHoldFileForUpdate(path)
 	if err != nil {
 		return err
@@ -83,14 +130,9 @@ func persistClientLimitHold(clientId string, st connect.ClientLimitStatus, now t
 // changes in the same cross-process transaction. Callers release it only
 // after the source mutation and before signalling reload.
 func lockProxyPlatformHolds() (map[string]bool, func(), error) {
-	path, err := clientLimitHoldPath()
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, nil, err
-	}
-	release, err := acquireJWTStoreLockTimeout(path, 2*time.Second)
+	path, release, err := acquireClientLimitHoldLock(func(path string) (func(), error) {
+		return acquireJWTStoreLockTimeout(path, 2*time.Second)
+	})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -231,9 +273,7 @@ func watchProxyClientLimitHold(src clientLimitStatusSource, clientId connect.Id,
 	}
 	return watchProxyClientLimitHoldWithHandler(src, clientId.String(), proxyKey, func(id, key string, st connect.ClientLimitStatus) {
 		if st.Exceeded {
-			if err := persistClientLimitHold(id, st, time.Now(), key); err != nil {
-				tlog("[client-limit] could not persist the hold: %v\n", err)
-			}
+			persistNewClientLimitHold(id, st, []string{key})
 		} else {
 			if err := persistClientLimitHold(id, st, time.Now()); err != nil {
 				tlog("[client-limit] could not clear the hold: %v\n", err)
