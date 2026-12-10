@@ -335,6 +335,14 @@ jobs:
           chmod +x docker/scripts/test_update_verify.sh
           ./docker/scripts/test_update_verify.sh
 
+      - name: Docker offline shell tests
+        run: |
+          bash docker/miner/test_healthcheck.sh
+          bash docker/miner/test_urnet_tools_status.sh
+          bash docker/miner/test_miner_entrypoint.sh
+          bash docker/miner/test_miner_stop.sh
+          bash scripts/test_install_urnet_docker.sh
+
       - name: Pelican egg checks (JSON validity, var contract, updater disabled)
         run: |
           egg=pelican/egg-urnetwork-h3.json

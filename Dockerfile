@@ -11,6 +11,7 @@
 # --- Build Stage ---
 FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS builder
 
+ # Published images support linux/amd64 and linux/arm64.
 ARG TARGETARCH
 ARG VERSION=v.unknown
 WORKDIR /app
@@ -44,7 +45,7 @@ RUN GOOS=linux GOARCH=$TARGETARCH CGO_ENABLED=0 \
        miner_bin urnet_tools_bin urnet_docker_bin
 
 # --- Final Stage ---
-FROM alpine:latest
+FROM alpine:3.25
 
 # Keep license paths consistent with release archives.
 COPY LICENSE THIRD_PARTY_LICENSES.md /usr/share/doc/urnetwork/LICENSES/
@@ -80,6 +81,7 @@ COPY --from=builder /app/urnet_tools_bin /usr/local/bin/urnet-tools-go
 # It is a Docker-host tool and is normally installed on the host instead.
 COPY --from=builder /app/urnet_docker_bin /usr/local/bin/urnet-docker
 
+COPY docker/miner/healthcheck.sh /app/healthcheck.sh
 COPY docker/miner/entrypoint.sh /app/entrypoint.sh
 COPY docker/miner/start_miner.sh /app/start_miner.sh
 COPY docker/miner/jwt_verify.sh /app/jwt_verify.sh
@@ -107,5 +109,7 @@ RUN dos2unix /app/*.sh /usr/local/bin/urnet-tools && chmod +x /app/*.sh /usr/loc
 
 # State volume: a single known path an operator can mount.
 VOLUME ["/root/.urnetwork"]
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 CMD ["/app/healthcheck.sh"]
 
 ENTRYPOINT ["/app/entrypoint.sh"]
