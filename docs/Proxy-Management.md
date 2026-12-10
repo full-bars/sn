@@ -96,13 +96,13 @@ To update your proxy list:
 2. Run the `refresh` command to inspect the proposed additions and removals.
 3. Review the list. Confirm the prompts to apply it, or decline to leave it unchanged. The preview includes cached URL proxies and applies the current trim and backoff rules. A refresh within eight hours of startup needs `--force` to pass the warmup guard.
 
-### Binary / Linux service
+### Update the list on Linux
 
 ```sh
 urnet-tools proxy refresh
 ```
 
-### Docker
+### Update the list in Docker
 
 ```sh
 docker exec -it urfix urnet-tools proxy refresh
@@ -117,13 +117,13 @@ interruption.
 If you want to clean up failing proxies without manually editing files, use
 the interactive cleanup tool.
 
-### Binary / Linux service
+### Remove dead proxies on Linux
 
 ```sh
 urnet-tools proxy remove-dead
 ```
 
-### Docker
+### Remove dead proxies in Docker
 
 ```sh
 docker exec -it urfix urnet-tools proxy remove-dead
@@ -168,7 +168,7 @@ Remove every proxy matching a provider or IP range in one command, no list
 reset, no provider restart. Matching is a case-insensitive substring test
 against the proxy host.
 
-### Binary / Linux service
+### Remove matching proxies on Linux
 
 ```sh
 urnet-tools proxy remove --match=dc.decodo.com --preview   # list matches, change nothing
@@ -176,7 +176,7 @@ urnet-tools proxy remove --match=dc.decodo.com             # prompt, then remove
 urnet-tools proxy remove --match=192.3. --yes              # no prompt (IP prefix match)
 ```
 
-### Docker
+### Remove matching proxies in Docker
 
 ```sh
 docker exec -it urfix urnet-tools proxy remove --match=dc.decodo.com

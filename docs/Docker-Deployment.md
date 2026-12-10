@@ -113,7 +113,7 @@ The two `URNETWORK_PROXY_BENCHMARK*` variables in the example above are ignored 
 
 For additional containers, change the container name and volumes together.
 
-### 🔐 JWT Auth
+### GHCR with JWT auth
 
 ```bash
 docker run -d \
@@ -143,7 +143,7 @@ Alternative method:
 
 Node labels are **not implemented in this line**. `URNETWORK_NODE_NAME` is not read by anything in the tree, so it does not label this server in webhook alerts, health logs or the dashboard. The `-e URNETWORK_NODE_NAME=...` flags in the examples on this page are ignored. See [Node-Identity.md](https://github.com/full-bars/sn/wiki/Node-Identity).
 
-### ✉️ Email/Password Auth
+### GHCR with email and password
 
 ```bash
 docker run -d \
@@ -169,7 +169,7 @@ docker run -d \
 
 The commands are identical to GHCR except for the image name.
 
-### 🔐 JWT Auth
+### Docker Hub with JWT auth
 
 ```bash
 docker run -d \
@@ -195,7 +195,7 @@ Alternative method:
 -e URNETWORK_AUTH_CODE=YOUR_CODE
 ```
 
-### ✉️ Email/Password Auth
+### Docker Hub with email and password
 
 ```bash
 docker run -d \
@@ -223,7 +223,7 @@ For another single-container deployment on the same host, copy your `docker-comp
 
 For 3, 5, or 10 nodes in one Compose file, use the [Multi-Container Scaling](https://github.com/full-bars/sn/wiki/Multi-Container-Scaling) guide.
 
-### 🔐 JWT Auth
+### Compose with JWT auth
 
 ```yaml
 services:
@@ -264,7 +264,7 @@ After the JWT is saved to the volume, subsequent starts need no auth code:
 docker compose up -d
 ```
 
-### ✉️ Email/Password Auth
+### Compose with email and password
 
 ```yaml
 services:

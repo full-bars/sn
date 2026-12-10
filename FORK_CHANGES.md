@@ -390,7 +390,7 @@ This fork is a fresh repo forked from `urfoundation/sn`, with the fork feature s
 
 - Verify `syscall.Umask` call sites survive platform splits (`umask_unix.go` / `umask_windows.go`)
 - Re-check `H3PacketConnFactory` / `WrapConnectSettings` against connect API changes (bandwidth wiring)
-- Confirm `RegisterProxy` / `UnregisterProxy` / `RecordProxyAuthFailure` still exist locally (they are NOT in the connect library)
+- Check how the miner records proxy auth outcomes in `miner/proxy_manager_auth_limiter.go`.
 - Check `InitialContractTransferByteCount` (fork default 1 MiB)
 - Verify Docker build context: `.dockerignore` must never exclude `miner/` or `cli/miner/`, only real binary output names (`/provider_bin` and the like)
 - Run `go test -short -race -timeout 600s ./miner/... ./cli/miner/...` and confirm zero ignored tests (this replaces `./provider/...`, which no longer exists)
@@ -847,7 +847,7 @@ Both jobs now run from one per-slot sampler loop with a single five-second ticke
 
 **Purpose**: Make the `provider fleet` commands usable from a script, and make a refusal a message an operator can act on.
 
-**Files Modified**: `miner/run.go`, `miner/fleet.go`, `miner/fleet_init.go`, `miner/fleet_proxy_slot.go`, `miner/fleet_sign.go`, `miner/fleet_late_binding_epoch8.go`, `miner/cli_front.go`.
+The change touched `miner/run.go`, `miner/fleet.go`, `miner/fleet_init.go`, `miner/fleet_sign.go`, `miner/fleet_late_binding_epoch8.go` and `miner/cli_front.go`. It removed `miner/fleet_proxy_slot.go` and updated `miner/fleet_proxy_slot_test.go`.
 
 **Changes**:
 - `provider fleet init` writes only the manifest to stdout. The commitment sha256 and the member count go to stderr, so `provider fleet init ... > fleet.json` saves a file that every `--manifest` command accepts. The usage text says to redirect stdout.

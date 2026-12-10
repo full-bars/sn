@@ -23,7 +23,7 @@ These are the bytes this extender relayed. What the network credits depends on t
 - A normal install stays unprivileged at user level. On supported hosts, run `urnet-tools extender setup` to inspect binding privilege and firewall access; it can safely be re-run after an update or binary swap to repair dropped capabilities. On FreeBSD, extender setup is untested this release and prints manual commands only; it does not elevate or change the host. Regular providing is unaffected. Run `urnet-tools extender about` for a short description of the role and its ports. On Linux, a non-root provider gets TCP 443 through a sysctl drop-in or a file capability on the binary. Setup asks which one to use; see [Choose a route for TCP 443](#choose-a-route-for-tcp-443-on-linux).
 - A host with a public IPv4 address where you control inbound TCP 443, both in the host firewall and in any router or cloud security group in front of it.
 - A free TCP 443 on that host. If another process holds it, the role stays off while the provider keeps providing without listening.
-- A provider that runs direct. A provider with proxies configured never listens, because the role must bind this host's own ports and publish this host's own address, and a proxied identity can do neither.
+- A provider with direct operation enabled. Only the direct slot can hold the extender role. It can run alongside proxy slots.
 - A first-run auth code from [ur.io](https://ur.io), or a volume that already holds a signed-in provider.
 - Docker containers are not automated by `extender setup`. For bridge networking, publish `-p 443:443 -p 443:443/udp -p 4053:4053/udp` and allow the ports in the host firewall. A non-root process may need `--cap-add=NET_BIND_SERVICE` to bind TCP 443. UDP 53 is optional and user-managed; setup does not open it. If you want to expose it and the host port is free, publish `-p 53:53/udp` and manage its firewall rule yourself. The DNS ports answer public DNS queries, so expose them deliberately.
 - For Compose IPv6, enable IPv6 on the Compose network and configure routing and port publishing. Changing only Docker's default bridge does not configure a Compose-created network. Check reachability from outside.
@@ -69,11 +69,11 @@ For the sysctl route, setup prints a notice and a recovery command before it cha
 
 ## Steps
 
-**1. Remove any proxy configuration from this provider.**
+**1. Make sure the direct slot is enabled.**
 
-Only the direct slot can hold the role, so a container that is given proxies serves through them and does not listen. Start from a container with no `proxy.txt` mounted and no `PROXY_URL` set.
+If you configured proxies, keep the direct slot enabled so it can request the role. Start with direct operation enabled if the provider started with proxies and direct operation off.
 
-Expected result: the container starts and provides as before, with no proxy slots.
+The container starts the direct slot on the host connection and starts any configured proxy slots.
 
 **2. Open TCP 443 on the host.**
 

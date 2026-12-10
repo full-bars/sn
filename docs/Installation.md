@@ -74,7 +74,7 @@ rm -rf ~/.urnetwork
 # Remove PATH additions from ~/.bashrc / ~/.zshrc
 ```
 
-### What gets installed
+### macOS installed files
 
 | Component | Location |
 |-----------|----------|
@@ -83,7 +83,7 @@ rm -rf ~/.urnetwork
 | Logs | `~/Library/Logs/com.urnetwork.provider/stdout.log` + `stderr.log` |
 | State directory | `~/.urnetwork/` (same as Linux) |
 
-### Post-install commands
+### macOS post-install commands
 
 Most `urnet-tools` commands work the same as on Linux. See the note below for `eco`, `ramlogs` and `optimize`:
 
@@ -183,7 +183,7 @@ Uninstall via PowerShell (no admin required):
 irm https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/scripts/Provider_Uninstall_Win32.ps1 | iex
 ```
 
-### What gets installed
+### Windows installed files
 
 | Component | Location |
 |-----------|----------|
@@ -193,7 +193,7 @@ irm https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/scripts/Provi
 | Startup (optional) | Task Scheduler logon task `urnetwork-autostart` |
 | PATH | User PATH updated to include `%LOCALAPPDATA%\urnetwork\provider\` |
 
-### Post-install commands
+### Windows post-install commands
 
 ```powershell
 # Authenticate

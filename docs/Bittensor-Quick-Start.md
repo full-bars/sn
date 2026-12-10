@@ -139,7 +139,7 @@ The `provider` in the sn image (`:latest` and `:miner` are the same packaging) c
 |---|---|
 | `provider wallet hotkey ...` | For a hotkey-owned account that uses delegation. See [Hotkey Delegation](https://github.com/full-bars/sn/wiki/Bittensor-Hotkey-Delegation). |
 | `provide --all-operators`, `provider operators` | Multi-operator mode (miner image). Today there is one operator. |
-| `provider fleet ...` | Head tier only (miner image). See [the head tier page](https://github.com/full-bars/sn/wiki/Bittensor-Head-Tier). `provider head-status` answers whether this node is in that tier. It needs the fleet manifest. It takes the client ID from this device unless you pass `--client_id`. |
+| `provider fleet ...` | Fleet operators use these commands to manage the head tier. Pass `--manifest` to `provider head-status` to check the node's binding. If you omit `--client_id`, the command uses this device's client ID. See the [fleet command reference](https://github.com/full-bars/sn/wiki/Bittensor-Fleet#head-status). |
 | `provider claim-daemon`, `claim-daemon-v2`, `snclaim` | Optional claim automation and a low-level tool. |
 | `provider claim` | Optional manual claim. |
 | `sn-status` | Optional dashboard. Its rank lines are the bandwidth leaderboard, not Bittensor eligibility. |

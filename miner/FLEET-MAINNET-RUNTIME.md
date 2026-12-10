@@ -19,6 +19,10 @@ selection of previously reviewed bytes; it is not a signature or a replacement
 for the external approval process. Do not obtain it automatically from the
 endpoint or from a newly generated observation.
 
+The consumed runtime profile requires `SubnetInfoRuntimeApi` version 4 for
+runtimes 498 and 499. It rejects a version 2 declaration for either runtime
+with an error that names the required version.
+
 Without a usable document a command refuses before it reads a key or reaches a
 network, and a document that doesn't cover the runtime an endpoint reports is
 refused at that read. Either way the command prints why, with a link to the list
