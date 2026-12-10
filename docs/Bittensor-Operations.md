@@ -97,7 +97,7 @@ provider claim --store-client=direct --epoch=<epoch>
 
 To submit it yourself, add `--rpc=<rpc_url> --key_file=<path>`. Add `--dry-run` to check without sending. `snclaim` is a separate low-level binary that takes the calldata (`snclaim --help` lists its commands, including `v2 status`, `v2 claim` and `v2 check`).
 
-When the epoch is not final yet, `provider claim` says so in plain words. It names the epoch, its finalize block and the date that block is expected at 12 seconds a block, then the time from now. The block number is exact and the date is an estimate. Run the command again after that time. With `--epoch`, or when no RPC endpoint answers, it only says when the epoch finalizes.
+When the epoch is not final yet, `provider claim` says so in plain words. It names the epoch, its finalize block and the date that block is expected at 12 seconds a block, then the time from now. The block number is exact and the date is an estimate. Run the command again after that time. With `--epoch`, or when no RPC endpoint answers, it prints only that the epoch finalizes about 2 days after it ends and gives no block or date.
 
 ## The status dashboard (`sn-status`)
 

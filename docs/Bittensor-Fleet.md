@@ -176,7 +176,7 @@ The last line, `counts_from_epoch`, states the settlement epoch the binding coun
 provider head-status --manifest=/path/to/fleet-manifest.json [mainnet flags]
 ```
 
-`--substrate` and `--rpc` are optional. Without them the command reads `URNETWORK_SUBSTRATE` and `URNETWORK_RPC` (comma separated, in priority order), then tries the public mainnet endpoints `lite.chain.opentensor.ai`, `entrypoint-finney.opentensor.ai` and `archive.chain.opentensor.ai`. On mainnet it also needs the two [runtime authority](#the-runtime-authority-pin) flags.
+`--substrate` and `--rpc` are optional. Without them the command reads `URNETWORK_SUBSTRATE` and `URNETWORK_RPC` (comma separated, in priority order), then tries the public mainnet endpoints `lite.chain.opentensor.ai`, `entrypoint-finney.opentensor.ai` and `archive.chain.opentensor.ai`. The public list is used only when the variable is empty. A variable that names an unreachable endpoint makes the command try that list alone and then fail. On mainnet it also needs the two [runtime authority](#the-runtime-authority-pin) flags.
 
 - Is this node in the head tier now?
 - Is the fleet seat registered, and with which UID?

@@ -78,7 +78,7 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 **Files changed**: `miner/provider_registration.go`, `miner/provider_diagnostics.go`, `clientauth/registration.go`, `clientauth/fresh_registration.go`, `miner/onchain/v2_get.go` (new), `miner/onchain/v2.go`, `miner/onchain/v2_claim.go`, `miner/cli_package_manager.go` (new), `miner/cli_update.go`.
 
 **Behavior**:
-- **Backoff**: a refused registration waits from half a second up to five minutes and honors a longer `Retry-After`.
+- **Backoff**: a retryable registration failure waits from half a second up to five minutes and honors a longer `Retry-After`. A client-limit refusal has no wait and tells the operator to remove a client and restart.
 - **Client limit**: it is reported as `client_limit_refused`. A provider install falls back once to the provide-intent mint, and an unanswered fallback blocks a second client.
 - **Ledger**: `snclaim v2` retries a refusal that asks for it and names a pool the ledger cannot read.
 - **Packages**: `provider update` prints the package manager's command.

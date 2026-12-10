@@ -152,7 +152,7 @@ func headStatusNext(report headStatusReport) string {
 	case report.BindingStale:
 		return "The binding was signed for an earlier manifest generation. Run `provider fleet bind`."
 	case report.BindingSeatMismatch:
-		return "The binding names another fleet seat than the registered one. Run `provider fleet bind`."
+		return "The binding names another fleet seat than the registered one. Publish a manifest of a higher generation with `provider fleet publish`, then run `provider fleet bind`."
 	case report.BindingState == headBindingNone:
 		return "Not bound yet. Run `provider fleet bind`."
 	case report.BindingState == headBindingStarts:
