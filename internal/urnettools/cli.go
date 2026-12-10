@@ -527,6 +527,7 @@ func cmdStatus(args []string) error {
 		printNarrowedNote(len(providers), p, "status")
 	}
 	printSigpipeRestartWarning(p)
+	printRejectedOverridesWarning(p)
 	if err := renderStatusBase(p); err != nil {
 		return err
 	}

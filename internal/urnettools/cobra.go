@@ -51,6 +51,7 @@ Performance & Tuning:
   ramlogs <on|off>        Log to a RAM buffer with zero disk I/O
   optimize                Apply host OS and kernel network limits
   set [<k> [<v>|off]]     Show or change runtime tuning overrides
+  unset <key>             Clear a runtime override back to the unit and code default
   get [key]               Show the value of a runtime override (alias: show)
   fast-auth [on|off]      Bypass the auth rate limiter without restart
   config [--json]         Show all provider settings with source and age
@@ -186,6 +187,7 @@ func buildRootCmd() *cobra.Command {
 		newHotswapCmd(),
 		newFastAuthCmd(),
 		newSetCmd(),
+		newUnsetCmd(),
 		newAuthCmd(),
 		newChooseNetworkCmd(),
 		newWalletCmd(),
@@ -524,7 +526,7 @@ func newGetCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:                "get [key]",
 		Short:              "show the current value of a runtime override",
-		Long:               "Show the current value of one runtime override for the targeted provider. With\nno key, this lists every active override. This command is read-only and accepts\nat most one key. Use 'set <key> <value>' to change a value. Run 'set help' to\nlist available keys.",
+		Long:               "Show the current value of one runtime override for the targeted provider. With\nno key, this lists every active override. With the provider stopped it reads the\nqueued commands and the saved settings, and labels the answer (queued) or\n(stored). This command is read-only and accepts at most one key. Use 'set <key> <value>' to change a value. Run 'set help' to\nlist available keys.",
 		Example:            "  urnet-tools get gomemlimit\n  urnet-tools get --unit urnetwork-native.service\n  urnet-tools show gomemlimit",
 		Aliases:            []string{"show"},
 		DisableFlagParsing: true,
@@ -568,6 +570,30 @@ func newSetCmd() *cobra.Command {
 			}
 			return parseGlobal(args, func(force, dryRun bool, rest []string) error {
 				return cmdSet(rest, force, dryRun)
+			})
+		},
+	}
+}
+
+func newUnsetCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "unset <key>",
+		Short: "clear a runtime override back to the startup default",
+		Long: "Clear one runtime override so the provider follows its unit and code default again.\n" +
+			"Use this where off is itself a value: `set tls-hello off` means Go's TLS hello,\n" +
+			"`set h3 off` means H1 only, and `set oom-cap off` turns the cap off, so none of\n" +
+			"them can mean \"not set\". With the provider up the clear applies live for the\n" +
+			"live keys, and the profile and ramlogs keys take effect after a restart. With\n" +
+			"it stopped the clear is queued and applies on the next start. Run 'set help' to\n" +
+			"list keys.",
+		Example:            "  urnet-tools unset tls-hello\n  urnet-tools unset gomemlimit --unit urnetwork-native.service",
+		DisableFlagParsing: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if hasHelpFlag(args) {
+				return cmd.Help()
+			}
+			return parseGlobal(args, func(force, dryRun bool, rest []string) error {
+				return cmdUnset(rest, force, dryRun)
 			})
 		},
 	}

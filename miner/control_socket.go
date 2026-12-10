@@ -533,6 +533,25 @@ func isExtenderCarrierKey(key string) bool {
 	}
 }
 
+// carrierChangeOnSet reports whether storing value for key flips whether the
+// extender carriers should be running. A carrier key is on unless it is
+// exactly "off", so an unset key counts as on. The control socket's set and the
+// queued-override merge both decide the restart from this one function.
+func carrierChangeOnSet(key, value, oldValue string, hadOld bool) bool {
+	if !isExtenderCarrierKey(key) {
+		return false
+	}
+	oldOn := !hadOld || !strings.EqualFold(oldValue, "off")
+	return oldOn != !strings.EqualFold(value, "off")
+}
+
+// carrierChangeOnClear reports whether clearing key flips whether the extender
+// carriers should be running. Clearing a key that was "off" returns it to the
+// on default, so the role has to come back; any other clear changes nothing.
+func carrierChangeOnClear(key, oldValue string, hadOld bool) bool {
+	return isExtenderCarrierKey(key) && hadOld && strings.EqualFold(oldValue, "off")
+}
+
 // applyControlLiveDefault reapplies the runtime default for a live-applied
 // key when it is cleared. Manager-owned proxy keys drop the in-process
 // override so the P1 resolvers fall through to the legacy override file and
@@ -846,6 +865,11 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		if req.Key == "" {
 			return controlResponse{OK: false, Error: "key is required"}
 		}
+		// Before the drain, as get and clear do: the drain can rewrite the
+		// queue for this key, and an unknown key is refused later by the state.
+		if !controlKeys[req.Key] {
+			return controlResponse{OK: false, Error: fmt.Sprintf("unknown control key %q", req.Key)}
+		}
 		if err := validateControlValue(req.Key, req.Value); err != nil {
 			return controlResponse{OK: false, Error: err.Error()}
 		}
@@ -865,11 +889,40 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		// Apply, try to persist, roll back the in-memory change if persisting
 		// fails - keeping memory and disk from disagreeing about what is
 		// "set". txMu makes the whole get-old/set/persist/rollback unit atomic.
+		// beginMutation keeps this out of a listen-time merge, which would
+		// otherwise overwrite this acknowledged write with an older queued op.
+		state.beginMutation()
+		defer state.endMutation()
+		// Drain the queued backlog under the queue lock before this write, and
+		// keep the lock through the persist: a queued value is then always
+		// older than the value this command acknowledges. The drain's live
+		// effects run in plan order, outside txMu, and before this command's
+		// own, so a drained value can never take effect over the newer one.
+		drain, err := state.beginQueueDrain(map[string]bool{req.Key: true})
+		if err != nil {
+			tlog("❌ [control] set %s=%s refused: %s\n", req.Key, req.Value, err)
+			drain.refuse()
+			return controlResponse{OK: false, Error: err.Error()}
+		}
+		defer drain.finish()
+		drainedRestart := applyMergedControlOverrideEffectsDeferringRestart(drain.Effects)
 		state.txMu.Lock()
+		supersededBefore := state.supersededSnapshot()
+		drain.supersede(state, req.Key)
 		restartCarrier := false
 		persistFailed := false
 		defer func() {
 			state.txMu.Unlock()
+			// The drained restart waited for the queue lock to go: the lock is
+			// held only for the queue check and the commit.
+			drain.finish()
+			if drainedRestart && !restartCarrier {
+				// Own restart, when there is one, also covers the drained
+				// ops: it reads the final state.
+				if err := restartExtenderRoleCarriers(); err != nil {
+					tlog("⚠️ [control] carrier live apply failed: %s\n", err)
+				}
+			}
 			if restartCarrier {
 				var err error
 				if persistFailed {
@@ -893,11 +946,16 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			return controlResponse{OK: false, Error: err.Error()}
 		}
 		if isExtenderCarrierKey(req.Key) {
-			oldOn := !hadOld || !strings.EqualFold(oldValue, "off")
-			restartCarrier = oldOn != !strings.EqualFold(req.Value, "off")
+			restartCarrier = carrierChangeOnSet(req.Key, req.Value, oldValue, hadOld)
 		}
 		if err := state.persist(); err != nil {
 			persistFailed = true
+			// The supersession records must not outlive a value nobody wrote:
+			// a later persist would drop the queued op with no replacement.
+			// The fresh queue rewrite is undone for the same reason: the
+			// queued value it removed is still the operator's newest.
+			state.restoreSuperseded(supersededBefore)
+			drain.restoreFreshQueue()
 			state.mu.Lock()
 			if hadOld {
 				state.values[req.Key] = oldValue
@@ -910,6 +968,14 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			tlog("❌ [control] set %s=%s failed to persist, rolled back: %s\n", req.Key, req.Value, err)
 			return controlResponse{OK: false, Error: "set applied in memory but failed to persist: " + err.Error()}
 		}
+		// The write is durable, so the queue lock has done its job. Release it
+		// before the live apply and the carrier restart: a role restart binds
+		// tcp and udp and can take seconds, and a second mutation would
+		// otherwise wait on the queue lock for that whole time. The ordering
+		// the lock protects, that this value is newer than every queued one,
+		// is already on disk. The live apply below stays inside txMu, so the
+		// drained effects and this one still apply in plan order.
+		drain.finish()
 		if err := applyControlLiveSideEffect(req.Key, req.Value); err != nil {
 			tlog("⚠️ [control] set %s=%s (was %s) persisted but live apply failed, takes effect on restart: %s\n",
 				req.Key, req.Value, formerValue(oldValue, hadOld), err)
@@ -932,11 +998,36 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		if !controlKeys[req.Key] {
 			return controlResponse{OK: false, Error: fmt.Sprintf("unknown control key %q", req.Key)}
 		}
+		state.beginMutation()
+		defer state.endMutation()
+		// Same drain as "set": the queued backlog lands under this lock before
+		// the clear, so a queued value cannot be replayed over it on the next
+		// start.
+		drain, err := state.beginQueueDrain(map[string]bool{req.Key: true})
+		if err != nil {
+			tlog("❌ [control] clear %s refused: %s\n", req.Key, err)
+			drain.refuse()
+			return controlResponse{OK: false, Error: err.Error()}
+		}
+		defer drain.finish()
+		drainedRestart := applyMergedControlOverrideEffectsDeferringRestart(drain.Effects)
 		state.txMu.Lock()
+		supersededBefore := state.supersededSnapshot()
+		drain.supersede(state, req.Key)
 		restartCarrier := false
 		persistFailed := false
 		defer func() {
 			state.txMu.Unlock()
+			// The drained restart waited for the queue lock to go: the lock is
+			// held only for the queue check and the commit.
+			drain.finish()
+			if drainedRestart && !restartCarrier {
+				// Own restart, when there is one, also covers the drained
+				// ops: it reads the final state.
+				if err := restartExtenderRoleCarriers(); err != nil {
+					tlog("⚠️ [control] carrier live apply failed: %s\n", err)
+				}
+			}
 			if restartCarrier {
 				var err error
 				if persistFailed {
@@ -959,11 +1050,13 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			tlog("❌ [control] clear %s rejected: %s\n", req.Key, err)
 			return controlResponse{OK: false, Error: err.Error()}
 		}
-		if isExtenderCarrierKey(req.Key) && hadOld && strings.EqualFold(oldValue, "off") {
-			restartCarrier = true
+		if isExtenderCarrierKey(req.Key) {
+			restartCarrier = carrierChangeOnClear(req.Key, oldValue, hadOld)
 		}
 		if err := state.persist(); err != nil {
 			persistFailed = true
+			state.restoreSuperseded(supersededBefore)
+			drain.restoreFreshQueue()
 			if hadOld {
 				state.mu.Lock()
 				state.values[req.Key] = oldValue
@@ -973,6 +1066,10 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			tlog("❌ [control] clear %s failed to persist, rolled back: %s\n", req.Key, err)
 			return controlResponse{OK: false, Error: "clear applied in memory but failed to persist: " + err.Error()}
 		}
+		// Same as "set": the write is durable, so release the queue lock
+		// before the live default apply or the carrier restart can hold it for
+		// seconds. The live apply stays inside txMu.
+		drain.finish()
 		liveCleared := controlLiveEffectKeys[req.Key]
 		if liveCleared {
 			if err := applyControlLiveDefault(req.Key); err != nil {
@@ -1025,15 +1122,42 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			}
 			// Same persist-then-commit transaction as "set": apply, persist,
 			// roll back memory on failure so disk and memory never disagree
-			// about whether audit is on.
+			// about whether audit is on, and the same hold against a
+			// listen-time merge.
+			state.beginMutation()
+			defer state.endMutation()
+			// Same drain as "set": the audit switch is a mutation, and a queued
+			// value it does not drain would be replayed over it on the next
+			// start.
+			drain, err := state.beginQueueDrain(map[string]bool{"proxy_audit": true})
+			if err != nil {
+				tlog("❌ [control] audit %s refused: %s\n", req.Action, err)
+				drain.refuse()
+				return controlResponse{OK: false, Error: err.Error()}
+			}
+			defer drain.finish()
+			drainedRestart := applyMergedControlOverrideEffectsDeferringRestart(drain.Effects)
+			// Runs after txMu and the queue lock are released (defers are LIFO).
+			defer func() {
+				drain.finish()
+				if drainedRestart {
+					if err := restartExtenderRoleCarriers(); err != nil {
+						tlog("⚠️ [control] carrier live apply failed: %s\n", err)
+					}
+				}
+			}()
 			state.txMu.Lock()
 			defer state.txMu.Unlock()
+			supersededBefore := state.supersededSnapshot()
+			drain.supersede(state, "proxy_audit")
 			oldValue, oldMeta, hadOld := state.getWithMeta("proxy_audit")
 			if err := state.set("proxy_audit", val); err != nil {
 				tlog("❌ [control] audit %s rejected: %s\n", req.Action, err)
 				return controlResponse{OK: false, Error: err.Error()}
 			}
 			if err := state.persist(); err != nil {
+				state.restoreSuperseded(supersededBefore)
+				drain.restoreFreshQueue()
 				state.mu.Lock()
 				if hadOld {
 					state.values["proxy_audit"] = oldValue
@@ -1046,6 +1170,10 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 				tlog("❌ [control] audit %s failed to persist, rolled back: %s\n", req.Action, err)
 				return controlResponse{OK: false, Error: "audit applied in memory but failed to persist: " + err.Error()}
 			}
+			// The switch is durable, so the queue lock can go before the live
+			// apply starts or stops the auditor. The live apply stays inside
+			// txMu.
+			drain.finish()
 			// The audit engine resolves the switch from the in-process
 			// manager map and the live override on every tick, so the value
 			// must reach both here: writing provider_state.json alone would
@@ -1282,8 +1410,9 @@ var diagRunner = handleDiagRequest
 
 // applyControlLiveSideEffect runs the immediate, no-restart-needed part of a
 // socket set. Keys with no miner consumer are logged explicitly and left for
-// the restart path.
-func applyControlLiveSideEffect(key, value string) error {
+// the restart path. A var rather than a func so the listen-time queue apply can
+// be proven to run exactly what a socket set runs, with the value it stored.
+var applyControlLiveSideEffect = func(key, value string) error {
 	switch key {
 	case "p2p_source_binding":
 		// Read by connect on the next frame, so the mode is live with no
@@ -1431,7 +1560,11 @@ func applyControlLiveSideEffect(key, value string) error {
 		// Log the EFFECTIVE mode, and call out the mismatch when the requested
 		// value did not actually take.
 		requested := strings.ToLower(value)
-		effective := oomCapModeName(oomCapMode())
+		// Use the value this op landed under, not the live state: a queue is
+		// merged whole before its effects run, so the state already holds the
+		// last op and an earlier off would read the later on as its own mode.
+		effectiveMode := oomCapModeWithValue(value)
+		effective := oomCapModeName(effectiveMode)
 		if effective == requested {
 			importantLogf("✓ [oomcap] mode set to %s via control socket (the automatic cap applies on the next desired-set read)\n", requested)
 		} else {
@@ -1448,13 +1581,13 @@ func applyControlLiveSideEffect(key, value string) error {
 			for _, line := range oomCapResetOnOff(time.Now()) {
 				importantLogf("%s\n", line)
 			}
-		} else if oomCapMode() == oomCapOn {
-			if cap, source, err := effectiveTrimCapSource(); err == nil && source == trimCapOOM {
+		} else if effectiveMode == oomCapOn {
+			if cap, source, err := effectiveTrimCapSourceFor(effectiveMode); err == nil && source == trimCapOOM {
 				running := oomCapRunning()
 				shed := max(0, running-cap)
-				importantLogf("[oomcap] mode on: enforcing automatic cap %d (%s), this sheds about %d of %d running proxies on the next desired-set read\n",
+				importantLogf("[oomcap] mode on: automatic cap %d (%s) would shed about %d of %d running proxies on the next desired-set read if this mode is still in force\n",
 					cap, source, shed, running)
-			} else if autoCap, autoSource := automaticTrimCapSource(); autoCap > 0 {
+			} else if autoCap, autoSource := automaticTrimCapSourceFor(effectiveMode); autoCap > 0 {
 				// An operator cap tighter than the automatic one masks it in
 				// the effective source, but the automatic cap still stands;
 				// claiming none is standing here would be false.

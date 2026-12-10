@@ -137,7 +137,8 @@ cat ~/.urnetwork/events.log
 | `~/.urnetwork/provider.sock` | Unix domain socket, owner-only `0600`. The live control plane `urnet-tools` talks to. |
 | `~/.urnetwork/provider_state.json` | Persisted runtime state. The provider is its single writer (atomic temp file + rename). |
 | `~/.urnetwork/provider_state.db` | bbolt store. Holds the lifetime totals, the client count, the identity event record, the settings and the extender activation. The provider is its only writer and holds an exclusive lock while it runs. See [Lifetime counters](#-lifetime-counters). |
-| `~/.urnetwork/pending_overrides.json` | Queue for changes made while the provider is stopped. Flock-guarded, merged atomically on the next start, then removed. |
+| `~/.urnetwork/pending_overrides.json` | Queue for changes made while the provider is stopped. Flock-guarded (the same lock the provider takes when it consumes the queue, so a change written during the merge cannot be lost). The provider renames it to `pending_overrides.claimed.<seq>.<id>` before it applies anything, saves the values with a receipt for that file in `provider_state.json`, then removes the claimed file. A queued change is applied once across crashes, restarts and hot swaps. The guarantee covers a process crash and does not cover a power loss. After a power loss that undoes the removal of a claimed file, the file can come back without its receipt. The provider replays nothing from it and stops applying queued changes at that file, and the log names it. Remove that file to continue. A claimed file that is still there after a start is one the provider could not apply, could not archive the refusals for, or could not remove after it saved the values and the receipt. The last case is harmless: the receipt stops a replay and the next merge removes the file. The Log Message Reference lists the log line for each case. |
+| `~/.urnetwork/pending_overrides.rejected.json` | Queued changes the provider refused when it read the queue. A plain JSON list of `op`, `key`, `value`, `reason` and `at`, newest 50 kept. The provider checks a queued value with the same grammar a socket `set` uses and caps it at 4 KiB. The reason is the provider's own message, cut at 200 bytes on a character boundary so the file stays readable. It is never deleted automatically: fix the value, run the command again, then remove the file. If the provider cannot write this file, the other queued values still apply and the claimed file stays until the refusals are archived. |
 
 ```bash
 urnet-tools set                     # list current overrides
@@ -150,8 +151,9 @@ change, which is the authoritative signal rather than the CLI's exit code:
 
 ```text
 ⚙️ [control] set proxy-url-refresh=30m (was unset)
-⚙️ [control] applied 2 queued override(s) from pending_overrides.json: profile=v8, cleared gogc
+⚙️ [control] applied 2 queued override(s) from pending_overrides.claimed.00000000000000000001.4f1c0a9e7d2b4c6f8a0e2d4b6c8a0e2d: profile=v8, cleared gogc
 ❌ [control] set gogc=abc rejected: ...
+❌ [control] rejected queued override (key="h3" op="set"): h3: must be off, direct, ... Kept in pending_overrides.rejected.json
 ```
 
 `profile` and `ramlogs` still require the restart that `urnet-tools` performs
@@ -202,9 +204,10 @@ the hello they used, and connect uses Go for TLS settings that the Chrome
 profile cannot support.
 
 The control socket's `clear` command for `tls_hello` restores
-`URNETWORK_TLS_HELLO`, which defaults to Chrome. The `urnet-tools set`
-command has no clear for this key, because `off` means Go. Run
-`urnet-tools set tls-hello chrome` to select Chrome again. If the provider is
+`URNETWORK_TLS_HELLO`, which defaults to Chrome. `urnet-tools set tls-hello off`
+stores Go, which is a value and not a clear, so `off` cannot go back to the
+unit. Use `urnet-tools unset tls-hello` for that: it clears the key, applies
+live when the provider runs and queues a clear when it does not. If the provider is
 stopped, `set` queues the value. One-shot miner commands such as auth and
 claim use it on their first connect dial. The provider persists the queue when
 it starts. The `tls hello` row in `urnet-tools status` and the
