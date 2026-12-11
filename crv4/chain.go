@@ -63,6 +63,7 @@ func init() {
 	fns[extensions.SignedExtensionName("ChargeTransactionPaymentWrapper")] =
 		fns[extensions.ChargeTransactionPaymentSignedExtension]
 	for _, name := range []string{
+		"CheckPqBinding",                                                                                                  // pallet_pq_keys: zero-sized explicit and implicit data
 		"SudoTransactionExtension",                                                                                        // runtime/src/sudo_wrapper.rs: PhantomData
 		"CheckShieldedTxValidity",                                                                                         // pallets/shield/src/extension.rs: PhantomData
 		"SubtensorTransactionExtension" /* pallets/subtensor/src/extensions/subtensor.rs: PhantomData */, "DrandPriority", // pallets/drand/src/drand_priority.rs: PhantomData

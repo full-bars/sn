@@ -11,32 +11,21 @@ require a separately reviewed authority document and its approved SHA-256:
 The provider ships no mainnet genesis, runtime pin, or approval: the approved
 documents and their SHA-256 are published in
 [`mainnet/fleet-runtime-authority/`](../mainnet/fleet-runtime-authority/README.md#published)
-(runtime 499: [`runtime-499.json`](../mainnet/fleet-runtime-authority/runtime-499.json),
-SHA-256 `21ee32adcdbcd8a4ecca649cab9152183dd7ef184eeecae8ab0cca84d769cbb7`). An endpoint
+(runtimes 501 and 502: [`catalog-501-502.json`](../mainnet/fleet-runtime-authority/catalog-501-502.json),
+SHA-256 `af9a2dcdc6cc6af115742c938c5da5d0cbe264e8cde060b374937ed4caf098c7`). An endpoint
 observation, testnet release lock, testnet profile receipt, or successful dry
 run cannot supply approval. The digest argument is the operator's explicit
 selection of previously reviewed bytes; it is not a signature or a replacement
 for the external approval process. Do not obtain it automatically from the
 endpoint or from a newly generated observation.
 
-The consumed runtime profile requires `SubnetInfoRuntimeApi` version 4 for
-runtimes 498 and 499. It rejects a version 2 declaration for either runtime
-with an error that names the required version.
-
 Without a usable document a command refuses before it reads a key or reaches a
-network, and a document that doesn't cover the runtime an endpoint reports is
+network, and a document that doesn't name the runtime an endpoint reports is
 refused at that read. Either way the command prints why, with a link to the list
-of published documents, and exits 1. Every `provider fleet` refusal is a message
-and exit 1, never a panic. The message separates the cases:
-
-- No document given: it names both flags and the link.
-- The document is for another runtime: it names the document's runtime and the
-  runtime the chain runs, and asks for the document for that runtime. It does
-  not claim one is published.
-- The document matches the chain but this build cannot consume the runtime's
-  consumed metadata shape (catalog form only): it says a newer build is needed
-  and that a different document will not help.
-- The document's bytes, digest or fields are wrong: it stays a file problem.
+of published documents, and exits 1. With no document given, or a runtime past
+the document's, the message starts "no reviewed fleet runtime authority document
+is published for the chain's current runtime". Every `provider fleet` refusal is
+a message and exit 1, never a panic.
 
 The document is a strict JSON object, at most 16 KiB, with these fields:
 
@@ -59,7 +48,28 @@ The document is a strict JSON object, at most 16 KiB, with these fields:
 says how a document gets reviewed, approved and published, and which source
 checks each value, and lists the published ones. `urnetwork-mainnet-fleet-runtime-authority-v2`
 (`miner/fleet_runtime_catalog.go`) instead lists up to 8 reviewed runtimes, each with
-the purposes it is reviewed for.
+the purposes it is reviewed for:
+
+| Field | Required meaning |
+| --- | --- |
+| `schema` | `urnetwork-mainnet-fleet-runtime-authority-v2` |
+| `native_chain`, `genesis_hash`, `evm_chain_id`, `netuid`, `coordinator` | As in the table above |
+| `runtime_catalog` | 1 to 8 entries, no two with the same `runtime_version` |
+| each entry's `runtime_source_commit`, `runtime_review_sha256`, `runtime_version`, `runtime_code_hash`, `runtime_metadata_hash` | As in the table above, for that runtime |
+| each entry's `purposes` | 1 to 7 distinct fleet runtime purposes (`crv4/fleet_runtime_capability.go`) that the entry's review covers |
+
+A catalog has no `runtime_review_scope` and no runtime field at its top level. At
+every block it authenticates, the provider reads the runtime version and selects
+the entry with exactly that version: spec name, spec, transaction and state
+versions. The block's `:code` and metadata must then hash to that entry's values,
+the operation's purpose must be one the entry lists, and the metadata's consumed
+interface for that purpose must be one this provider implements. A runtime no
+entry lists is refused as it is with a v1 document. Two entries never make one
+signature: a native write's preparation, signing and execution must all run the
+same entry's runtime. A catalog can list a runtime upstream has proposed but
+Finney doesn't run yet. Under it, an operation needs a provider that implements
+that runtime's consumed interface for its purpose; a provider that doesn't refuses
+the operation before signing anything.
 
 The review must establish source-to-Wasm provenance and bind those exact code
 and metadata bytes. It must cover the consumed signed extensions, account and
@@ -100,7 +110,7 @@ The offline `fleet manifest` command remains independent of network admission.
 
 `provider fleet storage` prepares, on the machine that will run the fleet writes,
 the two journal directories and the one declaration they take. It reads no key and
-sends nothing. It runs on Linux (ext4, xfs or btrfs) and macOS (a local APFS volume with
+sends nothing. It runs on Linux (ext4 or xfs) and macOS (a local APFS volume with
 ownership enforced); elsewhere it refuses, as mainnet fleet writes do.
 
 | Directory below the state directory | Opened by |

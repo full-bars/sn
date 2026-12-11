@@ -33,15 +33,42 @@ import "slices"
 // call at 7/178, every call, event and storage item the producer consumes keeps
 // its index and encoding, and the signed-extension set is unchanged. Pinned in
 // runtime499_metadata_test.go.
-// Any other identity, including a later spec at transaction version 2 or the
-// proposed 496 that was never enacted, stays outside the family until its own
-// review.
+// Runtime500 (subtensor v500, 305feb21; proposed on Finney at block 9687346,
+// 2026-12-09) raises the transaction version from 2 to 3 because swap_coldkey
+// moves from 7/71 to 7/200 with a new argument list, which nothing here signs.
+// Every call, event and storage item the producer consumes keeps its index and
+// encoding, the extrinsic stays version 4 with the Sr25519 signature at index
+// 1, and the only signed-extension change is the zero-size CheckPqBinding
+// before CheckMetadataHash, so a producer payload differs from runtime499's
+// only in the signed spec and transaction version u32s. Pinned in
+// runtime500_metadata_test.go.
+// Finney skipped 500 and enacted runtime501 (subtensor v501, 5e9fae3a; from
+// block 9693957, 2026-12-10), whose metadata is runtime500's apart from the
+// spec version in the System Version constant, and then runtime502 (subtensor
+// tag v502, 5bc718c4; from block 9695241, 2026-12-10), which only adds an
+// error and a storage item nothing here reads. Both keep transaction version 3,
+// runtime500's calls, events, storage and signed extensions, so a producer
+// payload differs from runtime500's only in the signed spec version. Pinned in
+// runtime502_metadata_test.go.
+// Runtime504 (subtensor PR 3434, head f951bb0b; not yet proposed) and the
+// skipped 503 are pre-admitted at transaction version 3 from 504's CI
+// try-runtime build, whose consumed calls, events, storage and signed
+// extensions are runtime502's. The successor path still checks the enacted
+// block's own metadata. Pinned in runtime504_metadata_test.go.
+// Any other identity, including a later spec at transaction version 2 or 3 or
+// the proposed 496 that was never enacted, stays outside the family until its
+// own review.
 var reviewedRaisedTransactionVersions = []RuntimeVersionIdentity{
 	{SpecName: "node-subtensor", SpecVersion: 494, TransactionVersion: 2, StateVersion: 1},
 	{SpecName: "node-subtensor", SpecVersion: 495, TransactionVersion: 2, StateVersion: 1},
 	{SpecName: "node-subtensor", SpecVersion: 497, TransactionVersion: 2, StateVersion: 1},
 	{SpecName: "node-subtensor", SpecVersion: 498, TransactionVersion: 2, StateVersion: 1},
 	{SpecName: "node-subtensor", SpecVersion: 499, TransactionVersion: 2, StateVersion: 1},
+	{SpecName: "node-subtensor", SpecVersion: 500, TransactionVersion: 3, StateVersion: 1},
+	{SpecName: "node-subtensor", SpecVersion: 501, TransactionVersion: 3, StateVersion: 1},
+	{SpecName: "node-subtensor", SpecVersion: 502, TransactionVersion: 3, StateVersion: 1},
+	{SpecName: "node-subtensor", SpecVersion: 503, TransactionVersion: 3, StateVersion: 1},
+	{SpecName: "node-subtensor", SpecVersion: 504, TransactionVersion: 3, StateVersion: 1},
 }
 
 // Reports whether this exact identity raised its transaction version above the
