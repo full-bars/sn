@@ -490,8 +490,8 @@ func validateProvisionalRuntimeApis(raw json.RawMessage) error {
 			return errors.New("consumed SubnetInfoRuntimeApi is not version2, reviewed runtime481/482/483/484/486/488/490/491/492/493/494/495/497 version3 or reviewed runtime498/499/500/501/502 or pre-admitted runtime503/504 version4")
 		}
 		if value == 2 {
-			if identity, err := DecodeRuntimeVersionIdentity(raw); err == nil && identity.SpecName == "node-subtensor" && identity.SpecVersion >= 498 && identity.SpecVersion <= 504 {
-				return errors.New("consumed SubnetInfoRuntimeApi version2 is not carried by reviewed runtime498 through runtime504, which declare version4")
+			if identity, err := DecodeRuntimeVersionIdentity(raw); err == nil && identity.SpecName == "node-subtensor" && (identity.SpecVersion == 498 || identity.SpecVersion == 499) {
+				return errors.New("consumed SubnetInfoRuntimeApi version2 is not carried by runtime498 or runtime499, which declare version4")
 			}
 		}
 		if value == 3 {
