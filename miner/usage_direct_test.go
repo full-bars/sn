@@ -8,6 +8,17 @@ import (
 )
 
 func TestWriteUsageHistoryDirect(t *testing.T) {
+	// writeUsageHistory writes one row per hour and remembers the hour in a
+	// package variable. Clear it so a repeated or shuffled run still writes.
+	usageHistoryMu.Lock()
+	saved := usageHistoryLastHour
+	usageHistoryLastHour = 0
+	usageHistoryMu.Unlock()
+	t.Cleanup(func() {
+		usageHistoryMu.Lock()
+		usageHistoryLastHour = saved
+		usageHistoryMu.Unlock()
+	})
 	dir := t.TempDir()
 	a, b, proxy := &proxyBandwidth{}, &proxyBandwidth{}, &proxyBandwidth{}
 	a.TotalRx.Store(10)
