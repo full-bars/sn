@@ -227,6 +227,11 @@ func captureIncidentBundleWithin(trigger incidentTrigger, detail string, stack [
 // whose hang that escalation exists for, and the exit must not wait on it
 // (thrash_exit_note.go).
 func captureIncidentBundleWithinLog(trigger incidentTrigger, detail string, stack []byte, wait time.Duration, logf func(format string, args ...any)) (string, error) {
+	return captureIncidentBundleWithinLogNotify(trigger, detail, stack, wait, logf, nil)
+}
+
+// writerDone lets tests wait for a writer after the caller abandons it.
+func captureIncidentBundleWithinLogNotify(trigger incidentTrigger, detail string, stack []byte, wait time.Duration, logf func(format string, args ...any), writerDone chan<- struct{}) (string, error) {
 	if logf == nil {
 		logf = critLog
 	}
@@ -247,6 +252,9 @@ func captureIncidentBundleWithinLog(trigger incidentTrigger, detail string, stac
 	}
 	done := make(chan outcome, 1)
 	go func() {
+		if writerDone != nil {
+			defer close(writerDone)
+		}
 		dir, err := writeIncidentBundle(time.Now(), trigger, detail, stack, budget)
 		done <- outcome{dir: dir, err: err}
 	}()

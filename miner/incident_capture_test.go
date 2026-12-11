@@ -240,25 +240,27 @@ func TestIncidentCaptureDoesNotWaitOnAStuckNote(t *testing.T) {
 	incidentBudgetGrace = 10 * time.Millisecond
 	incidentNoteTimeout = 20 * time.Millisecond
 	release := make(chan struct{})
+	writerDone := make(chan struct{})
+	noteDone := make(chan struct{})
 	incidentHookAfterFile = func(name string) {
 		if name == "meta.txt" {
 			<-release
 		}
 	}
-	stuck := func(string, ...any) { <-release }
+	stuck := func(string, ...any) { defer close(noteDone); <-release }
 
 	started := time.Now()
-	dir, err := captureIncidentBundleWithinLog(incidentTriggerThrash, "stuck sink", nil, 20*time.Millisecond, stuck)
+	dir, err := captureIncidentBundleWithinLogNotify(incidentTriggerThrash, "stuck sink", nil, 20*time.Millisecond, stuck, writerDone)
 	waited := time.Since(started)
 	close(release)
+	<-writerDone
+	<-noteDone
 	if err == nil || dir != "" {
 		t.Fatalf("an abandoned capture returned (%q, %v)", dir, err)
 	}
 	if waited > 500*time.Millisecond {
 		t.Fatalf("the call waited %s on a stuck note past its %s ceiling", waited, 20*time.Millisecond)
 	}
-	// Let the released writer finish before t.TempDir removal races it.
-	time.Sleep(100 * time.Millisecond)
 }
 
 // The budget bounds the capture's wall clock: once it is spent, the remaining
@@ -305,6 +307,7 @@ func TestIncidentCaptureAbandonsAStuckWriter(t *testing.T) {
 	incidentBudget = 10 * time.Millisecond
 	incidentBudgetGrace = 20 * time.Millisecond
 	release := make(chan struct{})
+	writerDone := make(chan struct{})
 	incidentHookAfterFile = func(name string) {
 		if name == "meta.txt" {
 			<-release
@@ -312,9 +315,10 @@ func TestIncidentCaptureAbandonsAStuckWriter(t *testing.T) {
 	}
 
 	started := time.Now()
-	dir, err := captureIncidentBundle(incidentTriggerRestart, "stuck volume", nil)
+	dir, err := captureIncidentBundleWithinLogNotify(incidentTriggerRestart, "stuck volume", nil, incidentBudget+incidentBudgetGrace, critLog, writerDone)
 	waited := time.Since(started)
 	close(release)
+	<-writerDone
 	if err == nil {
 		t.Fatal("an abandoned capture must report an error")
 	}
@@ -327,8 +331,6 @@ func TestIncidentCaptureAbandonsAStuckWriter(t *testing.T) {
 	if waited > 2*time.Second {
 		t.Fatalf("the caller waited %s past a %s budget", waited, incidentBudget)
 	}
-	// Let the released writer finish before t.TempDir removal races it.
-	time.Sleep(100 * time.Millisecond)
 }
 
 // Credential-bearing files are never copied, and the state that is copied is
