@@ -94,9 +94,15 @@ wait_cid_docker() {
     local cid
     cid=$(docker logs "$c" 2>&1 | grep -oE "client_id: [0-9a-f-]+ \((new|reused)\)" | tail -1 | awk '{print $2}')
     if [ -n "$cid" ]; then echo "$cid"; return 0; fi
-    if ! docker ps --format '{{.Names}}' | grep -qx "$c"; then return 1; fi
+    if ! docker ps --format '{{.Names}}' | grep -qx "$c"; then break; fi
     sleep 5
   done
+  # Send diagnostics to stderr so command substitution still captures only the ID.
+  {
+    echo "Container diagnostics for $c:"
+    docker logs --tail 40 "$c" || true
+    docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$c" || true
+  } >&2
   return 1
 }
 
