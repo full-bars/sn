@@ -71,11 +71,18 @@ func githubAuthHeader() (string, string) {
 	return "", ""
 }
 
+// newReleaseClient bounds header and body waits separately.
+func newReleaseClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = 30 * time.Second
+	return &http.Client{Transport: transport, Timeout: 120 * time.Second}
+}
+
 // fetchLatestRelease queries the fork's GitHub releases/latest endpoint and
 // returns the tag + tarball sha256 digest for the provider asset.
 func fetchLatestRelease() (*releaseInfo, error) {
 	api := releaseAPIBase + "/releases/latest"
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := newReleaseClient()
 	req, err := http.NewRequest("GET", api, nil)
 	if err != nil {
 		return nil, fmt.Errorf("fetch release: %w", err)
@@ -140,7 +147,7 @@ func fetchReleaseByTag(tag string) (*releaseInfo, error) {
 		return nil, err
 	}
 	api := releaseAPIBase + "/releases/tags/" + url.PathEscape(tag)
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := newReleaseClient()
 	req, err := http.NewRequest("GET", api, nil)
 	if err != nil {
 		return nil, fmt.Errorf("fetch release %s: %w", tag, err)
