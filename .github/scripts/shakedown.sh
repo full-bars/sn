@@ -880,56 +880,57 @@ else
   bad "S: GOGC=150 still present after override.conf removed (restore did not take)"
 fi
 
-# ---------- T. Bare update (fetchLatestRelease leg) ----------
-section "T. Bare update (fetchLatestRelease leg)"
-# --tag always short-circuits fetchLatestRelease. The only way to exercise
-# /releases/latest resolution is a BARE update. Section M already does one
-# bare `update -f`, but that runs FROM whatever EXPECTED_VERSION is (which
-# may itself be a pre-release, and pre-releases are excluded from
-# /releases/latest by design -- bare-updating FROM one would DOWNGRADE).
-# This section instead starts from a hardcoded, KNOWN-OLDER real stable so
-# the direction is unambiguously older-stable -> newer-stable regardless of
-# what tag this run is testing. OLD_STABLE_VERSION should be bumped
-# periodically as published stables age; it only needs to predate whatever
-# tag this workflow will ever test.
-OLD_STABLE_VERSION="v3.23.0-fix.30.9"
-run_check "T: install known-older stable $OLD_STABLE_VERSION" timeout 300 urnet-tools update --tag "$OLD_STABLE_VERSION" -f 2>&1
-BIN_VER_OLD=$(/home/urnet/.local/share/urnetwork-provider/bin/urnetwork --version 2>&1 | grep -m1 -oE "v3\.23\.0-fix\.[0-9.]+" || true)
-echo "  binary after install of known-older stable: $BIN_VER_OLD" | tee -a "$REPORT"
-[ "$BIN_VER_OLD" = "$OLD_STABLE_VERSION" ] && ok "T: installed $OLD_STABLE_VERSION as the older-stable baseline" || bad "T: expected $OLD_STABLE_VERSION, got $BIN_VER_OLD"
-
-# GUARD: this bare update must never run FROM a pre-release, since
-# /releases/latest excludes pre-releases and would DOWNGRADE. It runs from
-# OLD_STABLE_VERSION (a real published stable), never from
-# EXPECTED_VERSION -- assert that construction rather than trust it
-# silently.
-if echo "$OLD_STABLE_VERSION" | grep -qE -- "-rc|-alpha|-beta"; then
-  bad "T: OLD_STABLE_VERSION ($OLD_STABLE_VERSION) is a pre-release -- the bare-update downgrade guard would be violated"
+# ---------- T. Bare update ----------
+section "T. Bare update"
+# This release contains the repository-specific updater. Keep it older than
+# the release under test and verify it exists before changing the provider.
+OLD_STABLE_VERSION="v2026.11.20-1103642930-sn"
+T_RELEASE_API="https://api.github.com/repos/full-bars/sn/releases/tags/$OLD_STABLE_VERSION"
+T_PROVIDER_BIN="${T_PROVIDER_BIN:-/home/urnet/.local/share/urnetwork-provider/bin/urnetwork}"
+t_version() {
+  "$T_PROVIDER_BIN" --version 2>&1 | grep -m1 -oE 'v[0-9]{4}\.[0-9]+\.[0-9]+-[0-9]+-sn' || true
+}
+if ! curl -fsS "$T_RELEASE_API" >/dev/null 2>&1; then
+  echo "KNOWN-GAP: T: baseline release $OLD_STABLE_VERSION is unavailable or cannot be checked" | tee -a "$REPORT"
 else
-  ok "T: bare update runs from a real stable, not a pre-release (downgrade guard satisfied by construction)"
+  T_STOP=0
+  if ! run_check "T: install older stable $OLD_STABLE_VERSION" timeout 300 urnet-tools update --tag "$OLD_STABLE_VERSION" -f; then
+    T_STOP=1
+  fi
+  BIN_VER_OLD=$(t_version)
+  if [ "$BIN_VER_OLD" != "$OLD_STABLE_VERSION" ]; then
+    t1bad "T: baseline version is $BIN_VER_OLD, expected $OLD_STABLE_VERSION"
+    T_STOP=1
+  fi
+  if [ "$T_STOP" -eq 0 ]; then
+    run_check "T: bare update" timeout 300 urnet-tools update -f || T_STOP=1
+    BIN_VER_LATEST=$(t_version)
+    if [ -z "$BIN_VER_LATEST" ]; then
+      t1bad "T: bare update landed on an unknown or foreign binary"
+      T_STOP=1
+    elif [ "$BIN_VER_LATEST" = "$OLD_STABLE_VERSION" ]; then
+      bad "T: bare update did not advance from $OLD_STABLE_VERSION"
+    else
+      ok "T: bare update advanced to $BIN_VER_LATEST"
+    fi
+  fi
+  # A failed command is a hard stop even if the installed version matches.
+  T_REPIN_OK=1
+  run_check "T: re-pin to $EXPECTED_VERSION" timeout 300 urnet-tools update --tag "$EXPECTED_VERSION" -f || T_REPIN_OK=0
+  BIN_VER_REPINNED=$(t_version)
+  if [ "$T_REPIN_OK" -ne 1 ] || [ "$BIN_VER_REPINNED" != "$EXPECTED_VERSION" ]; then
+    t1bad "T: re-pin failed or installed $BIN_VER_REPINNED instead of $EXPECTED_VERSION. Stopping later sections."
+    exit 1
+  fi
+  if [ "$T_STOP" -ne 0 ]; then
+    t1bad "T: update failed or installed an unexpected binary. Stopping later sections."
+    exit 1
+  fi
+  ok "T: restored $EXPECTED_VERSION"
+  MARK=$(restart_provider)
+  CID=$(wait_client_id "$MARK" 120)
+  [ -n "$CID" ] && ok "T: provider healthy after re-pin" || bad "T: no client_id after re-pin restart"
 fi
-
-run_check "T: bare update (fetchLatestRelease leg)" timeout 300 urnet-tools update -f 2>&1
-BIN_VER_LATEST=$(/home/urnet/.local/share/urnetwork-provider/bin/urnetwork --version 2>&1 | grep -m1 -oE "v3\.23\.0-fix\.[0-9.]+" || true)
-echo "  binary after bare update: $BIN_VER_LATEST" | tee -a "$REPORT"
-if [ -n "$BIN_VER_LATEST" ] && [ "$BIN_VER_LATEST" != "$OLD_STABLE_VERSION" ]; then
-  ok "T: bare update resolved /releases/latest and moved forward ($OLD_STABLE_VERSION -> $BIN_VER_LATEST)"
-else
-  bad "T: bare update did not advance the version (still $BIN_VER_LATEST)"
-fi
-
-# Re-pin to the release under test. Every later section assumes
-# EXPECTED_VERSION is what is actually installed.
-run_check "T: re-pin to $EXPECTED_VERSION after fetchLatestRelease exercise" timeout 300 urnet-tools update --tag "$EXPECTED_VERSION" -f 2>&1
-BIN_VER_REPINNED=$(/home/urnet/.local/share/urnetwork-provider/bin/urnetwork --version 2>&1 | grep -m1 -oE "v3\.23\.0-fix\.[0-9.]+" || true)
-if [ -n "$BIN_VER_REPINNED" ] && echo "$BIN_VER_REPINNED" | grep -qF "$EXPECTED_BASE"; then
-  ok "T: re-pinned to $EXPECTED_BASE after fetchLatestRelease exercise ($BIN_VER_REPINNED)"
-else
-  t1bad "T: re-pin to $EXPECTED_BASE failed after fetchLatestRelease exercise (got $BIN_VER_REPINNED) -- later sections would test the wrong binary"
-fi
-MARK=$(restart_provider)
-CID=$(wait_client_id "$MARK" 120)
-[ -n "$CID" ] && ok "T: provider healthy on $EXPECTED_BASE after re-pin (client_id ${CID:0:12}…)" || bad "T: no client_id after re-pin restart"
 
 
 # ---------- H2. Hotswap on systemd ----------
