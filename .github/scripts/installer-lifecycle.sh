@@ -215,7 +215,9 @@ case "$ARCH" in
     armv7l|armv6l) ARCH=arm ;;
     i686|i386) ARCH=386 ;;
 esac
-WORK=$(mktemp -d 2>/dev/null || echo "/tmp/installer-lifecycle.$$")
+# Keep the fake releases outside /tmp so the noexec cell tests the installer,
+# not the space used by two copies of the test payload on its 512 MiB tmpfs.
+WORK=$(mktemp -d "${INSTALLER_WORK_TMPDIR:-/var/tmp}/installer-lifecycle.XXXXXX") || exit 1
 mkdir -p "$WORK"
 ASSETS="$WORK/assets-$TAG"
 mkdir -p "$ASSETS/linux/$ARCH"
