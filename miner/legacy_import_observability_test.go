@@ -369,6 +369,26 @@ func TestLegacyImportDeadSlotIsBoundedToOneProofTimeout(t *testing.T) {
 	}
 }
 
+// Allow exactly one short-circuit threshold of failures to complete; later
+// requests remain in flight until the phase cancels them.
+type shortCircuitProver struct {
+	*fakeLegacyImportProver
+	mu      sync.Mutex
+	started int
+}
+
+func (p *shortCircuitProver) ServerPublicKey(ctx context.Context, id connect.Id) ([]byte, error) {
+	p.mu.Lock()
+	p.started++
+	block := p.started > 16
+	p.mu.Unlock()
+	if block {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return p.fakeLegacyImportProver.ServerPublicKey(ctx, id)
+}
+
 // An API that cannot be reached stops the proof phase after a bounded run of
 // consecutive unreachable reads instead of hammering every slot.
 func TestLegacyImportUnreachableApiStopsHammering(t *testing.T) {
@@ -382,6 +402,7 @@ func TestLegacyImportUnreachableApiStopsHammering(t *testing.T) {
 	fixture.prover.publicErr = unreachable
 	fixture.prover.transientRemaining = 1 << 20
 	fixture.prover.transientCause = unreachable
+	prover := &shortCircuitProver{fakeLegacyImportProver: fixture.prover}
 	start := time.Now()
 	result := runLegacyProviderImport(context.Background(), legacyImportOptions{
 		stateDir:       fixture.dir,
@@ -389,7 +410,7 @@ func TestLegacyImportUnreachableApiStopsHammering(t *testing.T) {
 		providers:      fixture.proxySettings,
 		recorder:       fixture.recorder,
 		newProver: func(legacyImportProofDialWait) (legacyImportProver, func(), error) {
-			return fixture.prover, func() {}, nil
+			return prover, func() {}, nil
 		},
 		proofTimeout:            time.Second,
 		proofConcurrency:        16,
