@@ -204,6 +204,35 @@ export XDG_RUNTIME_DIR=/run/user/$(id -u urnet)
 mkdir -p /home/urnet/.config/systemd/user/urnetwork.service.d
 printf '[Unit]\nStartLimitIntervalSec=0\n' > /home/urnet/.config/systemd/user/urnetwork.service.d/shakedown-limit.conf
 chown -R urnet:urnet /home/urnet/.config
+# A new device has no .provider.key, and the provider only creates one when the
+# operator allows it on purpose (provider setup, or provide with
+# --allow-client-registration). Do that once here, like an operator would, then
+# stop the child. The service below starts from the installed unit unchanged.
+# The installer may have started the unit already, and it would hold the lock.
+runuser -u urnet -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" systemctl --user stop urnetwork.service >/dev/null 2>&1 || true
+REG_BIN=/home/urnet/.local/share/urnetwork-provider/bin/urnetwork
+REG_LOG=/tmp/shakedown-register.log
+: > "$REG_LOG"
+chmod 644 "$REG_LOG"
+runuser -u urnet -- env HOME=/home/urnet "$REG_BIN" provide --port=0 --allow-client-registration >"$REG_LOG" 2>&1 &
+REG_PID=$!
+REG_END=$(( $(date +%s) + 180 ))
+while [ "$(date +%s)" -lt "$REG_END" ]; do
+  grep -qE "client_id: [0-9a-f-]+ \((new|reused)\)" "$REG_LOG" && break
+  pgrep -u urnet -f "$REG_BIN provide" >/dev/null || break
+  sleep 3
+done
+if grep -qE "client_id: [0-9a-f-]+ \((new|reused)\)" "$REG_LOG"; then
+  ok "device registered on purpose (provide --allow-client-registration)"
+else
+  echo "--- registration output ---" | tee -a "$REPORT"
+  tail -20 "$REG_LOG" | tee -a "$REPORT"
+  bad "device registration"
+fi
+pkill -INT -u urnet -f "$REG_BIN provide" 2>/dev/null || true
+for _ in $(seq 1 30); do pgrep -u urnet -f "$REG_BIN provide" >/dev/null || break; sleep 1; done
+pkill -KILL -u urnet -f "$REG_BIN provide" 2>/dev/null || true
+wait "$REG_PID" 2>/dev/null || true
 runuser -u urnet -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" systemctl --user daemon-reload
 runuser -u urnet -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" systemctl --user reset-failed urnetwork.service >/dev/null 2>&1 || true
 runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user start urnetwork.service
