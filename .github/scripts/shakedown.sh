@@ -58,6 +58,53 @@ j_full() { runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) jour
 # journal_line_count: total journal lines (snapshot marker for polling).
 journal_line_count() { j | wc -l; }
 
+# bin_version: the version token of an installed provider binary. Both release
+# schemes are accepted: v3.23.0-fix.N and v<date>-<epoch> (this fork).
+bin_version() {
+  "${1:-/home/urnet/.local/share/urnetwork-provider/bin/urnetwork}" --version 2>&1 \
+    | grep -m1 -oE "v3\.23\.0-fix\.[0-9.]+|v20[0-9]{2}\.[0-9]+\.[0-9]+-[0-9]+" || true
+}
+
+# dump_state: print the journal tail and the state folder of a user, so a failed
+# restart check explains itself in the report.
+dump_state() {
+  local label="$1" user="${2:-urnet}"
+  echo "--- state dump ($label, user $user) ---" | tee -a "$REPORT"
+  ls -la "/home/$user/.urnetwork" 2>&1 | head -30 | tee -a "$REPORT"
+  runuser -u "$user" -- env XDG_RUNTIME_DIR=/run/user/$(id -u "$user") journalctl --user -u urnetwork.service --no-pager -n 40 2>&1 | cut -c1-300 | tee -a "$REPORT"
+}
+
+# register_device: a new device has no .provider.key, and the provider only
+# creates one when the operator allows it on purpose (provider setup, or
+# provide with --allow-client-registration). Do that once for a user, like an
+# operator would, then stop the child. The unit under test starts unchanged.
+# Args: user, provider binary of that user, label for the report.
+register_device() {
+  local user="$1" bin="$2" label="$3" log pid end
+  log="/tmp/shakedown-register-$user.log"
+  : > "$log"
+  chmod 644 "$log"
+  runuser -u "$user" -- env HOME="/home/$user" "$bin" provide --port=0 --allow-client-registration >"$log" 2>&1 &
+  pid=$!
+  end=$(( $(date +%s) + 180 ))
+  while [ "$(date +%s)" -lt "$end" ]; do
+    grep -qE "client_id: [0-9a-f-]+ \((new|reused)\)" "$log" && break
+    pgrep -u "$user" -f "$bin provide" >/dev/null || break
+    sleep 3
+  done
+  if grep -qE "client_id: [0-9a-f-]+ \((new|reused)\)" "$log"; then
+    ok "$label registered on purpose (provide --allow-client-registration)"
+  else
+    echo "--- registration output ($user) ---" | tee -a "$REPORT"
+    tail -20 "$log" | tee -a "$REPORT"
+    bad "$label registration"
+  fi
+  pkill -INT -u "$user" -f "$bin provide" 2>/dev/null || true
+  for _ in $(seq 1 30); do pgrep -u "$user" -f "$bin provide" >/dev/null || break; sleep 1; done
+  pkill -KILL -u "$user" -f "$bin provide" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
+
 # wait_client_id: poll for a client_id line that appears AFTER the given
 # marker line count (a NEW journal entry from a restart). The provider runs a
 # synchronous up-to-1GB O_SYNC disk audit at every provide start (audit.go,
@@ -204,35 +251,9 @@ export XDG_RUNTIME_DIR=/run/user/$(id -u urnet)
 mkdir -p /home/urnet/.config/systemd/user/urnetwork.service.d
 printf '[Unit]\nStartLimitIntervalSec=0\n' > /home/urnet/.config/systemd/user/urnetwork.service.d/shakedown-limit.conf
 chown -R urnet:urnet /home/urnet/.config
-# A new device has no .provider.key, and the provider only creates one when the
-# operator allows it on purpose (provider setup, or provide with
-# --allow-client-registration). Do that once here, like an operator would, then
-# stop the child. The service below starts from the installed unit unchanged.
 # The installer may have started the unit already, and it would hold the lock.
 runuser -u urnet -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" systemctl --user stop urnetwork.service >/dev/null 2>&1 || true
-REG_BIN=/home/urnet/.local/share/urnetwork-provider/bin/urnetwork
-REG_LOG=/tmp/shakedown-register.log
-: > "$REG_LOG"
-chmod 644 "$REG_LOG"
-runuser -u urnet -- env HOME=/home/urnet "$REG_BIN" provide --port=0 --allow-client-registration >"$REG_LOG" 2>&1 &
-REG_PID=$!
-REG_END=$(( $(date +%s) + 180 ))
-while [ "$(date +%s)" -lt "$REG_END" ]; do
-  grep -qE "client_id: [0-9a-f-]+ \((new|reused)\)" "$REG_LOG" && break
-  pgrep -u urnet -f "$REG_BIN provide" >/dev/null || break
-  sleep 3
-done
-if grep -qE "client_id: [0-9a-f-]+ \((new|reused)\)" "$REG_LOG"; then
-  ok "device registered on purpose (provide --allow-client-registration)"
-else
-  echo "--- registration output ---" | tee -a "$REPORT"
-  tail -20 "$REG_LOG" | tee -a "$REPORT"
-  bad "device registration"
-fi
-pkill -INT -u urnet -f "$REG_BIN provide" 2>/dev/null || true
-for _ in $(seq 1 30); do pgrep -u urnet -f "$REG_BIN provide" >/dev/null || break; sleep 1; done
-pkill -KILL -u urnet -f "$REG_BIN provide" 2>/dev/null || true
-wait "$REG_PID" 2>/dev/null || true
+register_device urnet /home/urnet/.local/share/urnetwork-provider/bin/urnetwork "device"
 runuser -u urnet -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" systemctl --user daemon-reload
 runuser -u urnet -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" systemctl --user reset-failed urnetwork.service >/dev/null 2>&1 || true
 runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user start urnetwork.service
@@ -505,6 +526,7 @@ if [ "$N_FRESH" -gt 0 ] && [ "${N_NEW:-0}" -gt 0 ] && [ "$N_CARRIED" -eq 0 ]; th
   ok "cleared cache minted NEW client_ids ($N_NEW new markers, 0 of $N_AFTER carried over)"
 else
   bad "cleared cache did NOT mint new client_ids (fresh=$N_FRESH new_markers=${N_NEW:-0} carried_over=$N_CARRIED)"
+  dump_state "H cleared cache"
 fi
 rm -f "$CIDS_BEFORE" "$CIDS_AFTER" "$CIDS_FRESH"
 
@@ -585,6 +607,7 @@ if [ "$N_OFF" -gt 0 ] && [ "${N_OFF_NEW:-0}" -gt 0 ] && [ "${N_OFF_REUSED:-0}" -
   ok "hot-restart OFF minted new client_ids ($N_OFF_NEW new, 0 reused)"
 else
   bad "hot-restart OFF did not mint fresh identities (ids=$N_OFF new=${N_OFF_NEW:-0} reused=${N_OFF_REUSED:-0})"
+  dump_state "L hot-restart off"
 fi
 
 # 2) Restore the default (remove override) so the rest of the run reuses
@@ -605,6 +628,7 @@ if [ "$N_ON" -gt 0 ] && [ "${N_ON_REUSED:-0}" -gt 0 ] && [ "$N_ON_OVERLAP" -gt 0
   ok "hot-restart back ON reused client_ids ($N_ON_REUSED reused markers, $N_ON_OVERLAP of $N_ON carried over)"
 else
   bad "hot-restart back ON did not reuse (ids=$N_ON reused=${N_ON_REUSED:-0} overlap=$N_ON_OVERLAP)"
+  dump_state "L hot-restart back on"
 fi
 rm -f "$L_CIDS_OFF" "$L_CIDS_ON" "$L_SNAP_OFF" "$L_SNAP_ON"
 
@@ -615,7 +639,7 @@ section "M. update --tag"
 run_check "update --tag $EXPECTED_VERSION" urnet-tools update --tag "$EXPECTED_VERSION" -f 2>&1
 # -v is VERBOSE, not version. Use --version.
 # Extract the version token: an init-time stdout banner can precede it.
-BIN_VER=$(/home/urnet/.local/share/urnetwork-provider/bin/urnetwork --version 2>&1 | grep -m1 -oE "v3\.23\.0-fix\.[0-9.]+" || true)
+BIN_VER=$(bin_version)
 echo "  binary after --tag: $BIN_VER" | tee -a "$REPORT"
 if [ -n "$BIN_VER" ] && echo "$BIN_VER" | grep -qF "$EXPECTED_BASE"; then
   ok "update --tag produced a versioned binary ($BIN_VER)"
@@ -627,7 +651,7 @@ run_check "restored to latest" urnet-tools update -f 2>&1
 # (-rc/-alpha/-beta published as such) is the PREVIOUS release. Re-assert the
 # expected version before the 70-min soak so Phase 2 does not soak the wrong
 # binary and grade RELEASE_OK.
-BIN_VER_AFTER=$(/home/urnet/.local/share/urnetwork-provider/bin/urnetwork --version 2>&1 | grep -m1 -oE "v3\.23\.0-fix\.[0-9.]+" || true)
+BIN_VER_AFTER=$(bin_version)
 if [ -n "$BIN_VER_AFTER" ] && echo "$BIN_VER_AFTER" | grep -qF "$EXPECTED_BASE"; then
   ok "binary still matches $EXPECTED_BASE after restore ($BIN_VER_AFTER)"
 else
@@ -856,6 +880,7 @@ runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --use
 MARK=$(restart_provider)
 CID=$(wait_client_id "$MARK" 120)
 [ -n "$CID" ] && ok "S: seeded non-default settings and restarted (client_id ${CID:0:12}…)" || bad "S: seed restart produced no client_id"
+[ -n "${CID:-}" ] || dump_state "S seed restart"
 
 S_KEYS=(
   "URNETWORK_PROFILE=turbo-v8"
@@ -1434,7 +1459,7 @@ CID=$(wait_client_id "$MARK" 120)
 
 # W6 (T6): wrong --digest must REFUSE the update. An unverified binary must
 # never run as the provider user.
-W6_BEFORE=$(/home/urnet/.local/share/urnetwork-provider/bin/urnetwork --version 2>&1 | grep -m1 -oE "v3\.23\.0-fix\.[0-9.]+" || true)
+W6_BEFORE=$(bin_version)
 W6_WRONG_DIGEST="0000000000000000000000000000000000000000000000000000000000000000"
 if timeout 300 urnet-tools update --tag "$EXPECTED_VERSION" --digest "$W6_WRONG_DIGEST" -f >/tmp/w6.out 2>&1; then
   bad "W6 (T6): update with a wrong --digest SUCCEEDED (should have refused)"
@@ -1446,7 +1471,7 @@ else
     tail -5 /tmp/w6.out | sed 's/^/    | /' | tee -a "$REPORT"
   fi
 fi
-W6_AFTER=$(/home/urnet/.local/share/urnetwork-provider/bin/urnetwork --version 2>&1 | grep -m1 -oE "v3\.23\.0-fix\.[0-9.]+" || true)
+W6_AFTER=$(bin_version)
 [ "$W6_BEFORE" = "$W6_AFTER" ] && ok "W6: binary version unchanged after the refused update ($W6_AFTER)" || bad "W6: binary version CHANGED despite a wrong digest ($W6_BEFORE -> $W6_AFTER) -- unverified binary installed"
 rm -f /tmp/w6.out
 
@@ -1588,6 +1613,7 @@ if [ -n "$X_CID2" ] && [ -n "$PROC_PID" ] && tr '\0' '\n' < /proc/$PROC_PID/envi
   ok "X: lowmem profile healthy at the fleet-realistic MemoryMax=1G floor"
 else
   bad "X: lowmem profile NOT healthy (or not applied) at MemoryMax=1G"
+  dump_state "X lowmem"
 fi
 
 # Remove the constraint. Assert it is actually gone before returning; no
@@ -1663,7 +1689,8 @@ if ! id "$Z_USER" >/dev/null 2>&1; then
   useradd -m -s /bin/bash "$Z_USER"
 fi
 loginctl enable-linger "$Z_USER" 2>/dev/null
-mkdir -p "/home/$Z_USER/.local/share/urnetwork-provider/bin" "/home/$Z_USER/.config/systemd/user" "/home/$Z_USER/.urnetwork"
+mkdir -p "/home/$Z_USER/.local/share/urnetwork-provider/bin" "/home/$Z_USER/.config/systemd/user"
+install -d -m 700 -o "$Z_USER" -g "$Z_USER" "/home/$Z_USER/.urnetwork"
 cp /home/urnet/.local/share/urnetwork-provider/bin/urnetwork "/home/$Z_USER/.local/share/urnetwork-provider/bin/urnetwork"
 cp /home/urnet/.local/share/urnetwork-provider/bin/urnet-tools "/home/$Z_USER/.local/share/urnetwork-provider/bin/urnet-tools"
 sed "s#/home/urnet#/home/$Z_USER#g" "$BASE_UNIT" > "/home/$Z_USER/.config/systemd/user/urnetwork.service"
@@ -1675,6 +1702,7 @@ chown -R "$Z_USER:$Z_USER" "/home/$Z_USER"
 chmod 600 "/home/$Z_USER/.urnetwork/jwt"
 Z_XDG="/run/user/$(id -u $Z_USER)"
 mkdir -p "$Z_XDG" && chown "$Z_USER:$Z_USER" "$Z_XDG"
+register_device "$Z_USER" "/home/$Z_USER/.local/share/urnetwork-provider/bin/urnetwork" "Z: second provider"
 runuser -u "$Z_USER" -- env XDG_RUNTIME_DIR="$Z_XDG" systemctl --user daemon-reload
 runuser -u "$Z_USER" -- env XDG_RUNTIME_DIR="$Z_XDG" systemctl --user reset-failed urnetwork.service >/dev/null 2>&1 || true
 runuser -u "$Z_USER" -- env XDG_RUNTIME_DIR="$Z_XDG" systemctl --user start urnetwork.service
