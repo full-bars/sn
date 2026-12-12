@@ -255,6 +255,10 @@ chown -R urnet:urnet /home/urnet/.config
 runuser -u urnet -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" systemctl --user stop urnetwork.service >/dev/null 2>&1 || true
 register_device urnet /home/urnet/.local/share/urnetwork-provider/bin/urnetwork "device"
 runuser -u urnet -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" systemctl --user daemon-reload
+# The installer decides the base unit Type. Later sections check that a test
+# drop-in reverts to THIS value, so they need no hardcoded default.
+BASE_TYPE=$(runuser -u urnet -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" systemctl --user show -p Type --value urnetwork.service 2>/dev/null)
+echo "  base unit Type from the installer: ${BASE_TYPE:-unknown}" | tee -a "$REPORT"
 runuser -u urnet -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" systemctl --user reset-failed urnetwork.service >/dev/null 2>&1 || true
 runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user start urnetwork.service
 # MUST-FIX 8: poll for client_id instead of sleep 8. The provider
@@ -278,6 +282,12 @@ fi
 # lines (see section I); its calibration is the SELECT_TOTAL/SELECT_FAILS
 # subtraction being nonzero on a known-good journal.
 section "SELF-TEST (pattern calibration)"
+# The first control dial is logged a little after the client id. Wait for it,
+# or the calibration races the provider and reports a rotten pattern.
+for _ in $(seq 1 24); do
+  j_full | grep -qE "\[net\]\[s\]select:.*dur=[0-9]+ms" && break
+  sleep 5
+done
 J=$(j_full)   # self-test needs the full startup sequence, not a window
 SELF_TEST_FAIL=0
 # Self-test: verify each log pattern against a known-good journal. A missing
@@ -771,6 +781,7 @@ r_restart() {
   mark=$(restart_provider)
   cid=$(wait_client_id "$mark" 120)
   [ -n "$cid" ] || bad "R: restart after $1 produced no client_id"
+  [ -n "$cid" ] || dump_state "R restart after $1"
 }
 
 # R1. remove override.conf entirely -> REPORT_URL falls back to hub.conf's
@@ -844,6 +855,8 @@ RESTART_AFTER_RM=$(runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urn
 # R10. final cleanup: remove ALL FOUR test drop-ins AND restore the base
 # unit file exactly, so later sections start from the same clean baseline
 # every other section expects. Assert the restore actually landed.
+R_BASE_RESTART=$(grep -m1 '^Restart=' /tmp/urnetwork.service.orig.bak | cut -d= -f2)
+R_BASE_RESTART=${R_BASE_RESTART:-no}
 rm -f "$OVERRIDE_DIR/hub.conf" "$OVERRIDE_DIR/override.conf" "$OVERRIDE_DIR/ramlogs.conf" "$OVERRIDE_DIR/restart-override.conf"
 cp /tmp/urnetwork.service.orig.bak "$BASE_UNIT"
 chown urnet:urnet "$BASE_UNIT"
@@ -857,7 +870,7 @@ r_restart "all Q/R drop-ins removed + base unit restored (cleanup)"
 r_assert_env "REPORT_URL absent after full cleanup" "^URNETWORK_REPORT_URL=" absent
 r_assert_env "RAMLOGS absent after full cleanup" "^URNETWORK_RAMLOGS=" absent
 RESTART_CLEAN=$(runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user show -p Restart --value urnetwork.service 2>/dev/null)
-[ "$RESTART_CLEAN" = "no" ] && ok "R: Restart= back to base default 'no' after full cleanup" || bad "R: Restart= is '$RESTART_CLEAN' after full cleanup, want 'no'"
+[ "$RESTART_CLEAN" = "$R_BASE_RESTART" ] && ok "R: Restart= back to the installer's '$R_BASE_RESTART' after full cleanup" || bad "R: Restart= is '$RESTART_CLEAN' after full cleanup, want '$R_BASE_RESTART'"
 
 # ---------- S. Settings survive an update ----------
 section "S. Settings survive an update"
@@ -1172,7 +1185,7 @@ MARK=$(restart_provider)
 CID=$(wait_client_id "$MARK" 120)
 [ -n "$CID" ] && ok "U: cleanup restart ok" || bad "U: cleanup restart produced no client_id"
 U_TYPE_AFTER=$(runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user show -p Type --value urnetwork.service 2>/dev/null)
-[ "$U_TYPE_AFTER" = "simple" ] && ok "U: unit Type reverted to simple after notify.conf removed" || bad "U: unit Type is '$U_TYPE_AFTER' after cleanup, want simple"
+[ "$U_TYPE_AFTER" = "$BASE_TYPE" ] && ok "U: unit Type reverted to the base '$BASE_TYPE' after notify.conf removed" || bad "U: unit Type is '$U_TYPE_AFTER' after cleanup, want $BASE_TYPE"
 
 # ---------- V. Hotswap decline and engage (order matters) ----------
 section "V. Hotswap decline and engage"
@@ -1334,7 +1347,7 @@ MARK=$(restart_provider)
 CID=$(wait_client_id "$MARK" 120)
 [ -n "$CID" ] && ok "V: cleanup restart ok" || bad "V: cleanup restart produced no client_id"
 V_TYPE_AFTER=$(runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user show -p Type --value urnetwork.service 2>/dev/null)
-[ "$V_TYPE_AFTER" = "simple" ] && ok "V: unit Type reverted to simple" || bad "V: unit Type is '$V_TYPE_AFTER' after cleanup, want simple"
+[ "$V_TYPE_AFTER" = "$BASE_TYPE" ] && ok "V: unit Type reverted to the base '$BASE_TYPE'" || bad "V: unit Type is '$V_TYPE_AFTER' after cleanup, want $BASE_TYPE"
 BIN_VER_VCLEAN=$(/home/urnet/.local/share/urnetwork-provider/bin/urnetwork --version 2>&1 | grep -m1 -oE "v3\.23\.0-fix\.[0-9.]+" || true)
 echo "$BIN_VER_VCLEAN" | grep -qF "$EXPECTED_BASE" && ok "V: binary back to $EXPECTED_BASE after hotswap battery" || t1bad "V: binary is $BIN_VER_VCLEAN after hotswap battery, want $EXPECTED_BASE"
 
@@ -1541,7 +1554,7 @@ MARK=$(restart_provider)
 CID=$(wait_client_id "$MARK" 120)
 [ -n "$CID" ] && ok "W: cleanup restart ok after failure injection battery" || bad "W: cleanup restart produced no client_id"
 W_TYPE_AFTER=$(runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user show -p Type --value urnetwork.service 2>/dev/null)
-[ "$W_TYPE_AFTER" = "simple" ] && ok "W: unit Type reverted to simple" || bad "W: unit Type is '$W_TYPE_AFTER' after cleanup, want simple"
+[ "$W_TYPE_AFTER" = "$BASE_TYPE" ] && ok "W: unit Type reverted to the base '$BASE_TYPE'" || bad "W: unit Type is '$W_TYPE_AFTER' after cleanup, want $BASE_TYPE"
 
 
 # ---------- X. Low-memory edge case (scoped) ----------
