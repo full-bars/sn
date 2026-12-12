@@ -34,6 +34,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Fixed
 
+- **Mainnet fleet commands run on Finney runtimes 500 to 502.** The runtime profile, the transaction version 3 handling and the signing extension list admit runtimes 500, 501 and 502. Register and publish sign with the new post-quantum binding check, so they need this build on runtime 501 and 502.
 - **`provider setup` shows the wallet message as it is signed.** It showed the message indented and submitted it without the indent, so a signature over the shown text never verified.
 - **`sn-status` shows the paying coldkey from the wallet consent**, with a `Coldkey source` line. Before, a network that had just signed read as not configured until its first payout.
 - **Ledger reads are retried, and an unreadable pool is named.** `snclaim v2 status`, `claim` and `check` retry a 429, 408, 425, 500, 502, 503 or 504 answer up to six times. A pool the ledger cannot read shows as unavailable instead of `none`.
