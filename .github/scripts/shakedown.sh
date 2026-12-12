@@ -1562,16 +1562,23 @@ EOF
   W8_PID_BEFORE=$(pgrep -u urnet -f 'urnetwork provide' | head -1)
   W8_OUT=$(timeout 180 urnet-tools update --tag "$EXPECTED_VERSION" -f 2>&1); W8_RC=$?
   sleep 3
-  W8_DECLINED=0
-  echo "$W8_OUT" | grep -qi "NOTIFY_SOCKET" && W8_DECLINED=1
-  j_full | awk -v n="$W8_MARK" 'NR>n' | grep -q "Running under systemd without Type=notify" && W8_DECLINED=1
+  # urnet-tools declines in its own pre-flight (ErrHotSwapUnitNotNotify) and
+  # never signals the provider. The update then falls back to a plain restart,
+  # so the PID changes. A provider-side "Running under systemd without
+  # Type=notify" trace would mean it was signalled and then aborted the handoff.
+  W8_PREFLIGHT=0
+  echo "$W8_OUT" | grep -q "is not Type=notify" && W8_PREFLIGHT=1
+  W8_ABORT=0
+  j_full | awk -v n="$W8_MARK" 'NR>n' | grep -q "Running under systemd without Type=notify" && W8_ABORT=1
   W8_PID_AFTER=$(pgrep -u urnet -f 'urnetwork provide' | head -1)
-  if [ "$W8_DECLINED" = "1" ] && [ "$W8_PID_BEFORE" = "$W8_PID_AFTER" ]; then
-    ok "W8 (T8): hotswap declined cleanly under Type=$w8_type (live PID unchanged, $W8_PID_AFTER)"
-  elif [ "$W8_PID_BEFORE" != "$W8_PID_AFTER" ] && [ -n "$W8_PID_AFTER" ]; then
-    bad "W8 (T8): PID changed under Type=$w8_type ($W8_PID_BEFORE -> $W8_PID_AFTER) -- hotswap should have declined, not engaged, on a non-notify type"
+  if [ "$W8_ABORT" = "1" ]; then
+    bad "W8 (T8): provider was signalled and aborted the handoff under Type=$w8_type (signal-then-abort path)"
+  elif [ "$W8_PREFLIGHT" != "1" ]; then
+    bad "W8 (T8): no pre-flight unit-type decline text under Type=$w8_type (exit $W8_RC)"
+  elif [ -n "$W8_PID_BEFORE" ] && [ -n "$W8_PID_AFTER" ] && [ "$W8_PID_BEFORE" != "$W8_PID_AFTER" ]; then
+    ok "W8 (T8): hotswap declined in the tool's pre-flight under Type=$w8_type and the fallback restart ran ($W8_PID_BEFORE -> $W8_PID_AFTER)"
   else
-    bad "W8 (T8): no clean decline signal found under Type=$w8_type (exit $W8_RC)"
+    bad "W8 (T8): declined under Type=$w8_type but no fallback restart happened (PID $W8_PID_BEFORE -> $W8_PID_AFTER), the update looks like a no-op"
   fi
   [ "$W8_RC" -ne 124 ] && ok "W8: update command did not hang under Type=$w8_type" || t1bad "W8: update command HUNG under Type=$w8_type"
 done
