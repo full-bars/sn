@@ -140,6 +140,12 @@ wait_client_id() {
     local cid
     cid=$(j | awk -v n="$after_lines" 'NR > n' | grep -oE "client_id: [0-9a-f-]+ \((new|reused)\)" | tail -1 | awk '{print $2}')
     if [ -n "$cid" ]; then echo "$cid"; return 0; fi
+    # URNETWORK_RAMLOGS=1 sends the provider log to /dev/shm instead of the
+    # journal. Read it too, but only if it was written after the last restart.
+    if [ -f /dev/shm/urnetwork.log ] && [ "$(stat -c %Y /dev/shm/urnetwork.log 2>/dev/null || echo 0)" -ge "$(cat /tmp/shakedown-restart-epoch 2>/dev/null || echo 0)" ]; then
+      cid=$(grep -oE "client_id: [0-9a-f-]+ \((new|reused)\)" /dev/shm/urnetwork.log | tail -1 | awk '{print $2}')
+      if [ -n "$cid" ]; then echo "$cid"; return 0; fi
+    fi
     sleep 5
   done
   return 1
@@ -165,6 +171,7 @@ markers_snapshot() { j | awk -v n="$1" 'NR > n' | grep -oE "client_id: [0-9a-f-]
 # own wait_client_id/assertion fails and the report says which check broke.
 restart_provider() {
   echo $(journal_line_count)
+  date +%s > /tmp/shakedown-restart-epoch
   runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user reset-failed urnetwork.service >/dev/null 2>&1 || true
   timeout 180 runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user restart urnetwork.service
 }
