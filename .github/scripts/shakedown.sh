@@ -544,6 +544,13 @@ fi
 
 # 2) Clear the persisted client-JWT cache, restart -> ids must mint NEW, and
 #    none may carry over from the previous set.
+# A cleared cache means new identities, which the provider creates only on an
+# explicit operator signal. Allow it for this one restart through a drop-in.
+H_DROPIN_DIR="/home/urnet/.config/systemd/user/urnetwork.service.d"
+mkdir -p "$H_DROPIN_DIR"
+printf '[Service]\nEnvironment="ALLOW_CLIENT_REGISTRATION=1"\n' > "$H_DROPIN_DIR/h-register.conf"
+chown -R urnet:urnet /home/urnet/.config
+runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user daemon-reload
 rm -f /home/urnet/.urnetwork/.client_jwts.json
 MARK=$(restart_provider)
 wait_client_id "$MARK" 120 >/dev/null
@@ -561,6 +568,8 @@ else
   bad "cleared cache did NOT mint new client_ids (fresh=$N_FRESH new_markers=${N_NEW:-0} carried_over=$N_CARRIED)"
   dump_state "H cleared cache"
 fi
+rm -f "$H_DROPIN_DIR/h-register.conf"
+runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user daemon-reload
 rm -f "$CIDS_BEFORE" "$CIDS_AFTER" "$CIDS_FRESH"
 
 # ---------- I. Control-plane connectivity evidence ----------
@@ -599,9 +608,13 @@ section "L. Hot-restart toggle (env)"
 # write the env via the systemd override, verify it reaches the process.
 OVERRIDE_DIR="/home/urnet/.config/systemd/user/urnetwork.service.d"
 mkdir -p "$OVERRIDE_DIR"
+# ALLOW_CLIENT_REGISTRATION=1 is the operator's deliberate signal: with hot
+# restart off every start mints new identities, and the provider refuses to
+# create clients without it.
 cat > "$OVERRIDE_DIR/override.conf" << 'EOF'
 [Service]
 Environment="URNETWORK_HOT_RESTART=0"
+Environment="ALLOW_CLIENT_REGISTRATION=1"
 EOF
 chown -R urnet:urnet /home/urnet/.config
 runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user daemon-reload
@@ -904,6 +917,7 @@ Environment="GOGC=150"
 Environment="GOMEMLIMIT=700MiB"
 Environment="URNETWORK_RAMLOGS=1"
 Environment="URNETWORK_HOT_RESTART=0"
+Environment="ALLOW_CLIENT_REGISTRATION=1"
 Environment="GOTRACEBACK=all"
 EOF
 chown -R urnet:urnet /home/urnet/.config
