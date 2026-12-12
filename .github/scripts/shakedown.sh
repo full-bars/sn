@@ -187,7 +187,9 @@ echo "preflight OK. Continuing suite" | tee -a "$REPORT"
 
 # ---------- B. Auth ----------
 section "B. Auth"
-mkdir -p /home/urnet/.urnetwork
+# The provider refuses a state folder that is group or world writable. A plain
+# mkdir follows the caller's umask (0002 on GitHub runners), so set the mode.
+install -d -m 700 -o urnet -g urnet /home/urnet/.urnetwork
 cat > /home/urnet/.urnetwork/network.json << 'EOF'
 {"api_url":"https://api.bringyour.com","connect_url":"wss://connect.bringyour.com"}
 EOF
@@ -213,6 +215,7 @@ if [ -n "$CID" ]; then
   ok "auth (client_id minted: ${CID:0:12}…)"
 else
   echo "--- provider journal (auth failed) ---" | tee -a "$REPORT"
+  stat -c 'state dir: %n owner=%U mode=%a' /home/urnet/.urnetwork | tee -a "$REPORT"
   j | tail -30 | tee -a "$REPORT"
   bad "auth"
 fi
