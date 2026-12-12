@@ -65,6 +65,29 @@ bin_version() {
     | grep -m1 -oE "v3\.23\.0-fix\.[0-9.]+|v20[0-9]{2}\.[0-9]+\.[0-9]+-[0-9]+" || true
 }
 
+# prev_release_tag: the newest published release of this repo that is older
+# than EXPECTED_VERSION, for tests that need a real version transition.
+prev_release_tag() {
+  curl -fsS "https://api.github.com/repos/full-bars/sn/releases?per_page=40" 2>/dev/null | python3 -c '
+import json, os, sys
+exp = os.environ.get("EXPECTED_VERSION", "")
+try:
+    rel = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+cur = next((r for r in rel if r.get("tag_name") == exp), None)
+cut = cur["published_at"] if cur else "9999"
+for r in rel:
+    if r.get("draft") or r.get("prerelease") or r.get("tag_name") == exp:
+        continue
+    if not r.get("tag_name", "").endswith("-sn"):
+        continue
+    if r.get("published_at", "") < cut:
+        print(r["tag_name"])
+        break
+' || true
+}
+
 # dump_state: print the journal tail and the state folder of a user, so a failed
 # restart check explains itself in the report.
 dump_state() {
@@ -671,16 +694,11 @@ fi
 # ---------- N. exclude + refresh --force (exit-status-first) ----------
 section "N. exclude + refresh --force"
 # MUST-FIX 8: `ok || bad` could never fail (ok returns 0). Real assertions:
-# refresh --force must exit 0. proxy exclude is a BINARY subcommand, NOT a Go
-# tool subcommand (real gap, same class as old BUG-8). Assert the tool
-# refuses loudly rather than silently doing nothing.
+# refresh --force must exit 0. The Go tool now has a proxy exclude subcommand
+# (list, add or --remove a URL-fetch exclude pattern), so the old "binary-only
+# gap" assertion is gone. Run the read-only listing, which changes nothing.
 run_check "proxy refresh --force" urnet-tools proxy refresh --force 2>&1
-if urnet-tools proxy exclude 1.1.1.1 >/dev/null 2>&1; then
-  bad "proxy exclude unexpectedly succeeded (Go tool gap?)"
-else
-  echo "KNOWN-GAP: urnet-tools proxy exclude is not a Go-tool subcommand (binary-only)" | tee -a "$REPORT"
-  ok "proxy exclude correctly refused by Go tool (gap documented)"
-fi
+run_check "proxy exclude (list, read-only)" urnet-tools proxy exclude 2>&1
 
 # ---------- P. Self-update ----------
 section "P. Self-update"
@@ -1140,9 +1158,15 @@ CID_U=$(wait_client_id 0 120)
 # U2: `systemctl --user status` shows a live STATUS= line (sd_notify
 # extended status), e.g. "N/M proxies authenticated". This never appeared
 # pre-fix.
-U2_STATUS=$(runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user status urnetwork.service 2>&1)
-if echo "$U2_STATUS" | grep -qE '[0-9]+/[0-9]+ proxies'; then
-  ok "U2: systemctl status shows a live proxy-count STATUS= line"
+# The line reads "starting: ..." during the extender hold (up to 20s) and while
+# proxies resolve. Wait for it to settle before judging it.
+for _ in $(seq 1 24); do
+  U2_STATUS=$(runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user status urnetwork.service 2>&1)
+  echo "$U2_STATUS" | grep -i 'Status:' | grep -qi 'starting' || break
+  sleep 5
+done
+if echo "$U2_STATUS" | grep -qE '[0-9]+/[0-9]+ proxies|providing on direct'; then
+  ok "U2: systemctl status shows a live STATUS= line (proxy count, or direct-only)"
 else
   echo "$U2_STATUS" | grep -i "Status:" | tee -a "$REPORT"
   bad "U2: no live proxy-count STATUS= line in systemctl status output"
@@ -1203,34 +1227,34 @@ section "V. Hotswap decline and engage"
 # same-tag re-apply) means a genuine version change is observed, not a
 # no-op. EXPECTED_VERSION is restored at the end of this section for
 # everything downstream.
-OLD_HOTSWAP_VERSION="v3.23.0-fix.30.9"
-V_TAG_A="v3.23.0-fix.31.0-rc1"
-V_TAG_B="v3.23.0-fix.31.1-rc1"
-V_BASE_A=$(echo "$V_TAG_A" | grep -oE "v3\.23\.0-fix\.[0-9]+")
-V_BASE_B=$(echo "$V_TAG_B" | grep -oE "v3\.23\.0-fix\.[0-9]+")
-
-# V1: old provider (<31), Type=simple -> VERSION decline.
-run_check "V1: install pre-hotswap provider $OLD_HOTSWAP_VERSION" timeout 300 urnet-tools update --tag "$OLD_HOTSWAP_VERSION" -f 2>&1
-V_TYPE=$(runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user show -p Type --value urnetwork.service 2>/dev/null)
-[ "$V_TYPE" = "simple" ] && ok "V1: unit is Type=simple ahead of the version-gate test" || bad "V1: unit Type is '$V_TYPE', want simple"
-V1_OUT=$(timeout 300 urnet-tools update --tag "$V_TAG_A" -f 2>&1); V1_RC=$?
-echo "$V1_OUT" | grep -iE "hotswap|does not support" | tee -a "$REPORT"
-if [ "$V1_RC" -eq 124 ]; then
-  t1bad "V1: update HUNG on the version-gate decline path"
-elif echo "$V1_OUT" | grep -qi "does not support zero-downtime hotswap"; then
-  ok "V1: hotswap declined citing VERSION (exact: 'does not support zero-downtime hotswap')"
+# This repo ships v20xx releases. The pair is the previous published release
+# (A) and the release under test (B), so a real version change is observed.
+V_TAG_A=$(prev_release_tag)
+V_TAG_B="$EXPECTED_VERSION"
+VER_RE='v3\.23\.0-fix\.[0-9]+|v20[0-9]{2}\.[0-9]+\.[0-9]+-[0-9]+'
+V_BASE_A=$(echo "$V_TAG_A" | grep -oE "$VER_RE" | head -1)
+V_BASE_B="$EXPECTED_BASE"
+echo "  hotswap pair: A=$V_TAG_A B=$V_TAG_B" | tee -a "$REPORT"
+if [ -z "$V_TAG_A" ]; then
+  skip "V: no earlier published release to update from, the hotswap battery needs a real version change"
 else
-  bad "V1: expected a VERSION-gate hotswap decline; message not found in update output"
-fi
-if echo "$V1_OUT" | grep -qi "is not Type=notify"; then
-  bad "V1: unit-type decline message appeared on the VERSION-gate step -- wrong gate reached first"
-fi
-[ "$V1_RC" -eq 0 ] && ok "V1: update fell back to a normal restart and completed (exit 0)" || bad "V1: update did not complete after the VERSION-gate decline (exit $V1_RC)"
-BIN_VER_V1=$(/home/urnet/.local/share/urnetwork-provider/bin/urnetwork --version 2>&1 | grep -m1 -oE "v3\.23\.0-fix\.[0-9.]+" || true)
-echo "$BIN_VER_V1" | grep -qF "$V_BASE_A" && ok "V1: fallback restart landed on $V_BASE_A ($BIN_VER_V1)" || bad "V1: binary is $BIN_VER_V1 after fallback restart, want $V_BASE_A"
+
+# V1: the version gate only rejects v3.23.0-fix.N below 31. Every v20xx release
+# passes it (isHotSwapSupportedVersion), so it cannot be exercised here.
+skip "V1: version gate needs a pre-31 3F release, every v20xx release passes it"
+# The installer writes Type=notify. V2 needs a Type=simple unit, so force it.
+cat > "$OVERRIDE_DIR/simple.conf" << 'SIMPLE_EOF'
+[Service]
+Type=simple
+SIMPLE_EOF
+chown -R urnet:urnet /home/urnet/.config
+runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user daemon-reload
+run_check "V2 setup: install $V_TAG_A" timeout 300 urnet-tools update --tag "$V_TAG_A" -f 2>&1
+V_TYPE=$(runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user show -p Type --value urnetwork.service 2>/dev/null)
+[ "$V_TYPE" = "simple" ] && ok "V2: unit is Type=simple ahead of the unit-type test" || bad "V2: unit Type is '$V_TYPE', want simple"
 MARK=$(restart_provider)
 CID_V1=$(wait_client_id "$MARK" 120)
-[ -n "$CID_V1" ] && ok "V1: provider healthy after VERSION-gate decline+restart (client_id ${CID_V1:0:12}…)" || bad "V1: no client_id after V1"
+[ -n "$CID_V1" ] && ok "V2: provider healthy on $V_TAG_A under Type=simple (client_id ${CID_V1:0:12}…)" || bad "V2: no client_id on $V_TAG_A"
 
 # V2: >=31 provider (now $V_TAG_A), Type=simple -> UNIT TYPE decline.
 # ErrHotSwapUnitNotNotify (hotSwapUnitOK, commit 4b54e915) means urnet-tools
@@ -1269,7 +1293,7 @@ if [ -n "$V2_PID_BEFORE" ] && [ -n "$V2_PID_AFTER" ] && [ "$V2_PID_BEFORE" != "$
 else
   bad "V2: PID did not change ($V2_PID_BEFORE) -- update looks like a no-op on this Type=simple node (the exact bug 4b54e915 fixed)"
 fi
-BIN_VER_V2=$(/home/urnet/.local/share/urnetwork-provider/bin/urnetwork --version 2>&1 | grep -m1 -oE "v3\.23\.0-fix\.[0-9.]+" || true)
+BIN_VER_V2=$(bin_version)
 echo "$BIN_VER_V2" | grep -qF "$V_BASE_B" && ok "V2: fallback restart landed on $V_BASE_B ($BIN_VER_V2)" || bad "V2: binary is $BIN_VER_V2 after fallback restart, want $V_BASE_B"
 MARK=$(restart_provider)
 CID_V2=$(wait_client_id "$MARK" 120)
@@ -1280,6 +1304,7 @@ CID_V2=$(wait_client_id "$MARK" 120)
 # instead of re-applying the tag already running.
 run_check "V3 setup: reinstall $V_TAG_A ahead of the engage test" timeout 300 urnet-tools update --tag "$V_TAG_A" -f 2>&1
 
+rm -f "$OVERRIDE_DIR/simple.conf"
 # V3: switch to Type=notify, restart cleanly (not via update), THEN
 # hotswap should ENGAGE on a real version transition (31.0-rc1 -> 31.1-rc1).
 cat > "$OVERRIDE_DIR/notify.conf" << 'EOF'
@@ -1295,7 +1320,7 @@ CID_V3PRE=$(wait_client_id "$MARK" 120)
 [ -n "$CID_V3PRE" ] || bad "V3: pre-engage restart under Type=notify produced no client_id"
 V3_TYPE=$(runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user show -p Type --value urnetwork.service 2>/dev/null)
 [ "$V3_TYPE" = "notify" ] && ok "V3: unit is Type=notify ahead of the engage test" || bad "V3: unit Type is '$V3_TYPE', want notify"
-BIN_VER_V3PRE=$(/home/urnet/.local/share/urnetwork-provider/bin/urnetwork --version 2>&1 | grep -m1 -oE "v3\.23\.0-fix\.[0-9.]+" || true)
+BIN_VER_V3PRE=$(bin_version)
 echo "$BIN_VER_V3PRE" | grep -qF "$V_BASE_A" && ok "V3: running $V_BASE_A ahead of the engage test (genuine transition, not a same-tag re-apply)" || bad "V3: running $BIN_VER_V3PRE ahead of the engage test, want $V_BASE_A"
 
 V3_PID_BEFORE=$(pgrep -u urnet -f 'urnetwork provide' | head -1)
@@ -1334,13 +1359,13 @@ if [ -n "$SOCK_OWNER_PID" ]; then
 else
   echo "INFO: lsof unavailable or socket owner not resolvable; relied on urnet-tools status reachability above" | tee -a "$REPORT"
 fi
-BIN_VER_V3=$(/home/urnet/.local/share/urnetwork-provider/bin/urnetwork --version 2>&1 | grep -m1 -oE "v3\.23\.0-fix\.[0-9.]+" || true)
+BIN_VER_V3=$(bin_version)
 echo "$BIN_VER_V3" | grep -qF "$V_BASE_B" && ok "V3: hotswap landed on $V_BASE_B ($BIN_VER_V3), a genuine version transition" || bad "V3: running image is $BIN_VER_V3 after the handoff, want $V_BASE_B"
 CID_V3=$(wait_client_id "$V3_MARK" 30)
 [ -n "$CID_V3" ] && ok "V3: identity continuity confirmed post-handoff (client_id ${CID_V3:0:12}…)" || echo "INFO: no fresh client_id line post-handoff (may be expected: identity persists rather than being re-logged)" | tee -a "$REPORT"
 
 # Cleanup: back to Type=simple and EXPECTED_VERSION, confirm both.
-rm -f "$OVERRIDE_DIR/notify.conf"
+rm -f "$OVERRIDE_DIR/notify.conf" "$OVERRIDE_DIR/simple.conf"
 runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user daemon-reload
 run_check "V: re-pin to $EXPECTED_VERSION after the hotswap battery" timeout 300 urnet-tools update --tag "$EXPECTED_VERSION" -f 2>&1
 MARK=$(restart_provider)
@@ -1348,8 +1373,9 @@ CID=$(wait_client_id "$MARK" 120)
 [ -n "$CID" ] && ok "V: cleanup restart ok" || bad "V: cleanup restart produced no client_id"
 V_TYPE_AFTER=$(runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user show -p Type --value urnetwork.service 2>/dev/null)
 [ "$V_TYPE_AFTER" = "$BASE_TYPE" ] && ok "V: unit Type reverted to the base '$BASE_TYPE'" || bad "V: unit Type is '$V_TYPE_AFTER' after cleanup, want $BASE_TYPE"
-BIN_VER_VCLEAN=$(/home/urnet/.local/share/urnetwork-provider/bin/urnetwork --version 2>&1 | grep -m1 -oE "v3\.23\.0-fix\.[0-9.]+" || true)
+BIN_VER_VCLEAN=$(bin_version)
 echo "$BIN_VER_VCLEAN" | grep -qF "$EXPECTED_BASE" && ok "V: binary back to $EXPECTED_BASE after hotswap battery" || t1bad "V: binary is $BIN_VER_VCLEAN after hotswap battery, want $EXPECTED_BASE"
+fi
 
 # ---------- W. Failure injection ----------
 section "W. Failure injection"
@@ -1464,6 +1490,9 @@ assert len(vals) == $W5_N, ('lost update', vals)
   ok "W5 (T5): $W5_N concurrent 'set' calls all landed, no lost update, file stayed valid JSON"
 else
   bad "W5 (T5): concurrent 'set' calls lost an update or corrupted the queue file"
+  ls -la /home/urnet/.urnetwork/pending_overrides.json 2>&1 | tee -a "$REPORT"
+  head -c 1500 /home/urnet/.urnetwork/pending_overrides.json 2>&1 | tee -a "$REPORT"; echo | tee -a "$REPORT"
+  for f in /tmp/w5-*.out; do echo "--- $f" | tee -a "$REPORT"; head -c 300 "$f" | tee -a "$REPORT"; done
 fi
 rm -f /tmp/w5-*.out /home/urnet/.urnetwork/pending_overrides.json
 MARK=$(restart_provider)
