@@ -155,7 +155,8 @@ const (
 )
 
 func shortTempBase() string {
-	if base := os.TempDir(); len(base) <= maxShortTempBase {
+	// Windows has no /tmp and its Winsock limits differ, so it keeps its own temp base.
+	if base := os.TempDir(); runtime.GOOS == "windows" || len(base) <= maxShortTempBase {
 		return base
 	}
 	return fallbackShortTempBase
