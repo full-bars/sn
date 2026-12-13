@@ -198,7 +198,7 @@ The `urnet_lifetime_*` family reads the persisted store, so the values survive a
 
 A reset moves the values down in one scrape. Plot the value itself to see it. `rate()` treats the drop as a counter restart and keeps working, so a rate panel cannot show that the reset happened.
 
-The unique client counts are not exported as metrics. The control socket's `snapshot` command carries them as `unique_clients` (`lifetime`, `hour`, `day` and `since`), together with `traffic.lifetime_total_bytes`. `urnet-tools top` shows the billable lifetime total in its traffic block.
+The unique client counts are not exported as metrics. The control socket's `snapshot` command carries them as `unique_clients` (`lifetime`, `hour`, `day` and `since`), together with `traffic.lifetime_total_bytes` and, when the store recorded an exact start, `traffic.lifetime_traffic_since`. `urnet-tools top` shows the billable lifetime total in its traffic block.
 
 ## Reading the pool health line
 

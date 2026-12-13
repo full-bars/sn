@@ -338,9 +338,9 @@ The provider keeps all-time counters in `provider_state.db` (bbolt). They surviv
 - **Operational counters.** Sessions by encryption, acquired contracts, and proxy recovered and lost transitions. `/metrics` exports them as the `urnet_lifetime_*` family, with the start time and an approximate flag; see [Monitoring](https://github.com/full-bars/sn/wiki/Monitoring#lifetime-counters).
 - **Unique clients.** Clients for all time, the last hour and the last day. Client IDs stay in memory, are dropped 24 hours after their last observation and are never written to disk. Only the count and its start date are saved. A client counts again when it returns after 24 hours or after a restart, and the hour and day figures start empty after a restart.
 - **Flush.** Traffic totals flush at most every 5 minutes and on exit. A hot swap hands the totals to the successor before the old process exits.
-- **Where to read them.** The traffic block of `urnet-tools top` shows the billable lifetime total. The control socket's `snapshot` command carries `unique_clients` and `traffic.lifetime_total_bytes`.
+- **Where to read them.** The traffic block of `urnet-tools top` shows the billable lifetime total. The control socket's `snapshot` command carries `unique_clients`, `traffic.lifetime_total_bytes` and, when the store recorded an exact start, `traffic.lifetime_traffic_since`.
 - **Reset.** `reset_lifetime_traffic` zeroes the billed and moved totals and starts a new traffic generation; the operational counters stay. `reset_unique_clients` starts the client count again. Both are control-socket commands and require the value `RESET`.
-- **Restore.** The store is single-writer. Stop every provider process before you restore an older copy, or the running process writes its own totals back.
+- **Restore.** The store is single-writer. Stop every provider process before you restore an older copy. If a copy does arrive under a running process, the next write keeps the higher billable and moved totals that process already counted when the copy carries the same traffic epoch; a copy from another epoch is a reset and is taken as it stands.
 
 ## 🎛️ Profile Selection
 
