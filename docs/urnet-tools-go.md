@@ -157,6 +157,10 @@ The provider answers per proxy from state it already keeps: the IPv6 verdict is 
 
 The `m` menu has a `Heatmap style` row that cycles six ways to draw the same pool: `Glow` (the default grid with the state legend), `Aurora` (waves across contiguous index ranges), `Sonar` (angle is index order, distance is throughput), `Locality` (adjacent indices along a Hilbert curve), `Blocks` (index ranges as health rectangles) and `Timeline` (one column per minute while the panel is visible). The choice is saved as `proxy.heatmap_style` in `top.conf`, and an unknown or missing value falls back to `Glow`.
 
+### Dot motion
+
+The `m` menu item `Dot motion` (key `proxy.motion`, values `off`, `flash`, `pulse`, default `pulse`) controls heatmap animation in `Glow`, `Aurora`, `Locality`, `Blocks` and `Timeline`. In `pulse` mode, busy up cells breathe in brightness: faster and deeper at higher throughput, with each proxy on its own phase. Idle and non-up cells stay still. Grouped or packed cells follow the group's highest bucket and its first member's phase. When an up proxy starts carrying traffic or jumps by three or more buckets, its cell flashes white for 350 ms, with a two-second cooldown per proxy. If more than a quarter of visible up cells would flash in the same frame, all flashes are skipped for that frame. In `flash` mode, cells flash on onset and jumps without breathing. In `off` mode, motion and flashes are disabled. In the `mono` and `ASCII` themes, breathing uses bold and dim and flashes use reverse video. `Sonar` keeps its own radar sweep. The redraw timer runs at 150 ms only while `Sonar` is visible or while motion is active with busy or flashing up cells.
+
 ## Targeting and Selectors
 
 The tool accepts selectors in both space-separated and equals-separated format (`--flag value` or `--flag=value`):

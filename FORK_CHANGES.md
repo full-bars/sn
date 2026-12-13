@@ -14,6 +14,24 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 
 ---
 
+## urtop heatmap dot motion and onset flashes
+
+**Purpose**: Static heatmap cells made it hard to spot which proxies were actively carrying traffic or just woke up. Busy up cells now breathe with throughput and flash briefly on traffic onset, with a menu setting to tune or disable motion.
+
+**Files changed**: `internal/urnettools/top_heatmap_motion.go` (new), `internal/urnettools/top_heatmap.go`, `internal/urnettools/top_heatmap_aurora.go`, `internal/urnettools/top_heatmap_locality.go`, `internal/urnettools/top_heatmap_blocks.go`, `internal/urnettools/top_heatmap_timeline.go`, `internal/urnettools/top_heatmap_sonar.go`, `internal/urnettools/top_menu.go`, `internal/urnettools/top_settings.go`, `internal/urnettools/top_model.go`, `internal/urnettools/top_view.go`, `internal/urnettools/top_run.go`.
+
+**Tests changed**: `internal/urnettools/top_heatmap_motion_test.go` (new), `internal/urnettools/top_heatmap_sonar_test.go` (new), `internal/urnettools/top_glow_test.go`, `internal/urnettools/top_heatmap_test.go`, `internal/urnettools/top_scan_test.go`, `internal/urnettools/top_test.go`, and the menu, sonar, scan and motion goldens under `internal/urnettools/testdata/`.
+
+**Behavior**:
+- **Breathing pulse.** In `pulse` mode (default), busy up cells breathe in brightness. Higher buckets pulse faster and deeper, while each proxy keeps its own phase. Idle and non-up cells stay still. Grouped or packed cells use the group's highest bucket and its first member's phase.
+- **Onset flash and strobe guard.** An up proxy flashes white for 350 ms when it goes from idle to active or jumps by at least three buckets, subject to a two-second per-proxy cooldown. If more than a quarter of visible up cells would flash in one frame, all flashes are skipped for that frame.
+- **Settings and themes.** The `m` menu adds `Dot motion` (`proxy.motion` in `top.conf`: `off`, `flash`, `pulse`, default `pulse`). `off` produces byte-identical rendering. `mono` and `ASCII` use bold and dim for breathing and reverse video for flashes. `Sonar` keeps its radar sweep.
+- **Shared redraw ticker.** One 150 ms ticker in `top_run.go` serves both Sonar and heatmap motion. It stops when neither Sonar nor active motion needs a redraw.
+
+**How to Identify in New Upstream**: Search for `proxyMotionLevel`, `applyProxyMotionStyle`, `wantMotionTick` and `proxy.motion`.
+
+---
+
 ## Control socket retries the bind and rebinds a dead socket
 
 **Purpose**: A restart can start the new provider while the old process still holds the control socket. The new provider logged one failure and ran with no control socket until its next restart. A socket file with nothing listening on it also stayed in place. The provider now binds the socket again on its own.
