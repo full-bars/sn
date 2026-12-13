@@ -15,6 +15,7 @@ const (
 	topMenuTheme = iota
 	topMenuGraph
 	topMenuAfterglow
+	topMenuMotion
 	topMenuHeatmap
 	topMenuScan
 	topMenuRows
@@ -34,6 +35,7 @@ func (m *topModel) applySettings(s topSettings) {
 		m.graph = g
 	}
 	m.proxyAfterglowSeconds = s.ProxyAfterglowSeconds
+	m.proxyMotion = s.ProxyMotion
 	m.proxyHeatmapStyle = s.ProxyHeatmapStyle
 	m.layout = topLayout{SideWidth: s.LayoutSideWidth, Dividers: s.LayoutDividers}
 }
@@ -48,7 +50,15 @@ func (m *topModel) settings() topSettings {
 	if m.themeLocked {
 		theme = m.savedTheme
 	}
-	return topSettings{Theme: theme, Graph: m.graph.String(), ProxyAfterglowSeconds: m.proxyAfterglowSeconds, ProxyHeatmapStyle: m.proxyHeatmapStyle, LayoutSideWidth: m.layout.SideWidth, LayoutDividers: m.layout.Dividers}
+	return topSettings{Theme: theme, Graph: m.graph.String(), ProxyAfterglowSeconds: m.proxyAfterglowSeconds, ProxyMotion: m.proxyMotion, ProxyHeatmapStyle: m.proxyHeatmapStyle, LayoutSideWidth: m.layout.SideWidth, LayoutDividers: m.layout.Dividers}
+}
+
+// motionMode is the dot motion in force, with the default filled in.
+func (m *topModel) motionMode() string {
+	if m.proxyMotion == "" {
+		return "pulse"
+	}
+	return m.proxyMotion
 }
 
 // menuHandle applies one input event while the menu is open. It reports whether
@@ -127,6 +137,10 @@ func (m *topModel) menuCycle(d int) {
 			seconds = defaultProxyAfterglowSeconds
 		}
 		m.proxyAfterglowSeconds = (seconds-1+d+60)%60 + 1
+	case topMenuMotion:
+		modes := []string{"off", "flash", "pulse"}
+		i := slices.Index(modes, m.motionMode())
+		m.proxyMotion = modes[((i+d)%len(modes)+len(modes))%len(modes)]
 	case topMenuHeatmap:
 		n := len(heatmapStyles)
 		i := slices.Index(heatmapStyles[:], m.proxyHeatmapStyle)
@@ -157,6 +171,7 @@ func (m *topModel) drawMenu(b *tui.Buffer) {
 		topMenuTheme:     {"Theme", m.theme.Name},
 		topMenuGraph:     {"Graph style", m.graph.String()},
 		topMenuAfterglow: {"Proxy afterglow", strconv.Itoa(seconds) + " s"},
+		topMenuMotion:    {"Dot motion", m.motionMode()},
 		topMenuHeatmap:   {"Heatmap style", m.proxyHeatmapStyle.String()},
 		topMenuScan:      {"Capability scan", "press Enter"},
 	}

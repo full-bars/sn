@@ -23,6 +23,7 @@ type topSettings struct {
 	Theme                 string       // a tui.ThemeNames entry, or "" for the environment's choice
 	Graph                 string       // a tui.GraphSymbolNames entry, or "" for braille
 	ProxyAfterglowSeconds int          // 0 selects the default
+	ProxyMotion           string       // empty selects pulse
 	ProxyHeatmapStyle     heatmapStyle // zero selects Glow
 	// The operator's arrangement of the top screen, drawn by their own hand:
 	// how wide the right column is and where the box dividers sit. Zero or a
@@ -80,6 +81,10 @@ func loadTopSettings(path string) topSettings {
 		case key == "proxy.afterglow_seconds":
 			if v, err := strconv.Atoi(val); err == nil && v >= 1 && v <= 60 {
 				s.ProxyAfterglowSeconds = v
+			}
+		case key == "proxy.motion":
+			if val == "off" || val == "flash" || val == "pulse" {
+				s.ProxyMotion = val
 			}
 		case key == "layout.side_width":
 			if v, err := strconv.Atoi(val); err == nil && v >= 0 {
@@ -166,6 +171,11 @@ func saveTopSettings(path string, s topSettings) error {
 	}
 	if werr == nil {
 		if _, err := fmt.Fprintf(tmp, "proxy.heatmap_style = %s\n", s.ProxyHeatmapStyle.String()); err != nil {
+			werr = err
+		}
+	}
+	if werr == nil && s.ProxyMotion != "" {
+		if _, err := fmt.Fprintf(tmp, "proxy.motion = %s\n", s.ProxyMotion); err != nil {
 			werr = err
 		}
 	}
