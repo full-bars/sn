@@ -59,6 +59,7 @@ func TestProxyAfterglowThemes(t *testing.T) {
 	for _, name := range []string{"mono", "colorblind"} {
 		t.Run(name, func(t *testing.T) {
 			m, _ := menuModel(t)
+			disableTestMotion(m)
 			m.theme, _ = tui.ThemeByName(name)
 			now := topBase
 			m.now = func() time.Time { return now }

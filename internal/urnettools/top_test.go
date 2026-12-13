@@ -101,6 +101,22 @@ func newTestModel(th tui.Theme, providers []Provider, clock *fakeClock) *topMode
 	return m
 }
 
+func disableTestMotion(m *topModel) *topModel {
+	m.proxyMotion = "off"
+	return m
+}
+
+// mustTheme returns a built-in theme by name, failing the test when it is
+// missing.
+func mustTheme(t *testing.T, name string) tui.Theme {
+	t.Helper()
+	th, ok := tui.ThemeByName(name)
+	if !ok {
+		t.Fatalf("no built-in theme named %q", name)
+	}
+	return th
+}
+
 // simText reads the simulated terminal as text, one line per row, with the
 // trailing blanks trimmed the way Buffer.String does.
 func simText(sim tcell.SimulationScreen) string {
