@@ -33,6 +33,15 @@ type ProxyBandwidth struct {
 	// difference at zero; the IPv4 path pays no extra atomic add.
 	TotalRxV6, TotalTxV6       atomic.Uint64
 	BillableRxV6, BillableTxV6 atomic.Uint64
+	// inherited* track bytes added to the raw counters from persisted seeds or
+	// hot-swap catch-up flushes. Cumulative readers (/metrics and snapshot
+	// totals) read the raw counters; process-local readers (rate and direction
+	// samplers) subtract these offsets so a catch-up jump never registers as
+	// new traffic.
+	inheritedBillableRx atomic.Uint64
+	inheritedBillableTx atomic.Uint64
+	inheritedTotalRx    atomic.Uint64
+	inheritedTotalTx    atomic.Uint64
 	// ContractUsedIngress and ContractUsedEgress are the bytes the platform
 	// contracts have used, summed from the engine's per-contract accounting
 	// (ContractStatsObserver). Ingress is the receive-side contracts (traffic
@@ -95,6 +104,9 @@ type TrafficLanes struct {
 // a base before the credit and its IPv6 counter after it would place IPv6
 // bytes above the matching base and derive a negative IPv4 figure.
 func (bw *ProxyBandwidth) TrafficLanes() TrafficLanes {
+	if bw == nil {
+		return TrafficLanes{}
+	}
 	var lanes TrafficLanes
 	bw.WithTrafficUpdate(func() {
 		lanes = TrafficLanes{
@@ -102,6 +114,65 @@ func (bw *ProxyBandwidth) TrafficLanes() TrafficLanes {
 			BillableTx:   bw.BillableTx.Load(),
 			TotalRx:      bw.TotalRx.Load(),
 			TotalTx:      bw.TotalTx.Load(),
+			BillableRxV6: bw.BillableRxV6.Load(),
+			BillableTxV6: bw.BillableTxV6.Load(),
+			TotalRxV6:    bw.TotalRxV6.Load(),
+			TotalTxV6:    bw.TotalTxV6.Load(),
+		}
+	})
+	return lanes
+}
+
+func subtractInherited(counter, inherited uint64) uint64 {
+	if counter <= inherited {
+		return 0
+	}
+	return counter - inherited
+}
+
+// RecordInherited records bytes that were added to the cumulative counters from
+// a persisted seed or a hot-swap catch-up flush. Callers updating the raw
+// counters and calling RecordInherited concurrently with LocalBytes or
+// LocalTrafficLanes should group both inside WithTrafficUpdate.
+func (bw *ProxyBandwidth) RecordInherited(billableRx, billableTx, totalRx, totalTx uint64) {
+	if bw == nil {
+		return
+	}
+	bw.inheritedBillableRx.Add(billableRx)
+	bw.inheritedBillableTx.Add(billableTx)
+	bw.inheritedTotalRx.Add(totalRx)
+	bw.inheritedTotalTx.Add(totalTx)
+}
+
+// LocalBytes returns the process-local byte counters for this record, excluding
+// totals inherited from persisted seeds or hot-swap catch-up, floored at zero.
+func (bw *ProxyBandwidth) LocalBytes() (billableRx, billableTx, totalRx, totalTx uint64) {
+	if bw == nil {
+		return 0, 0, 0, 0
+	}
+	bw.WithTrafficUpdate(func() {
+		billableRx = subtractInherited(bw.BillableRx.Load(), bw.inheritedBillableRx.Load())
+		billableTx = subtractInherited(bw.BillableTx.Load(), bw.inheritedBillableTx.Load())
+		totalRx = subtractInherited(bw.TotalRx.Load(), bw.inheritedTotalRx.Load())
+		totalTx = subtractInherited(bw.TotalTx.Load(), bw.inheritedTotalTx.Load())
+	})
+	return billableRx, billableTx, totalRx, totalTx
+}
+
+// LocalTrafficLanes returns the process-local TrafficLanes for this record,
+// subtracting inherited base bytes with a floor at zero. IPv6 counters are not
+// persisted and are already process-local.
+func (bw *ProxyBandwidth) LocalTrafficLanes() TrafficLanes {
+	if bw == nil {
+		return TrafficLanes{}
+	}
+	var lanes TrafficLanes
+	bw.WithTrafficUpdate(func() {
+		lanes = TrafficLanes{
+			BillableRx:   subtractInherited(bw.BillableRx.Load(), bw.inheritedBillableRx.Load()),
+			BillableTx:   subtractInherited(bw.BillableTx.Load(), bw.inheritedBillableTx.Load()),
+			TotalRx:      subtractInherited(bw.TotalRx.Load(), bw.inheritedTotalRx.Load()),
+			TotalTx:      subtractInherited(bw.TotalTx.Load(), bw.inheritedTotalTx.Load()),
 			BillableRxV6: bw.BillableRxV6.Load(),
 			BillableTxV6: bw.BillableTxV6.Load(),
 			TotalRxV6:    bw.TotalRxV6.Load(),
@@ -267,6 +338,10 @@ func (bw *ProxyBandwidth) Snapshot() *ProxyBandwidth {
 	out.TotalTxV6.Store(bw.TotalTxV6.Load())
 	out.BillableRxV6.Store(bw.BillableRxV6.Load())
 	out.BillableTxV6.Store(bw.BillableTxV6.Load())
+	out.inheritedBillableRx.Store(bw.inheritedBillableRx.Load())
+	out.inheritedBillableTx.Store(bw.inheritedBillableTx.Load())
+	out.inheritedTotalRx.Store(bw.inheritedTotalRx.Load())
+	out.inheritedTotalTx.Store(bw.inheritedTotalTx.Load())
 	bw.trafficMu.Unlock()
 	out.ContractUsedIngress.Store(bw.ContractUsedIngress.Load())
 	out.ContractUsedEgress.Store(bw.ContractUsedEgress.Load())
@@ -344,6 +419,7 @@ func (r *ProxyRegistry) Register(index int) *ProxyBandwidth {
 		bw.TotalTx.Store(seed.TotalTx)
 		bw.BillableRx.Store(seed.BillableRx)
 		bw.BillableTx.Store(seed.BillableTx)
+		bw.RecordInherited(seed.BillableRx, seed.BillableTx, seed.TotalRx, seed.TotalTx)
 		bw.ContractUsedIngress.Store(seed.ContractUsedIngress)
 		bw.ContractUsedEgress.Store(seed.ContractUsedEgress)
 	}

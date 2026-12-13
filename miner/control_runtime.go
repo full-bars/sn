@@ -345,6 +345,44 @@ func (s *controlRuntimeState) liveTrafficLanes() map[int]trafficLanes {
 	return out
 }
 
+// localTrafficLanes is the per-proxy process-local counter set the direction
+// sampler differences each tick, keyed by registry index, excluding bytes
+// inherited from persisted seeds or hot-swap catch-up.
+func (s *controlRuntimeState) localTrafficLanes() map[int]trafficLanes {
+	snapshot := s.bandwidthSnapshot()
+	if len(snapshot) == 0 {
+		return nil
+	}
+	out := make(map[int]trafficLanes, len(snapshot))
+	for index, bw := range snapshot {
+		if bw == nil {
+			continue
+		}
+		out[index] = bw.LocalTrafficLanes()
+	}
+	return out
+}
+
+// localCounterTotals reads the run's process-local billable and total byte
+// counts from the bandwidth registry, excluding bytes inherited from persisted
+// seeds or hot-swap catch-up. Retired persisted indices are omitted because
+// they carry no traffic from this process.
+func (s *controlRuntimeState) localCounterTotals() (billable, total uint64, ok bool) {
+	snapshot := s.bandwidthSnapshot()
+	if snapshot == nil {
+		return 0, 0, false
+	}
+	for _, bw := range snapshot {
+		if bw == nil {
+			continue
+		}
+		billableRx, billableTx, totalRx, totalTx := bw.LocalBytes()
+		billable += billableRx + billableTx
+		total += totalRx + totalTx
+	}
+	return billable, total, true
+}
+
 // trafficTotals is the named-field view of trafficReading for its existing
 // callers (the control report and the rate sampler).
 func (s *controlRuntimeState) trafficTotals() (billableRx, billableTx, totalRx, totalTx uint64, clients int64, ok bool) {
@@ -764,6 +802,16 @@ func (s *controlRuntimeState) runSampler(ctx context.Context) {
 	s.runSamplerWith(ctx, time.Second)
 }
 
+// sampleTraffic advances the rate and direction samplers using process-local
+// byte counters so a delayed hot-swap catch-up does not register as a rate
+// spike.
+func (s *controlRuntimeState) sampleTraffic(now time.Time) {
+	if billable, total, ok := s.localCounterTotals(); ok {
+		s.rate.sample(billable, total, now)
+	}
+	s.directions.sample(s.localTrafficLanes(), now)
+}
+
 // runSamplerWith is runSampler with the tick interval injectable, so a test
 // can step the miner's one always-on periodic loop without waiting on the wall
 // clock. The same loop drives the swap-thrash watchdog: run.go starts it as
@@ -783,10 +831,7 @@ func (s *controlRuntimeState) runSamplerWith(ctx context.Context, interval time.
 			// depends on it (liveness_watchdog.go). A stalled process never
 			// reaches here, so the ping stops and the supervisor replaces it.
 			noteLivenessProgress()
-			if billable, total, _, ok := s.counterTotals(); ok {
-				s.rate.sample(billable, total, now)
-			}
-			s.directions.sample(s.liveTrafficLanes(), now)
+			s.sampleTraffic(now)
 			swapThrashWatchGlobal.sampleIfDue(now)
 		}
 	}
