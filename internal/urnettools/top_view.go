@@ -1378,7 +1378,7 @@ var helpLines = []string{
 	"a / i / v        alerts / resource gauges / carriers",
 	"g                list where goroutines are parked",
 	"h                toggle Proxies heatmap between health and IPv6",
-	"billable, moved  billable and total bytes this session",
+	"billable, moved  billable bytes versus every socket byte moved",
 	"?                show or hide this help",
 	"Grid state: up green (UDP ok bright, unch mid, no UDP lime), dead slate.",
 	"Connecting/dropped blue, parked dim. Green brightness is throughput.",

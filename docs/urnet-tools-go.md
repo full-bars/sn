@@ -277,7 +277,7 @@ Reads are deliberately not logged: `urnet-tools status` polls the socket on ever
 
 ### 5. Lifetime counters
 
-The miner keeps all-time counters in `provider_state.db`, so they survive a restart, a reboot, an update and a hot swap. `urnet-tools top` shows the saved billable and moved totals in the `lifetime` column of its BYTES block, and `/metrics` carries the `urnet_lifetime_*` family. See [Lifetime counters](https://github.com/full-bars/sn/wiki/Configuration#-lifetime-counters).
+The miner keeps all-time counters in `provider_state.db`, so they survive a restart, a reboot, an update and a hot swap. `urnet-tools top` shows the saved billable and moved totals in the `lifetime` column of its BYTES block, and `/metrics` carries the `urnet_lifetime_*` family. See [Lifetime counters](https://github.com/full-bars/sn/wiki/Configuration#-lifetime-counters). `moved` counts every byte read from or written to the provider sockets, including traffic forwarded for other peers and control traffic, so it is expected to be larger than billable.
 
 Tooling that needs the raw figures can read the control socket's `snapshot` reply. It carries `traffic.lifetime_billable_bytes`, `traffic.lifetime_total_bytes`, and `unique_clients` with `lifetime`, `hour`, `day` and `since`.
 
