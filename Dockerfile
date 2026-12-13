@@ -9,7 +9,7 @@
 # No status server, no published port: the miner dials outbound only.
 
 # --- Build Stage ---
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS builder
 
  # Published images support linux/amd64 and linux/arm64.
 ARG TARGETARCH
