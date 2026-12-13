@@ -7,11 +7,15 @@ import (
 	"time"
 )
 
+// providerVersionFromSocketForPID asks the provider holding wantPID what
+// version it is. The raw sender is used on purpose: discovery calls this, and
+// the socket hint in sendSocketRequestChecked looks for a running provider
+// through discovery.
 func providerVersionFromSocketForPID(p Provider, wantPID int) (string, bool) {
 	if p.StateDir == "" || wantPID <= 0 {
 		return "", false
 	}
-	resp, err := sendSocketRequestChecked(filepath.Join(p.StateDir, "provider.sock"), controlRequest{Cmd: "version"}, 5*time.Second, func(conn net.Conn) error {
+	resp, err := sendSocketRequestCheckedRaw(filepath.Join(p.StateDir, "provider.sock"), controlRequest{Cmd: "version"}, 5*time.Second, func(conn net.Conn) error {
 		pid, err := socketPeerPID(conn)
 		if err != nil {
 			return err

@@ -400,8 +400,70 @@ func sendSocketRequestTimeout(sockPath string, req controlRequest, timeout time.
 	return sendSocketRequestChecked(sockPath, req, timeout, nil)
 }
 
+// sameUserProviderRunningFn is a test seam for checking whether a provider
+// process of the current user is running for sockPath.
+var sameUserProviderRunningFn = sameUserProviderRunning
+
+// sameUserProviderRunning reports whether a provider process of the current
+// user is running with sockPath in its state dir. A provider that was started
+// from another state dir is not ours to report on.
+func sameUserProviderRunning(sockPath string) bool {
+	sockDir := filepath.Clean(filepath.Dir(sockPath))
+	for _, p := range narrowToAccessible(discoverProcessesFn()) {
+		if !p.Running {
+			continue
+		}
+		if p.StateDir == "" || filepath.Clean(p.StateDir) == sockDir {
+			return true
+		}
+	}
+	return false
+}
+
+// socketHintError replaces a bare dial error with a sentence that says whether
+// the provider is running. It unwraps to the dial error so errors.Is and
+// errors.As still see ENOENT and ECONNREFUSED.
+type socketHintError struct {
+	msg string
+	err error
+}
+
+func (e *socketHintError) Error() string { return e.msg }
+func (e *socketHintError) Unwrap() error { return e.err }
+
+// classifySocketDialError turns a dial error that means "socket missing or
+// refusing" into a socketHintError. Anything else is returned unchanged, so a
+// permission error or a timeout keeps its own text.
+func classifySocketDialError(sockPath string, err error) error {
+	if !isSocketUnavailable(err) {
+		return err
+	}
+	if sameUserProviderRunningFn(sockPath) {
+		return &socketHintError{
+			msg: fmt.Sprintf("provider is running, but its control socket %s does not answer. Restart the provider to rebind it", sockPath),
+			err: err,
+		}
+	}
+	return &socketHintError{
+		msg: fmt.Sprintf("provider is not running (control socket %s unavailable)", sockPath),
+		err: err,
+	}
+}
+
 // sendSocketRequestChecked verifies the connected peer before sending a request.
 func sendSocketRequestChecked(sockPath string, req controlRequest, timeout time.Duration, check func(net.Conn) error) (controlResponse, error) {
+	resp, err := sendSocketRequestCheckedRaw(sockPath, req, timeout, check)
+	if err != nil {
+		return controlResponse{}, classifySocketDialError(sockPath, err)
+	}
+	return resp, nil
+}
+
+// sendSocketRequestCheckedRaw is sendSocketRequestChecked without the socket
+// hint. Discovery asks a provider for its version through this one: the hint
+// looks for a running provider through discovery, so asking discovery from the
+// hint would call back into itself.
+func sendSocketRequestCheckedRaw(sockPath string, req controlRequest, timeout time.Duration, check func(net.Conn) error) (controlResponse, error) {
 	// One deadline for the whole exchange, fixed before dialing: what the dial
 	// uses comes out of the request's budget, it is not added to it.
 	deadline := socketDeadline(time.Now(), timeout)
@@ -798,7 +860,7 @@ func providerVersionFromSocket(p Provider) (string, bool) {
 		return "", false
 	}
 	sockPath := filepath.Join(p.StateDir, "provider.sock")
-	resp, err := sendSocketRequest(sockPath, controlRequest{Cmd: "version"})
+	resp, err := sendSocketRequestCheckedRaw(sockPath, controlRequest{Cmd: "version"}, 5*time.Second, nil)
 	if err != nil || !resp.OK || resp.BuildVersion == "" {
 		return "", false
 	}

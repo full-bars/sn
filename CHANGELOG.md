@@ -38,6 +38,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Fixed
 
+- **`urtop` and `urnet-tools` explain when a running provider's control socket does not answer.** When dialing `provider.sock` fails with a missing socket or connection refused and a provider process of the same user is running, the error names the socket path and says restarting the provider rebinds it. When no provider process is running, the error says the provider is not running.
 - **Mainnet fleet commands run on Finney runtimes 500 to 502.** The runtime profile, the transaction version 3 handling and the signing extension list admit runtimes 500, 501 and 502. Register and publish sign with the new post-quantum binding check, so they need this build on runtime 501 and 502.
 - **`provider setup` shows the wallet message as it is signed.** It showed the message indented and submitted it without the indent, so a signature over the shown text never verified.
 - **`sn-status` shows the paying coldkey from the wallet consent**, with a `Coldkey source` line. Before, a network that had just signed read as not configured until its first payout.
