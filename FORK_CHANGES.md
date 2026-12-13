@@ -223,7 +223,7 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 
 **Files changed**: `miner/proxy_udp_check.go`, `miner/proxy_v6_pin_controller.go`, `miner/control_socket.go`, `miner/control_report.go`, `miner/control_report_miner.go`, `internal/urnettools/proxy.go`, `internal/urnettools/cobra.go`, `internal/urnettools/snapshot.go`, `internal/urnettools/snapshot_render.go`, `internal/urnettools/top_model.go`, `internal/urnettools/top_menu.go`, `internal/urnettools/top_view.go`, four top goldens, `docs/Configuration.md`, `docs/Monitoring.md` and `CHANGELOG.md`.
 
-**Behavior**: A non-persisted `proxy_scan` control command starts a forced-due UDP pass with an isolated sixteen-slot pool, pressure pause, adaptive deadline and six-hour ceiling. IPv6 runs through `v6PinController.forceProbe`, which uses the existing ledger, verdict, apply and signal path. A partial UDP scan resumes from its persisted start stamp. Top reports a scan through the event list and the menu note, and the pool's capability state through the Proxies panel.
+**Behavior**: A non-persisted `proxy_scan` control command starts a forced-due UDP pass with an isolated sixteen-slot pool, pressure pause, adaptive deadline and six-hour ceiling. IPv6 runs through `v6PinController.forceProbe`, which uses the existing ledger, verdict, apply and signal path. A partial UDP scan resumes from its persisted start stamp. Top shows a scan view during the scan and restores the chosen heatmap afterward. Sonar uses a rotating radar with afterglow.
 
 ---
 

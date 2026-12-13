@@ -7,6 +7,20 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 - The control socket retries binding after a restart and restores a missing socket while the miner runs.
 
 - **`urnet-tools usage direct` shows direct traffic.** The command displays direct-only cards and graphs from tracked hourly snapshots. The aggregate usage view includes the direct share since tracking began.
+
+- **Sonar shows a rotating radar with afterglow.** A capability scan shows its progress in a scan view and restores the chosen heatmap when it ends.
+- **The `moved` figure and the proxy counter rows say what they count.** `moved` is every byte on the provider's sockets, including forwarded and control traffic, so it is expected to be larger than billable. The Bytes page dates the lifetime figures when the provider records their start, and its per-proxy rows are sums that include each record's restored history, not live readings. `urnet-tools status` prints lifetime moved on its moved row.
+
+### Fixed
+
+- **Lifetime traffic totals keep a committed floor within the same traffic epoch.** `syncTrafficEpoch` and the lifetime merge path floored counters 0 through 5 against committed minimums, but not `billable_bytes` or `moved_bytes`, so a lower-value record at an equal epoch (from a restore, hand edit or lagging peer) could roll them back. Both fields are now floored to committed minimums whenever the on-disk traffic epoch matches the local epoch (`provider/lifetime_metrics.go`).
+- **Session traffic counters no longer absorb a hot-swap catch-up jump.** The snapshot sampler read raw per-proxy byte totals while the lifetime path subtracted inherited bytes, so a delayed counter catch-up after takeover added up to one flush window of the retiring parent's traffic to the successor's session billed, moved and directional rates. The sampler now reads process-local bytes with inherited totals subtracted (`provider/node_snapshot.go`, `proxy_health.go`).
+- **`urtop` and `urnet-tools` explain when a running provider's control socket does not answer.** When dialing `provider.sock` fails with a missing socket or connection refused and a provider process of the same user is running, the error names the socket path and says restarting the provider rebinds it. When no provider process is running, the error says the provider is not running.
+- **The control socket comes back after a restart that overlaps the old process.** When a plain restart started the new provider while the old one still held `~/.urnetwork/provider.sock`, the new provider gave up on the socket for its whole life and `urtop` and `urnet-tools` could not reach it. It now retries the bind every second, checks its own socket every 30 seconds and binds it again if it stops answering, and applies override commands that were queued while no socket answered (`provider/control_socket.go`). It never removes a socket that another process holds.
+- **Mainnet fleet commands run on Finney runtimes 500 to 502.** The fleet path takes the chain's runtime and transaction version from the authority document. Register and publish sign with a check that older builds do not know, so they need this build on runtime 501 and 502.
+- **Proxy H3 fallbacks work with `h3 max` (the old `all` still works), `h3 N` and `h3 auto`.** Selected slots use a verified SOCKS5 UDP relay and resolve carrier names through DoH over the same proxy. Memory limits cap the ranked set.
+
+>>>>>>> test(urtop): Cover sonar and scan frames
 - Status shows identities held by the platform and their retry times separately from dropped proxies.
 - Added `urlogs` as a shortcut for provider logs. The installer and `urnet-tools update` create its link.
 - Fixed URL source labels for safe paths containing `@` and gave hidden sources distinct position labels.

@@ -132,20 +132,51 @@ func TestNonGlowGroupedPopupListsWorstFirstInIPv6Layer(t *testing.T) {
 	}
 }
 
+// Two proxies can land on one radar cell. The dot must show the worst state
+// under it and the popup must still reach every proxy there.
 func TestSonarCollisionKeepsWorstStateVisible(t *testing.T) {
+	m := topHeatGridModel(t, tui.MonoTheme(), 400)
+	m.proxyHeatmapStyle = heatmapSonar
+	b := tui.New(100, 30)
+	m.drawProxyHeatmap(b)
+
+	var point proxyHeatmapPoint
+	var indices []int
+	for p, idx := range m.proxyHeatmapHits {
+		if len(idx) > 1 {
+			point, indices = p, idx
+			break
+		}
+	}
+	if len(indices) < 2 {
+		t.Fatal("a 400-proxy radar frame put every proxy on its own cell")
+	}
+	worst := ProxyCellUp
+	for _, index := range indices {
+		if s := m.proxyCells[index].state; proxyCellSeverity(s) > proxyCellSeverity(worst) {
+			worst = s
+		}
+	}
+	if got, want := b.Cell(point.x, point.y).Rune, proxyCellASCII(worst); got != want {
+		t.Fatalf("colliding Sonar glyph = %q, want the worst state %q", got, want)
+	}
+	if got := m.proxyCellAt(point.x, point.y); len(got) != len(indices) {
+		t.Fatalf("colliding Sonar hit = %v, want %v", got, indices)
+	}
+}
+
+// A panel too small for the radar draws the grid instead of a blank cell.
+func TestSonarTinyPanelDrawsGrid(t *testing.T) {
 	m := topHeatGridModel(t, tui.MonoTheme(), 2)
 	m.proxyHeatmapStyle = heatmapSonar
-	m.proxyCells = []proxyCell{
-		{index: 1, state: ProxyCellDead, bucket: 1},
-		{index: 2, state: ProxyCellUp, bucket: 1},
+	got, glow := tui.New(1, 2), tui.New(1, 2)
+	m.drawProxyHeatmap(got)
+	m.drawProxyGrid(glow)
+	if got.String() != glow.String() {
+		t.Fatalf("tiny Sonar panel = %q, want the grid %q", got.String(), glow.String())
 	}
-	b := tui.New(1, 2)
-	m.drawProxyHeatmap(b)
-	if got := b.Cell(0, 0).Rune; got != proxyCellASCII(ProxyCellDead) {
-		t.Fatalf("colliding Sonar glyph = %q, want dead-state %q", got, proxyCellASCII(ProxyCellDead))
-	}
-	if got := m.proxyCellAt(0, 0); !slices.Equal(got, []int{1, 2}) {
-		t.Fatalf("colliding Sonar hit = %v, want both proxies", got)
+	if m.sonarVisible {
+		t.Fatal("a tiny panel asked the run loop for the motion tick")
 	}
 }
 

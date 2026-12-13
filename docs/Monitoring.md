@@ -259,7 +259,7 @@ verdict then falls back to every member.
 
 `urnet-tools proxy scan` starts a bounded UDP and IPv6 refresh on one provider. The miner logs `🔍 [proxy][scan] started:` with the candidate and worker counts, then a completion line with the reason, checked count, total and duration. Reasons are complete, deadline, deferred, partial, cancelled and panic. Two reasons end the request before a scan runs, so they write no completion line: `error`, when the proxy state or the proxy URL source cannot be read, and `disabled`, when both probe switches are off. The command reports both, and both appear in `proxies.scan.reason`.
 
-The snapshot carries `proxies.scan` with running, started, checked, total and reason, and `proxies.direct` with the native UDP and IPv6 result. Status shows both blocks. Top shows the scan and the direct result as one compact phrase on the direct-only panel line. The scan adds no new metric; existing UDP and IPv6 coverage gauges update as results land. IPv6 verdicts continue to come from the v6 ledger, not from a second registry.
+The snapshot carries `proxies.scan` with running, started, checked, total and reason, and `proxies.direct` with the native UDP and IPv6 result. Status shows both blocks. Top draws a scan view in the Proxies panel while a scan runs, restores the chosen heatmap afterward, and shows the scan and the direct result as one compact phrase on the direct-only panel line. The scan adds no new metric; existing UDP and IPv6 coverage gauges update as results land. IPv6 verdicts continue to come from the v6 ledger, not from a second registry.
 
 ## Metrics for proxies that cannot carry traffic
 
