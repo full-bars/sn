@@ -84,6 +84,8 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Changed
 
+- **The `moved` figure says what it counts, and the lifetime totals say when they began.** `moved` is every byte on the provider's sockets, including forwarded and control traffic, so it is expected to be larger than billable. `urnet-tools status` prints lifetime moved on its `moved` row and, when the store recorded an exact start, the date the totals began. The snapshot reply carries that date as `traffic.lifetime_traffic_since`.
+
 - **A usage error names the missing flags** and prints the one usage line instead of every form of the command.
 
 - **Mainnet fleet runtime refusals say which runtime the chain runs and what to do next.** A missing authority document still names both flags. A document for another runtime names the document's runtime next to the chain's, then asks for the document for the chain's runtime without claiming one is published. When the document matches a runtime this build cannot consume, the message asks for a newer build and says a different document will not help. A document whose bytes, digest or fields are wrong stays a file problem.

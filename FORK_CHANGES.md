@@ -43,7 +43,7 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 
 **Behavior**:
 - **RATE block.** `billable` and `total` show the current rate under `now`. The one and five minute averages sit beside them under `1m` and `5m`. A narrow panel drops `5m` first, then `1m`. The `now` column always stays.
-- **BYTES block.** `session` shows the billable and moved bytes of the current provider process. `lifetime` shows the saved totals. A missing figure shows `-`. The `lifetime` column appears whenever the provider reports traffic.
+- **BYTES block.** `session` shows the billable and moved bytes of the current provider process. `lifetime` shows the saved totals. A missing figure shows `-`. The `lifetime` column appears whenever the provider reports traffic. `moved` counts every byte on the provider's sockets, including traffic forwarded for other peers and control traffic, so it is larger than billable. When the lifetime store recorded an exact start, the snapshot reply carries it as `traffic.lifetime_traffic_since` and `urnet-tools status` prints `lifetime totals since <date>` beside the lifetime figures on its `moved` row.
 - **Family line.** When the provider reports the IPv4 and IPv6 split and the panel is tall enough, a `family` line shows each family's share of the billable rate. The line is the first row to go on a short panel.
 
 ---
