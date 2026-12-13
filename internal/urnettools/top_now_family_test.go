@@ -164,8 +164,9 @@ func TestFamilyRatesFromSnapshotMaths(t *testing.T) {
 }
 
 // A proxy respawn drops the LiveTraffic sums while the snapshot's session
-// totals keep growing. The v4 / v6 byte rows must derive both families from the
-// same LiveTraffic sums and never subtract live IPv6 from the snapshot total.
+// totals keep growing. The live v4 / v6 byte sums must derive both families
+// from the same LiveTraffic sums and never subtract live IPv6 from the
+// snapshot session total.
 func TestTopNowFamilyBytesRespawnUsesSingleBaseline(t *testing.T) {
 	clock := &fakeClock{t: topBase}
 	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
@@ -177,8 +178,8 @@ func TestTopNowFamilyBytesRespawnUsesSingleBaseline(t *testing.T) {
 	m.apply(0, snap, nil)
 
 	// After the respawn the live sums are 10 GiB billable (2 v4, 8 v6) and
-	// 20 GiB total (5 v4, 15 v6). Mixing baselines would show 92.0 GiB for
-	// billable IPv4 and 185.0 GiB for total IPv4.
+	// 20 GiB total (5 v4, 15 v6). Mixing baselines would show 92 GiB for
+	// billable IPv4 and 185 GiB for total IPv4.
 	lt := &LiveTraffic{
 		AtUnixNano:        topBase.Add(time.Second).UnixNano(),
 		BillableBytes:     10 * gib,
@@ -194,36 +195,35 @@ func TestTopNowFamilyBytesRespawnUsesSingleBaseline(t *testing.T) {
 	}
 	m.applyTraffic(0, lt, nil)
 
+	fb := m.liveFamilyBytes
+	if !fb.ok || fb.billableV4 != 2*gib || fb.billableV6 != 8*gib || fb.totalV4 != 5*gib || fb.totalV6 != 15*gib {
+		t.Fatalf("live family sums mixed baselines: %+v", fb)
+	}
+
 	got, _ := showOnSim(t, m, 120, 40)
-	if !strings.Contains(got, "billed    100.0 GiB") {
-		t.Fatalf("expected session billed total 100.0 GiB in output:\n%s", got)
+	if !strings.Contains(got, "100G") {
+		t.Fatalf("expected session billable total 100G in output:\n%s", got)
 	}
-	if !strings.Contains(got, "  live v4   2.0 GiB      20%") || !strings.Contains(got, "  live v6   8.0 GiB      80%") {
-		t.Fatalf("expected live-baseline billable split 2.0 GiB (20%%) / 8.0 GiB (80%%):\n%s", got)
+	if !strings.Contains(got, "200G") {
+		t.Fatalf("expected session moved total 200G in output:\n%s", got)
 	}
-	if !strings.Contains(got, "moved     200.0 GiB") {
-		t.Fatalf("expected session moved total 200.0 GiB in output:\n%s", got)
-	}
-	if !strings.Contains(got, "  live v4   5.0 GiB      25%") || !strings.Contains(got, "  live v6  15.0 GiB      75%") {
-		t.Fatalf("expected live-baseline total split 5.0 GiB (25%%) / 15.0 GiB (75%%):\n%s", got)
-	}
-	if strings.Contains(got, "92.0 GiB") || strings.Contains(got, "185.0 GiB") {
+	if strings.Contains(got, "92G") || strings.Contains(got, "185G") {
 		t.Fatalf("mixed-baseline IPv4 figure leaked into output:\n%s", got)
 	}
 }
 
 func TestTopNowFamilyOlderProviderAndZeroTraffic(t *testing.T) {
-	t.Run("older provider draws no ipv4 or ipv6 rows", func(t *testing.T) {
+	t.Run("older provider draws no family line", func(t *testing.T) {
 		clock := &fakeClock{t: topBase}
 		m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
 		m.apply(0, topFlowing(t), nil)
 		got, _ := showOnSim(t, m, 120, 40)
-		if strings.Contains(got, "  ipv4") || strings.Contains(got, "  ipv6") {
-			t.Fatalf("older provider should not draw ipv4/ipv6 rows:\n%s", got)
+		if strings.Contains(got, "family") || strings.Contains(got, "v4 ") {
+			t.Fatalf("older provider should not draw a family line:\n%s", got)
 		}
 	})
 
-	t.Run("zero traffic draws zero ipv4 and ipv6 rows with no percent", func(t *testing.T) {
+	t.Run("zero traffic draws a zero family share", func(t *testing.T) {
 		clock := &fakeClock{t: topBase}
 		m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
 		snap := topFlowing(t)
@@ -243,16 +243,8 @@ func TestTopNowFamilyOlderProviderAndZeroTraffic(t *testing.T) {
 			TotalTxBytesV6:    u64ptr(0),
 		}, nil)
 		got, _ := showOnSim(t, m, 120, 40)
-		if strings.Count(got, "  ipv4         0 B/s") != 2 || strings.Count(got, "  ipv6         0 B/s") != 2 {
-			t.Fatalf("expected two zero rate split pairs:\n%s", got)
-		}
-		if strings.Count(got, "  live v4      0 B") != 2 || strings.Count(got, "  live v6      0 B") != 2 {
-			t.Fatalf("expected two zero byte split pairs:\n%s", got)
-		}
-		for _, line := range strings.Split(got, "\n") {
-			if (strings.Contains(line, "  ipv4") || strings.Contains(line, "  ipv6")) && strings.Contains(line, "%") {
-				t.Fatalf("zero traffic row must not show a percent: %q", line)
-			}
+		if !strings.Contains(got, "family   v4 0% v6 0%") {
+			t.Fatalf("missing zero family share:\n%s", got)
 		}
 	})
 }
@@ -350,44 +342,31 @@ func TestTopNowFamilyHeightBudgetPreservesResourcesAndExtender(t *testing.T) {
 	clock := &fakeClock{t: topBase}
 	snap, lt := topFlowingWithFamily(t)
 
-	// At 80x24 the ipv4/ipv6 rows must drop first so Resources stays visible.
+	// At 80x24 the family share line must drop first so Resources stays visible.
 	m24 := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
 	m24.apply(0, snap, nil)
 	m24.applyTraffic(0, lt, nil)
 	got24, _ := showOnSim(t, m24, 80, 24)
-	if strings.Contains(got24, "  ipv4") || strings.Contains(got24, "  ipv6") {
-		t.Fatalf("80x24 should drop ipv4/ipv6 rows:\n%s", got24)
+	if strings.Contains(got24, "family   v4") {
+		t.Fatalf("80x24 should drop the family share line:\n%s", got24)
 	}
 	if !strings.Contains(got24, "Resources") {
 		t.Fatalf("80x24 must keep the Resources box:\n%s", got24)
 	}
 
-	// The rate rows come in before the byte rows, two rows each: find the
-	// shortest screen that shows rates and check the byte rows wait for four
-	// more rows of column height.
-	var ratesAt, bytesAt int
-	for h := 24; h <= 40; h++ {
+	// Short screens keep Resources whether or not the family line fits.
+	for _, h := range []int{28, 29, 32, 33} {
 		m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
 		m.apply(0, snap, nil)
 		m.applyTraffic(0, lt, nil)
-		_, _ = showOnSim(t, m, 120, h)
-		if m.showFamilyRates && ratesAt == 0 {
-			ratesAt = h
+		got, _ := showOnSim(t, m, 120, h)
+		if !strings.Contains(got, "╭ Resources") {
+			t.Fatalf("height %d lost resources:\n%s", h, got)
 		}
-		if m.showFamilyBytes && bytesAt == 0 {
-			bytesAt = h
-		}
-	}
-	if ratesAt == 0 || bytesAt == 0 {
-		t.Fatalf("family rows never appeared (rates at %d, bytes at %d)", ratesAt, bytesAt)
-	}
-	if bytesAt != ratesAt+topFamilySplitRows {
-		t.Fatalf("byte rows appear at height %d, want %d (rate rows at %d plus %d rows)",
-			bytesAt, ratesAt+topFamilySplitRows, ratesAt, topFamilySplitRows)
 	}
 
 	// With an Extender box at a tight height where Now + Resources + Extender
-	// just fit, the family rows must not push Extender off screen.
+	// just fit, the family share line must not push Extender off screen.
 	extender := func(m *topModel) {
 		m.extender = ExtenderReading{
 			Source: SourceControlSocket, RoleState: "active", Bound: true,
@@ -406,22 +385,21 @@ func TestTopNowFamilyHeightBudgetPreservesResourcesAndExtender(t *testing.T) {
 	if !mExt.showExtender {
 		t.Fatalf("extender should stay visible at 120x31:\n%s", gotExt)
 	}
-	if mExt.showFamilyRates || mExt.showFamilyBytes {
-		t.Fatalf("ipv4/ipv6 rows should yield to extender when height is tight (rates=%v bytes=%v)", mExt.showFamilyRates, mExt.showFamilyBytes)
+	if mExt.showFamilyRates {
+		t.Fatalf("the family share line should yield to Extender at 120x31")
 	}
 	if !strings.Contains(gotExt, "Extender") {
 		t.Fatalf("expected the Extender box in output:\n%s", gotExt)
 	}
 
-	// At 120x40 the Now panel carries all four pairs and the Extender box and
-	// Resources still fit.
+	// At 120x40 the Now panel carries the family share line and the Extender
+	// box and Resources still fit.
 	got40, _ := showOnSim(t, mExt, 120, 40)
-	if !mExt.showFamilyRates || !mExt.showFamilyBytes || !mExt.showExtender {
-		t.Fatalf("expected all family rows and extender at 120x40 (rates=%v bytes=%v ext=%v)", mExt.showFamilyRates, mExt.showFamilyBytes, mExt.showExtender)
+	if !mExt.showFamilyRates || !mExt.showExtender {
+		t.Fatalf("expected the family share line and extender at 120x40 (rates=%v ext=%v)", mExt.showFamilyRates, mExt.showExtender)
 	}
-	if strings.Count(got40, "  ipv4") != 2 || strings.Count(got40, "  live v4") != 2 ||
-		strings.Count(got40, "  ipv6") != 2 || strings.Count(got40, "  live v6") != 2 {
-		t.Fatalf("expected 2 rate and 2 live rows per family at 120x40:\n%s", got40)
+	if !strings.Contains(got40, "family   v4") {
+		t.Fatalf("missing family share:\n%s", got40)
 	}
 	if !strings.Contains(got40, "Resources") {
 		t.Fatalf("Resources must stay visible at 120x40:\n%s", got40)
@@ -571,13 +549,18 @@ func TestTopNowFamilyRatesFollowLiveWindow(t *testing.T) {
 	if !strings.Contains(got, "billable  5.0 KiB/s") {
 		t.Fatalf("expected live billable rate 5.0 KiB/s:\n%s", got)
 	}
-	if !strings.Contains(got, "  ipv4    1.0 KiB/s      20%") || !strings.Contains(got, "  ipv6    4.0 KiB/s      80%") {
-		t.Fatalf("expected live billable family split 1.0 KiB/s (20%%) / 4.0 KiB/s (80%%):\n%s", got)
+	if !strings.Contains(got, "family   v4 20% v6 80%") {
+		t.Fatalf("expected live billable family split 20%% / 80%%:\n%s", got)
 	}
-	if !strings.Contains(got, "total     10.0 KiB/s") {
+	if !strings.Contains(got, "total    10.0 KiB/s") {
 		t.Fatalf("expected live total rate 10.0 KiB/s:\n%s", got)
 	}
-	if !strings.Contains(got, "  ipv4     2.0 KiB/s     20%") || !strings.Contains(got, "  ipv6     8.0 KiB/s     80%") {
+	if !familyRatesEqual(m, 1*kib, 4*kib, 2*kib, 8*kib) {
 		t.Fatalf("expected live total family split 2.0 KiB/s (20%%) / 8.0 KiB/s (80%%):\n%s", got)
 	}
+}
+
+func familyRatesEqual(m *topModel, b4, b6, t4, t6 float64) bool {
+	a, b, c, d, ok := m.familyRates()
+	return ok && a == b4 && b == b6 && c == t4 && d == t6
 }
