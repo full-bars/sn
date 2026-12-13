@@ -25,6 +25,28 @@ func TestProxyMotionLevel(t *testing.T) {
 	}
 }
 
+func TestProxyMotionGrades(t *testing.T) {
+	at := time.Unix(0, 0)
+	for _, tc := range []struct {
+		bucket uint8
+		peak   time.Duration
+		depth  float64
+	}{
+		{1, 500 * time.Millisecond, 0.04},
+		{3, 250 * time.Millisecond, 0.04 + 0.16/3},
+		{7, 125 * time.Millisecond, 0.20},
+	} {
+		got := proxyMotionLevel(0, ProxyCellUp, tc.bucket, at.Add(tc.peak))
+		if math.Abs(got-tc.depth) > 1e-9 {
+			t.Errorf("bucket %d at %v: got %v, want %v", tc.bucket, tc.peak, got, tc.depth)
+		}
+		got = proxyMotionLevel(0, ProxyCellUp, tc.bucket, at.Add(2*tc.peak))
+		if math.Abs(got) > 1e-9 {
+			t.Errorf("bucket %d at half cycle: got %v, want zero", tc.bucket, got)
+		}
+	}
+}
+
 func TestProxyFlashEligibility(t *testing.T) {
 	now := time.Unix(10, 0)
 	up := func(bucket uint8) proxyCell { return proxyCell{state: ProxyCellUp, bucket: bucket} }
@@ -101,7 +123,7 @@ func TestProxyFlashCooldownSurvivesMissingProxy(t *testing.T) {
 	m, _ := menuModel(t)
 	now := time.Unix(100, 0)
 	m.now = func() time.Time { return now }
-	cell := proxyCell{index: 9, state: connect.ProxyCellUp}
+	cell := proxyCell{index: 9, state: ProxyCellUp}
 	m.applyProxyCells(m.gen, []proxyCell{cell}, nil)
 	cell.bucket = 1
 	m.applyProxyCells(m.gen, []proxyCell{cell}, nil)
