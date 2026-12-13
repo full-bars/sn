@@ -1,12 +1,12 @@
  urnet-tools top   tornado   v3.23.0-fix.32.1   up 3d 4h                        FLOWING    16:04:31
 ╭ Billable, 10m ─────────────────────────────────────────────────────╮╭ Now ───────────────────────╮
-│40 MiB/╭ Keys ───────────────────────────────────────────────────────────────────────────╮        │
-│       │ q, Esc, Ctrl-C   quit                                                           │        │
-│       │ Tab, Shift-Tab   next or previous provider                                      │        │
+│40 MiB/╭ Keys ───────────────────────────────────────────────────────────────────────────╮  1m    │
+│       │ q, Esc, Ctrl-C   quit                                                           │ 41M    │
+│       │ Tab, Shift-Tab   next or previous provider                                      │ 82M    │
 │   0 B/│ +  -             change refresh interval, down to 100ms                         │        │
-│       │ w                zoom the graphs to the last 15 seconds                         │        │
-│       │ u                switch units between GiB (binary) and GB (decimal)             │        │
-│40 MiB/│ m                menu: color theme and graph style                              │        │
+│       │ w                zoom the graphs to the last 15 seconds                         │fetime  │
+│       │ u                switch units between GiB (binary) and GB (decimal)             │  256T  │
+│40 MiB/│ m                menu: color theme and graph style                              │     -  │
 ╰───────│ S                start a UDP and IPv6 capability scan on the selected provider  │        │
 ╭ Total │ M                mouse on/off (Shift+drag selects text in most terminals)       │        │
 │60 MiB/│ t                cycle graph history: 10m, 1h, 24h                              │12 cl   │
@@ -14,7 +14,7 @@
 │       │ a / i / v        alerts / resource gauges / carriers                            │        │
 │   0 B/│ g                list where goroutines are parked                               │        │
 │       │ h                toggle Proxies heatmap between health and IPv6                 │        │
-│       │ billed, moved    billable and total bytes this session                          │────────╯
+│       │ billable, moved  billable and total bytes this session                          │────────╯
 │       │ ?                show or hide this help                                         │────────╮
 │60 MiB/│ Grid state: up green (UDP ok bright, unch mid, no UDP lime), dead slate.        │/4.0 GiB│
 ╰───────│ Connecting/dropped blue, parked dim. Green brightness is throughput.            │10/65536│
