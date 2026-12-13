@@ -1457,7 +1457,9 @@ func (o *hotSwapControlSocketOwner) start() error {
 	// apply an older queued op on top of it.
 	releaseMutations := o.state.holdMutations()
 	defer releaseMutations()
-	cleanup, err := startControlSocket(o.ctx, o.state)
+	cleanup, err := startControlSocketHooked(o.ctx, o.state, o.state.holdMutations, func() {
+		applyMergedControlOverrideEffects(mergePendingControlOverrides(o.state))
+	})
 	if err != nil {
 		return err
 	}
