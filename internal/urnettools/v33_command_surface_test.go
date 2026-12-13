@@ -218,6 +218,10 @@ func TestDocsReferenceExistingUrnetToolsCommands(t *testing.T) {
 	// Builtins that are not per-provider commands: completion is Cobra's and
 	// help is handled by the framework.
 	builtin := map[string]bool{"completion": true, "help": true}
+	// `cannot` is not a command: it follows the binary name inside the
+	// provider's control socket retry line, which the log message reference
+	// quotes verbatim ("urnet-tools cannot reach this provider yet").
+	notACommand := map[string]bool{"cannot": true}
 
 	toolsRoot := buildRootCmd()
 	toolsRoot.InitDefaultHelpCmd()
@@ -241,7 +245,7 @@ func TestDocsReferenceExistingUrnetToolsCommands(t *testing.T) {
 			re := regexp.MustCompile(regexp.QuoteMeta(ref.binary) + ` ([a-z][a-z0-9-]*)`)
 			for _, m := range re.FindAllStringSubmatch(string(b), -1) {
 				name := m[1]
-				if builtin[name] {
+				if builtin[name] || notACommand[name] {
 					continue
 				}
 				if _, _, err := ref.root.Find([]string{name}); err != nil {
