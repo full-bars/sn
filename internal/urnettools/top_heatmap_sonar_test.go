@@ -53,6 +53,28 @@ func TestSonarMath(t *testing.T) {
 	}
 }
 
+// The radar fades a palette color toward black instead of drawing it raw, so a
+// dead dot must appear at the faded dead color and never at the plain one.
+func TestSonarFadesPaletteAColors(t *testing.T) {
+	pal := tui.HeatmapPaletteDepth(tui.DepthTrue)
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	m.colorDepth = tui.DepthTrue
+	m.proxyHeatmapStyle = heatmapSonar
+	m.proxyCells = []proxyCell{
+		{index: 1, state: ProxyCellDead, bucket: 0},
+		{index: 2, state: ProxyCellUp, bucket: 0},
+	}
+	b := tui.New(60, 12)
+	m.drawProxyHeatmap(b)
+	want := sonarFade(tui.Style{FG: pal.Dead}, .55).FG
+	for point := range m.proxyHeatmapHits {
+		if b.Cell(point.x, point.y).Style.FG == want {
+			return
+		}
+	}
+	t.Fatalf("Sonar did not paint the faded dead color %+v", want)
+}
+
 func TestSonarGoldenFrames(t *testing.T) {
 	cb, _ := tui.ThemeByName("colorblind")
 	for _, tc := range []struct {
