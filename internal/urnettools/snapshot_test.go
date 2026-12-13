@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 const livestatusFixtures = "../../testdata/livestatus"
@@ -163,5 +164,29 @@ func TestFetchSnapshotUnreachableIsUnavailable(t *testing.T) {
 	s, err = fetchSnapshot(Provider{})
 	if s != nil || !errors.Is(err, errSnapshotUnavailable) {
 		t.Fatalf("empty state dir: got %v, %v", s, err)
+	}
+}
+
+// The traffic start date is additive and optional. An older provider omits it,
+// and a present date decodes as the instant it names.
+func TestSnapshotLifetimeTrafficSinceCompatibility(t *testing.T) {
+	var old NodeSnapshot
+	if err := json.Unmarshal([]byte(`{"v":1,"traffic":{"billable_bytes":1,"total_bytes":2}}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	if old.Traffic == nil {
+		t.Fatal("traffic block not decoded")
+	}
+	if old.Traffic.LifetimeTrafficSince != nil {
+		t.Fatalf("old provider produced a traffic start: %v", old.Traffic.LifetimeTrafficSince)
+	}
+
+	var got NodeSnapshot
+	if err := json.Unmarshal([]byte(`{"v":1,"traffic":{"lifetime_traffic_since":"2026-12-10T08:00:00Z"}}`), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	if got.Traffic == nil || got.Traffic.LifetimeTrafficSince == nil || !got.Traffic.LifetimeTrafficSince.Equal(want) {
+		t.Fatalf("traffic start = %v, want %v", got.Traffic, want)
 	}
 }

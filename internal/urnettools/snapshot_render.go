@@ -207,6 +207,9 @@ func renderLiveBlock(s *NodeSnapshot, o liveOpts, pressureSummary string) string
 		if tr.LifetimeBillableBytes != nil {
 			moved = append(moved, formatBytes(float64(*tr.LifetimeBillableBytes))+" billable lifetime")
 		}
+		if since := tr.LifetimeTrafficSince; since != nil && !since.IsZero() {
+			moved = append(moved, "lifetime totals since "+since.UTC().Format("2006-01-02"))
+		}
 		emit(liveRow{label: "moved", sep: ", ", segs: moved})
 	} else {
 		emit(rateRow("throughput", s.Rate.NowBps, s.Rate.Avg1mBps, s.Rate.Avg5mBps, s.Rate.HistoryBps))

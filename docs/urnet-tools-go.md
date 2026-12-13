@@ -277,9 +277,9 @@ Reads are deliberately not logged: `urnet-tools status` polls the socket on ever
 
 ### 5. Lifetime counters
 
-The miner keeps all-time counters in `provider_state.db`, so they survive a restart, a reboot, an update and a hot swap. `urnet-tools top` shows the saved billable and moved totals in the `lifetime` column of its BYTES block, and `/metrics` carries the `urnet_lifetime_*` family. See [Lifetime counters](https://github.com/full-bars/sn/wiki/Configuration#-lifetime-counters). `moved` counts every byte read from or written to the provider sockets, including traffic forwarded for other peers and control traffic, so it is expected to be larger than billable.
+The miner keeps all-time counters in `provider_state.db`, so they survive a restart, a reboot, an update and a hot swap. `urnet-tools top` shows the saved billable and moved totals in the `lifetime` column of its BYTES block, and `/metrics` carries the `urnet_lifetime_*` family. See [Lifetime counters](https://github.com/full-bars/sn/wiki/Configuration#-lifetime-counters). `moved` counts every byte read from or written to the provider sockets, including traffic forwarded for other peers and control traffic, so it is expected to be larger than billable. When the store recorded an exact start, `urnet-tools status` dates the totals on its `moved` row as `lifetime totals since <date>`.
 
-Tooling that needs the raw figures can read the control socket's `snapshot` reply. It carries `traffic.lifetime_billable_bytes`, `traffic.lifetime_total_bytes`, and `unique_clients` with `lifetime`, `hour`, `day` and `since`.
+Tooling that needs the raw figures can read the control socket's `snapshot` reply. It carries `traffic.lifetime_billable_bytes`, `traffic.lifetime_total_bytes`, `traffic.lifetime_traffic_since` (the date the saved totals began, when the store has an exact start to report), and `unique_clients` with `lifetime`, `hour`, `day` and `since`.
 
 Two control-socket commands reset the store. `reset_lifetime_traffic` zeroes the billed and moved totals and starts a new traffic generation; `reset_unique_clients` starts the client count again. Both need the value `RESET`, and `urnet-tools` has no row for them in this line. The `usage` command's `LIFETIME` card is a different figure, summed from `usage_history.jsonl`.
 

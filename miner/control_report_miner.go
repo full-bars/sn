@@ -193,6 +193,12 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 			lb, lm := lifetimeStore.TrafficTotals()
 			tr.LifetimeBillableBytes = &lb
 			tr.LifetimeTotalBytes = &lm
+			// An approximate start means the totals include history from a
+			// time the store did not record, so there is no date to report.
+			if since, approx := lifetimeStore.Started(); !since.IsZero() && !approx {
+				since = since.UTC()
+				tr.LifetimeTrafficSince = &since
+			}
 		}
 		snap.Traffic = tr
 	}

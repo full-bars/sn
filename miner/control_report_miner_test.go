@@ -287,3 +287,59 @@ func TestProviderSlotKeysSkipsDirect(t *testing.T) {
 		t.Fatalf("keys = %v", keys)
 	}
 }
+
+// The traffic start date rides with the lifetime totals and is left out when
+// the store has no exact start to report, so an approximate store renders as
+// it did before the field existed.
+func TestMinerSnapshotLifetimeTrafficSinceIsOptional(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		approx bool
+	}{
+		{name: "exact start"},
+		{name: "approximate start", approx: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("URNETWORK_STATE_DIR", t.TempDir())
+			resetControlRuntimeForTest()
+			t.Cleanup(resetControlRuntimeForTest)
+
+			start := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+			store := withLifetimeStore(t)
+			store.Since = start
+			store.SinceApprox = c.approx
+			store.AddTraffic(1200, 3400)
+
+			registry := bandwidth.NewRegistry()
+			registry.Register(1).BillableTx.Add(50)
+			controlRuntime.setBandwidthRegistry(registry)
+
+			snap, err := buildMinerSnapshot()
+			if err != nil {
+				t.Fatalf("buildMinerSnapshot: %v", err)
+			}
+			if snap.Traffic == nil || snap.Traffic.LifetimeBillableBytes == nil {
+				t.Fatalf("snapshot traffic missing lifetime totals: %+v", snap.Traffic)
+			}
+			got := snap.Traffic.LifetimeTrafficSince
+			if c.approx {
+				if got != nil {
+					t.Fatalf("approximate start reported as %v", got)
+				}
+			} else if got == nil || !got.Equal(start) {
+				t.Fatalf("traffic since = %v, want %v", got, start)
+			}
+
+			// The wire field is additive and omit-empty, so a reader that does
+			// not know it sees the same document as before.
+			body, err := json.Marshal(snap)
+			if err != nil {
+				t.Fatal(err)
+			}
+			has := strings.Contains(string(body), "lifetime_traffic_since")
+			if has == c.approx {
+				t.Fatalf("wire field present = %v for approx = %v: %s", has, c.approx, body)
+			}
+		})
+	}
+}

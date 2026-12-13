@@ -51,14 +51,17 @@ type NodeSnapshot struct {
 // the total-traffic rate that sits beside the billable Rate, and the saved
 // lifetime totals when the provider sends them.
 type SnapshotTraffic struct {
-	BillableBytes         uint64    `json:"billable_bytes"`
-	TotalBytes            uint64    `json:"total_bytes"`
-	LifetimeBillableBytes *uint64   `json:"lifetime_billable_bytes,omitempty"`
-	LifetimeTotalBytes    *uint64   `json:"lifetime_total_bytes,omitempty"`
-	TotalNowBps           float64   `json:"total_now_bps"`
-	TotalAvg1mBps         float64   `json:"total_avg_1m_bps"`
-	TotalAvg5mBps         float64   `json:"total_avg_5m_bps"`
-	TotalHistoryBps       []float64 `json:"total_history_bps"` // oldest first, newest last
+	BillableBytes         uint64  `json:"billable_bytes"`
+	TotalBytes            uint64  `json:"total_bytes"`
+	LifetimeBillableBytes *uint64 `json:"lifetime_billable_bytes,omitempty"`
+	LifetimeTotalBytes    *uint64 `json:"lifetime_total_bytes,omitempty"`
+	// LifetimeTrafficSince is when the saved traffic totals began. Nil from a
+	// provider that predates the field or has no exact start to show.
+	LifetimeTrafficSince *time.Time `json:"lifetime_traffic_since,omitempty"`
+	TotalNowBps          float64    `json:"total_now_bps"`
+	TotalAvg1mBps        float64    `json:"total_avg_1m_bps"`
+	TotalAvg5mBps        float64    `json:"total_avg_5m_bps"`
+	TotalHistoryBps      []float64  `json:"total_history_bps"` // oldest first, newest last
 
 	// Directions is the same rate and history figures split by rx and tx, and
 	// by IP family. Nil from a provider that predates them.

@@ -352,3 +352,36 @@ func TestRenderLivePlatformHold(t *testing.T) {
 		}
 	}
 }
+
+// The moved row dates the lifetime totals when the provider reports when they
+// began. A provider without the field renders as before.
+func TestMovedRowLifetimeSince(t *testing.T) {
+	utc := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	lateZone := time.Date(2026, 12, 10, 20, 0, 0, 0, time.FixedZone("behind", -8*3600))
+	cases := []struct {
+		name  string
+		since *time.Time
+		want  string
+	}{
+		{name: "reported", since: &utc, want: "lifetime totals since 2026-12-10"},
+		{name: "reported in another zone", since: &lateZone, want: "lifetime totals since 2026-12-11"},
+		{name: "absent"},
+		{name: "zero", since: &time.Time{}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := loadSnapshotFixture(t, "node_snapshot_v1.json")
+			s.Traffic.LifetimeTrafficSince = c.since
+			out := renderLiveBlock(s, liveOpts{Width: 200}, "")
+			if c.want == "" {
+				if strings.Contains(out, "lifetime totals since") {
+					t.Fatalf("a provider without a start drew one:\n%s", out)
+				}
+				return
+			}
+			if !strings.Contains(out, c.want) {
+				t.Fatalf("missing %q on the moved row:\n%s", c.want, out)
+			}
+		})
+	}
+}
