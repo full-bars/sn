@@ -249,6 +249,13 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 	}()
 	scr.SetMouse(m.mouse)
 	lastMouse := m.mouse
+	var motionTicker *time.Ticker
+	var motionC <-chan time.Time
+	defer func() {
+		if motionTicker != nil {
+			motionTicker.Stop()
+		}
+	}()
 	for {
 		if m.mouse != lastMouse {
 			scr.SetMouse(m.mouse)
@@ -300,7 +307,17 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 		m.render(buf)
 		scr.Draw(buf)
 
+		if m.sonarVisible && motionTicker == nil {
+			motionTicker = time.NewTicker(150 * time.Millisecond)
+			motionC = motionTicker.C
+		}
+		if !m.sonarVisible && motionTicker != nil {
+			motionTicker.Stop()
+			motionTicker = nil
+			motionC = nil
+		}
 		select {
+		case <-motionC:
 		case <-ctx.Done():
 			return nil
 		case ev, ok := <-scr.Events():

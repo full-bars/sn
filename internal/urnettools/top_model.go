@@ -265,6 +265,9 @@ type topModel struct {
 	// proxyGridW and proxyGridH are the text-cell size of the drawn grid, used
 	// for hit testing. Set by drawProxyGrid each frame.
 	proxyGridW, proxyGridH int
+	// sonarVisible is set by the Sonar renderer each frame and read by the run
+	// loop, which redraws on a faster tick while it is set.
+	sonarVisible bool
 	// proxyDetail is the full per-proxy records from proxy_cell_detail, keyed
 	// by index, for the hover/click popup. Fetched on demand, not polled.
 	proxyDetail   map[int]ProxyCellDetail

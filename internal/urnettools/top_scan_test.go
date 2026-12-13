@@ -277,6 +277,29 @@ func TestTopScanFailureReportedWithoutRetry(t *testing.T) {
 	})
 }
 
+func TestTopScanShowsViewAndRestoresStyle(t *testing.T) {
+	m := topHeatGridModel(t, tui.DefaultTheme(), 50)
+	m.proxyHeatmapStyle = heatmapGlow
+	before := m.settings().ProxyHeatmapStyle
+	idle := tui.New(80, 20)
+	m.drawProxyHeatmap(idle)
+	m.snap.Proxies.Scan = &SnapshotProxyScan{Running: true, Checked: 1, Total: 2}
+	scanning := tui.New(80, 20)
+	m.drawProxyHeatmap(scanning)
+	if !strings.Contains(scanning.String(), "scanning") || !strings.Contains(scanning.String(), "1/2") {
+		t.Fatal("scan view missing progress")
+	}
+	if m.proxyHeatmapStyle != heatmapGlow || m.settings().ProxyHeatmapStyle != before {
+		t.Fatal("saved style changed")
+	}
+	m.snap.Proxies.Scan.Running = false
+	restored := tui.New(80, 20)
+	m.drawProxyHeatmap(restored)
+	if restored.String() != idle.String() {
+		t.Fatal("chosen style not restored")
+	}
+}
+
 func TestTopScanMenuRowSendsCommandWithoutSavingSettings(t *testing.T) {
 	gotCh := make(chan controlRequest, 1)
 	dir := startScanTestSocket(t, func(c net.Conn, req controlRequest) {
