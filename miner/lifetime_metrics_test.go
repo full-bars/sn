@@ -656,3 +656,47 @@ func TestLifetimeTrafficFloorAtEqualEpoch(t *testing.T) {
 		})
 	}
 }
+
+// A record from another traffic epoch is a reset, so it lowers the totals and
+// the floor leaves it alone. The process takes the new epoch and its totals.
+func TestLifetimeTrafficOtherEpochStaysAuthoritative(t *testing.T) {
+	withTempHome(t)
+	path := lifetimeMetricsPath()
+	if path == "" {
+		t.Fatal("lifetimeMetricsPath must resolve inside the state directory")
+	}
+	seed := loadLifetimeMetrics(path)
+	seed.AddTraffic(3000, 9000)
+	seed.Flush()
+
+	live := loadLifetimeMetrics(path)
+	live.initialize()
+	epoch := live.TrafficEpoch
+
+	store, err := live.openStoreLocked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record lifetimeRecord
+	if _, err := store.load(providerStoreBucketState, lifetimeRecordKey, &record); err != nil {
+		t.Fatal(err)
+	}
+	record.BillableBytes = 0
+	record.MovedBytes = 0
+	record.TrafficEpoch = epoch + 1
+	if err := store.save(providerStoreBucketState, lifetimeRecordKey, record); err != nil {
+		t.Fatal(err)
+	}
+
+	live.AddTraffic(250, 500)
+	live.Flush()
+
+	got := loadLifetimeMetrics(path)
+	got.initialize()
+	if got.TrafficEpoch != epoch+1 {
+		t.Fatalf("epoch = %d, want %d", got.TrafficEpoch, epoch+1)
+	}
+	if billable, moved := got.TrafficTotals(); billable != 250 || moved != 500 {
+		t.Fatalf("stored totals = %d/%d, want 250/500 from the new epoch", billable, moved)
+	}
+}
