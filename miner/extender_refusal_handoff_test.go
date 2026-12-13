@@ -32,8 +32,25 @@ func failJournalRename(t *testing.T) (heal func()) {
 		}
 		return original(from, to)
 	}
-	t.Cleanup(func() { providerStoreDurableRename = original })
+	t.Cleanup(func() {
+		// A sealed refusal this failure started keeps retry goroutines that
+		// read this seam. End them and let them finish before the seam goes
+		// back, or the write below races their read.
+		endExtenderRefusalWork(t)
+		providerStoreDurableRename = original
+	})
 	return func() { failing.Store(false) }
+}
+
+// endExtenderRefusalWork ends the refusal machinery a test left running and
+// waits for it, so a test's seam restores cannot race a worker that reads one.
+// A reset ends the queue worker at once and clears the seal, which the keeper
+// checks at its next turn.
+func endExtenderRefusalWork(t *testing.T) {
+	t.Helper()
+	resetExtenderRefusals()
+	waitGroupWithin(t, &extenderKeptAttempts, 10*time.Second, "the sealed refusal keeper")
+	waitGroupWithin(t, &extenderWorkerAttempts, 10*time.Second, "the refusal retry worker")
 }
 
 // A refusal that the store cannot take and the journal cannot hold is only in
@@ -126,11 +143,17 @@ func TestDrainEndsAfterTheDeadlineWhenALateRefusalCannotBeJournaled(t *testing.T
 }
 
 // shortenRefusalGate makes the wait for durability finish in milliseconds.
+// The knobs are atomic because the keeper a sealed refusal starts
+// (keepSealedRefusal) reads the retry pace while it outlives this test.
 func shortenRefusalGate(t *testing.T) {
 	t.Helper()
-	retry, deadline := extenderRefusalGateRetry, extenderRefusalGateDeadline
-	extenderRefusalGateRetry, extenderRefusalGateDeadline = 5*time.Millisecond, 150*time.Millisecond
-	t.Cleanup(func() { extenderRefusalGateRetry, extenderRefusalGateDeadline = retry, deadline })
+	retry, deadline := refusalGateRetry(), refusalGateDeadline()
+	extenderRefusalGateRetry.Store(int64(5 * time.Millisecond))
+	extenderRefusalGateDeadline.Store(int64(150 * time.Millisecond))
+	t.Cleanup(func() {
+		extenderRefusalGateRetry.Store(int64(retry))
+		extenderRefusalGateDeadline.Store(int64(deadline))
+	})
 }
 
 // waitGroupWithin waits for goroutines a bounded wait left running, and fails

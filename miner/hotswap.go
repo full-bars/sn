@@ -1229,7 +1229,7 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		// arrived, or holds the barrier until it is (keepSealedRefusal).
 		// Nothing has been torn down yet, so one that is still only in memory
 		// stops the exec here and the live provider keeps serving.
-		if err := awaitExtenderRefusalsDurable(time.Now().Add(extenderRefusalGateDeadline)); err != nil {
+		if err := awaitExtenderRefusalsDurable(time.Now().Add(refusalGateDeadline())); err != nil {
 			hotswapLog("❌ [hotswap] Not executing: %v. Aborting handoff; live provider retained.\n", err)
 			unsealExtenderRefusals()
 			return err
@@ -1295,7 +1295,7 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 
 		// Hold the barrier through exec. If teardown produced a refusal that
 		// cannot be kept, do not replace the image and discard it.
-		releaseRefusals, refusalsErr := quiesceExtenderRefusalsForExec(time.Now().Add(extenderRefusalGateDeadline))
+		releaseRefusals, refusalsErr := quiesceExtenderRefusalsForExec(time.Now().Add(refusalGateDeadline()))
 		if refusalsErr != nil {
 			releaseRefusals()
 			unsealExtenderRefusals()

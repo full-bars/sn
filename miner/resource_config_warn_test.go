@@ -373,6 +373,9 @@ func TestResourceConfigWarningsCostDoesNotGrowWithThePool(t *testing.T) {
 	if len(resourceConfigWarnings(small)) != 2 || len(resourceConfigWarnings(large)) != 2 {
 		t.Fatalf("cost comparison needs both inputs to warn twice")
 	}
+	if raceEnabled {
+		t.Skip("the race detector's shadow memory inflates allocation counts; the bound is measured at full speed")
+	}
 	smallAllocs := testing.AllocsPerRun(50, func() { _ = resourceConfigWarnings(small) })
 	largeAllocs := testing.AllocsPerRun(50, func() { _ = resourceConfigWarnings(large) })
 	if largeAllocs > smallAllocs+4 {

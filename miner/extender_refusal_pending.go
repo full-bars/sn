@@ -206,6 +206,8 @@ var extenderRefusalsHeld struct {
 	seq uint64
 	// worker is set while a goroutine is applying the queue.
 	worker bool
+	// stop ends the worker at a reset instead of after its backoff.
+	stop chan struct{}
 	// retryAt paces the callbacks' store transactions: none starts before
 	// it, however many status callbacks arrive. journalAt does the same for
 	// journal files.
@@ -268,11 +270,20 @@ func holdExtenderRefusal(account, attempt string) {
 	}
 	extenderRefusalsHeld.mu.Unlock()
 	if keep {
-		go keepSealedRefusal(releaseFile)
+		extenderKeptAttempts.Add(1)
+		go func() {
+			defer extenderKeptAttempts.Done()
+			keepSealedRefusal(releaseFile)
+		}()
 		return
 	}
 	release()
 }
+
+// extenderKeptAttempts counts the sealed-refusal keepers still running, so a
+// test can wait for one that outlived the decision that started it before it
+// restores the seams the keeper retries through.
+var extenderKeptAttempts sync.WaitGroup
 
 // keepSealedRefusal holds the barrier for a sealed process whose refusal the
 // journal did not take, and retries the journal until it does, or until the
@@ -289,7 +300,7 @@ func keepSealedRefusal(releaseFile func()) {
 		extenderRefusalBarrierMu.Unlock()
 	}()
 	for {
-		time.Sleep(extenderRefusalGateRetry)
+		time.Sleep(refusalGateRetry())
 		if releaseFile == nil {
 			releaseFile, _ = lockExtenderRefusalBarrierFile()
 		}
@@ -585,9 +596,22 @@ func flushExtenderRefusals() {
 func startExtenderWorkerLocked() {
 	if !extenderRefusalsHeld.worker {
 		extenderRefusalsHeld.worker = true
-		go retryExtenderRefusals(extenderRefusalsHeld.generation)
+		if extenderRefusalsHeld.stop == nil {
+			extenderRefusalsHeld.stop = make(chan struct{})
+		}
+		stop := extenderRefusalsHeld.stop
+		generation := extenderRefusalsHeld.generation
+		extenderWorkerAttempts.Add(1)
+		go func() {
+			defer extenderWorkerAttempts.Done()
+			retryExtenderRefusals(generation, stop)
+		}()
 	}
 }
+
+// extenderWorkerAttempts counts the queue workers still running, so a test can
+// wait for one it ended with a reset.
+var extenderWorkerAttempts sync.WaitGroup
 
 // keepExtenderRefusals runs an empty transaction, which applies what is
 // queued.
@@ -611,7 +635,7 @@ func keepExtenderRefusals() error {
 
 // retryExtenderRefusals applies the queue until it is empty: at the pace while
 // the store takes it, and at the retry interval while it does not.
-func retryExtenderRefusals(generation uint64) {
+func retryExtenderRefusals(generation uint64, stop <-chan struct{}) {
 	for {
 		extenderRefusalsHeld.mu.Lock()
 		wait := time.Until(extenderRefusalsHeld.retryAt)
@@ -619,7 +643,13 @@ func retryExtenderRefusals(generation uint64) {
 		if wait < persistPace() {
 			wait = persistPace()
 		}
-		time.Sleep(wait)
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-stop:
+			timer.Stop()
+			return
+		}
 		extenderRefusalsHeld.mu.Lock()
 		if generation != extenderRefusalsHeld.generation {
 			extenderRefusalsHeld.mu.Unlock()
@@ -652,6 +682,10 @@ func retryExtenderRefusals(generation uint64) {
 func resetExtenderRefusals() {
 	extenderRefusalsHeld.mu.Lock()
 	defer extenderRefusalsHeld.mu.Unlock()
+	if extenderRefusalsHeld.stop != nil {
+		close(extenderRefusalsHeld.stop)
+		extenderRefusalsHeld.stop = nil
+	}
 	extenderRefusalsHeld.ops = nil
 	extenderRefusalsHeld.worker = false
 	extenderRefusalsHeld.retryAt = time.Time{}
@@ -661,12 +695,27 @@ func resetExtenderRefusals() {
 }
 
 // extenderRefusalGateRetry paces the wait of a process that cannot end yet,
-// and extenderRefusalGateDeadline bounds it. Variables so a test can shorten
-// them.
+// and extenderRefusalGateDeadline bounds it. Both are nanoseconds in atomics,
+// like extenderPersistPace, so a test can shorten them while a worker reads
+// them: the keeper that holds the barrier (keepSealedRefusal) can outlive the
+// test that set them.
 var (
-	extenderRefusalGateRetry    = time.Second
-	extenderRefusalGateDeadline = 30 * time.Second
+	extenderRefusalGateRetry    atomic.Int64
+	extenderRefusalGateDeadline atomic.Int64
 )
+
+func init() {
+	extenderRefusalGateRetry.Store(int64(time.Second))
+	extenderRefusalGateDeadline.Store(int64(30 * time.Second))
+}
+
+func refusalGateRetry() time.Duration {
+	return time.Duration(extenderRefusalGateRetry.Load())
+}
+
+func refusalGateDeadline() time.Duration {
+	return time.Duration(extenderRefusalGateDeadline.Load())
+}
 
 // extenderRefusalsAtRisk counts the refusals that are neither kept by the
 // store nor in a durable file, which is what a process end would lose.
@@ -708,7 +757,7 @@ var extenderSealSequence atomic.Uint64
 var extenderSealAttempts sync.WaitGroup
 
 func sealExtenderRefusals() error {
-	deadline := time.Now().Add(extenderRefusalGateDeadline)
+	deadline := time.Now().Add(refusalGateDeadline())
 	token := extenderSealSequence.Add(1)
 	var abandoned atomic.Bool
 	clear := func() {
@@ -805,10 +854,10 @@ func awaitExtenderRefusalsDurable(deadline time.Time) error {
 			}
 			return fmt.Errorf("gave up after %s, %w (the attempt before failed: %v)", time.Since(started).Round(time.Millisecond), errExtenderRefusalBarrierBusy, lastErr)
 		}
-		if !time.Now().Add(extenderRefusalGateRetry).Before(deadline) {
+		if !time.Now().Add(refusalGateRetry()).Before(deadline) {
 			return fmt.Errorf("the state store and the journal stayed unwritable for %s: %w", time.Since(started).Round(time.Millisecond), lastErr)
 		}
-		time.Sleep(extenderRefusalGateRetry)
+		time.Sleep(refusalGateRetry())
 	}
 }
 
@@ -823,8 +872,8 @@ func awaitExtenderRefusalsDurable(deadline time.Time) error {
 var extenderLossAttempts sync.WaitGroup
 
 func waitExtenderRefusalsDurable(what string) bool {
-	deadline := time.Now().Add(extenderRefusalGateDeadline)
-	err := awaitExtenderRefusalsDurable(time.Now().Add(extenderRefusalGateDeadline * 2 / 3))
+	deadline := time.Now().Add(refusalGateDeadline())
+	err := awaitExtenderRefusalsDurable(time.Now().Add(refusalGateDeadline() * 2 / 3))
 	if err == nil {
 		return true
 	}

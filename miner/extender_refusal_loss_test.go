@@ -127,7 +127,7 @@ func TestLossCauseSaysTheStoreWasUnwritable(t *testing.T) {
 	failJournalRename(t)
 	releaseProviderStore()
 	queueAtRiskRefusal("scope.2001")
-	err := awaitExtenderRefusalsDurable(time.Now().Add(extenderRefusalGateDeadline))
+	err := awaitExtenderRefusalsDurable(time.Now().Add(refusalGateDeadline()))
 	if err == nil || (!strings.Contains(err.Error(), "stayed unwritable") && !strings.Contains(err.Error(), "the attempt before failed")) {
 		t.Fatalf("cause = %v, want the prior store and journal failure reported", err)
 	}
