@@ -211,7 +211,6 @@ type topModel struct {
 	// share line this frame. showLifetimeTraffic says the BYTES block carries
 	// its lifetime column, which it does whenever the provider reports traffic.
 	showFamilyRates     bool
-	showFamilyBytes     bool
 	showLifetimeTraffic bool
 
 	// zoomOn shows the last topZoomWindow at the poll rate instead of the
