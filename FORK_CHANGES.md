@@ -57,8 +57,8 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 **Tests changed**: `internal/urnettools/control_socket_hint_test.go` (new).
 
 **Behavior**:
-- **Running, socket silent.** The message is `provider is running, but its control socket <path> does not answer. Restart the provider to rebind it`. A same-user provider counts as running when its state directory is the socket's directory, or when it reports no state directory. The provider also binds the socket again within about 30 seconds, so a wait can be enough.
-- **Not running.** The message is `provider is not running (control socket <path> unavailable)`.
+- **Running, socket silent.** The message is "provider is running, but its control socket <path> does not answer. Restart the provider to rebind it". A same-user provider counts as running when its state directory is the socket's directory, or when it reports no state directory. The provider also binds the socket again within about 30 seconds, so a wait can be enough.
+- **Not running.** The message is "provider is not running (control socket <path> unavailable)".
 - **Where it shows.** `urnet-tools status` prints the running-case message under its normal output. Other commands return it as their error.
 - **Other errors keep their text.** A permission error or a timeout is returned unchanged.
 
