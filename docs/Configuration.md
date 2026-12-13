@@ -168,8 +168,10 @@ single source of truth.
 
 > [!TIP]
 > `urnet-tools status` reports whether the socket is actually bound. A running
-> PID with no reachable socket is a startup failure or a same-user collision,
-> not a healthy provider.
+> PID with no reachable socket is a provider that is still binding, a provider
+> that binds again within about 30 seconds, or a second provider of the same
+> user. The provider log names the cause. See the
+> [log message reference](https://github.com/full-bars/sn/blob/main/docs/Log-Message-Reference.md).
 
 ### Memory and listen address keys
 

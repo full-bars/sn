@@ -430,7 +430,7 @@ urnet-tools status            # reports whether the control socket answers
 urnet-tools providers --all   # as root, to find a second miner for the same user
 ```
 
-If `status` shows a PID but no socket, look in the log for a startup error.
+If `status` shows a PID but no socket, look in the log for the control socket bind lines. A line about a live listener means another process holds the socket, and the provider binds it once that process exits. Other bind errors name the step that failed. The meaning of each line is in the [log message reference](https://github.com/full-bars/sn/blob/main/docs/Log-Message-Reference.md).
 
 > [!NOTE]
 > `profile` and `ramlogs` are set through the socket but need a restart, which `urnet-tools` does for you. Reads with `get` are not logged.

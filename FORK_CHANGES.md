@@ -14,6 +14,56 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 
 ---
 
+## Control socket retries the bind and rebinds a dead socket
+
+**Purpose**: A restart can start the new provider while the old process still holds the control socket. The new provider logged one failure and ran with no control socket until its next restart. A socket file with nothing listening on it also stayed in place. The provider now binds the socket again on its own.
+
+**Files changed**: `miner/control_socket.go`, `miner/hotswap.go`.
+
+**Tests changed**: `miner/control_socket_rebind_test.go` (new), `miner/control_socket_test.go`.
+
+**Behavior**:
+- **Startup wait.** At start, a live holder of the socket is retried every second. Any other bind error still stops the start.
+- **Retry after start.** A running provider retries every bind error every second. It logs the first failure, then one line about every 60 attempts.
+- **Check every 30 seconds.** A bound socket is dialed every 30 seconds. If it does not answer, or its file is gone, the provider binds again.
+- **Queue merge on a later bind.** A bind after start merges the override queue before socket changes are accepted, the same order as the startup bind. Commands sent while no socket answered apply at that point.
+- **Other sockets stay.** An unbound provider never removes the socket file of the holder. Closing a listener after a rebind does not unlink a socket that another process bound at the same path.
+- **Stale files are still removed.** A file with nothing listening on it is removed at bind, as before.
+- **Same serving path.** Each new listener runs under the same supervised accept loop as the first one.
+
+---
+
+## urtop Now panel with rate and bytes blocks
+
+**Purpose**: The Now panel listed billable, total and moved figures as separate rows. An operator had to read several lines to compare a rate with a total. The panel now groups the rates under one block and the byte totals under another.
+
+**Files changed**: `internal/urnettools/top_view.go`, `internal/urnettools/top_model.go`, `internal/urnettools/snapshot.go`.
+
+**Tests changed**: `internal/urnettools/top_now_layout_test.go` (new), `internal/urnettools/top_now_family_test.go`, and the screen goldens under `internal/urnettools/testdata/`.
+
+**Behavior**:
+- **RATE block.** `billable` and `total` show the current rate under `now`. The one and five minute averages sit beside them under `1m` and `5m`. A narrow panel drops `5m` first, then `1m`. The `now` column always stays.
+- **BYTES block.** `session` shows the billable and moved bytes of the current provider process. `lifetime` shows the saved totals. A missing figure shows `-`. The `lifetime` column appears whenever the provider reports traffic.
+- **Family line.** When the provider reports the IPv4 and IPv6 split and the panel is tall enough, a `family` line shows each family's share of the billable rate. The line is the first row to go on a short panel.
+
+---
+
+## Clear message when the provider runs but its control socket does not answer
+
+**Purpose**: When the control socket did not answer, `urnet-tools` printed the raw dial error, such as a missing socket file or a refused connection. A stopped provider and a running provider with a dead socket looked the same. The command now says which one it is.
+
+**Files changed**: `internal/urnettools/control_client.go`, `internal/urnettools/snapshot.go`, `internal/urnettools/control_peer_verify.go`.
+
+**Tests changed**: `internal/urnettools/control_socket_hint_test.go` (new).
+
+**Behavior**:
+- **Running, socket silent.** The message is `provider is running, but its control socket <path> does not answer. Restart the provider to rebind it`. A same-user provider counts as running when its state directory is the socket's directory, or when it reports no state directory. The provider also binds the socket again within about 30 seconds, so a wait can be enough.
+- **Not running.** The message is `provider is not running (control socket <path> unavailable)`.
+- **Where it shows.** `urnet-tools status` prints the running-case message under its normal output. Other commands return it as their error.
+- **Other errors keep their text.** A permission error or a timeout is returned unchanged.
+
+---
+
 ## Chain runtime 499
 
 **Purpose**: Admit subtensor runtime 499 (Finney from block 9,679,903 on 2026-12-08) and publish its reviewed mainnet fleet authority document, so fleet commands and the validator's production successor path cross the upgrade without a stop.

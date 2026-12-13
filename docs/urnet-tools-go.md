@@ -273,7 +273,7 @@ In this line `rename` and `show-ip` change no label the miner reports. See [Node
 Reads are deliberately not logged: `urnet-tools status` polls the socket on every invocation, so logging them would bury the writes that matter.
 
 > [!TIP]
-> `urnet-tools status` also reports whether the control socket is actually bound. A running PID with no reachable socket means a startup failure or a same-user collision, not a healthy provider.
+> `urnet-tools status` also reports whether the control socket is actually bound. A running PID with no reachable socket means a provider that is still binding, a provider that binds again within about 30 seconds, or a second provider of the same user.
 
 ### 5. Lifetime counters
 
