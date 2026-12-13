@@ -47,12 +47,14 @@ type NodeSnapshot struct {
 	ClientIDs *SnapshotClientIDs `json:"client_ids,omitempty"`
 }
 
-// SnapshotTraffic mirrors the provider's traffic block: session byte totals
-// and the total-traffic rate that sits beside the billable Rate.
+// SnapshotTraffic mirrors the provider's traffic block: session byte totals,
+// the total-traffic rate that sits beside the billable Rate, and the saved
+// lifetime totals when the provider sends them.
 type SnapshotTraffic struct {
 	BillableBytes         uint64    `json:"billable_bytes"`
 	TotalBytes            uint64    `json:"total_bytes"`
 	LifetimeBillableBytes *uint64   `json:"lifetime_billable_bytes,omitempty"`
+	LifetimeTotalBytes    *uint64   `json:"lifetime_total_bytes,omitempty"`
 	TotalNowBps           float64   `json:"total_now_bps"`
 	TotalAvg1mBps         float64   `json:"total_avg_1m_bps"`
 	TotalAvg5mBps         float64   `json:"total_avg_5m_bps"`

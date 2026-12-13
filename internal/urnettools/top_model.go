@@ -207,10 +207,12 @@ type topModel struct {
 	lossSeq         int
 	trafficLossSeq  int
 
-	// showFamilyRates and showFamilyBytes say whether the Now panel had room
-	// for the v4 / v6 rate and byte rows this frame.
-	showFamilyRates bool
-	showFamilyBytes bool
+	// showFamilyRates says whether the Now panel had room for the v4 / v6
+	// share line this frame. showLifetimeTraffic says the BYTES block carries
+	// its lifetime column, which it does whenever the provider reports traffic.
+	showFamilyRates     bool
+	showFamilyBytes     bool
+	showLifetimeTraffic bool
 
 	// zoomOn shows the last topZoomWindow at the poll rate instead of the
 	// provider's ten minutes. zoom is its ring, filled from the traffic polls.
