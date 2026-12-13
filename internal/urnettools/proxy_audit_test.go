@@ -150,7 +150,7 @@ func shortSocketDir(t *testing.T) string {
 // The socket limit counts the whole path, so the base has to be short even
 // with a two-character directory name.
 const (
-	maxShortTempBase      = 40
+	maxShortTempBase      = 8
 	fallbackShortTempBase = "/tmp"
 )
 
