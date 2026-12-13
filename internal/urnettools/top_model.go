@@ -249,6 +249,7 @@ type topModel struct {
 	proxyCells            []proxyCell
 	proxyCellsAt          time.Time
 	proxyGlow             map[int]proxyGlowSample
+	proxyFlashes          map[int]time.Time
 	proxyAfterglowSeconds int
 	proxyMotion           string
 	// proxyHeatmapStyle picks the Proxies heatmap renderer; the zero value is
