@@ -593,3 +593,66 @@ func TestLifetimeTotalsSaturateAtTheCeiling(t *testing.T) {
 		t.Fatalf("live totals = %d/%d, want both at the ceiling", bill, moved)
 	}
 }
+
+// Within a traffic epoch the stored traffic totals only rise. A record that
+// comes back lower at the same epoch, from a restore, a hand edit or a lagging
+// writer, is floored to what this process has already counted, so neither a
+// flush nor a refresh can roll the totals back.
+func TestLifetimeTrafficFloorAtEqualEpoch(t *testing.T) {
+	for _, mode := range []string{"clean", "dirty"} {
+		t.Run(mode, func(t *testing.T) {
+			withTempHome(t)
+			path := lifetimeMetricsPath()
+			if path == "" {
+				t.Fatal("lifetimeMetricsPath must resolve inside the state directory")
+			}
+			seed := loadLifetimeMetrics(path)
+			seed.AddTraffic(3000, 9000)
+			seed.Flush()
+
+			live := loadLifetimeMetrics(path)
+			live.initialize()
+			epoch := live.TrafficEpoch
+			if billable, moved := live.TrafficTotals(); billable != 3000 || moved != 9000 {
+				t.Fatalf("loaded totals = %d/%d, want 3000/9000", billable, moved)
+			}
+
+			// The stored record comes back lower at the same traffic epoch.
+			store, err := live.openStoreLocked()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var record lifetimeRecord
+			if _, err := store.load(providerStoreBucketState, lifetimeRecordKey, &record); err != nil {
+				t.Fatal(err)
+			}
+			record.BillableBytes = 1000
+			record.MovedBytes = 2000
+			record.TrafficEpoch = epoch
+			if err := store.save(providerStoreBucketState, lifetimeRecordKey, record); err != nil {
+				t.Fatal(err)
+			}
+
+			switch mode {
+			case "clean":
+				live.refresh()
+			case "dirty":
+				live.AddTraffic(250, 500)
+				live.Flush()
+			}
+
+			wantBillable, wantMoved := uint64(3000), uint64(9000)
+			if mode == "dirty" {
+				wantBillable, wantMoved = 3250, 9500
+			}
+			got := loadLifetimeMetrics(path)
+			got.initialize()
+			if got.TrafficEpoch != epoch {
+				t.Fatalf("epoch moved to %d, want %d", got.TrafficEpoch, epoch)
+			}
+			if billable, moved := got.TrafficTotals(); billable != wantBillable || moved != wantMoved {
+				t.Fatalf("stored totals = %d/%d, want %d/%d", billable, moved, wantBillable, wantMoved)
+			}
+		})
+	}
+}

@@ -731,6 +731,20 @@ func (lm *lifetimeMetrics) writeLocked() error {
 				record.Since = lm.Since
 			}
 			record.SinceApprox = lm.SinceApprox
+		} else if record.TrafficEpoch == lm.TrafficEpoch {
+			// Within one traffic epoch the totals only rise. A record that
+			// comes back lower from a restore, a hand edit or a lagging writer
+			// is floored to what this process has already committed, so a
+			// write cannot roll the totals back. A different epoch is a reset
+			// that already happened, and it stays authoritative.
+			committedBillable := subtractCounterDelta(lm.BillableBytes, lm.pending.BillableBytes)
+			committedMoved := subtractCounterDelta(lm.MovedBytes, lm.pending.MovedBytes)
+			if record.BillableBytes < committedBillable {
+				record.BillableBytes = committedBillable
+			}
+			if record.MovedBytes < committedMoved {
+				record.MovedBytes = committedMoved
+			}
 		}
 		record.lifetimeTotals.add(lm.pending)
 		return nil

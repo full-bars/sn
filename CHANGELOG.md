@@ -38,6 +38,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Fixed
 
+- **Lifetime traffic totals keep a committed floor within the same traffic epoch.** A stored record that came back lower at the same epoch, from a restore, a hand edit or a lagging writer, could roll `billable_bytes` and `moved_bytes` back on disk while the miner held the higher totals. A write now floors both to what this process has already committed. A record from a different epoch is a reset, and it stays authoritative (`miner/lifetime_metrics.go`).
 - **`urtop` and `urnet-tools` explain when a running provider's control socket does not answer.** When dialing `provider.sock` fails with a missing socket or connection refused and a provider process of the same user is running, the error names the socket path and says restarting the provider rebinds it. When no provider process is running, the error says the provider is not running.
 - **Mainnet fleet commands run on Finney runtimes 500 to 502.** The runtime profile, the transaction version 3 handling and the signing extension list admit runtimes 500, 501 and 502. Register and publish sign with the new post-quantum binding check, so they need this build on runtime 501 and 502.
 - **`provider setup` shows the wallet message as it is signed.** It showed the message indented and submitted it without the indent, so a signature over the shown text never verified.
