@@ -307,16 +307,24 @@ func TestControlSocketFileMode(t *testing.T) {
 	}
 }
 
-func TestControlSocketRefusesLiveListener(t *testing.T) {
+func TestControlSocketDoesNotStealLiveListener(t *testing.T) {
 	state := newControlState()
-	_, cleanup := testControlSocket(t, state)
+	path, cleanup := testControlSocket(t, state)
 	defer cleanup()
-
-	// A second provider must not steal the socket from a live one.
-	ctx2, cancel2 := context.WithCancel(context.Background())
-	defer cancel2()
-	if _, err := startControlSocket(ctx2, state); err == nil {
-		t.Fatalf("second control socket start succeeded against a live listener")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	second := newControlState()
+	secondCleanup, err := startControlSocket(ctx, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondCleanup()
+	resp := controlRequestJSON(t, path, controlRequest{Cmd: "set", Key: "node_name", Value: "holder"})
+	if !resp.OK {
+		t.Fatalf("holder lost socket: %+v", resp)
+	}
+	if _, ok := second.get("node_name"); ok {
+		t.Fatal("second provider served request")
 	}
 }
 
