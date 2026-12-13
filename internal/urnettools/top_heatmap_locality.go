@@ -40,12 +40,14 @@ func (m *topModel) drawProxyLocality(b *tui.Buffer) {
 	}
 	now := m.now()
 	type aggregate struct {
-		state   uint8
-		bucket  uint8
-		udp     proxyUDPClass
-		ipv6    proxyIPv6Class
-		indices []int
-		count   int
+		state      uint8
+		bucket     uint8
+		udp        proxyUDPClass
+		ipv6       proxyIPv6Class
+		indices    []int
+		count      int
+		phaseIndex int
+		flashing   bool
 	}
 	aggregates := make(map[proxyHeatmapPoint]*aggregate)
 	for i, c := range cells {
@@ -54,7 +56,7 @@ func (m *topModel) drawProxyLocality(b *tui.Buffer) {
 		point := proxyHeatmapPoint{x: x, y: y}
 		a := aggregates[point]
 		if a == nil {
-			a = &aggregate{state: c.state, bucket: m.proxyGlowBucket(c, now), udp: m.proxyUDPClassFor(c.index), ipv6: m.proxyIPv6ClassFor(c)}
+			a = &aggregate{state: c.state, bucket: m.proxyGlowBucket(c, now), udp: m.proxyUDPClassFor(c.index), ipv6: m.proxyIPv6ClassFor(c), phaseIndex: c.index}
 			aggregates[point] = a
 		} else {
 			if proxyCellSeverity(c.state) > proxyCellSeverity(a.state) {
@@ -68,9 +70,22 @@ func (m *topModel) drawProxyLocality(b *tui.Buffer) {
 				a.ipv6 = cls
 			}
 		}
+		if m.proxyCellFlashing(c.index, c.state, now) {
+			a.flashing = true
+		}
 		a.indices = append(a.indices, c.index)
 		a.count++
 	}
+	visibleUp, flashingCells := 0, 0
+	for _, a := range aggregates {
+		if a.state == ProxyCellUp {
+			visibleUp++
+			if a.flashing {
+				flashingCells++
+			}
+		}
+	}
+	allowFlash := m.motionMode() != "off" && proxyFlashFrameAllowed(flashingCells, visibleUp)
 	for point, a := range aggregates {
 		var glyph rune
 		var style tui.Style
@@ -90,6 +105,9 @@ func (m *topModel) drawProxyLocality(b *tui.Buffer) {
 			} else {
 				glyph = proxyCellASCII(a.state)
 			}
+		}
+		if !m.proxyHeatmapIPv6 {
+			style = m.applyProxyMotionStyle(style, a.phaseIndex, a.state, a.bucket, allowFlash && a.flashing, now)
 		}
 		m.proxyHeatmapHits[point] = a.indices
 		b.Set(point.x, point.y, tui.Cell{Rune: glyph, Style: style})

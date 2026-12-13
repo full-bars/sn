@@ -10,10 +10,11 @@ import (
 )
 
 type proxyTimelineCell struct {
-	state  uint8
-	bucket uint8
-	udp    proxyUDPClass
-	ipv6   proxyIPv6Class
+	state     uint8
+	bucket    uint8
+	maxBucket uint8
+	udp       proxyUDPClass
+	ipv6      proxyIPv6Class
 }
 
 type proxyTimelineSample struct {
@@ -41,7 +42,8 @@ func (m *topModel) drawProxyTimeline(b *tui.Buffer) {
 		m.proxyTimelineGroups = groups
 		m.proxyTimelineIndices = slices.Clone(indices)
 	}
-	minute := m.now().Unix() / int64(time.Minute/time.Second)
+	now := m.now()
+	minute := now.Unix() / int64(time.Minute/time.Second)
 	if len(m.proxyTimeline) == 0 || m.proxyTimeline[len(m.proxyTimeline)-1].minute != minute {
 		s := proxyTimelineSample{minute: minute, cells: make([]proxyTimelineCell, groups)}
 		for g := 0; g < groups; g++ {
@@ -50,6 +52,9 @@ func (m *topModel) drawProxyTimeline(b *tui.Buffer) {
 			hasUp, hasV6 := false, false
 			for _, c := range cells[start:end] {
 				total += int(c.bucket)
+				if gb := m.proxyGlowBucket(c, now); gb > s.cells[g].maxBucket {
+					s.cells[g].maxBucket = gb
+				}
 				if c.state == ProxyCellUp {
 					u := m.proxyUDPClassFor(c.index)
 					if !hasUp || u > s.cells[g].udp {
@@ -73,6 +78,31 @@ func (m *topModel) drawProxyTimeline(b *tui.Buffer) {
 	if len(m.proxyTimeline) > capacity {
 		m.proxyTimeline = append([]proxyTimelineSample(nil), m.proxyTimeline[len(m.proxyTimeline)-capacity:]...)
 	}
+	groupPhaseIndex := make([]int, groups)
+	groupFlashing := make([]bool, groups)
+	for g := 0; g < groups; g++ {
+		start, end := g*len(cells)/groups, (g+1)*len(cells)/groups
+		groupPhaseIndex[g] = cells[start].index
+		for _, c := range cells[start:end] {
+			if m.proxyCellFlashing(c.index, c.state, now) {
+				groupFlashing[g] = true
+				break
+			}
+		}
+	}
+	visibleUp, flashingCells := 0, 0
+	liveCol := len(m.proxyTimeline) - 1
+	for g := 0; g < groups; g++ {
+		for x, s := range m.proxyTimeline {
+			if s.cells[g].state == ProxyCellUp {
+				visibleUp++
+				if x == liveCol && groupFlashing[g] {
+					flashingCells++
+				}
+			}
+		}
+	}
+	allowFlash := m.motionMode() != "off" && proxyFlashFrameAllowed(flashingCells, visibleUp)
 	for g := 0; g < groups; g++ {
 		start, end := g*len(cells)/groups, (g+1)*len(cells)/groups
 		label := fmt.Sprintf("%d-%d", cells[start].index, cells[end-1].index)
@@ -107,6 +137,12 @@ func (m *topModel) drawProxyTimeline(b *tui.Buffer) {
 			style := m.proxyCellStyleWithUDP(c.state, c.bucket, c.udp)
 			if m.proxyHeatmapIPv6 {
 				style = m.proxyIPv6Style(c.ipv6)
+			} else {
+				motionBucket := c.maxBucket
+				if motionBucket == 0 {
+					motionBucket = c.bucket
+				}
+				style = m.applyProxyMotionStyle(style, groupPhaseIndex[g], c.state, motionBucket, allowFlash && x == liveCol && groupFlashing[g], now)
 			}
 			b.Set(labelW+x, g, tui.Cell{Rune: glyph, Style: style})
 			m.proxyHeatmapHits[proxyHeatmapPoint{x: labelW + x, y: g}] = groupIndices
