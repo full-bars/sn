@@ -200,6 +200,8 @@ var controlKeyCanonical = map[string]string{
 	"p2p_forged_source_drop":      "p2p_forged_source_drop",
 	"proxy-url-max":               "proxy_url_max",
 	"proxy_url_max":               "proxy_url_max",
+	"mem-shed":                    "mem_shed",
+	"mem_shed":                    "mem_shed",
 	"proxy-url-refresh":           "proxy_url_refresh",
 	"proxy_url_refresh":           "proxy_url_refresh",
 	"cleanup-scope":               "proxy_dead_cleanup_scope",
@@ -263,6 +265,12 @@ func validateControlValue(canonicalKey, value string) error {
 		n, err := strconv.Atoi(value)
 		if err != nil || n < 0 {
 			return fmt.Errorf("%s: must be a non-negative integer (got %q)", canonicalKey, value)
+		}
+	case "mem_shed":
+		switch value {
+		case "off", "shadow", "on":
+		default:
+			return fmt.Errorf("%s: must be off, shadow, or on (got %q)", canonicalKey, value)
 		}
 	case "proxy_dead_cleanup_scope":
 		switch value {
@@ -668,6 +676,7 @@ func removeLegacyFile(stateDir, canonicalKey string) {
 		"fast_auth":                   "fast_auth",
 		"proxy_self_heal":             "proxy_self_heal",
 		"proxy_url_max":               "proxy_url_max",
+		"mem_shed":                    "mem_shed",
 		"proxy_url_refresh":           "proxy_url_refresh",
 		"proxy_dead_cleanup_scope":    "proxy_dead_cleanup_scope",
 		"proxy_dead_cleanup_interval": "proxy_dead_cleanup_interval",
@@ -846,6 +855,7 @@ func queryControlOverride(p Provider, canonicalKey string) (value string, source
 		"fast_auth":                   "fast_auth",
 		"proxy_self_heal":             "proxy_self_heal",
 		"proxy_url_max":               "proxy_url_max",
+		"mem_shed":                    "mem_shed",
 		"proxy_url_refresh":           "proxy_url_refresh",
 		"proxy_dead_cleanup_scope":    "proxy_dead_cleanup_scope",
 		"proxy_dead_cleanup_interval": "proxy_dead_cleanup_interval",
