@@ -21,6 +21,8 @@ import (
 // Restrict diagnostic access to that concrete type, never a custom Error hook.
 var runtimeReconnectMarkerType = reflect.TypeOf(errors.New("client reconnected"))
 
+var errRuntimeTransportClosed = errors.New("EVM runtime transport closed during read")
+
 // Unknown methods and all writes are refused before any transport call.
 func runtimeReadMethod(method string) bool {
 	switch method {
@@ -114,19 +116,47 @@ func CallRuntimeReadContext(ctx context.Context, client *rpc.Client, result any,
 			return errors.New("EVM runtime transport generation is exhausted")
 		}
 		attempt, stop := context.WithTimeout(operation, 60*time.Second)
+		var (
+			cancelAttempt context.CancelCauseFunc
+			watcherDone   chan struct{}
+		)
+		if owner.websocket {
+			closedCh := owner.closedSignal()
+			attempt, cancelAttempt = context.WithCancelCause(attempt)
+			watcherDone = make(chan struct{})
+			go func() {
+				defer close(watcherDone)
+				select {
+				case <-closedCh:
+					cancelAttempt(errRuntimeTransportClosed)
+				case <-attempt.Done():
+				}
+			}()
+		}
 		err := client.CallContext(attempt, result, method, args...)
+		canceledByTransportClose := owner.websocket && errors.Is(context.Cause(attempt), errRuntimeTransportClosed)
+		if cancelAttempt != nil {
+			cancelAttempt(nil)
+		}
 		stop()
+		if watcherDone != nil {
+			<-watcherDone
+		}
 		if err == nil {
 			return operation.Err()
 		}
 		// A peer's close frame is decoded above net.Conn.Read. Geth releases
 		// request waiters before closing that codec, so neither a failed read
 		// nor its terminal generation is guaranteed to precede this result.
-		// Only geth's direct typed frame may supply this missing physical fact;
-		// its code still passes the bounded classifier below. Client.Close
-		// returns ErrClientQuit and never receives this recovery authority.
+		// If c.readErr reaches geth's dispatch loop before c.reqSent, geth
+		// closes the codec without waking the in-flight request waiter, which
+		// would otherwise stall until the 60-second attempt deadline expires.
+		// Only geth's direct typed frame or a transport close observed during
+		// the call may supply this missing physical fact. Client.Close closes
+		// c.closing before closing the socket and returns ErrClientQuit.
 		_, peerClosed := err.(*websocket.CloseError)
-		if operation.Err() != nil || !owner.websocket || owner.failed.Load() <= before && !peerClosed || !runtimeReadDisconnected(err) {
+		orphanedByClose := canceledByTransportClose && errors.Is(err, context.Canceled) && operation.Err() == nil
+		if operation.Err() != nil || !owner.websocket || (!orphanedByClose && (owner.failed.Load() <= before && !peerClosed || !runtimeReadDisconnected(err))) {
 			return errors.Join(err, operation.Err())
 		}
 		timer := time.NewTimer(delay)
