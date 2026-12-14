@@ -35,7 +35,7 @@ Both are cross-compiled from one Go source. The shell/PowerShell drift is gone.
 | `hotswap` (`hot-swap`) | Zero-downtime in-process binary reload: hands the live service to a verified candidate with no restart. |
 | `self-update` (`selfupdate`) | Update the tool binary itself without touching running providers. |
 | `logs [target] [N]` (also `urlogs`) | Stream provider logs (N lines). RAMLOGS-aware. The ramlog and file views use a native follower, so they work on Windows (no `tail` needed) and wherever `tail` is missing. It prints the last N lines and then follows. If the log is rotated or replaced it finishes the old file and follows the new one from its start, and a truncated log is followed from its start. |
-| `top [target] [--interval D] [--no-mouse] [--copy] [--plain]` (also `urtop`) | Live full-screen view of one provider: throughput graphs, clients, proxy pool, memory and recent events. Read-only. Press `?` for keys, `q` to quit. Needs an interactive terminal; use `status` in scripts. `--copy` writes the screen to `~/.local/state/urnet-tools/top-<time>.txt` and prints it to stdout on exit; `--plain` turns the box characters into `+ - \|` for pasting. The Events panel shows relative times (`12m ago`), severity icons and collapsed repeats (`x12`). It also lists what an operator changed on the provider, such as a `set` or `clear`, a `proxy trim`, a hot swap or a shutdown request, and a failed change shows as a warning. A setting value appears only when it is short and plain (`on`, `off`, a number), so a proxy URL never shows; the graphs cover the provider's ten minutes or top's own binned `1h` and `24h` windows; press `t` to cycle graph history, `o` for the provider overview, and `a`, `i`, or `v` for alerts, resource gauges, or carriers. Drag panel dividers to resize them; `M` toggles mouse reporting. The Now box groups the rates under `RATE`, with `now`, `1m` and `5m` columns, and the byte totals under `BYTES`, with `session` and `lifetime` columns. When the provider reports the IPv4 / IPv6 split, a `family` line shows each family's share of the billable rate. The lifetime column shows the saved totals from the provider store, and a missing figure shows `-`. The family line drops out first on a short terminal. |
+| `top [target] [--interval D] [--no-mouse] [--copy] [--plain]` (also `urtop`) | Live full-screen view of one provider: throughput graphs, clients, proxy pool, memory and recent events. Read-only. Press `?` for keys, `q` to quit. Needs an interactive terminal; use `status` in scripts. `--copy` writes the screen to `~/.local/state/urnet-tools/top-<time>.txt` and prints it to stdout on exit; `--plain` turns the box characters into `+ - \|` for pasting. The Events panel shows relative times (`12m ago`), severity icons and collapsed repeats (`x12`). It also lists what an operator changed on the provider, such as a `set` or `clear`, a `proxy trim`, a hot swap or a shutdown request, and a failed change shows as a warning. A setting value appears only when it is short and plain (`on`, `off`, a number), so a proxy URL never shows; the graphs cover the provider's ten minutes or top's own binned `1h` and `24h` windows; press `t` to cycle graph history, `o` for the provider overview, and `a`, `i`, or `v` for alerts, resource gauges, or carriers. Press `]` or `[` (or `PageDown`, `PageUp`, or a digit) to move between pages, and `p` to hide or show the page tabs. Drag panel dividers to resize them; `M` toggles mouse reporting. The Now box groups the rates under `RATE`, with `now`, `1m` and `5m` columns, and the byte totals under `BYTES`, with `session` and `lifetime` columns. When the provider reports the IPv4 / IPv6 split, a `family` line shows each family's share of the billable rate. The Now title names the effective H3 mode when the provider reports one. The lifetime column shows the saved totals from the provider store, and a missing figure shows `-`. The family line drops out first on a short terminal. |
 | `version` (`--version`, `-v`) | Print stamped binary version and build metadata. |
 
 ### Provider and Session Commands
@@ -117,6 +117,45 @@ Exclusion uses `proxy remove --match=<pattern>`. Matching removes proxies and pe
 `urnet-docker top [container]` opens the dashboard in the selected running container. It needs an interactive terminal and an image that includes the Go dashboard. The image keeps the existing shell tool for other Docker commands. Update and recreate an older image if the dashboard executable is missing.
 
 The dashboard uses the writable `/root/.urnetwork` mount for its settings when that mount is present. Use a named volume or a bind mount and reuse it when recreating the container. An anonymous volume is not automatically reused. Without a writable state mount, settings remain in the container and can be lost on recreation. Terminal colors follow `TERM` and `COLORTERM` when they are set on the host. Container network interfaces describe the container namespace, not necessarily the host network.
+
+## Pages and the Transports page
+
+`urnet-tools top` groups its screens into pages. The strip under the header lists them and marks the one on screen:
+
+```
+[1 Overview] [2 Transports]
+```
+
+Press `]` or `[`, or `PageDown` and `PageUp`, to move between pages. A number key goes straight to a page, and a click on a strip tab does the same. The strip is on by default and `p` hides it or shows it again. A hidden strip gives its row back to the page. Page 1 keeps the dashboard that earlier versions drew.
+
+Page 1's throughput graphs draw as a mirrored cube-root trace, so a short burst does not flatten the rest of the window. The legend in the box border names the cube-root scale and marks the peak. The axis stays steady while the peak holds, and it comes back down only after the peak has stayed low for a while.
+
+Page 2 draws the share of the window's traffic that each transport carried, in the shape of the client app's transport bar:
+
+```
+last 60s
+▌████████████████████████████████████████████████████████████████████████████▐
+
+● H3 60%   ● H1 30%   ● H1+ 9%   ● whodis 1%
+
+unused ○ whodis pump
+
+transport      share                                               rate  conns
+H3               60%                                          1.0 MiB/s
+H1               30%                                        512.0 KiB/s     20
+H1+               9%                                        153.6 KiB/s      5
+whodis            1%                                         17.1 KiB/s
+whodis pump   unused                                              0 B/s
+H1 connections: 25, of them 5 on the H1+ carrier (20%)
+```
+
+The window is 60 seconds. The page differences the newest transport counters against the newest reading a window back; a session shorter than a window uses the oldest reading it has, so the bar is live from the second poll and the caption names the span it covers.
+
+The bar is one row across the content width. Each kind takes a run of cells in proportion to the bytes it carried, by the largest remainder, so the runs add up to exactly the bar width and every kind that carried traffic keeps at least one cell. H1 and H1+ are separate carriers and separate segments. The colors are green for H3, light blue for H1, the URnetwork blue for H1+, pink for WhoDis and yellow for its pump. The mono and ASCII themes draw the bar in `#` cells and use `*` and `o` for the markers.
+
+The legend gives the whole percent of each kind that carried traffic, and a kind under one percent is shown as `<1%` rather than rounded to zero. The footer lists every kind the provider runs that carried nothing, with a hollow marker, so a kind that sat out is not read as a zero share. A window with no traffic at all says `idle` and lists every kind in the footer. The caption also names the effective H3 mode when the provider reports it.
+
+This provider build does not report transport counters yet. The page says `no transport data yet` and names what brings the data in; it fills in when the miner reports its per-transport block. No other page is offered yet.
 
 ## The Proxies heatmap in `urnet-tools top`
 

@@ -24,6 +24,12 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Added
 
+- **A Transports page in `urnet-tools top`.** Page 2 draws the share of the last 60 seconds that each transport carried, with H1 and H1+ as separate segments, a legend of whole percents, the kinds that carried nothing, and a table of share, rate and reported connection counts. The page strip under the header lists `[1 Overview] [2 Transports]`; `]` and `[`, `PageDown` and `PageUp`, a number key or a click on a tab switch pages, and `p` hides or shows the strip. The miner does not report its per-transport block yet, so the page shows `no transport data yet` until the block lands with the connect pin.
+
+- **Readable throughput graphs in `urnet-tools top`.** The braille graphs draw as a mirrored cube-root trace with a peak marker, so a short burst no longer flattens the rest of the window. The box border carries the scale and peak legend, and the axis holds while the peak stays high instead of dropping the moment a burst scrolls off.
+
+- **The effective H3 mode is reported and shown.** The control snapshot carries `h3_mode`, the Now title names it when it is not `direct`, and the Transports page spells out what the mode does. The value is the setting in force, so a persisted `h3` key and the environment defaults both show up.
+
 - **Heatmap dot motion and onset flashes in `urnet-tools top`.** Busy up cells breathe faster and deeper with traffic, while idle and non-up cells stay still. An up proxy flashes white for 350 ms on traffic onset or a three-bucket jump, with a two-second per-proxy cooldown and a frame strobe guard when more than a quarter of visible up cells would flash. The `m` menu adds `Dot motion` (`proxy.motion`: `off`, `flash`, `pulse`, default `pulse`). `mono` and `ASCII` use bold, dim and reverse. A shared 150 ms redraw ticker runs only when Sonar or active heatmap motion needs it.
 
 - **A labelled Now panel in `urnet-tools top`.** The panel groups the rates under `RATE`, with now, 1m and 5m columns and a family share line, and the byte totals under `BYTES`, with session and lifetime columns. The lifetime column shows the totals the provider store already reports.
