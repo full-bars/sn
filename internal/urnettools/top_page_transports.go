@@ -18,10 +18,9 @@ import (
 // carriers on the wire and stay separate segments here, which is why h1_plus
 // is its own kind and not folded into h1_websocket.
 //
-// The provider does not send the block yet: the transport counters live in
-// connect and the miner's traffic reply gains them with the pin bump. Until
-// then the page draws its no-data state, which is the same shape the other
-// lines start from on a provider that predates the counters.
+// A provider that predates the transport block sends none. Until the first
+// reading arrives the page draws its no-data state, which is the same shape
+// the other lines start from on an older provider.
 
 // transportPalette is the color set of the bar and the legend markers. It is
 // one small struct on purpose: a theme can hand back different styles without
@@ -139,12 +138,25 @@ func (m *topModel) drawTransportsPage(b *tui.Buffer, content tui.Rect) {
 		}
 	}
 	box.Put(tui.Truncate(caption, box.Width(), th.ASCII), 0, 0, th.Dim)
+	var handshake *SnapshotHandshake
+	if m.snap != nil {
+		handshake = m.snap.Sessions.Handshake
+	}
+	prev, _, _ := m.transportsHistory.window()
 	if !ok {
 		m.drawNoTransportData(box, th)
 		return
 	}
 	if !ready {
-		m.drawWatermark(box, 1)
+		if box.Width() > 78 && live != nil && hasTransportDetails(live) {
+			rows := transportWindowShares(live, live)
+			y := drawTransportTable(box, 2, rows, live, nil, 0, th)
+			drawTransportHandshake(box, y+1, handshake, th)
+		} else if handshake != nil {
+			drawTransportHandshake(box, 2, handshake, th)
+		} else {
+			m.drawWatermark(box, 1)
+		}
 		return
 	}
 
@@ -167,7 +179,11 @@ func (m *topModel) drawTransportsPage(b *tui.Buffer, content tui.Rect) {
 	if y < box.Height() {
 		y++
 	}
-	drawTransportTable(box, y, shares, live, span, th)
+	y = drawTransportTable(box, y, shares, live, prev.transports, span, th)
+	if box.Height()-y > 5 {
+		y++
+	}
+	drawTransportHandshake(box, y, handshake, th)
 }
 
 // drawNoTransportData paints the page's empty state: what the operator can do
@@ -442,21 +458,27 @@ func drawTransportUnused(b *tui.Buffer, y int, shares []TransportWindowShare, li
 // drawTransportTable paints the per-kind table: kind, window share, window rate
 // and the live connection gauge. Below it is the H1 line, which says how many
 // of the live H1 connections run on the H1+ carrier.
-func drawTransportTable(b *tui.Buffer, y int, shares []TransportWindowShare, live *LiveTransports, span time.Duration, th tui.Theme) {
+func drawTransportTable(b *tui.Buffer, y int, shares []TransportWindowShare, live, prev *LiveTransports, span time.Duration, th tui.Theme) int {
 	if y >= b.Height() {
-		return
+		return y
 	}
 	rows := make([]tui.Row, 0, len(shares))
+	rowShares := make([]TransportWindowShare, 0, len(shares))
 	for _, s := range shares {
 		if liveTransport(s.Kind, live) == nil {
 			continue
 		}
+		var share, rate string
+		if span > 0 {
+			share, rate = transportShareLabel(s), transportWindowRate(s, span)
+		}
 		rows = append(rows, tui.Row{Cells: []string{
 			transportLabel(s.Kind),
-			transportShareLabel(s),
-			transportWindowRate(s, span),
+			share,
+			rate,
 			transportConns(s.Kind, live),
 		}, Style: th.Dim})
+		rowShares = append(rowShares, s)
 	}
 	table := tui.Table{
 		Columns: []tui.Column{
@@ -469,11 +491,19 @@ func drawTransportTable(b *tui.Buffer, y int, shares []TransportWindowShare, liv
 		Header:      true,
 		HeaderStyle: th.Accent,
 	}
+	if b.Width() > 78 {
+		addTransportColumns(&table, rowShares, live, prev, span, b.Width())
+		if len(table.Columns) > 4 {
+			table.Columns[2].Width = transportRateWidth
+		}
+	}
 	drawn := tui.DrawTable(b.Sub(tui.Rect{Y: y, W: b.Width(), H: b.Height() - y}), table, th.ASCII)
 	next := y + 1 + drawn
 	if line := transportH1Line(live); line != "" && next < b.Height() {
 		b.Put(tui.Truncate(line, b.Width(), th.ASCII), 0, next, th.Dim)
+		next++
 	}
+	return next
 }
 
 func transportShareLabel(share TransportWindowShare) string {
