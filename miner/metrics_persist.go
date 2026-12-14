@@ -589,7 +589,10 @@ func (s *metricsCounterStore) flush() error {
 	}
 	release, err := tryFileLock(path)
 	if err != nil {
-		return fmt.Errorf("%w: %v", errMetricsCountersBusy, err)
+		if errors.Is(err, errFileLockBusy) {
+			return fmt.Errorf("%w: %w", errMetricsCountersBusy, err)
+		}
+		return err
 	}
 	defer release()
 

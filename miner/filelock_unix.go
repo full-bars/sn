@@ -3,6 +3,7 @@
 package miner
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -41,6 +42,9 @@ func lockFile(path string, flags int) (func(), error) {
 	}
 	if err := unix.Flock(int(f.Fd()), flags); err != nil {
 		f.Close()
+		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
+			return nil, fmt.Errorf("%w: %w", errFileLockBusy, err)
+		}
 		return nil, fmt.Errorf("flock: %w", err)
 	}
 	return func() {
