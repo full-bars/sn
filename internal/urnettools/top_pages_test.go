@@ -40,7 +40,7 @@ func TestTopDashboardDrawsThePageStrip(t *testing.T) {
 	if m.contentRect.Y != 2 || m.contentRect.H != 37 {
 		t.Fatalf("content rect = %+v, want the band under the strip at y=2 h=37", m.contentRect)
 	}
-	for _, label := range []string{"[1 Overview]", "[2 Remote]", "[3 Transports]", "[4 Bytes]", "[/] page", "p tabs"} {
+	for _, label := range []string{"[1 Overview]", "[2 Remote]", "[5 Transports]", "[7 Bytes]", "[/] page", "p tabs"} {
 		if !strings.Contains(text, label) {
 			t.Fatalf("the dashboard frame is missing %q:\n%s", label, text)
 		}
@@ -59,6 +59,8 @@ func TestTopPageKeysSwitchPages(t *testing.T) {
 		t.Fatalf("] selected %q", got)
 	}
 	pressRune(m, ']')
+	// The direction and family pages need a provider block this snapshot does
+	// not carry, so the strip skips from Remote to Transports.
 	if got := m.selectedPage().id; got != "transports" {
 		t.Fatalf("the second ] selected %q", got)
 	}
@@ -83,12 +85,17 @@ func TestTopPageKeysSwitchPages(t *testing.T) {
 		t.Fatalf("2 selected %q", got)
 	}
 	pressRune(m, '3')
-	if got := m.selectedPage().id; got != "transports" {
-		t.Fatalf("3 selected %q", got)
+	// Billable is not offered, so the digit changes nothing.
+	if got := m.selectedPage().id; got != "remote" {
+		t.Fatalf("3 selected the unavailable Billable page: %q", got)
 	}
-	pressRune(m, '4')
+	pressRune(m, '5')
+	if got := m.selectedPage().id; got != "transports" {
+		t.Fatalf("5 selected %q", got)
+	}
+	pressRune(m, '7')
 	if got := m.selectedPage().id; got != "bytes" {
-		t.Fatalf("4 selected %q", got)
+		t.Fatalf("7 selected %q", got)
 	}
 	// The page keys belong to the overview, the help and the menu.
 	m.help = true

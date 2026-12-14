@@ -1476,6 +1476,7 @@ var helpLines = []string{
 	"M                mouse on/off (Shift+drag selects text in most terminals)",
 	"t                cycle graph history: 10m, 1h, 24h",
 	"r                show or hide the mirrored Remote transfer chart",
+	"s                page 6: one combined IPv4/IPv6 chart or one chart per family",
 	"o                show all providers",
 	"a / i / v        alerts / resource gauges / carriers",
 	"g                list where goroutines are parked",

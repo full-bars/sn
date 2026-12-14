@@ -164,8 +164,11 @@ type topModel struct {
 	retry         time.Duration // pause between attempts on a silent provider
 	now           func() time.Time
 
-	conn      topConn
-	snap      *NodeSnapshot // last good snapshot of the current provider
+	conn topConn
+	snap *NodeSnapshot // last good snapshot of the current provider
+	// snapAt is when that snapshot was accepted, so a page can age its samples
+	// from the moment they arrived rather than the wall clock.
+	snapAt    time.Time
 	downSince time.Time
 	nextRetry time.Time
 	lastErr   string
@@ -239,9 +242,15 @@ type topModel struct {
 	showPeaks bool
 
 	// remote shows the mirrored transfer chart under the throughput graphs,
-	// and remoteScales holds its easing state per scale group.
-	remote       bool
-	remoteScales map[string]*remoteScale
+	// and remoteScales holds its easing state per scale group. The direction
+	// and family pages each keep their own scales, keyed by group.
+	remote          bool
+	remoteScales    map[string]*remoteScale
+	directionScales map[string]*remoteScale
+	familyScales    map[string]*remoteScale
+	// familySplit draws IPv4 and IPv6 on separate charts instead of one chart
+	// with two curves per half.
+	familySplit bool
 
 	// The steady axis of each graph: the ten minute pair and the zoom pair.
 	scaleB, scaleT         topScale
@@ -739,6 +748,7 @@ func (m *topModel) apply(gen int, snap *NodeSnapshot, err error) {
 	m.noteActions(now, snap)
 	m.conn = topConnected
 	m.snap = snap
+	m.snapAt = now
 	if m.cur < len(m.providerSnaps) {
 		// The overview rows read the same snapshot the live screen does, so
 		// the per provider history accumulates as top polls.
@@ -971,6 +981,10 @@ const (
 
 // handle applies one input event.
 func (m *topModel) handle(ev tcellui.Event) topEffect {
+	// Whether this event may switch pages is decided before the event closes
+	// anything: the key that dismisses a popup must not also jump to another
+	// page.
+	pageKeys := m.pageKeysActive()
 	if ev.Kind == tcellui.EventKey || ev.Kind == tcellui.EventRune {
 		m.proxyPopup = false
 	}
@@ -1032,11 +1046,11 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 		case tcellui.KeyBacktab:
 			return m.selectProvider(-1)
 		case tcellui.KeyPageDown:
-			if m.pageKeysActive() {
+			if pageKeys {
 				m.stepPage(1)
 			}
 		case tcellui.KeyPageUp:
-			if m.pageKeysActive() {
+			if pageKeys {
 				m.stepPage(-1)
 			}
 		}
@@ -1047,7 +1061,16 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			return topQuit
 		case '?':
 			m.help = !m.help
-		case 's', 'S':
+		case 's':
+			// On the IPv4 / IPv6 page, s switches between one combined chart
+			// and one chart per family. Everywhere else it starts the
+			// capability scan, as it always has.
+			if pageKeys && m.selectedPage().id == familyPageID {
+				m.familySplit = !m.familySplit
+			} else if !m.overview && !m.help && !m.menu && m.panel == "" && m.drag == nil {
+				m.triggerProxyScan()
+			}
+		case 'S':
 			if !m.overview && !m.help && !m.menu && m.panel == "" && m.drag == nil {
 				m.triggerProxyScan()
 			}
@@ -1059,15 +1082,15 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			// The page strip belongs to the page keys: a popup, the overview,
 			// the help or the menu keeps the key for itself, and the compact
 			// view has no strip to toggle.
-			if m.pageKeysActive() {
+			if pageKeys {
 				m.togglePageStrip()
 			}
 		case ']':
-			if m.pageKeysActive() {
+			if pageKeys {
 				m.stepPage(1)
 			}
 		case '[':
-			if m.pageKeysActive() {
+			if pageKeys {
 				m.stepPage(-1)
 			}
 		case 't':
@@ -1080,14 +1103,14 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 				m.windowHours = 0
 			}
 		case 'b':
-			if m.pageKeysActive() {
+			if pageKeys {
 				m.selectPageID("bytes")
 			}
 		case 'r', 'R':
 			// The mirrored Remote transfer chart shares the graph band on page
 			// 1; the Remote page always draws it. In the page strip or the
 			// dashboard, the key only changes the dashboard.
-			if m.pageKeysActive() {
+			if pageKeys {
 				m.remote = !m.remote
 			}
 		case 'o':
@@ -1135,7 +1158,7 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 		default:
 			// 1 to 9 jump straight to a page, numbered as the strip numbers
 			// them.
-			if ev.Rune >= '1' && ev.Rune <= '9' && m.pageKeysActive() {
+			if ev.Rune >= '1' && ev.Rune <= '9' && pageKeys {
 				m.selectPage(int(ev.Rune - '1'))
 			}
 		}
@@ -1162,6 +1185,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.cur = i
 	m.gen++
 	m.conn, m.snap, m.events = topConnecting, nil, nil
+	m.snapAt = time.Time{}
 	m.actionRun, m.actionSeq = "", 0
 	m.downSince, m.nextRetry, m.lastErr = time.Time{}, time.Time{}, ""
 	m.fetching, m.lastFetch = false, time.Time{}

@@ -46,6 +46,9 @@ func (m *topModel) footerHints() []topFooterHint {
 	if pages, _ := m.pageStrip(m.pageArea()); len(pages) > 1 {
 		hints = append(hints, topFooterHint{"footer:pages", "[/] page"}, topFooterHint{"footer:tabs", "p tabs"})
 	}
+	if m.selectedPage().id == familyPageID {
+		hints = append(hints, topFooterHint{"footer:family-split", m.familySplitHint()})
+	}
 	hints = append(hints, topFooterHint{"footer:help", "? help"}, topFooterHint{"footer:menu", "m menu"})
 	if m.trafficOK {
 		hints = append(hints, topFooterHint{"footer:zoom", "w zoom " + topGraphWindowNames[m.winLevel]})

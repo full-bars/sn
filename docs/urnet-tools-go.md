@@ -130,11 +130,13 @@ Press `]` or `[`, or `PageDown` and `PageUp`, to move between pages. A number ke
 
 The Remote page is the mirrored transfer chart on a screen of its own. `r` puts the same chart under the throughput graphs on page 1, in a thirteen row panel that only appears when the graph band can hold it next to both throughput graphs. Billable traffic draws above the center line and total traffic below it, as a smoothed curve with a stippled fill and the peak of each half labelled where it happened. The corner figures show the mean of the newest samples for each direction, and the chart follows the same `w` / `W` time scale as the throughput graphs, capped at the ten minutes the provider's ring holds. Sn has no separate upload and download counters or packet counters, so the chart draws the two byte curves it has; the renderer takes more series per half for the line that reports them. The page is left out of the strip until the provider has answered with history.
 
+Pages 3 and 4 draw billable and total traffic by direction, with upload above the center line and download below it. They reuse the Remote renderer, so the legends, corner averages and peak labels are the same. Upload is tx, the bytes the provider sent away from the client, and download is rx, the bytes it received toward the client. Sn reports no packet counters, so both pages draw byte curves only. Each page is left out of the strip until the provider sends the per-direction block.
+
 Page 1's throughput graphs draw as a mirrored cube-root trace, so a short burst does not flatten the rest of the window. The legend in the box border names the cube-root scale and marks the peak. The axis stays steady while the peak holds, and it comes back down only after the peak has stayed low for a while.
 
 Press `w` and `W` to step the graph time scale through `10s`, `1m`, `5m` and `15m`. The scale starts at `1m`, and every level fills the plot from edge to edge whatever the terminal width and the refresh rate. A young window grows in from the right and its title says how much it covers, such as `Billable, 15m (collecting 37s)`, so the graph never claims a span it does not have. The footer names the level (`w zoom 1m`), a click on a graph title steps it on, and the choice is saved as `graph.window` in `top.conf`. The older live zoom, the last 15 seconds at the poll rate, moved to `z` and `Z`.
 
-Page 2 draws the share of the window's traffic that each transport carried, in the shape of the client app's transport bar:
+Page 5 draws the share of the window's traffic that each transport carried, in the shape of the client app's transport bar:
 
 ```
 last 60s
@@ -160,6 +162,21 @@ The bar is one row across the content width. Each kind takes a run of cells in p
 The legend gives the whole percent of each kind that carried traffic, and a kind under one percent is shown as `<1%` rather than rounded to zero. The footer lists every kind the provider runs that carried nothing, with a hollow marker, so a kind that sat out is not read as a zero share. A window with no traffic at all says `idle` and lists every kind in the footer. The caption also names the effective H3 mode when the provider reports it.
 
 This provider build does not report transport counters yet. The page says `no transport data yet` and names what brings the data in; it fills in when the miner reports its per-transport block.
+
+## IPv4 and IPv6 traffic
+
+Page 6 splits billable traffic by IP version. It uses the same mirrored layout as the direction pages, with two curves in each half:
+
+- IPv4 is drawn in the green the other pages use.
+- IPv6 is drawn in the URnetwork blue. The colorblind theme uses its own pair, and a theme without colour tells the two apart by the `#` and `+` glyphs. A `*` marks a cell where the IPv4 and IPv6 curves overlap.
+
+Each half carries two series, so the legend, the corner averages and the peak label all name both figures, in the same order as the legend. The line under the box title is the window share, for example `IPv4 78%  IPv6 22%`. The two percentages are whole numbers and always add to 100, IPv6 taking the remainder. A window with no traffic reads `IPv4 0%  IPv6 0%  idle`.
+
+Press `s` on page 6 to switch between the combined view and a split view with one chart per family. Elsewhere `s` still starts a capability scan; `S` always does. In split view, IPv4 and IPv6 each get a title row and their own scale, so a small IPv6 flow fills its own chart height. The two charts stack vertically when the box is tall enough, move side by side on shorter wide screens, and fall back to the combined chart when the screen has too little room. The choice lasts for the current session only.
+
+The provider counts IPv6 traffic and derives IPv4 by subtraction, so both curves are real figures from the same second. The IPv6 counters start at zero on every provider start and are not persisted, so a provider that just restarted reads as IPv4 until new IPv6 traffic arrives.
+
+The page appears only when the provider reports the split. A provider that predates it keeps its pages and offers no IP family page.
 
 ## The Bytes page
 
