@@ -245,12 +245,13 @@ type metricsCounterStore struct {
 	// run twice (takeover and post-drain) without double counting, and it can
 	// add at all instead of taking the max, which discarded whichever side was
 	// smaller: the parent's drain bytes or this process's own.
-	pending        map[int]minerMetricsProxyCounters
-	generation     map[int]uint64
-	revision       uint64
-	applied        map[int]minerMetricsProxyCounters
-	known          map[int]minerMetricsProxyCounters
-	appliedControl minerMetricsControlCounters
+	inheritedPending map[int]minerMetricsProxyCounters
+	pending          map[int]minerMetricsProxyCounters
+	generation       map[int]uint64
+	revision         uint64
+	applied          map[int]minerMetricsProxyCounters
+	known            map[int]minerMetricsProxyCounters
+	appliedControl   minerMetricsControlCounters
 
 	// wait pauses between final save attempts.
 	wait    func(time.Duration)
@@ -267,20 +268,21 @@ type metricsCounterStore struct {
 
 func newMetricsCounterStore(path string) *metricsCounterStore {
 	return &metricsCounterStore{
-		path:            path,
-		now:             time.Now,
-		wait:            time.Sleep,
-		waitNow:         time.Now,
-		write:           writeMetricsCounterBytes,
-		snapshot:        metricsCounterLiveSnapshot,
-		addControl:      addMinerControlCounters,
-		base:            map[int]minerMetricsProxyCounters{},
-		applied:         map[int]minerMetricsProxyCounters{},
-		known:           map[int]minerMetricsProxyCounters{},
-		pending:         map[int]minerMetricsProxyCounters{},
-		generation:      map[int]uint64{},
-		excludedRetired: map[int]minerMetricsProxyCounters{},
-		expiredOverlap:  map[int]minerMetricsProxyCounters{},
+		path:             path,
+		now:              time.Now,
+		wait:             time.Sleep,
+		waitNow:          time.Now,
+		write:            writeMetricsCounterBytes,
+		snapshot:         metricsCounterLiveSnapshot,
+		addControl:       addMinerControlCounters,
+		base:             map[int]minerMetricsProxyCounters{},
+		applied:          map[int]minerMetricsProxyCounters{},
+		known:            map[int]minerMetricsProxyCounters{},
+		pending:          map[int]minerMetricsProxyCounters{},
+		inheritedPending: map[int]minerMetricsProxyCounters{},
+		generation:       map[int]uint64{},
+		excludedRetired:  map[int]minerMetricsProxyCounters{},
+		expiredOverlap:   map[int]minerMetricsProxyCounters{},
 	}
 }
 
@@ -712,13 +714,15 @@ func (s *metricsCounterStore) flush() error {
 	s.base = proxies
 	for index, saved := range pending {
 		s.pending[index] = proxyCountersDelta(s.pending[index], saved)
-		s.known[index] = addMetricsProxyCounters(s.known[index], saved)
+		s.creditInheritedPending(index, saved)
 	}
 	s.retired = file.Retired
 	s.setRetiredByProxyLocked(file.RetiredByProxy)
 	for index, counters := range snap.Proxies {
 		if s.generation[index] != generation[index] {
-			s.pending[index] = proxyCountersDelta(s.pending[index], proxyCountersDelta(counters, applied[index]))
+			saved := proxyCountersDelta(counters, applied[index])
+			s.pending[index] = proxyCountersDelta(s.pending[index], saved)
+			s.creditInheritedPending(index, saved)
 			continue
 		}
 		s.liveRetirementOverlap(index)
@@ -774,6 +778,7 @@ func (s *metricsCounterStore) proxySeed(index int) (minerMetricsProxyCounters, b
 	// A replacement slot starts at the current seed. Its retired history
 	// stays entirely in Retired, even if its predecessor had held some live.
 	s.applied[index] = counters
+	s.inheritedPending[index] = s.pending[index]
 	s.generation[index]++
 	s.revision++
 	s.excludedRetired[index] = s.retiredByProxy[index]
@@ -797,6 +802,15 @@ func (s *metricsCounterStore) retiredOverlap(index int) minerMetricsProxyCounter
 
 func (s *metricsCounterStore) retirementOffset(index int) minerMetricsProxyCounters {
 	return maxMinerProxyCounters(s.excludedRetired[index], proxyCountersDelta(s.retiredByProxy[index], s.applied[index]))
+}
+
+// creditInheritedPending advances only the saved counts the current record inherited. Caller holds s.mu.
+func (s *metricsCounterStore) creditInheritedPending(index int, saved minerMetricsProxyCounters) {
+	inherited := s.inheritedPending[index]
+	remaining := proxyCountersDelta(inherited, saved)
+	credit := proxyCountersDelta(inherited, remaining)
+	s.inheritedPending[index] = remaining
+	s.known[index] = addMetricsProxyCounters(s.known[index], credit)
 }
 
 func proxyCountersDelta(a, b minerMetricsProxyCounters) minerMetricsProxyCounters {
