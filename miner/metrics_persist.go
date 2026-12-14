@@ -246,6 +246,8 @@ type metricsCounterStore struct {
 	// add at all instead of taking the max, which discarded whichever side was
 	// smaller: the parent's drain bytes or this process's own.
 	pending        map[int]minerMetricsProxyCounters
+	generation     map[int]uint64
+	revision       uint64
 	applied        map[int]minerMetricsProxyCounters
 	appliedControl minerMetricsControlCounters
 
@@ -274,6 +276,7 @@ func newMetricsCounterStore(path string) *metricsCounterStore {
 		base:            map[int]minerMetricsProxyCounters{},
 		applied:         map[int]minerMetricsProxyCounters{},
 		pending:         map[int]minerMetricsProxyCounters{},
+		generation:      map[int]uint64{},
 		excludedRetired: map[int]minerMetricsProxyCounters{},
 		expiredOverlap:  map[int]minerMetricsProxyCounters{},
 	}
@@ -603,9 +606,27 @@ func (s *metricsCounterStore) flush() error {
 		return priorErr
 	}
 	now := s.now()
-	snap := s.snapshot()
+	var snap minerMetricsCounterSnapshot
+	for {
+		s.mu.Lock()
+		revision := s.revision
+		s.mu.Unlock()
+		snap = s.snapshot()
+		s.mu.Lock()
+		if revision == s.revision {
+			break
+		}
+		s.mu.Unlock()
+	}
 	live := make(map[int]struct{}, len(snap.Proxies))
-	s.mu.Lock()
+	applied := make(map[int]minerMetricsProxyCounters, len(s.applied))
+	for index, counters := range s.applied {
+		applied[index] = counters
+	}
+	generation := make(map[int]uint64, len(s.generation))
+	for index, value := range s.generation {
+		generation[index] = value
+	}
 	pending := make(map[int]minerMetricsProxyCounters, len(s.pending))
 	for index, counters := range s.pending {
 		pending[index] = counters
@@ -697,6 +718,10 @@ func (s *metricsCounterStore) flush() error {
 	s.retired = file.Retired
 	s.setRetiredByProxyLocked(file.RetiredByProxy)
 	for index, counters := range snap.Proxies {
+		if s.generation[index] != generation[index] {
+			s.pending[index] = proxyCountersDelta(s.pending[index], proxyCountersDelta(counters, applied[index]))
+			continue
+		}
 		s.liveRetirementOverlap(index)
 		s.applied[index] = maxMinerProxyCounters(s.applied[index], counters)
 	}
@@ -744,6 +769,8 @@ func (s *metricsCounterStore) proxySeed(index int) (minerMetricsProxyCounters, b
 	// A replacement slot starts at the current seed. Its retired history
 	// stays entirely in Retired, even if its predecessor had held some live.
 	s.applied[index] = counters
+	s.generation[index]++
+	s.revision++
 	s.excludedRetired[index] = s.retiredByProxy[index]
 	delete(s.expiredOverlap, index)
 	return counters, ok
@@ -866,6 +893,8 @@ func (s *metricsCounterStore) retireProxyCounters(index int, bw *bandwidth.Proxy
 	pending.LastSeen = s.now().Unix()
 	s.pending[index] = pending
 	s.applied[index] = live
+	s.generation[index]++
+	s.revision++
 }
 
 // retireProxyV6 records the IPv6 bytes a departing registry entry carried. It
