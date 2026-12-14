@@ -49,6 +49,28 @@ func TestProxySeriesSelectsTopEarners(t *testing.T) {
 	}
 }
 
+// Lowering the limit to 0 immediately drops all per-proxy series and clears
+// sticky membership, without waiting for the 24h retention window.
+func TestProxySeriesZeroLimitClearsStickyMembers(t *testing.T) {
+	s := newProxySeriesSelector()
+	now := time.Unix(1_000_000, 0)
+	totals := seriesTotals(10, func(i int) uint64 { return uint64(i+1) * 1000 })
+	keep, st := s.selectKeys(now, totals, 3)
+	if len(keep) != 3 || st.Exported != 3 {
+		t.Fatalf("initial limit 3: selected %d, stats %+v", len(keep), st)
+	}
+	// One minute later (well inside 24h), set limit to 0.
+	keep, st = s.selectKeys(now.Add(time.Minute), totals, 0)
+	if len(keep) != 0 || st.Exported != 0 {
+		t.Fatalf("limit 0 after admission: selected %d, stats %+v, want 0", len(keep), st)
+	}
+	for key, state := range s.state {
+		if state.member {
+			t.Fatalf("member flag still set on %s after limit 0", key)
+		}
+	}
+}
+
 // A member that slips just below the cutoff is kept, so its series does not come
 // and go. It leaves only after a day and only when its rank is well past N.
 func TestProxySeriesMembershipIsSticky(t *testing.T) {
