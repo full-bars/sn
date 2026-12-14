@@ -307,14 +307,11 @@ func TestMetricsCounterRestoreSeedsBaseAndControl(t *testing.T) {
 func TestMetricsCounterFlushLeavesNewerStoreAlone(t *testing.T) {
 	h := newTestMetricsCounterStore(t)
 	h.setProxy(7, minerMetricsProxyCounters{TotalRx: 1})
-	raw, err := json.Marshal(minerMetricsCountersFile{Version: metricsCounterStoreVersion + 1})
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
+	raw := []byte(`{"version":99,"proxies":[{"total_rx":7}]}`)
 	if err := os.WriteFile(h.path, raw, 0o600); err != nil {
 		t.Fatalf("seed newer store: %v", err)
 	}
-	err = h.store.flush()
+	err := h.store.flush()
 	if !errors.Is(err, errMetricsCountersNewer) {
 		t.Fatalf("flush over a newer store = %v, want errMetricsCountersNewer", err)
 	}

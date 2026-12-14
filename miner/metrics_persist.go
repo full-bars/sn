@@ -316,14 +316,20 @@ func (s *metricsCounterStore) load() (minerMetricsCountersFile, error) {
 	if err != nil {
 		return file, err
 	}
-	if err := json.Unmarshal(raw, &file); err != nil {
+	var header struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(raw, &header); err != nil {
 		return file, fmt.Errorf("%w: parse %s: %v", errMetricsCountersInvalid, path, err)
 	}
-	if file.Version > metricsCounterStoreVersion {
+	if header.Version > metricsCounterStoreVersion {
 		return file, errMetricsCountersNewer
 	}
-	if file.Version < 1 {
-		return file, fmt.Errorf("%w: parse %s: unknown version %d", errMetricsCountersInvalid, path, file.Version)
+	if header.Version < 1 {
+		return file, fmt.Errorf("%w: parse %s: unknown version %d", errMetricsCountersInvalid, path, header.Version)
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		return file, fmt.Errorf("%w: parse %s: %v", errMetricsCountersInvalid, path, err)
 	}
 	return file, nil
 }
