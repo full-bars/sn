@@ -24,7 +24,9 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Added
 
-- **A Transports page in `urnet-tools top`.** Page 2 draws the share of the last 60 seconds that each transport carried, with H1 and H1+ as separate segments, a legend of whole percents, the kinds that carried nothing, and a table of share, rate and reported connection counts. The page strip under the header lists `[1 Overview] [2 Transports]`; `]` and `[`, `PageDown` and `PageUp`, a number key or a click on a tab switch pages, and `p` hides or shows the strip. The miner does not report its per-transport block yet, so the page shows `no transport data yet` until the block lands with the connect pin.
+- **A Bytes page in `urnet-tools top`.** Press `b` or use the new third tab. It lists the session billable and moved bytes, the saved lifetime totals in full units, their start date when recorded, and the IPv4 and IPv6 proxy counter sums with each family's whole-number share. The page appears when the provider reports traffic.
+
+- **A Transports page in `urnet-tools top`.** Page 2 draws the share of the last 60 seconds that each transport carried, with H1 and H1+ as separate segments, a legend of whole percents, the kinds that carried nothing, and a table of share, rate and reported connection counts. The page strip under the header lists `[1 Overview] [2 Transports] [3 Bytes]`; `]` and `[`, `PageDown` and `PageUp`, a number key or a click on a tab switch pages, and `p` hides or shows the strip. The miner does not report its per-transport block yet, so the page shows `no transport data yet` until the block lands with the connect pin.
 
 - **Readable throughput graphs in `urnet-tools top`.** The braille graphs draw as a mirrored cube-root trace with a peak marker, so a short burst no longer flattens the rest of the window. The box border carries the scale and peak legend, and the axis holds while the peak stays high instead of dropping the moment a burst scrolls off.
 

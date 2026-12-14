@@ -123,10 +123,10 @@ The dashboard uses the writable `/root/.urnetwork` mount for its settings when t
 `urnet-tools top` groups its screens into pages. The strip under the header lists them and marks the one on screen:
 
 ```
-[1 Overview] [2 Transports]
+[1 Overview] [2 Transports] [3 Bytes]
 ```
 
-Press `]` or `[`, or `PageDown` and `PageUp`, to move between pages. A number key goes straight to a page, and a click on a strip tab does the same. The strip is on by default and `p` hides it or shows it again. A hidden strip gives its row back to the page. Page 1 keeps the dashboard that earlier versions drew.
+Press `]` or `[`, or `PageDown` and `PageUp`, to move between pages. A number key goes straight to a page, a click on a strip tab does the same, and `b` opens the Bytes page directly. The strip is on by default and `p` hides it or shows it again. A hidden strip gives its row back to the page. Page 1 keeps the dashboard that earlier versions drew.
 
 Page 1's throughput graphs draw as a mirrored cube-root trace, so a short burst does not flatten the rest of the window. The legend in the box border names the cube-root scale and marks the peak. The axis stays steady while the peak holds, and it comes back down only after the peak has stayed low for a while.
 
@@ -155,7 +155,11 @@ The bar is one row across the content width. Each kind takes a run of cells in p
 
 The legend gives the whole percent of each kind that carried traffic, and a kind under one percent is shown as `<1%` rather than rounded to zero. The footer lists every kind the provider runs that carried nothing, with a hollow marker, so a kind that sat out is not read as a zero share. A window with no traffic at all says `idle` and lists every kind in the footer. The caption also names the effective H3 mode when the provider reports it.
 
-This provider build does not report transport counters yet. The page says `no transport data yet` and names what brings the data in; it fills in when the miner reports its per-transport block. No other page is offered yet.
+This provider build does not report transport counters yet. The page says `no transport data yet` and names what brings the data in; it fills in when the miner reports its per-transport block.
+
+## The Bytes page
+
+Press `b` for the Bytes page. It lists the session billable and moved bytes, the lifetime billable and moved bytes in full units, and then, under the caption `proxy counter sums, restored history included`, the IPv4 and IPv6 billable and moved sums that the proxy records report. The caption means each record's counters carry the history restored from the per-proxy store, so the sums are not live or session figures. Each family row carries that family's whole-number share of the pair. A missing lifetime figure shows `-`. When the provider records when the saved traffic totals began, a line under them says `lifetime moved since <date>`. The page appears only when the provider reports traffic. `moved` counts every byte on the provider's sockets, including traffic forwarded for other peers and control traffic, so it is expected to be larger than billable.
 
 ## The Proxies heatmap in `urnet-tools top`
 
