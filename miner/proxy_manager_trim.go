@@ -420,6 +420,19 @@ type trimRank struct {
 	health  int
 	grade   float64 // -1 = never graded (shed before any graded proxy)
 	traffic uint64
+	caps    int // 0 to 2: one point for a confirmed UDP relay, one for confirmed IPv6
+}
+
+// trimCapabilityScore is a seam for the tie-break that keeps UDP-capable and dual-stack
+// proxies. It scores one point for a fresh, confirmed UDP relay and one for a confirmed
+// IPv6 path, so a proxy with both is kept over a proxy with one, and a proxy with one is
+// kept over a proxy with neither. An unchecked or unknown result scores nothing, so a
+// proxy is never shed for lacking a check that has not run. Tests replace it.
+var trimCapabilityScore = func(key string) int {
+	if globalProxyUDPCheck == nil {
+		return 0
+	}
+	return globalProxyUDPCheck.capabilityScore(key)
 }
 
 // trimGradeFor resolves the grade for a proxy identity key through the real
@@ -473,7 +486,7 @@ func selectWorstRunningProxies(state map[string]ProxyEntry, gradeFor func(addr s
 	var cands []trimRank
 	for _, addr := range running {
 		e := state[addr]
-		rank := trimRank{addr: addr, health: healthRank(e.Health), grade: -1, traffic: traffic[addr]}
+		rank := trimRank{addr: addr, health: healthRank(e.Health), grade: -1, traffic: traffic[addr], caps: trimCapabilityScore(addr)}
 		if gradeFor != nil {
 			if score, graded := gradeFor(addr); graded {
 				rank.grade = score
@@ -516,6 +529,12 @@ func selectWorstRunningProxies(state map[string]ProxyEntry, gradeFor func(addr s
 				return -1
 			}
 			return 1
+		}
+
+		// Still tied on health, traffic and grade: keep the proxy that carries more of the
+		// network's traffic types (UDP relay, IPv6), so the shed one is the narrower proxy.
+		if a.caps != b.caps {
+			return a.caps - b.caps
 		}
 
 		return strings.Compare(a.addr, b.addr)
