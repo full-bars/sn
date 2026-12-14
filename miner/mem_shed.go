@@ -166,6 +166,7 @@ func memShedDecide(st *memShedState, in memShedInput) memShedAction {
 		}
 	} else {
 		st.OverSince = time.Time{}
+		st.LastStepCount, st.LastStepFrac, st.LastStepRunning = 0, 0, 0
 	}
 	calm := in.LiveFrac < memShedCalmFrac && !in.HostSignal
 	if calm {
