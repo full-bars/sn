@@ -139,7 +139,7 @@ func startAuditSocket(t *testing.T, sockPath string, replyHandler func(req contr
 // "bind: invalid argument" that reads like a logic bug.
 func shortSocketDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp(shortTempBase(), "ug")
+	dir, err := makeSocketTempDir(shortTempBase(), os.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,15 +147,36 @@ func shortSocketDir(t *testing.T) string {
 	return dir
 }
 
+func makeSocketTempDir(preferred, configured string) (string, error) {
+	dir, err := os.MkdirTemp(preferred, "ug")
+	if err != nil && preferred != configured {
+		return os.MkdirTemp(configured, "ug")
+	}
+	return dir, err
+}
+
+func TestMakeSocketTempDirFallsBackToConfiguredBase(t *testing.T) {
+	base := t.TempDir()
+	dir, err := makeSocketTempDir(filepath.Join(base, "missing"), base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	if filepath.Dir(dir) != base {
+		t.Fatalf("directory %q is not under configured base %q", dir, base)
+	}
+}
+
 // The socket limit counts the whole path, so the base has to be short even
 // with a two-character directory name.
 const (
-	maxShortTempBase      = 40
+	maxShortTempBase      = 8
 	fallbackShortTempBase = "/tmp"
 )
 
 func shortTempBase() string {
-	if base := os.TempDir(); len(base) <= maxShortTempBase {
+	// Windows has no /tmp and its Winsock limits differ, so it keeps its own temp base.
+	if base := os.TempDir(); runtime.GOOS == "windows" || len(base) <= maxShortTempBase {
 		return base
 	}
 	return fallbackShortTempBase
