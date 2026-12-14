@@ -757,6 +757,9 @@ func applyControlLiveDefault(key string) error {
 		return nil
 	case "proxy_url_max", "proxy_url_refresh", "proxy_dead_cleanup_scope", "proxy_dead_cleanup_interval", "proxy_self_heal", "metrics_proxy_series", "metrics_cache_seconds", "mem_shed":
 		globalProxyControlState.clear(key)
+		if key == "mem_shed" {
+			triggerProxyReload()
+		}
 		return nil
 	case "tls_hello":
 		return applyControlLiveSideEffect(key, onOffLabel(connect.ResolveTlsClientHelloFingerprint("") == connect.TlsClientHelloFingerprintChrome))
@@ -1756,6 +1759,9 @@ var applyControlLiveSideEffect = func(key, value string) error {
 		// first and the legacy override file second.
 		globalProxyControlState.set(key, value)
 		tlog("[control] applied %s=%s to the running proxy manager\n", key, value)
+		if key == "mem_shed" {
+			triggerProxyReload()
+		}
 	case "pprof":
 		return applyPprofMode(value)
 	case "proxy_audit":

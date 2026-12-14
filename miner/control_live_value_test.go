@@ -1,6 +1,10 @@
 package miner
 
-import "testing"
+import (
+	"os"
+	"testing"
+	"time"
+)
 
 // The three settings the control socket accepts for the metrics series cap, the scrape cache and
 // the memory shed are listed as control keys, so `urnet-tools set` is not refused as unknown.
@@ -39,5 +43,56 @@ func TestControlLiveValueReadsThePersistedState(t *testing.T) {
 	globalProxyControlState.set("metrics_proxy_series", "all")
 	if got := metricsProxySeriesLimit(); got != -1 {
 		t.Errorf("without a persisted value the in-process override must still apply, got %d", got)
+	}
+}
+
+// Changing or clearing mem_shed via the control socket must poke the proxy
+// reloader so excluded proxies restart (or a standing cap applies) without
+// waiting for another event, while other keys in the same case do not reload.
+func TestControlMemShedTriggersProxyReload(t *testing.T) {
+	t.Setenv("URNETWORK_STATE_DIR", t.TempDir())
+	t.Cleanup(globalProxyControlState.reset)
+	globalProxyControlState.reset()
+
+	reloadPath, err := proxyReloadPath()
+	if err != nil {
+		t.Fatalf("proxyReloadPath: %v", err)
+	}
+	clearTrigger := func() {
+		lastReloadTriggerTime.Lock()
+		lastReloadTriggerTime.ts = time.Time{}
+		lastReloadTriggerTime.pending = false
+		lastReloadTriggerTime.Unlock()
+		_ = os.Remove(reloadPath)
+	}
+	hasTrigger := func() bool {
+		_, err := os.Stat(reloadPath)
+		return err == nil
+	}
+
+	clearTrigger()
+	if err := applyControlLiveSideEffect("metrics_cache_seconds", "0"); err != nil {
+		t.Fatalf("set metrics_cache_seconds: %v", err)
+	}
+	if hasTrigger() {
+		t.Fatalf("metrics_cache_seconds unexpectedly triggered a proxy reload")
+	}
+
+	for _, val := range []string{"on", "off"} {
+		clearTrigger()
+		if err := applyControlLiveSideEffect("mem_shed", val); err != nil {
+			t.Fatalf("set mem_shed=%s: %v", val, err)
+		}
+		if !hasTrigger() {
+			t.Fatalf("set mem_shed=%s did not trigger a proxy reload", val)
+		}
+	}
+
+	clearTrigger()
+	if err := applyControlLiveDefault("mem_shed"); err != nil {
+		t.Fatalf("clear mem_shed: %v", err)
+	}
+	if !hasTrigger() {
+		t.Fatalf("clear mem_shed did not trigger a proxy reload")
 	}
 }
