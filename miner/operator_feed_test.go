@@ -61,6 +61,7 @@ func TestControlActionsAreRecordedWithoutSecrets(t *testing.T) {
 	noteControlAction(controlRequest{Cmd: "set", Key: "h3", Value: "off"}, controlResponse{OK: true})
 	noteControlAction(controlRequest{Cmd: "set", Key: "proxy_url", Value: "https://user:pass@example.com/list.txt"}, controlResponse{OK: true})
 	noteControlAction(controlRequest{Cmd: "set", Key: "gogc", Value: "banana"}, controlResponse{OK: false, Error: "gogc: must be a number"})
+	noteControlAction(controlRequest{Cmd: "set", Key: "proxy_url_max", Value: "https://user:pass@example.com/list.txt"}, controlResponse{OK: false, Error: `proxy_url_max: invalid integer "https://user:pass@example.com/list.txt"`})
 	noteControlAction(controlRequest{Cmd: "clear", Key: "node_name"}, controlResponse{OK: true})
 	noteControlAction(controlRequest{Cmd: "set", Key: "bad key/with spaces", Value: "on"}, controlResponse{OK: true})
 
@@ -69,6 +70,7 @@ func TestControlActionsAreRecordedWithoutSecrets(t *testing.T) {
 		{"info", "control: set h3=off"},
 		{"info", "control: set proxy_url"},
 		{"warn", "control: set gogc=banana failed: gogc: must be a number"},
+		{"warn", "control: set proxy_url_max failed: the value was refused"},
 		{"info", "control: clear node_name"},
 		{"info", "control: set ?=on"},
 	}
