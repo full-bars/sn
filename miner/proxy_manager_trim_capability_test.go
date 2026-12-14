@@ -3,6 +3,7 @@ package miner
 import (
 	"slices"
 	"testing"
+	"time"
 )
 
 func withTrimCapabilities(t *testing.T, caps map[string]int) {
@@ -54,18 +55,52 @@ func TestTrimCapabilityDoesNotOverrideGradeOrEarnings(t *testing.T) {
 	}
 }
 
-// The store scores a completed UDP relay and a confirmed IPv6 path one point each,
-// and scores nothing for an identity it has no completed result for.
+// The store scores a fresh completed UDP relay and a confirmed IPv6 path from
+// the v6 pin ledger one point each, rejects stale UDP results (in-memory or
+// restored from disk), and ignores the display-only entry.v6 field.
 func TestProxyUDPCheckCapabilityScore(t *testing.T) {
+	now := time.Unix(2_000_000, 0)
+	prevPins := currentV6Pins()
+	ledger := newV6Ledger(func() time.Time { return now })
+	ledger.Record("both", v6Yes)
+	ledger.Record("udp", v6No)
+	ledger.Record("v6", v6Yes)
+	setProcessV6Pins(newV6PinController(ledger, nil))
+	t.Cleanup(func() { setProcessV6Pins(prevPins) })
+
 	store := newProxyUDPCheckStore(nil)
-	store.entries["both"] = &proxyUDPCheckEntry{result: proxyUDPResult{Status: proxyUDPOK}, v6: v6Yes}
-	store.entries["udp"] = &proxyUDPCheckEntry{result: proxyUDPResult{Status: proxyUDPOK}, v6: v6No}
-	store.entries["v6"] = &proxyUDPCheckEntry{result: proxyUDPResult{Status: proxyUDPNoRelay}, v6: v6Yes}
-	store.entries["none"] = &proxyUDPCheckEntry{result: proxyUDPResult{Status: proxyUDPNoRelay}}
-	store.entries["running"] = &proxyUDPCheckEntry{result: proxyUDPResult{Status: proxyUDPOK}, v6: v6Yes, done: make(chan struct{})}
-	for key, want := range map[string]int{"both": 2, "udp": 1, "v6": 1, "none": 0, "running": 0, "missing": 0} {
-		if got := store.capabilityScore(key); got != want {
-			t.Errorf("capabilityScore(%q) = %d, want %d", key, got, want)
+	freshAt := now.Add(-5 * time.Minute)
+	staleAt := now.Add(-(proxyUDPResultTTL + time.Minute))
+	store.entries["both"] = &proxyUDPCheckEntry{at: freshAt, result: proxyUDPResult{Status: proxyUDPOK}}
+	store.entries["udp"] = &proxyUDPCheckEntry{at: freshAt, result: proxyUDPResult{Status: proxyUDPOK}}
+	store.entries["v6"] = &proxyUDPCheckEntry{at: freshAt, result: proxyUDPResult{Status: proxyUDPNoRelay}}
+	store.entries["none"] = &proxyUDPCheckEntry{at: freshAt, result: proxyUDPResult{Status: proxyUDPNoRelay}}
+	store.entries["running"] = &proxyUDPCheckEntry{at: freshAt, result: proxyUDPResult{Status: proxyUDPOK}, done: make(chan struct{})}
+	store.entries["stale-udp"] = &proxyUDPCheckEntry{at: staleAt, result: proxyUDPResult{Status: proxyUDPOK}}
+	store.entries["display-v6-only"] = &proxyUDPCheckEntry{at: freshAt, result: proxyUDPResult{Status: proxyUDPNoRelay}, v6: v6Yes}
+	store.persisted = map[string]udpPersistEntry{
+		udpPersistKey("stale-persisted"): {
+			Key:    udpPersistKey("stale-persisted"),
+			Status: proxyUDPOK,
+			V6:     v6Yes,
+			At:     staleAt,
+		},
+	}
+
+	want := map[string]int{
+		"both":            2,
+		"udp":             1,
+		"v6":              1,
+		"none":            0,
+		"running":         0,
+		"missing":         0,
+		"stale-udp":       0,
+		"stale-persisted": 0,
+		"display-v6-only": 0,
+	}
+	for key, wantScore := range want {
+		if got := store.capabilityScore(key, now); got != wantScore {
+			t.Errorf("capabilityScore(%q) = %d, want %d", key, got, wantScore)
 		}
 	}
 }

@@ -432,7 +432,7 @@ var trimCapabilityScore = func(key string) int {
 	if globalProxyUDPCheck == nil {
 		return 0
 	}
-	return globalProxyUDPCheck.capabilityScore(key)
+	return globalProxyUDPCheck.capabilityScore(key, time.Now())
 }
 
 // trimGradeFor resolves the grade for a proxy identity key through the real

@@ -466,20 +466,20 @@ func (self *proxyUDPCheckStore) detailFor(key string) proxyUDPDetail {
 }
 
 // capabilityScore is the proxy trim tie-break score for one identity: one point
-// for a completed check that found a UDP relay and one for a confirmed IPv6
-// path. It starts no check, and an identity with no completed check scores 0.
-func (self *proxyUDPCheckStore) capabilityScore(key string) int {
-	self.mu.Lock()
-	defer self.mu.Unlock()
-	entry := self.cachedEntryLocked(key)
-	if entry == nil || entry.done != nil {
-		return 0
-	}
+// for a fresh completed check that found a UDP relay and one for a confirmed
+// IPv6 path in the v6 pin ledger. It starts no check, and an identity with no
+// fresh completed check and no confirmed IPv6 verdict scores 0.
+func (self *proxyUDPCheckStore) capabilityScore(key string, now time.Time) int {
 	score := 0
-	if entry.result.Status == proxyUDPOK {
+	self.mu.Lock()
+	entry := self.cachedEntryLocked(key)
+	if entry != nil && entry.done == nil && !entry.at.IsZero() &&
+		now.Sub(entry.at) < proxyUDPTTL(entry.result.Status) &&
+		entry.result.Status == proxyUDPOK {
 		score++
 	}
-	if entry.v6 == v6Yes {
+	self.mu.Unlock()
+	if currentV6Pins().verdict(key) == v6Yes {
 		score++
 	}
 	return score
