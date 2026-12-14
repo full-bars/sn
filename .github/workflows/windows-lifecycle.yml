@@ -44,7 +44,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
 
       - name: Build the tool for Windows
         # The retry loop below is Bash syntax; the Windows runner defaults to
@@ -306,7 +306,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
 
       - name: Run the clientauth custody tests
         # The store opens, publishes, reads, removes and locks a real private
@@ -361,7 +361,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
 
       - name: Build the miner for Windows
         shell: bash
