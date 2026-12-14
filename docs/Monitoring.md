@@ -55,7 +55,7 @@ urnet-tools set metrics-proxy-series 0      # no per-proxy series
 
 A rendered scrape is reused for 15 seconds, so several scrapers or retries cost one render. `urnet-tools set metrics-cache-seconds <n>` changes that time, and `0` turns the cache off.
 
-`urnet_proxy_series_exported` and `urnet_proxy_series_tracked` show how many proxies have their own series. `urnet_proxy_earnings_share{bottom="10|25|50"}` shows how much of the recent billable traffic the lowest earners carry, and `urnet_proxy_zero_earners` counts the idle ones. Use them to size a pool without per-proxy series.
+`urnet_proxy_series_exported` and `urnet_proxy_series_tracked` show how many proxies have their own series. `urnet_proxy_earnings_share{bottom="10|25|50"}` shows how much of the recent billable traffic the lowest earners carry, and `urnet_proxy_zero_earners` counts the proxies with no billable bytes in the last 24 hours. Use them to size a pool without per-proxy series.
 
 ## Scrape configuration
 

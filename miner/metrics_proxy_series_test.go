@@ -123,6 +123,33 @@ func TestProxySeriesShares(t *testing.T) {
 	}
 }
 
+// A proxy with no billable bytes in the last 24 hours counts as a zero earner
+// even while its decayed score stays positive.
+func TestProxySeriesZeroEarners24hWindow(t *testing.T) {
+	s := newProxySeriesSelector()
+	t0 := time.Unix(1_000_000, 0)
+	_, st := s.selectKeys(t0, map[string]uint64{"active": 1000, "idle": 1000, "never": 0}, -1)
+	if st.ZeroEarner != 1 {
+		t.Fatalf("initial ZeroEarner = %d, want 1 (never)", st.ZeroEarner)
+	}
+	// 23 hours later: idle has not billed since t0, still inside the 24h window.
+	_, st = s.selectKeys(t0.Add(23*time.Hour), map[string]uint64{"active": 2000, "idle": 1000, "never": 0}, -1)
+	if st.ZeroEarner != 1 {
+		t.Fatalf("at 23h ZeroEarner = %d, want 1", st.ZeroEarner)
+	}
+	// 7 days later: idle still has positive decayed score (~88), but no billable
+	// bytes in the last 24h, so both idle and never count as zero earners.
+	_, st = s.selectKeys(t0.Add(7*24*time.Hour), map[string]uint64{"active": 3000, "idle": 1000, "never": 0}, -1)
+	if st.ZeroEarner != 2 {
+		t.Fatalf("at 7d ZeroEarner = %d, want 2 (idle and never)", st.ZeroEarner)
+	}
+	// When idle earns again, it immediately stops counting as a zero earner.
+	_, st = s.selectKeys(t0.Add(7*24*time.Hour+time.Minute), map[string]uint64{"active": 3000, "idle": 1001, "never": 0}, -1)
+	if st.ZeroEarner != 1 {
+		t.Fatalf("after earning again ZeroEarner = %d, want 1 (never)", st.ZeroEarner)
+	}
+}
+
 // The scrape shows only the selected proxies, leaves out zero gauges, and keeps
 // the aggregate counters.
 
