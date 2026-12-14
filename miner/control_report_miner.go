@@ -203,6 +203,7 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 		snap.Traffic = tr
 	}
 	snap.UniqueClients = uniqueClientSnapshot(now)
+	snap.Actions = operatorFeed.recent(operatorFeedSnapshot)
 	if restartState.PreviousVersion == minerControlVersion() {
 		snap.PreviousVersion = ""
 	}
