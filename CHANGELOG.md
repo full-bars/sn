@@ -24,6 +24,8 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Added
 
+- **Rate peaks in the `urnet-tools top` Now panel.** The side column lists the highest billable and total rates since top started: the live peak and the one and five minute peak from the provider's own averages, each after its window has been watched in full. The block takes three spare rows and stays out of a short panel.
+
 - **Fixed graph time scales in `urnet-tools top`.** `w` and `W` step the throughput graphs through 10s, 1m, 5m and 15m. Every scale fills the plot edge to edge, a young window grows in from the right with a collecting caption, and `graph.window` in `top.conf` remembers the choice. The live zoom moves to `z`.
 
 - **A Bytes page in `urnet-tools top`.** Press `b` or use the new third tab. It lists the session billable and moved bytes, the saved lifetime totals in full units, their start date when recorded, and the IPv4 and IPv6 proxy counter sums with each family's whole-number share. The page appears when the provider reports traffic.

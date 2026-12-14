@@ -233,6 +233,11 @@ type topModel struct {
 	winScaleB [len(topGraphWindows)]topScale
 	winScaleT [len(topGraphWindows)]topScale
 
+	// peaks keeps the highest rates since start, and showPeaks says the Now
+	// panel had the rows for them this frame.
+	peaks     topPeaks
+	showPeaks bool
+
 	// The steady axis of each graph: the ten minute pair and the zoom pair.
 	scaleB, scaleT         topScale
 	zoomScaleB, zoomScaleT topScale
@@ -636,6 +641,16 @@ func (m *topModel) applyTraffic(gen int, lt *LiveTraffic, err error) {
 			tV6 = *lt.TotalRxBytesV6 + *lt.TotalTxBytesV6
 		}
 		m.live.addWithV6(lt.AtUnixNano, lt.BillableBytes, lt.TotalBytes, hasV6, bV6, tV6)
+		// The peak is the reading's own rate, per second however fast the poll
+		// is. A counter that went backwards restarts the live window, so the
+		// pair is only read when it moves forward.
+		if n := len(m.live.samples); n >= 2 {
+			a, b := m.live.samples[n-2], m.live.samples[n-1]
+			if span := time.Duration(b.at - a.at); span > 0 && b.billable >= a.billable && b.total >= a.total {
+				secs := span.Seconds()
+				m.peaks.observeLive(m.now(), float64(b.billable-a.billable)/secs, float64(b.total-a.total)/secs)
+			}
+		}
 		// The Transports page differences two of these readings into a
 		// window share, so they are kept next to the live window that
 		// accepted them.
@@ -727,10 +742,13 @@ func (m *topModel) apply(gen int, snap *NodeSnapshot, err error) {
 	m.lastErr = ""
 	m.scaleB.update(seriesPeak(snap.Rate.HistoryBps), now, true)
 	m.windowB.push(snap.Rate.NowBps, now)
+	total1m, total5m := 0.0, 0.0
 	if snap.Traffic != nil {
 		m.scaleT.update(seriesPeak(snap.Traffic.TotalHistoryBps), now, true)
 		m.windowT.push(snap.Traffic.TotalNowBps, now)
+		total1m, total5m = snap.Traffic.TotalAvg1mBps, snap.Traffic.TotalAvg5mBps
 	}
+	m.peaks.observeAverages(now, snap.Rate.Avg1mBps, snap.Rate.Avg5mBps, total1m, total5m)
 	if m.windowHours > 0 {
 		m.windowScaleB.update(seriesPeak(m.windowB.windowFor(m.windowHours, now)), now, true)
 		if snap.Traffic != nil {
@@ -1139,6 +1157,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.liveFamilyBytes = topFamilyBytes{}
 	m.trafficHistory = topTrafficHistory{}
 	m.winRing.reset()
+	m.peaks.reset()
 	for i := range m.winScaleB {
 		m.winScaleB[i].reset()
 		m.winScaleT[i].reset()

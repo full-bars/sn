@@ -151,6 +151,7 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 	// rows and Internals takes the rest.
 	resRows := m.resourceRows() + 2
 	nowRows := topNowRows
+	m.showPeaks = false
 	m.showFamilyRates = false
 	m.showLifetimeTraffic = false
 	if m.hasTraffic() {
@@ -165,6 +166,16 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 		if m.showFamilyRates {
 			nowRows++
 		}
+	}
+	// The peaks block takes three rows from the side column only when the
+	// column has them to spare, so the panels below never lose a figure to it.
+	peakReserve := resRows + m.internalsReserve(cols[1].H, nowRows, resRows)
+	if m.hasExtender() {
+		peakReserve += m.extenderBudget(cols[1].H, nowRows, resRows)
+	}
+	if m.hasTraffic() && m.peaks.watching() && cols[1].H >= nowRows+topPeakRows+peakReserve {
+		m.showPeaks = true
+		nowRows += topPeakRows
 	}
 	withExtender := m.hasExtender()
 	// The Extender box has priority over Internals: whether the extender is up and
@@ -1017,6 +1028,10 @@ func (m *topModel) drawNow(b *tui.Buffer) {
 		byteRow("billable", tr.BillableBytes, tr.LifetimeBillableBytes)
 		byteRow("moved", tr.TotalBytes, tr.LifetimeTotalBytes)
 		y++
+		if m.showPeaks {
+			m.drawPeaks(b, y)
+			y += topPeakRows
+		}
 	} else {
 		row("current", tui.Rate(rates.billable), rateStyle(rates.billable))
 		row("1m avg", tui.Rate(s.Rate.Avg1mBps), tui.Style{})
