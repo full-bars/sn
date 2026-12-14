@@ -1506,6 +1506,7 @@ var helpLines = []string{
 	"r                show or hide the mirrored Remote transfer chart",
 	"s                page 6: one combined IPv4/IPv6 chart or one chart per family",
 	"L                enable lingering for the provider's user",
+	"c                copy the screen to the clipboard",
 	"o                show all providers",
 	"a / i / v        alerts / resource gauges / carriers",
 	"g                list where goroutines are parked",
@@ -1526,15 +1527,32 @@ var helpLines = []string{
 	"ASCII uses symbols for state and activity.",
 }
 
+// helpText is the key reference the ? overlay shows, less the copy line when
+// this run has no clipboard to copy to.
+func (m *topModel) helpText() []string {
+	if m.clip != nil {
+		return helpLines
+	}
+	out := make([]string, 0, len(helpLines))
+	for _, l := range helpLines {
+		if strings.HasPrefix(l, "c ") {
+			continue
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
 // drawHelp draws the key reference centered over whatever is on screen.
 func (m *topModel) drawHelp(b *tui.Buffer) {
 	th := m.theme
+	lines := m.helpText()
 	w := 0
-	for _, l := range helpLines {
+	for _, l := range lines {
 		w = max(w, tui.StringWidth(l))
 	}
 	w += 4
-	h := len(helpLines) + 2
+	h := len(lines) + 2
 	if b.Width() < topHelpMinWidth || b.Height() < h {
 		w, h = min(w, b.Width()), min(h, b.Height())
 	}
@@ -1542,7 +1560,7 @@ func (m *topModel) drawHelp(b *tui.Buffer) {
 	panel := b.Sub(r)
 	panel.Fill(panel.Rect(), ' ', tui.Style{})
 	in := tui.DrawBox(panel, "Keys", th.Frame, th.Border, th.Accent, th.ASCII)
-	for i, l := range helpLines {
+	for i, l := range lines {
 		in.Put(tui.Truncate(" "+l, in.Width(), th.ASCII), 0, i, tui.Style{})
 	}
 }

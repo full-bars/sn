@@ -348,6 +348,10 @@ type topModel struct {
 	lingerFixable bool
 	lingerRev     int
 
+	// clip sends the screen to the clipboard for the c key. It is nil when top
+	// has no terminal to copy from, and c is not offered then.
+	clip *topClipboard
+
 	// extender is the last reading the control socket gave for the current
 	// provider. It is fetched off the UI loop (see wantExtender) and shown only
 	// once a reading, available or not, has arrived for this selection.
@@ -993,6 +997,8 @@ const (
 	// topLingerEnable means the operator confirmed the lingering fix and the
 	// run loop should run it, with the terminal handed over for sudo.
 	topLingerEnable
+	// topCopy asks the loop to send the frame it last drew to the clipboard.
+	topCopy
 	// topRefetch means the selection changed and the new provider should be
 	// asked at once.
 	topRefetch
@@ -1143,6 +1149,13 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			}
 		case 'a':
 			m.panel = "alerts"
+		case 'c':
+			// The loop holds the frame, so the key only asks for the copy.
+			if m.clip == nil {
+				m.setNotice(topNoticeNoClipboard)
+				return topNone
+			}
+			return topCopy
 		case 'i':
 			m.panel = "gauges"
 		case 'l', 'L':

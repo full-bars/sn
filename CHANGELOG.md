@@ -24,6 +24,8 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Added
 
+- **Copy the screen with `c` in `urnet-tools top`.** A local clipboard tool is tried first, then an OSC 52 terminal sequence, then the state-dir copy file, and the footer says which one took the text. The terminal path is reported as sent rather than confirmed.
+
 - **A lingering banner in `urnet-tools top`.** A provider that runs as a systemd user unit with lingering off gets a red banner under the header, and `L` or a click opens a confirmation dialog. Yes runs `loginctl enable-linger`, falls back to sudo with the terminal handed back for the password prompt, and rechecks before it claims success.
 
 - **Reset rows in the `urnet-tools top` menu.** `Reset lifetime traffic` and `Reset unique clients` send the provider's guarded reset commands after an uppercase `R`, and the menu reports the provider's answer. Any other key cancels.

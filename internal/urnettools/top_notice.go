@@ -9,6 +9,9 @@ import (
 // topNoticeFor is how long a one-line message holds the footer row.
 const topNoticeFor = 6 * time.Second
 
+// topNoticeNoClipboard is what c says where there is no terminal to copy from.
+const topNoticeNoClipboard = "No clipboard here: top has no terminal to copy the screen from."
+
 // setNotice shows a one-line message in place of the footer hints for a few
 // seconds, so a result or a refusal is not lost behind the key line.
 func (m *topModel) setNotice(text string) {

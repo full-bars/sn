@@ -298,6 +298,9 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 	lastMouse := m.mouse
 	// A screen is here, so the banner may offer the fix.
 	m.lingerFixable = true
+	// The clipboard shares the screen: the local tools and the terminal
+	// sequence both need it, and the --copy file stays the last resort.
+	m.clip = newTopClipboard(scr)
 	var motionTicker *time.Ticker
 	var motionC <-chan time.Time
 	defer func() {
@@ -380,6 +383,8 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 			switch m.handle(ev) {
 			case topQuit:
 				return nil
+			case topCopy:
+				m.copyFrame(buf)
 			case topLingerEnable:
 				// The terminal is handed to the child for the length of a
 				// password prompt and taken back here. A terminal that did not
