@@ -567,6 +567,7 @@ var controlLiveEffectKeys = map[string]bool{
 	"proxy_url_max":               true,
 	"metrics_proxy_series":        true,
 	"metrics_cache_seconds":       true,
+	"mem_shed":                    true,
 	"proxy_url_refresh":           true,
 	"proxy_dead_cleanup_scope":    true,
 	"proxy_dead_cleanup_interval": true,
@@ -754,6 +755,7 @@ func applyControlLiveDefault(key string) error {
 	case "extender_udp443", "extender_udp4053", "extender_udp53":
 		return nil
 	case "proxy_url_max", "proxy_url_refresh", "proxy_dead_cleanup_scope", "proxy_dead_cleanup_interval", "proxy_self_heal", "metrics_proxy_series", "metrics_cache_seconds":
+	case "proxy_url_max", "proxy_url_refresh", "proxy_dead_cleanup_scope", "proxy_dead_cleanup_interval", "proxy_self_heal", "mem_shed":
 		globalProxyControlState.clear(key)
 		return nil
 	case "tls_hello":
@@ -836,6 +838,10 @@ func validateControlValue(key, value string) error {
 		n, err := strconv.Atoi(value)
 		if err != nil || n < 0 || n > 3600 {
 			return fmt.Errorf("%s: must be 0 to 3600 seconds (got %q)", key, value)
+		}
+	case "mem_shed":
+		if _, ok := parseMemShedMode(value); !ok {
+			return fmt.Errorf("%s: must be off, shadow, or on (got %q)", key, value)
 		}
 	case "proxy_dead_cleanup_scope":
 		switch value {
@@ -1745,6 +1751,7 @@ var applyControlLiveSideEffect = func(key, value string) error {
 	case "metrics_listen":
 		return applyMetricsListenLive()
 	case "proxy_url_max", "proxy_url_refresh", "proxy_dead_cleanup_scope", "proxy_dead_cleanup_interval", "proxy_self_heal", "metrics_proxy_series", "metrics_cache_seconds":
+	case "proxy_url_max", "proxy_url_refresh", "proxy_dead_cleanup_scope", "proxy_dead_cleanup_interval", "proxy_self_heal", "mem_shed":
 		// The running URL fetcher/reaper/cleanup loops re-read these on every
 		// cycle through the P1 resolvers, which check this in-process map
 		// first and the legacy override file second.
