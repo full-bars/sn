@@ -1,6 +1,9 @@
 package urnettools
 
 import (
+	"bufio"
+	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -382,5 +385,120 @@ func TestTopSettingsOmitForcedTheme(t *testing.T) {
 	}
 	if got.Graph != savedGraph {
 		t.Errorf("saved graph = %q, want the pre-existing %q left untouched", got.Graph, savedGraph)
+	}
+}
+
+// The reset rows wait for an uppercase R: Enter only arms the row, and any
+// other key or Esc cancels without a request.
+func TestTopLifetimeResetRequiresConfirmation(t *testing.T) {
+	m, _ := menuModel(t)
+	pressKey(m, 'm')
+	m.menuSel = topMenuResetLifetime
+	pressSpecial(m, tcellui.KeyEnter)
+	if !m.resetLifetimeConfirm {
+		t.Fatal("reset should require confirmation")
+	}
+	if !strings.Contains(m.menuNote, "uppercase R") {
+		t.Fatalf("confirm note = %q", m.menuNote)
+	}
+	pressKey(m, 'r')
+	if m.resetLifetimeConfirm || m.menuNote != "reset cancelled" {
+		t.Fatalf("lowercase confirmation must cancel: %q", m.menuNote)
+	}
+	pressSpecial(m, tcellui.KeyEnter)
+	pressSpecial(m, tcellui.KeyEsc)
+	if m.resetLifetimeConfirm || m.menuNote != "reset cancelled" {
+		t.Fatalf("escape must cancel: %q", m.menuNote)
+	}
+	// Selecting anything else after arming cancels with the arrow keys too.
+	pressSpecial(m, tcellui.KeyEnter)
+	pressSpecial(m, tcellui.KeyDown)
+	if m.resetLifetimeConfirm || m.menuNote != "reset cancelled" {
+		t.Fatalf("an arrow key must cancel: %q", m.menuNote)
+	}
+}
+
+func TestTopCtrlCQuitsDuringResetConfirmation(t *testing.T) {
+	m, _ := menuModel(t)
+	pressKey(m, 'm')
+	m.menuSel = topMenuResetLifetime
+	pressSpecial(m, tcellui.KeyEnter)
+	if !m.resetLifetimeConfirm {
+		t.Fatal("reset should require confirmation")
+	}
+	if eff := pressSpecial(m, tcellui.KeyCtrlC); eff != topQuit || !m.quit {
+		t.Fatalf("Ctrl-C during confirmation must quit: eff=%v quit=%v", eff, m.quit)
+	}
+}
+
+// resetSocketMock answers reset commands on a provider socket and reports the
+// request it received, so the menu's guarded reset path is exercised end to
+// end without a provider.
+func resetSocketMock(t *testing.T, sockPath string) <-chan controlRequest {
+	t.Helper()
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	got := make(chan controlRequest, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		scanner := bufio.NewScanner(conn)
+		if scanner.Scan() {
+			var req controlRequest
+			if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
+				return
+			}
+			got <- req
+			_ = json.NewEncoder(conn).Encode(controlResponse{OK: true})
+		}
+	}()
+	return got
+}
+
+func TestTopResetRowsSendGuardedRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name, cmd, note string
+		sel             int
+	}{
+		{"lifetime", "reset_lifetime_traffic", "lifetime traffic reset", topMenuResetLifetime},
+		{"clients", "reset_unique_clients", "unique clients reset", topMenuResetClients},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _ := menuModel(t)
+			dir := t.TempDir()
+			m.providers[0].StateDir = dir
+			got := resetSocketMock(t, filepath.Join(dir, "provider.sock"))
+			pressKey(m, 'm')
+			m.menuSel = tc.sel
+			pressSpecial(m, tcellui.KeyEnter)
+			pressKey(m, 'R')
+			req := <-got
+			if req.Cmd != tc.cmd || req.Value != "RESET" {
+				t.Fatalf("request = %+v", req)
+			}
+			if m.menuNote != tc.note {
+				t.Fatalf("note = %q", m.menuNote)
+			}
+		})
+	}
+}
+
+// A provider socket that is not there is a definite failure, not an unconfirmed
+// reset, so the note says the reset failed.
+func TestTopResetWithoutASocketFails(t *testing.T) {
+	m, _ := menuModel(t)
+	m.providers[0].StateDir = t.TempDir()
+	pressKey(m, 'm')
+	m.menuSel = topMenuResetClients
+	pressSpecial(m, tcellui.KeyEnter)
+	pressKey(m, 'R')
+	if !strings.HasPrefix(m.menuNote, "reset failed: ") {
+		t.Fatalf("note = %q, want a definite failure", m.menuNote)
 	}
 }

@@ -331,6 +331,9 @@ type topModel struct {
 	menu         bool
 	menuSel      int
 	menuNote     string
+	// resetLifetimeConfirm is set while a reset row waits for uppercase R, so
+	// a stray Enter or arrow key can never clear anything.
+	resetLifetimeConfirm bool
 
 	// extender is the last reading the control socket gave for the current
 	// provider. It is fetched off the UI loop (see wantExtender) and shown only

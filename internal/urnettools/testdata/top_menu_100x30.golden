@@ -6,20 +6,20 @@
 │            │                                                       ││ total    64.1 MiB/s 82M    │
 │       0 B/s┤                                                       ││                            │
 │            │                                                       ││BYTES     session lifetime  │
-│            │⠤⠤⢤⣀⣀            ⣀⣀⣠⠤⠤⠤⠤⣄⣀⣀            ⣀⣀⣠⠤⠖⠦⠤⣄⣀⣀      ││ billable     45G     256T  │
-│    40 MiB/s┤    ⠈⠉⠉⠙⠒⠒⠒⠒⠒╭ Menu ──────────────────────────────────────╮oved        90G        -  │
-╰ Cube-root scale  ◆ peak ─│▸ Theme             ◂ default ▸             │                          │
-╭ Total traffic, 10m ──────│  Graph style       ◂ braille ▸             │ients   212               │
-│    60 MiB/s┤   ⣀⣀⣠⠤⠤⠤⠖⠒⠒⠲│  Proxy afterglow   ◂ 5 s ▸                 │ssions  200 pqe / 12 cl   │
-│            │⠚⠉⠉⠁         │  Dot motion        ◂ pulse ▸               │essure  ██▊░░░░░░░░░░ 0.21│
-│            │             │  Heatmap style     ◂ Glow ▸                │                          │
-│       0 B/s┤             │  Capability scan   ◂ press Enter ▸         │                          │
-│            │             │                                            │                          │
-│            │⠤⢤⣀⣀⡀        │  ok warn bad accent graph dim              │──────────────────────────╯
-│    60 MiB/s┤    ⠉⠉⠙⠒⠒⠒⠦⠤⠖│                                            │esources ─────────────────╮
-╰ Cube-root scale  ◆ peak ─│ ↑↓ select   ←→ change   Esc close          │ap  ████▌░░░░░ 1.8/4.0 GiB│
-╭ Proxies ─────────────────╰────────────────────────────────────────────╯s   ░░░░░░░░░░░░ 310/65536│
-│up         ████████████████████████████████████████████████████▎░ 58││rss   2.1 GiB               │
+│            │⠤⠤⢤⣀⣀        ╭ Menu ──────────────────────────────────────╮illable     45G     256T  │
+│    40 MiB/s┤    ⠈⠉⠉⠙⠒⠒⠒⠒⠒│▸ Theme             ◂ default ▸             │oved        90G        -  │
+╰ Cube-root scale  ◆ peak ─│  Graph style       ◂ braille ▸             │                          │
+╭ Total traffic, 10m ──────│  Proxy afterglow   ◂ 5 s ▸                 │ients   212               │
+│    60 MiB/s┤   ⣀⣀⣠⠤⠤⠤⠖⠒⠒⠲│  Dot motion        ◂ pulse ▸               │ssions  200 pqe / 12 cl   │
+│            │⠚⠉⠉⠁         │  Heatmap style     ◂ Glow ▸                │essure  ██▊░░░░░░░░░░ 0.21│
+│            │             │  Capability scan   ◂ press Enter ▸         │                          │
+│       0 B/s┤             │  Reset lifetime traffic ◂ confirm ▸        │                          │
+│            │             │  Reset unique clients ◂ confirm ▸          │                          │
+│            │⠤⢤⣀⣀⡀        │                                            │──────────────────────────╯
+│    60 MiB/s┤    ⠉⠉⠙⠒⠒⠒⠦⠤⠖│  ok warn bad accent graph dim              │esources ─────────────────╮
+╰ Cube-root scale  ◆ peak ─│                                            │ap  ████▌░░░░░ 1.8/4.0 GiB│
+╭ Proxies ─────────────────│ ↑↓ select   ←→ change   Esc close          │s   ░░░░░░░░░░░░ 310/65536│
+│up         ███████████████╰────────────────────────────────────────────╯s   2.1 GiB               │
 │dropped    █▉░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 2││gor   1204                  │
 │connecting ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0│╰────────────────────────────╯
 │dead       ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0│
