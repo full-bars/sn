@@ -345,3 +345,187 @@ func TestProxyRegistrySetSeedAppliesToNewEntries(t *testing.T) {
 		t.Fatalf("seeded contract_used_egress = %d, want 60", got)
 	}
 }
+
+func TestProxyBandwidthLocalBytesAndLanesAfterSeedAndCatchUp(t *testing.T) {
+	registry := NewRegistry()
+	registry.SetSeed(func(index int) ProxySeed {
+		return ProxySeed{
+			BillableRx: 600,
+			BillableTx: 400,
+			TotalRx:    2000,
+			TotalTx:    1000,
+		}
+	})
+
+	bw := registry.Register(1)
+
+	// Right after seeding, cumulative counters carry the seed while local bytes are zero.
+	if bRx, bTx, tRx, tTx := bw.LocalBytes(); bRx != 0 || bTx != 0 || tRx != 0 || tTx != 0 {
+		t.Fatalf("LocalBytes after seed = (%d, %d, %d, %d), want (0, 0, 0, 0)", bRx, bTx, tRx, tTx)
+	}
+	if lanes := bw.LocalTrafficLanes(); lanes != (TrafficLanes{}) {
+		t.Fatalf("LocalTrafficLanes after seed = %+v, want zero", lanes)
+	}
+
+	// Process-local traffic (including IPv6) shows up in LocalBytes and LocalTrafficLanes.
+	bw.BillableRx.Add(150)
+	bw.BillableTx.Add(50)
+	bw.WithTrafficUpdate(func() {
+		bw.TotalRx.Add(500)
+		bw.TotalRxV6.Add(120)
+		bw.TotalTx.Add(300)
+		bw.TotalTxV6.Add(80)
+	})
+	if bRx, bTx, tRx, tTx := bw.LocalBytes(); bRx != 150 || bTx != 50 || tRx != 500 || tTx != 300 {
+		t.Fatalf("LocalBytes after local traffic = (%d, %d, %d, %d), want (150, 50, 500, 300)", bRx, bTx, tRx, tTx)
+	}
+	wantLanes := TrafficLanes{
+		BillableRx: 150,
+		BillableTx: 50,
+		TotalRx:    500,
+		TotalTx:    300,
+		TotalRxV6:  120,
+		TotalTxV6:  80,
+	}
+	if lanes := bw.LocalTrafficLanes(); lanes != wantLanes {
+		t.Fatalf("LocalTrafficLanes after local traffic = %+v, want %+v", lanes, wantLanes)
+	}
+
+	// A hot-swap catch-up adds inherited bytes to the raw counters and records
+	// them as inherited: cumulative counters rise while local figures stay flat.
+	bw.WithTrafficUpdate(func() {
+		bw.BillableRx.Add(5000)
+		bw.BillableTx.Add(2000)
+		bw.TotalRx.Add(20000)
+		bw.TotalTx.Add(10000)
+		bw.RecordInherited(5000, 2000, 20000, 10000)
+	})
+	if bw.BillableRx.Load() != 5750 || bw.TotalRx.Load() != 22500 {
+		t.Fatalf("raw cumulative counters = billable_rx %d total_rx %d, want 5750 / 22500",
+			bw.BillableRx.Load(), bw.TotalRx.Load())
+	}
+	if bRx, bTx, tRx, tTx := bw.LocalBytes(); bRx != 150 || bTx != 50 || tRx != 500 || tTx != 300 {
+		t.Fatalf("LocalBytes after catch-up = (%d, %d, %d, %d), want (150, 50, 500, 300)", bRx, bTx, tRx, tTx)
+	}
+	if lanes := bw.LocalTrafficLanes(); lanes != wantLanes {
+		t.Fatalf("LocalTrafficLanes after catch-up = %+v, want %+v", lanes, wantLanes)
+	}
+
+	// Detached Snapshot keeps inherited offsets so LocalBytes matches the live entry.
+	snap := bw.Snapshot()
+	if bRx, bTx, tRx, tTx := snap.LocalBytes(); bRx != 150 || bTx != 50 || tRx != 500 || tTx != 300 {
+		t.Fatalf("Snapshot.LocalBytes = (%d, %d, %d, %d), want (150, 50, 500, 300)", bRx, bTx, tRx, tTx)
+	}
+
+	// Genuine traffic after catch-up continues to count normally.
+	bw.BillableRx.Add(25)
+	bw.TotalTx.Add(75)
+	if bRx, bTx, tRx, tTx := bw.LocalBytes(); bRx != 175 || bTx != 50 || tRx != 500 || tTx != 375 {
+		t.Fatalf("LocalBytes after post-catch-up traffic = (%d, %d, %d, %d), want (175, 50, 500, 375)", bRx, bTx, tRx, tTx)
+	}
+}
+
+func TestProxyBandwidthLocalBytesFloorsAtZero(t *testing.T) {
+	var nilBW *ProxyBandwidth
+	nilBW.RecordInherited(1, 2, 3, 4)
+	if bRx, bTx, tRx, tTx := nilBW.LocalBytes(); bRx != 0 || bTx != 0 || tRx != 0 || tTx != 0 {
+		t.Fatalf("nil LocalBytes = (%d, %d, %d, %d), want all zero", bRx, bTx, tRx, tTx)
+	}
+	if lanes := nilBW.LocalTrafficLanes(); lanes != (TrafficLanes{}) {
+		t.Fatalf("nil LocalTrafficLanes = %+v, want zero", lanes)
+	}
+
+	bw := &ProxyBandwidth{}
+	bw.BillableRx.Store(10)
+	bw.BillableTx.Store(20)
+	bw.TotalRx.Store(30)
+	bw.TotalTx.Store(40)
+	bw.RecordInherited(100, 200, 300, 400)
+
+	if bRx, bTx, tRx, tTx := bw.LocalBytes(); bRx != 0 || bTx != 0 || tRx != 0 || tTx != 0 {
+		t.Fatalf("LocalBytes below inherited = (%d, %d, %d, %d), want all zero", bRx, bTx, tRx, tTx)
+	}
+	if lanes := bw.LocalTrafficLanes(); lanes != (TrafficLanes{}) {
+		t.Fatalf("LocalTrafficLanes below inherited = %+v, want zero", lanes)
+	}
+}
+
+func TestProxyBandwidthLocalBytesConcurrent(t *testing.T) {
+	bw := &ProxyBandwidth{}
+	const (
+		catchUpIters = 200
+		localIters   = 200
+		readers      = 4
+	)
+
+	var wg sync.WaitGroup
+	done := make(chan struct{})
+
+	// Writer 1: repeated catch-up jumps that must never appear in LocalBytes.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < catchUpIters; i++ {
+			bw.WithTrafficUpdate(func() {
+				bw.BillableRx.Add(1000)
+				bw.BillableTx.Add(1000)
+				bw.TotalRx.Add(5000)
+				bw.TotalTx.Add(5000)
+				bw.RecordInherited(1000, 1000, 5000, 5000)
+			})
+		}
+	}()
+
+	// Writer 2: genuine local traffic (total 200 bytes per lane).
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < localIters; i++ {
+			bw.BillableRx.Add(1)
+			bw.BillableTx.Add(1)
+			bw.TotalRx.Add(1)
+			bw.TotalTx.Add(1)
+		}
+	}()
+
+	var readWG sync.WaitGroup
+	for r := 0; r < readers; r++ {
+		readWG.Add(1)
+		go func() {
+			defer readWG.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					bRx, bTx, tRx, tTx := bw.LocalBytes()
+					if bRx > localIters || bTx > localIters || tRx > localIters || tTx > localIters {
+						t.Errorf("LocalBytes observed inherited jump: (%d, %d, %d, %d) > %d",
+							bRx, bTx, tRx, tTx, localIters)
+						return
+					}
+					lanes := bw.LocalTrafficLanes()
+					if lanes.BillableRx > localIters || lanes.BillableTx > localIters ||
+						lanes.TotalRx > localIters || lanes.TotalTx > localIters {
+						t.Errorf("LocalTrafficLanes observed inherited jump: %+v > %d", lanes, localIters)
+						return
+					}
+					sbRx, sbTx, stRx, stTx := bw.Snapshot().LocalBytes()
+					if sbRx > localIters || sbTx > localIters || stRx > localIters || stTx > localIters {
+						t.Errorf("Snapshot.LocalBytes observed inherited jump: (%d, %d, %d, %d) > %d",
+							sbRx, sbTx, stRx, stTx, localIters)
+						return
+					}
+				}
+			}
+		}()
+	}
+
+	wg.Wait()
+	close(done)
+	readWG.Wait()
+
+	if bRx, bTx, tRx, tTx := bw.LocalBytes(); bRx != localIters || bTx != localIters || tRx != localIters || tTx != localIters {
+		t.Fatalf("final LocalBytes = (%d, %d, %d, %d), want all %d", bRx, bTx, tRx, tTx, localIters)
+	}
+}

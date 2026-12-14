@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -341,5 +342,115 @@ func TestMinerSnapshotLifetimeTrafficSinceIsOptional(t *testing.T) {
 				t.Fatalf("wire field present = %v for approx = %v: %s", has, c.approx, body)
 			}
 		})
+	}
+}
+
+func TestSnapshotSessionIgnoresHotswapCatchUp(t *testing.T) {
+	t.Setenv("URNETWORK_STATE_DIR", t.TempDir())
+	resetControlRuntimeForTest()
+	t.Cleanup(resetControlRuntimeForTest)
+
+	parent := newTestMetricsCounterStore(t)
+	parent.setProxy(1, minerMetricsProxyCounters{
+		BillableRx: 600,
+		BillableTx: 400,
+		TotalRx:    2000,
+		TotalTx:    1000,
+	})
+	if err := parent.store.flush(); err != nil {
+		t.Fatalf("initial parent flush: %v", err)
+	}
+
+	store := swapMetricsCounterStore(t, parent.path)
+	if err := store.restore(); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+
+	registry := bandwidth.NewRegistry()
+	controlRuntime.setBandwidthRegistry(registry)
+	bw := registry.Register(1)
+	if bw.BillableRx.Load() != 600 || bw.TotalRx.Load() != 2000 {
+		t.Fatalf("seeded counters = billable_rx %d total_rx %d, want 600 / 2000",
+			bw.BillableRx.Load(), bw.TotalRx.Load())
+	}
+
+	now := time.Unix(1_800_000_000, 0).UTC()
+
+	// Tick 1: baseline.
+	controlRuntime.sampleTraffic(now)
+
+	// Tick 2: genuine traffic handled by this process.
+	bw.BillableRx.Add(150)
+	bw.BillableTx.Add(50)
+	bw.TotalRx.Add(500)
+	bw.TotalTx.Add(300)
+	now = now.Add(time.Second)
+	controlRuntime.sampleTraffic(now)
+
+	// Tick 3: retiring parent flushes its final drain window and the successor catches up.
+	parent.advance(time.Second)
+	parent.setProxy(1, minerMetricsProxyCounters{
+		BillableRx: 5600,
+		BillableTx: 2400,
+		TotalRx:    22000,
+		TotalTx:    11000,
+	})
+	if err := parent.store.flush(); err != nil {
+		t.Fatalf("parent final flush: %v", err)
+	}
+	if err := store.catchUp(); err != nil {
+		t.Fatalf("catchUp: %v", err)
+	}
+	if bw.BillableRx.Load() != 5750 || bw.TotalRx.Load() != 22500 {
+		t.Fatalf("catch-up did not raise raw counters: billable_rx=%d total_rx=%d",
+			bw.BillableRx.Load(), bw.TotalRx.Load())
+	}
+	now = now.Add(time.Second)
+	controlRuntime.sampleTraffic(now)
+
+	// Tick 4: genuine traffic after catch-up must continue to count normally.
+	bw.BillableRx.Add(25)
+	bw.TotalTx.Add(75)
+	now = now.Add(time.Second)
+	controlRuntime.sampleTraffic(now)
+
+	snap, err := buildMinerSnapshot()
+	if err != nil {
+		t.Fatalf("buildMinerSnapshot: %v", err)
+	}
+	if snap.Traffic == nil || snap.Traffic.Directions == nil {
+		t.Fatalf("snapshot missing traffic or directions: %+v", snap.Traffic)
+	}
+
+	// Cumulative snapshot totals stay cumulative (seed + catch-up + local).
+	// Billable: (600+150+5000+25) + (400+50+2000) = 5775 + 2450 = 8225.
+	// Total: (2000+500+20000) + (1000+300+10000+75) = 22500 + 11375 = 33875.
+	if snap.Traffic.BillableBytes != 8225 || snap.Traffic.TotalBytes != 33875 {
+		t.Fatalf("cumulative snapshot totals = %d billable / %d total, want 8225 / 33875",
+			snap.Traffic.BillableBytes, snap.Traffic.TotalBytes)
+	}
+
+	// Rate and direction samplers must record 0 on the catch-up tick (index 1)
+	// while preserving genuine traffic before and after it.
+	wantBillableHistory := []float64{200, 0, 25}
+	if !reflect.DeepEqual(snap.Rate.HistoryBps, wantBillableHistory) {
+		t.Fatalf("billable rate history = %v, want %v", snap.Rate.HistoryBps, wantBillableHistory)
+	}
+	wantTotalHistory := []float64{800, 0, 75}
+	if !reflect.DeepEqual(snap.Traffic.TotalHistoryBps, wantTotalHistory) {
+		t.Fatalf("total rate history = %v, want %v", snap.Traffic.TotalHistoryBps, wantTotalHistory)
+	}
+	d := snap.Traffic.Directions
+	wantBillableRx := []float64{150, 0, 25}
+	wantBillableTx := []float64{50, 0, 0}
+	wantTotalRx := []float64{500, 0, 0}
+	wantTotalTx := []float64{300, 0, 75}
+	if !reflect.DeepEqual(d.BillableRx.HistoryBps, wantBillableRx) ||
+		!reflect.DeepEqual(d.BillableTx.HistoryBps, wantBillableTx) ||
+		!reflect.DeepEqual(d.TotalRx.HistoryBps, wantTotalRx) ||
+		!reflect.DeepEqual(d.TotalTx.HistoryBps, wantTotalTx) {
+		t.Fatalf("direction history billable_rx=%v billable_tx=%v total_rx=%v total_tx=%v, want %v / %v / %v / %v",
+			d.BillableRx.HistoryBps, d.BillableTx.HistoryBps, d.TotalRx.HistoryBps, d.TotalTx.HistoryBps,
+			wantBillableRx, wantBillableTx, wantTotalRx, wantTotalTx)
 	}
 }
