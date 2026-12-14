@@ -1,30 +1,30 @@
- urnet-╭ Keys ─────────────────────────────────────────────────────────────────────────────╮6:04:31
- [1 Ove│ q, Esc, Ctrl-C   quit                                                             │
-╭ Billa│ Tab, Shift-Tab   next or previous provider                                        │───────╮
-│    40│ ]  [             next or previous page   1 - 9   go to a page                     │ 1m    │
-│      │ p                show or hide page tabs                                           │41M    │
-│      │ +  -             change refresh interval, down to 100ms                           │82M    │
-│      │ w                zoom the graphs to the last 15 seconds                           │       │
-│      │ u                switch units between GiB (binary) and GB (decimal)               │etime  │
-│      │ m                menu: color theme and graph style                                │ 256T  │
-│    40│ S                start a UDP and IPv6 capability scan on the selected provider    │    -  │
-╰ Cube-│ M                mouse on/off (Shift+drag selects text in most terminals)         │       │
-╭ Total│ t                cycle graph history: 10m, 1h, 24h                                │       │
-│    60│ o                show all providers                                               │2 cl   │
-│      │ a / i / v        alerts / resource gauges / carriers                              │░░ 0.21│
-│      │ g                list where goroutines are parked                                 │       │
-│      │ h                toggle Proxies heatmap between health and IPv6                   │       │
-│      │ Transports page  share of the window's traffic by transport (H3, H1, H1+, WhoDis) │       │
-│      │ billable, moved  billable bytes versus every socket byte moved                    │───────╯
-│    60│ ?                show or hide this help                                           │───────╮
-╰ Cube-│ The page tabs need a 20 row terminal. Smaller screens keep the compact view.      │4.0 GiB│
-╭ Proxi│ Grid state: up green (UDP ok bright, unch mid, no UDP lime), dead slate.          │0/65536│
-│up    │ Connecting/dropped blue, parked dim. Green brightness is throughput.              │       │
-│droppe│ IPv6 layer (h): yes+UDP blue, unch mid blue, no UDP lime, no gray, unk navy.      │       │
-│connec│ A bright dot fades after recent traffic. proxy.afterglow_seconds sets the time.   │───────╯
-│dead  │ One dot is one proxy. A cell has upper and lower dots.                            │
-╰──────│ Groups show the worst state. Hover or click for addresses.                        │
-╭ Event│ Mono uses blocks. Colorblind uses blocks and the worst state style.               │
-│3d ago│ Colorblind uses bold and dim. Hover for each state.                               │
-╰──────│ ASCII uses symbols for state and activity.                                        │
- q quit╰───────────────────────────────────────────────────────────────────────────────────╯
+ ╭ Keys ─────────────────────────────────────────────────────────────────────────────────────────╮1
+ │ q, Esc, Ctrl-C   quit                                                                         │
+╭│ Tab, Shift-Tab   next or previous provider                                                    │─╮
+││ ]  [             next or previous page   1 - 9   go to a page                                 │ │
+││ p                show or hide page tabs                                                       │ │
+││ +  -             change refresh interval, down to 100ms                                       │ │
+││ w                zoom the graphs to the last 15 seconds                                       │ │
+││ u                switch units between GiB (binary) and GB (decimal)                           │ │
+││ m                menu: color theme and graph style                                            │ │
+││ S                start a UDP and IPv6 capability scan on the selected provider                │ │
+╰│ M                mouse on/off (Shift+drag selects text in most terminals)                     │ │
+╭│ t                cycle graph history: 10m, 1h, 24h                                            │ │
+││ o                show all providers                                                           │ │
+││ a / i / v        alerts / resource gauges / carriers                                          │1│
+││ g                list where goroutines are parked                                             │ │
+││ h                toggle Proxies heatmap between health and IPv6                               │ │
+││ Transports page  share of the window's traffic by transport (H3, H1, H1+, WhoDis)             │ │
+││ b                bytes page: session, lifetime, proxy counter sums, moved counts socket bytes │─╯
+││ billable, moved  billable bytes versus every socket byte moved                                │─╮
+╰│ ?                show or hide this help                                                       │B│
+╭│ The page tabs need a 20 row terminal. Smaller screens keep the compact view.                  │6│
+││ Grid state: up green (UDP ok bright, unch mid, no UDP lime), dead slate.                      │ │
+││ Connecting/dropped blue, parked dim. Green brightness is throughput.                          │ │
+││ IPv6 layer (h): yes+UDP blue, unch mid blue, no UDP lime, no gray, unk navy.                  │─╯
+││ A bright dot fades after recent traffic. proxy.afterglow_seconds sets the time.               │
+╰│ One dot is one proxy. A cell has upper and lower dots.                                        │
+╭│ Groups show the worst state. Hover or click for addresses.                                    │
+││ Mono uses blocks. Colorblind uses blocks and the worst state style.                           │
+╰│ Colorblind uses bold and dim. Hover for each state.                                           │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────╯

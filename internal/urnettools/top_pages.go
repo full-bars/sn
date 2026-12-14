@@ -45,6 +45,7 @@ type topPage struct {
 var topPages = []topPage{
 	{id: "overview", title: "Overview", available: func(*topModel, tui.Rect) bool { return true }, draw: (*topModel).drawDashboard},
 	{id: "transports", title: "Transports", available: func(*topModel, tui.Rect) bool { return true }, draw: (*topModel).drawTransportsPage},
+	{id: "bytes", title: "Bytes", available: func(m *topModel, _ tui.Rect) bool { return m.hasTraffic() }, draw: (*topModel).drawBytesPage},
 }
 
 // pageIndex is the selected page's table index, clamped to the table.

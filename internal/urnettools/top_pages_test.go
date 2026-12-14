@@ -33,7 +33,7 @@ func TestTopDashboardDrawsThePageStrip(t *testing.T) {
 	if m.contentRect.Y != 2 || m.contentRect.H != 37 {
 		t.Fatalf("content rect = %+v, want the band under the strip at y=2 h=37", m.contentRect)
 	}
-	for _, label := range []string{"[1 Overview]", "[2 Transports]", "[/] page", "p tabs"} {
+	for _, label := range []string{"[1 Overview]", "[2 Transports]", "[3 Bytes]", "[/] page", "p tabs"} {
 		if !strings.Contains(text, label) {
 			t.Fatalf("the dashboard frame is missing %q:\n%s", label, text)
 		}
@@ -52,11 +52,15 @@ func TestTopPageKeysSwitchPages(t *testing.T) {
 		t.Fatalf("] selected %q", got)
 	}
 	pressRune(m, ']')
+	if got := m.selectedPage().id; got != "bytes" {
+		t.Fatalf("the second ] selected %q", got)
+	}
+	pressRune(m, ']')
 	if got := m.selectedPage().id; got != "overview" {
 		t.Fatalf("] did not wrap, selected %q", got)
 	}
 	pressRune(m, '[')
-	if got := m.selectedPage().id; got != "transports" {
+	if got := m.selectedPage().id; got != "bytes" {
 		t.Fatalf("[ selected %q", got)
 	}
 	pressRune(m, '1')
@@ -67,10 +71,14 @@ func TestTopPageKeysSwitchPages(t *testing.T) {
 	if got := m.selectedPage().id; got != "transports" {
 		t.Fatalf("2 selected %q", got)
 	}
+	pressRune(m, '3')
+	if got := m.selectedPage().id; got != "bytes" {
+		t.Fatalf("3 selected %q", got)
+	}
 	// The page keys belong to the overview, the help and the menu.
 	m.help = true
 	pressRune(m, '1')
-	if got := m.selectedPage().id; got != "transports" {
+	if got := m.selectedPage().id; got != "bytes" {
 		t.Fatalf("a page key acted with help open, selected %q", got)
 	}
 	m.help = false

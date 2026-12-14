@@ -1036,6 +1036,10 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			default:
 				m.windowHours = 0
 			}
+		case 'b':
+			if m.pageKeysActive() {
+				m.selectPageID("bytes")
+			}
 		case 'o':
 			if len(m.providers) > 1 {
 				m.overview, m.overviewSel = true, m.cur

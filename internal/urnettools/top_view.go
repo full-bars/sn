@@ -1420,6 +1420,7 @@ var helpLines = []string{
 	"g                list where goroutines are parked",
 	"h                toggle Proxies heatmap between health and IPv6",
 	"Transports page  share of the window's traffic by transport (H3, H1, H1+, WhoDis)",
+	"b                bytes page: session, lifetime, proxy counter sums, moved counts socket bytes",
 	"billable, moved  billable bytes versus every socket byte moved",
 	"?                show or hide this help",
 	"The page tabs need a 20 row terminal. Smaller screens keep the compact view.",
