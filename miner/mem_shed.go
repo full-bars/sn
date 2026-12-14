@@ -130,6 +130,9 @@ type memShedState struct {
 	LastStepCount   int     `json:"last_step_count"`
 	LastStepFrac    float64 `json:"last_step_frac"`
 	LastStepRunning int     `json:"last_step_running"`
+	// Shadow is true when this state was built while not acting (shadow mode),
+	// so switching to mode on resets it instead of applying a virtual cap.
+	Shadow bool `json:"shadow,omitempty"`
 }
 
 type memShedInput struct {
@@ -152,6 +155,9 @@ type memShedAction struct {
 // clock, no file and no global, so the rules can be tested with fixed inputs.
 func memShedDecide(st *memShedState, in memShedInput) memShedAction {
 	now := in.Now
+	if in.Acting && st.Shadow {
+		*st = memShedState{}
+	}
 	if st.Cap > 0 && !st.ExpiresAt.IsZero() && !now.Before(st.ExpiresAt) {
 		*st = memShedState{}
 		return memShedAction{Kind: "expire", Reason: "the cap reached its 24 hour hold"}
@@ -231,6 +237,7 @@ func memShedDecide(st *memShedState, in memShedInput) memShedAction {
 		st.ExpiresAt = now.Add(memShedHold)
 		st.LastStep = now
 		st.LastStepCount, st.LastStepFrac, st.LastStepRunning = step, in.LiveFrac, level
+		st.Shadow = !in.Acting
 		st.Steps = append(st.Steps, memShedStep{At: now, Count: step})
 		return memShedAction{Kind: "shed", Cap: st.Cap, Step: step}
 	}
@@ -284,6 +291,13 @@ func memShedSaveLocked() {
 	_ = oomWriteJSON(p, &memShedLive)
 }
 
+func memShedResetShadowLocked() {
+	if memShedLive.Shadow {
+		memShedLive = memShedState{}
+		memShedSaveLocked()
+	}
+}
+
 // activeMemShedCap is the standing cap for the launch and reload paths: only in
 // mode on, and only until it expires. Shadow mode never returns one.
 func activeMemShedCap(now time.Time) (int, bool) {
@@ -293,6 +307,7 @@ func activeMemShedCap(now time.Time) (int, bool) {
 	memShedMu.Lock()
 	defer memShedMu.Unlock()
 	memShedLoadLocked()
+	memShedResetShadowLocked()
 	if memShedLive.Cap <= 0 || (!memShedLive.ExpiresAt.IsZero() && !now.Before(memShedLive.ExpiresAt)) {
 		return 0, false
 	}
@@ -310,6 +325,9 @@ func memShedTick(now time.Time, hostSignal bool, running func() int) {
 	frac := liveHeapFrac()
 	memShedMu.Lock()
 	memShedLoadLocked()
+	if mode == memShedOn {
+		memShedResetShadowLocked()
+	}
 	idle := memShedLive.Cap == 0 && memShedLive.OverSince.IsZero() && !(frac >= 1.0 && hostSignal)
 	memShedMu.Unlock()
 	if idle {
