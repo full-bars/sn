@@ -97,6 +97,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Changed
 
+- **The connect library counts carried traffic and handshake stages per transport** (connect pin). It counts frames and bytes for each carrier (H1, H1+, H3 streams and H3 datagrams), upgrade outcomes with their retry waits and the handshake stages. A takeover no longer counts as an H3 drop, and an H1+ batch that fails midway counts the payload it already wrote. The miner does not report these counters yet.
 - **The `moved` figure says what it counts, and the lifetime totals say when they began.** `moved` is every byte on the provider's sockets, including forwarded and control traffic, so it is expected to be larger than billable. `urnet-tools status` prints lifetime moved on its `moved` row and, when the store recorded an exact start, the date the totals began. The snapshot reply carries that date as `traffic.lifetime_traffic_since`.
 
 - **A usage error names the missing flags** and prints the one usage line instead of every form of the command.
