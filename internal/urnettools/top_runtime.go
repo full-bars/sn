@@ -64,6 +64,16 @@ type topScale struct {
 // update folds in the current peak of the series and returns the axis top to
 // use, zero when there is nothing to scale to.
 func (s *topScale) update(peak float64, now time.Time, binary bool) float64 {
+	return s.updateHold(peak, now, binary, topScaleHold)
+}
+
+// updateHold is update with the hold time named by the caller: a graph window
+// shorter than topScaleHold holds its axis only as long as its own span, since
+// no peak can outlive the window it was drawn in.
+func (s *topScale) updateHold(peak float64, now time.Time, binary bool, hold time.Duration) float64 {
+	if hold <= 0 {
+		hold = topScaleHold
+	}
 	want := tui.NiceCeil(peak*topScaleHeadroom, binary)
 	switch {
 	case peak > s.top:
@@ -73,7 +83,7 @@ func (s *topScale) update(peak float64, now time.Time, binary bool) float64 {
 	case want <= s.top*topScaleLowFrac:
 		if s.lowSince.IsZero() {
 			s.lowSince = now
-		} else if now.Sub(s.lowSince) >= topScaleHold {
+		} else if now.Sub(s.lowSince) >= hold {
 			s.top, s.lowSince = want, time.Time{}
 		}
 	default:

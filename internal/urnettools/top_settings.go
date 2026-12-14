@@ -22,6 +22,7 @@ import (
 type topSettings struct {
 	Theme                 string       // a tui.ThemeNames entry, or "" for the environment's choice
 	Graph                 string       // a tui.GraphSymbolNames entry, or "" for braille
+	GraphWindow           string       // a topGraphWindowNames entry, or "" for the default level
 	ProxyAfterglowSeconds int          // 0 selects the default
 	ProxyMotion           string       // empty selects pulse
 	ProxyHeatmapStyle     heatmapStyle // zero selects Glow
@@ -78,6 +79,10 @@ func loadTopSettings(path string) topSettings {
 			}
 		case key == "proxy.heatmap_style":
 			s.ProxyHeatmapStyle = parseHeatmapStyle(val)
+		case key == "graph.window":
+			if _, ok := topGraphWindowIndex(val); ok {
+				s.GraphWindow = val
+			}
 		case key == "proxy.afterglow_seconds":
 			if v, err := strconv.Atoi(val); err == nil && v >= 1 && v <= 60 {
 				s.ProxyAfterglowSeconds = v
@@ -166,6 +171,11 @@ func saveTopSettings(path string, s topSettings) error {
 	}
 	if werr == nil {
 		if _, err := fmt.Fprintf(tmp, "graph = %s\n", s.Graph); err != nil {
+			werr = err
+		}
+	}
+	if werr == nil && s.GraphWindow != "" {
+		if _, err := fmt.Fprintf(tmp, "graph.window = %s\n", s.GraphWindow); err != nil {
 			werr = err
 		}
 	}

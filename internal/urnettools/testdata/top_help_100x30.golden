@@ -4,7 +4,7 @@
 ││ ]  [             next or previous page   1 - 9   go to a page                                 │ │
 ││ p                show or hide page tabs                                                       │ │
 ││ +  -             change refresh interval, down to 100ms                                       │ │
-││ w                zoom the graphs to the last 15 seconds                                       │ │
+││ w  W             graph time scale: 10s, 1m, 5m, 15m   z  live zoom 15s                        │ │
 ││ u                switch units between GiB (binary) and GB (decimal)                           │ │
 ││ m                menu: color theme and graph style                                            │ │
 ││ S                start a UDP and IPv6 capability scan on the selected provider                │ │

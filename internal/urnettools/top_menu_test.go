@@ -53,19 +53,20 @@ func TestTopMenuStillQuitsWithQAndCtrlC(t *testing.T) {
 	}
 }
 
-// The menu owns the keyboard while it is open: a stray w or g must not toggle
-// the screen behind it.
+// The menu owns the keyboard while it is open: a stray w, W or z must not
+// change the graph behind it.
 func TestTopMenuSwallowsOtherKeys(t *testing.T) {
 	m, _ := menuModel(t)
 	m.rt.gOK = true
 	m.rt.ok = true
+	level := m.winLevel
 	pressKey(m, 'm')
-	for _, r := range []rune{'w', 'g', '?', '+', '-'} {
+	for _, r := range []rune{'w', 'W', 'z', 'g', '?', '+', '-'} {
 		pressKey(m, r)
 	}
 	pressSpecial(m, tcellui.KeyTab)
-	if m.zoomOn || m.rt.showing || m.help || m.interval != topDefaultInterval || m.cur != 0 {
-		t.Fatalf("keys leaked through the menu: zoom=%v goroutines=%v help=%v interval=%v", m.zoomOn, m.rt.showing, m.help, m.interval)
+	if m.winLevel != level || m.zoomOn || m.rt.showing || m.help || m.interval != topDefaultInterval || m.cur != 0 {
+		t.Fatalf("keys leaked through the menu: level=%d zoom=%v goroutines=%v help=%v interval=%v", m.winLevel, m.zoomOn, m.rt.showing, m.help, m.interval)
 	}
 }
 

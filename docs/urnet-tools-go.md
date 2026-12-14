@@ -130,6 +130,8 @@ Press `]` or `[`, or `PageDown` and `PageUp`, to move between pages. A number ke
 
 Page 1's throughput graphs draw as a mirrored cube-root trace, so a short burst does not flatten the rest of the window. The legend in the box border names the cube-root scale and marks the peak. The axis stays steady while the peak holds, and it comes back down only after the peak has stayed low for a while.
 
+Press `w` and `W` to step the graph time scale through `10s`, `1m`, `5m` and `15m`. The scale starts at `1m`, and every level fills the plot from edge to edge whatever the terminal width and the refresh rate. A young window grows in from the right and its title says how much it covers, such as `Billable, 15m (collecting 37s)`, so the graph never claims a span it does not have. The footer names the level (`w zoom 1m`), a click on a graph title steps it on, and the choice is saved as `graph.window` in `top.conf`. The older live zoom, the last 15 seconds at the poll rate, moved to `z` and `Z`.
+
 Page 2 draws the share of the window's traffic that each transport carried, in the shape of the client app's transport bar:
 
 ```

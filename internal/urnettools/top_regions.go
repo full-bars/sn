@@ -48,7 +48,7 @@ func (m *topModel) footerHints() []topFooterHint {
 	}
 	hints = append(hints, topFooterHint{"footer:help", "? help"}, topFooterHint{"footer:menu", "m menu"})
 	if m.trafficOK {
-		hints = append(hints, topFooterHint{"footer:zoom", "w zoom"})
+		hints = append(hints, topFooterHint{"footer:zoom", "w zoom " + topGraphWindowNames[m.winLevel]})
 	}
 	if m.rt.ok && m.rt.gOK && m.hasInternals() {
 		hints = append(hints, topFooterHint{"footer:goroutines", "g goroutines"})

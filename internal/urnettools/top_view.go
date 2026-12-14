@@ -358,7 +358,9 @@ func (m *topModel) footerKeys(compact bool) string {
 	}
 	keys += sep + "? help" + sep + "m menu"
 	if m.trafficOK {
-		keys += sep + "w zoom" // the zoom window is built from the live counters
+		// The graph window is built from the live counters; z keeps the older
+		// fifteen second live zoom.
+		keys += sep + "w zoom " + topGraphWindowNames[m.winLevel]
 	}
 	if m.rt.ok && m.rt.gOK && m.hasInternals() {
 		keys += sep + "g goroutines"
@@ -450,6 +452,11 @@ func (m *topModel) drawThroughputBox(b *tui.Buffer, title string, sr topSeries, 
 			marker = "^"
 		}
 		legend += "  " + marker + " peak"
+		// Window columns keep their highest reading, so this value is also the
+		// value of the marked point.
+		if value := " " + tui.RateShort(peak); sr.window && tui.StringWidth(legend+value) <= room {
+			legend += value
+		}
 	}
 	if tui.StringWidth(legend) > room {
 		legend = "Cube-root scale"
@@ -460,6 +467,20 @@ func (m *topModel) drawThroughputBox(b *tui.Buffer, title string, sr topSeries, 
 }
 
 func (m *topModel) graphTitle(name string, sr topSeries, samples []float64, scale *topScale, width int) string {
+	if sr.window {
+		title := name + ", " + topGraphWindowNames[sr.level]
+		if !sr.full {
+			if sr.covered < time.Second {
+				title += " (collecting)"
+			} else {
+				title += " (collecting " + tui.Duration(sr.covered) + ")"
+			}
+		}
+		if m.conn == topDisconnected {
+			title += " (stale)"
+		}
+		return title
+	}
 	if !sr.columns {
 		return m.throughputTitle(name, sr)
 	}
@@ -494,6 +515,9 @@ func (m *topModel) drawGraph(b *tui.Buffer, sr topSeries, samples []float64, sca
 		if sr.zoom {
 			msg = "collecting live readings"
 		}
+		if sr.window {
+			msg = "collecting readings"
+		}
 		if m.conn == topDisconnected {
 			msg = "no data: " + m.lastErr
 		}
@@ -504,7 +528,20 @@ func (m *topModel) drawGraph(b *tui.Buffer, sr topSeries, samples []float64, sca
 	if m.conn == topDisconnected {
 		style = th.Dim
 	}
-	if sr.columns {
+	hold := topScaleHold
+	if sr.window {
+		// A window is placed on a time axis of the plot's own width: readings
+		// become step bars when they are fewer than the columns, and the
+		// highest reading in each column wins when they are more.
+		window := topGraphWindows[sr.level]
+		samples = spreadSeries(sr.at, sr.spans, samples, sr.anchor, window, m.graphColumns(b.Width(), samples, scale))
+		hold = min(hold, window)
+		// The spread series is already one value per column on its own time
+		// axis. The graph must not bucket it again on an absolute index: the
+		// anchor here is a nanosecond time, which loses its precision as a
+		// float64 sample index and folded the whole window into one column.
+		sr.anchor, sr.capacity, sr.live = 0, len(samples), false
+	} else if sr.columns {
 		n := min(m.graphColumns(b.Width(), samples, scale), len(samples))
 		if sr.live && n > 0 {
 			n = min(m.graphColumns(b.Width(), samples, scale)-1, len(samples))
@@ -518,7 +555,7 @@ func (m *topModel) drawGraph(b *tui.Buffer, sr topSeries, samples []float64, sca
 	}
 	top := 0.0
 	if scale != nil {
-		top = scale.update(peak, m.now(), !tui.DecimalUnits())
+		top = scale.updateHold(peak, m.now(), !tui.DecimalUnits(), hold)
 	}
 	if p := tui.NiceCeil(peak, !tui.DecimalUnits()); p > top {
 		top = p
@@ -1409,7 +1446,7 @@ var helpLines = []string{
 	"]  [             next or previous page   1 - 9   go to a page",
 	"p                show or hide page tabs",
 	"+  -             change refresh interval, down to 100ms",
-	"w                zoom the graphs to the last 15 seconds",
+	"w  W             graph time scale: 10s, 1m, 5m, 15m   z  live zoom 15s",
 	"u                switch units between GiB (binary) and GB (decimal)",
 	"m                menu: color theme and graph style",
 	"S                start a UDP and IPv6 capability scan on the selected provider",

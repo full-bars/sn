@@ -196,7 +196,7 @@ func newDockerTopCmd() *cobra.Command {
 	return withHelp(newCobraCmd("top [target]", "open a live full-screen view of a container", nil, func(cmd *cobra.Command, args []string) error {
 		return cmdDockerTop(args)
 	}),
-		"Open a live full-screen view inside a provider container. Shows throughput\ngraph, proxy pool state, client sessions, and node resources. Refreshes every\n100ms to 10s. Press - for faster refresh, + for slower refresh, w to zoom\ngraphs, g for goroutines, m for the settings menu, ? for help, and q to quit.\nRequires an interactive terminal and a current image.",
+		"Open a live full-screen view inside a provider container. Shows throughput\ngraph, proxy pool state, client sessions, and node resources. Refreshes every\n100ms to 10s. Press - for faster refresh, + for slower refresh, w and W to\nstep the graph time scale, z to zoom, g for goroutines, m for the settings\nmenu, ? for help, and q to quit. Requires an interactive terminal and a\ncurrent image.",
 		"  urnet-docker top\n  urnet-docker top mynetwork-provider\n  urnet-docker top --unit mynetwork-provider")
 }
 

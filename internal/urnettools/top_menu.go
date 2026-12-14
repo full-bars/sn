@@ -34,6 +34,9 @@ func (m *topModel) applySettings(s topSettings) {
 	if g, ok := tui.GraphSymbolsByName(s.Graph); ok {
 		m.graph = g
 	}
+	if level, ok := topGraphWindowIndex(s.GraphWindow); ok {
+		m.winLevel = level
+	}
 	m.proxyAfterglowSeconds = s.ProxyAfterglowSeconds
 	m.proxyMotion = s.ProxyMotion
 	m.proxyHeatmapStyle = s.ProxyHeatmapStyle
@@ -50,7 +53,7 @@ func (m *topModel) settings() topSettings {
 	if m.themeLocked {
 		theme = m.savedTheme
 	}
-	return topSettings{Theme: theme, Graph: m.graph.String(), ProxyAfterglowSeconds: m.proxyAfterglowSeconds, ProxyMotion: m.proxyMotion, ProxyHeatmapStyle: m.proxyHeatmapStyle, LayoutSideWidth: m.layout.SideWidth, LayoutDividers: m.layout.Dividers}
+	return topSettings{Theme: theme, Graph: m.graph.String(), GraphWindow: topGraphWindowNames[m.winLevel], ProxyAfterglowSeconds: m.proxyAfterglowSeconds, ProxyMotion: m.proxyMotion, ProxyHeatmapStyle: m.proxyHeatmapStyle, LayoutSideWidth: m.layout.SideWidth, LayoutDividers: m.layout.Dividers}
 }
 
 // motionMode is the dot motion in force, with the default filled in.
@@ -154,6 +157,12 @@ func (m *topModel) menuCycle(d int) {
 		m.triggerProxyScan()
 		return
 	}
+	m.saveSettings()
+}
+
+// saveSettings writes the choice just made, so the next run starts on the same
+// graph window. A failure is reported on the footer row, never a stop.
+func (m *topModel) saveSettings() {
 	if err := saveTopSettings(m.settingsPath, m.settings()); err != nil {
 		m.menuNote = "could not save: " + err.Error()
 	}

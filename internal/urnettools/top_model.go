@@ -220,8 +220,18 @@ type topModel struct {
 
 	// zoomOn shows the last topZoomWindow at the poll rate instead of the
 	// provider's ten minutes. zoom is its ring, filled from the traffic polls.
+	// It stays on z so w and W can step the fixed graph window.
 	zoomOn bool
 	zoom   topZoom
+
+	// winLevel selects the fixed graph window and winRing holds the readings
+	// it draws, one per traffic poll, trimmed to the longest window.
+	winLevel int
+	winRing  topGraphRing
+	// winScaleB and winScaleT are one steady axis per level, so a level change
+	// does not carry a scale over from another span.
+	winScaleB [len(topGraphWindows)]topScale
+	winScaleT [len(topGraphWindows)]topScale
 
 	// The steady axis of each graph: the ten minute pair and the zoom pair.
 	scaleB, scaleT         topScale
@@ -383,7 +393,7 @@ func newTopModel(providers []Provider, cur int, interval time.Duration, th tui.T
 	if cur < 0 || cur >= len(providers) {
 		cur = 0
 	}
-	m := &topModel{theme: th, providers: providers, cur: cur, interval: interval, retry: topRetryDelay, now: now, trafficOK: true, mouse: true}
+	m := &topModel{theme: th, providers: providers, cur: cur, interval: interval, retry: topRetryDelay, now: now, trafficOK: true, mouse: true, winLevel: topGraphWindowDefault}
 	m.providerSnaps = make([]*NodeSnapshot, len(providers))
 	m.providerExt = make([]ExtenderReading, len(providers))
 	m.rt.reset()
@@ -643,6 +653,10 @@ func (m *topModel) applyTraffic(gen int, lt *LiveTraffic, err error) {
 						}
 						at := lt.AtUnixNano - int64(len(history)-i)*int64(time.Second)
 						m.trafficHistory.push(at, value, total)
+						// The graphs draw the window from the same history, so
+						// a provider that has been up for a while fills the
+						// longer levels at once instead of from the first poll.
+						m.winRing.push(at-int64(time.Second), time.Second, value, total)
 					}
 				}
 				if m.interval <= time.Second {
@@ -650,6 +664,7 @@ func (m *topModel) applyTraffic(gen int, lt *LiveTraffic, err error) {
 				} else {
 					m.trafficHistory.pushSlot(lt.AtUnixNano, b, t)
 				}
+				m.winRing.push(lt.AtUnixNano, time.Duration(lt.AtUnixNano-last), b, t)
 				m.zoom.push(lt.AtUnixNano, b, t)
 				m.zoom.spans[len(m.zoom.spans)-1] = time.Duration(lt.AtUnixNano - last)
 				m.scaleB.update(seriesPeak(m.trafficHistory.billable), m.now(), true)
@@ -749,6 +764,11 @@ func (m *topModel) lost(now time.Time, err error) {
 	// The family byte totals come from the same live replies, so they go too.
 	m.liveFamilyBytes = topFamilyBytes{}
 	m.zoom.reset()
+	m.winRing.reset()
+	for i := range m.winScaleB {
+		m.winScaleB[i].reset()
+		m.winScaleT[i].reset()
+	}
 	m.transportsHistory.reset()
 	m.failStreak, m.backoff, m.slowReported = 0, 0, false
 	// Clear only the Internals DATA, not its state. ok/gOK say whether the
@@ -1056,6 +1076,14 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 		case '-', '_':
 			m.stepInterval(-1)
 		case 'w', 'W':
+			// w steps the fixed graph window on, W steps it back. The live
+			// zoom stays on z so the two views never share a key.
+			if ev.Rune == 'w' {
+				m.stepGraphWindow(1)
+			} else {
+				m.stepGraphWindow(-1)
+			}
+		case 'z', 'Z':
 			m.zoomOn = !m.zoomOn
 		case 'u', 'U':
 			tui.SetDecimalUnits(!tui.DecimalUnits())
@@ -1110,6 +1138,11 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.live.reset()
 	m.liveFamilyBytes = topFamilyBytes{}
 	m.trafficHistory = topTrafficHistory{}
+	m.winRing.reset()
+	for i := range m.winScaleB {
+		m.winScaleB[i].reset()
+		m.winScaleT[i].reset()
+	}
 	m.transportsHistory.reset()
 	m.trafficOK, m.trafficBusy, m.lastTraffic = true, false, time.Time{}
 	m.proxyCells, m.proxyCellsAt = nil, time.Time{}
@@ -1332,11 +1365,19 @@ type topSeries struct {
 	tailBillable, tailTotal float64
 	live                    bool
 	// capacity is the most columns the graph holds, and scaleB and scaleT the
-	// steady axis of each graph. zoom marks the fifteen second window.
+	// steady axis of each graph. window says the series is one fixed graph
+	// window with level its index in topGraphWindows. at, spans and covered
+	// describe the readings behind the window so drawGraph can place them on a
+	// time axis of the plot width.
 	capacity       int
 	scaleB, scaleT *topScale
 	zoom           bool
+	window         bool
 	columns        bool
+	level          int
+	covered        time.Duration
+	full           bool
+	at             []int64
 	spans          []time.Duration
 }
 
@@ -1362,6 +1403,22 @@ func (m *topModel) series() topSeries {
 			// Non-nil even while the ring is empty: nil would read as "this
 			// provider has no total graph" and drop the second panel.
 			out.total = append([]float64{}, total...)
+		}
+		return out
+	}
+	if len(m.winRing.at) > 0 {
+		level := m.winLevel
+		if level < 0 || level >= len(topGraphWindows) {
+			level = topGraphWindowDefault
+		}
+		out.window, out.level = true, level
+		out.scaleB, out.scaleT = &m.winScaleB[level], &m.winScaleT[level]
+		out.at, out.spans = m.winRing.at, m.winRing.spans
+		out.anchor = m.winRing.at[len(m.winRing.at)-1]
+		out.covered, out.full = m.winRing.cover(topGraphWindows[level])
+		out.billable = m.winRing.billable
+		if m.snap.Traffic != nil {
+			out.total = m.winRing.total
 		}
 		return out
 	}
