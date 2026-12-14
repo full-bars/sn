@@ -238,12 +238,15 @@ func validateSetValue(key, value string) error {
 // setKeyFiles maps a user-facing `set` key to the filename the provider reads
 // in its state dir. Mirrors the legacy _set_key_to_file table.
 var setKeyFiles = map[string]string{
-	"node-name":         "node_name",
-	"proxy-url-max":     "proxy_url_max",
-	"proxy-url-refresh": "proxy_url_refresh",
-	"cleanup-scope":     "proxy_dead_cleanup_scope",
-	"cleanup-interval":  "proxy_dead_cleanup_interval",
-	"fast-auth":         "fast_auth",
+	"node-name":             "node_name",
+	"proxy-url-max":         "proxy_url_max",
+	"mem-shed":              "mem_shed",
+	"metrics-proxy-series":  "metrics_proxy_series",
+	"metrics-cache-seconds": "metrics_cache_seconds",
+	"proxy-url-refresh":     "proxy_url_refresh",
+	"cleanup-scope":         "proxy_dead_cleanup_scope",
+	"cleanup-interval":      "proxy_dead_cleanup_interval",
+	"fast-auth":             "fast_auth",
 }
 
 // setKeyHelps describes each key for `set help` / usage.
@@ -261,6 +264,9 @@ var setKeyHelps = []string{
 	"  cleanup-interval    <duration>    dead proxy cleanup interval (default: 6h, min: 1m)",
 	"  hot-restart         on|off        preserve client JWTs across restarts",
 	"  oom-cap             on|off|shadow OOM-aware start cap: shadow logs what it would do (default), on enforces, off disables and forgets the standing cap",
+	"  mem-shed            on|off|shadow memory shed: lowers the running-proxy cap when the heap and the host are both short of memory (default: shadow, logs what it would do). on enforces, off disables",
+	"  metrics-proxy-series <int>|all   per-proxy metric series for the top earners only (default: 200). all exports every proxy",
+	"  metrics-cache-seconds <seconds>  reuse one rendered /metrics scrape for this long (default: 15, 0 turns the cache off, max: 3600)",
 	"  smart-dialer        on|off        prefer faster transports when DPI bypass is unneeded. Applies live: one background scheduler runs the probes",
 	"  h3-datagram         on|off        offer QUIC DATAGRAM on H3 connections and receive small frames as datagrams (default: off, re-dials H3 to apply). The miner has no toggle: DATAGRAM stays on at the pinned connect default and neither a set nor a restart changes it",
 	"  h3-datagram-send    on|off        send small frames as QUIC datagrams where the server accepted the offer (default: off, applies per message). The miner has no toggle: the send lane stays on at the pinned connect default",
@@ -295,7 +301,7 @@ var setKeyHelps = []string{
 // off.
 func treatsOffAsClear(canonicalKey string) bool {
 	switch canonicalKey {
-	case "extender", "extender_udp443", "extender_udp4053", "extender_udp53", "hot_restart", "ramlogs", "proxy_self_heal", "metrics", "oom_cap", "baseline", "h3", "tls_hello", "pprof", "p2p_source_binding", "p2p_forged_source_drop":
+	case "extender", "extender_udp443", "extender_udp4053", "extender_udp53", "hot_restart", "ramlogs", "proxy_self_heal", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "pprof", "p2p_source_binding", "p2p_forged_source_drop":
 		return false
 	}
 	return true
@@ -315,7 +321,7 @@ Set a value:  urnet-tools set <key> <value>
 Show current: urnet-tools set <key>
 Clear it:     urnet-tools set <key> off (for keys that use off to clear)
               For carrier and feature toggles, off is saved as a value.
-              Where off is a value (tls-hello, h3, baseline, oom-cap), go
+              Where off is a value (tls-hello, h3, baseline, oom-cap, mem-shed), go
               back to the startup default with: urnet-tools unset <key>
 List all:     urnet-tools set
 
@@ -702,6 +708,9 @@ func formatSets(p Provider, want string) error {
 		{"fast-auth", "fast_auth"},
 		{"self-heal", "proxy_self_heal"},
 		{"proxy-url-max", "proxy_url_max"},
+		{"metrics-proxy-series", "metrics_proxy_series"},
+		{"metrics-cache-seconds", "metrics_cache_seconds"},
+		{"mem-shed", "mem_shed"},
 		{"proxy-url-refresh", "proxy_url_refresh"},
 		{"cleanup-scope", "proxy_dead_cleanup_scope"},
 		{"cleanup-interval", "proxy_dead_cleanup_interval"},

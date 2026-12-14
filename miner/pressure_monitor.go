@@ -731,6 +731,10 @@ func runPressureMonitor(ctx context.Context, selfHealEnabled bool) {
 				importantLogf("%s\n", line)
 			}
 		}
+		// The memory shed needs the heap at its limit AND a host signal.
+		psiMem, psiErr := readPSI("memory")
+		memShedTick(time.Now(), (avail >= 0 && avail < headroomLow) || (psiErr == nil && psiMem >= memShedPSIAvg60),
+			func() int { return len(runningProxyAddresses()) })
 		m.step(selfHealEnabled)
 	}
 }

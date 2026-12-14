@@ -57,9 +57,20 @@ func writeTrafficMetrics(b *strings.Builder) {
 		var proxyBytes, proxyBillable, proxyClients, proxyAge strings.Builder
 		sortedKeys := slices.Sorted(maps.Keys(perProxy))
 		labels := proxyMetricLabels(sortedKeys)
+		// Only the selected proxies get their own series. The aggregate counters
+		// below still cover every proxy.
+		billableTotals := make(map[string]uint64, len(sortedKeys))
+		for _, key := range sortedKeys {
+			if bw := perProxy[key]; bw != nil {
+				billableTotals[key] = bw.BillableRx.Load() + bw.BillableTx.Load()
+			}
+		}
+		proxySeriesMu.Lock()
+		exported, seriesStats := proxySeries.selectKeys(time.Now(), billableTotals, metricsProxySeriesLimit())
+		proxySeriesMu.Unlock()
 		for _, key := range sortedKeys {
 			bw := perProxy[key]
-			if bw == nil {
+			if bw == nil || !exported[key] {
 				continue
 			}
 			proxyID := prometheusLabelValue(labels[key])
@@ -67,8 +78,13 @@ func writeTrafficMetrics(b *strings.Builder) {
 			fmt.Fprintf(&proxyBytes, "urnet_proxy_bytes_total{proxy=%s,direction=\"out\"} %d\n", proxyID, bw.TotalTx.Load())
 			fmt.Fprintf(&proxyBillable, "urnet_proxy_billable_bytes_total{proxy=%s,direction=\"in\"} %d\n", proxyID, bw.BillableRx.Load())
 			fmt.Fprintf(&proxyBillable, "urnet_proxy_billable_bytes_total{proxy=%s,direction=\"out\"} %d\n", proxyID, bw.BillableTx.Load())
-			fmt.Fprintf(&proxyClients, "urnet_proxy_clients{proxy=%s} %d\n", proxyID, bw.Clients.Load())
-			fmt.Fprintf(&proxyAge, "urnet_proxy_session_age_seconds{proxy=%s} %g\n", proxyID, bw.MaxAge().Seconds())
+			// A gauge at zero is left out: an absent sample means nothing is there.
+			if clients := bw.Clients.Load(); clients != 0 {
+				fmt.Fprintf(&proxyClients, "urnet_proxy_clients{proxy=%s} %d\n", proxyID, clients)
+			}
+			if age := bw.MaxAge().Seconds(); age != 0 {
+				fmt.Fprintf(&proxyAge, "urnet_proxy_session_age_seconds{proxy=%s} %g\n", proxyID, age)
+			}
 		}
 		fmt.Fprintf(b, "# HELP urnet_proxy_bytes_total Cumulative bytes transferred per proxy.\n")
 		fmt.Fprintf(b, "# TYPE urnet_proxy_bytes_total counter\n")
@@ -82,6 +98,20 @@ func writeTrafficMetrics(b *strings.Builder) {
 		fmt.Fprintf(b, "# HELP urnet_proxy_session_age_seconds How long the current client presence window has been active per proxy.\n")
 		fmt.Fprintf(b, "# TYPE urnet_proxy_session_age_seconds gauge\n")
 		b.WriteString(proxyAge.String())
+		fmt.Fprintf(b, "# HELP urnet_proxy_series_tracked Proxies tracked for per-proxy series.\n")
+		fmt.Fprintf(b, "# TYPE urnet_proxy_series_tracked gauge\n")
+		fmt.Fprintf(b, "urnet_proxy_series_tracked %d\n", seriesStats.Tracked)
+		fmt.Fprintf(b, "# HELP urnet_proxy_series_exported Proxies that have their own per-proxy series (the rest are only in the totals).\n")
+		fmt.Fprintf(b, "# TYPE urnet_proxy_series_exported gauge\n")
+		fmt.Fprintf(b, "urnet_proxy_series_exported %d\n", seriesStats.Exported)
+		fmt.Fprintf(b, "# HELP urnet_proxy_zero_earners Tracked proxies with no recent billable bytes.\n")
+		fmt.Fprintf(b, "# TYPE urnet_proxy_zero_earners gauge\n")
+		fmt.Fprintf(b, "urnet_proxy_zero_earners %d\n", seriesStats.ZeroEarner)
+		fmt.Fprintf(b, "# HELP urnet_proxy_earnings_share Percent of recent billable bytes (decayed, about two days) held by the lowest earning share of tracked proxies.\n")
+		fmt.Fprintf(b, "# TYPE urnet_proxy_earnings_share gauge\n")
+		fmt.Fprintf(b, "urnet_proxy_earnings_share{bottom=\"10\"} %g\n", seriesStats.Share10)
+		fmt.Fprintf(b, "urnet_proxy_earnings_share{bottom=\"25\"} %g\n", seriesStats.Share25)
+		fmt.Fprintf(b, "urnet_proxy_earnings_share{bottom=\"50\"} %g\n", seriesStats.Share50)
 	}
 	if reading.OK {
 		fmt.Fprintf(b, "# HELP urnet_billable_bytes_total Aggregate billable bytes for this provider.\n")

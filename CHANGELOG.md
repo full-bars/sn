@@ -39,6 +39,10 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 - **Claim timing.** A `provider claim` that is refused because the epoch is not final says when it finalizes. `provider sn-status` prints `Claimable From` and adds `claimable_from` to its JSON. The dates are estimates at 12 seconds a block.
 - **`--message-file` for wallet consent.** `provider wallet challenge` and `provider wallet hotkey challenge` save the exact message to a file, and the matching `set` command reads it with `--message-file`, so no shell changes it.
 - **A package-managed binary is not replaced.** When a package manager installed the miner, `provider update` and the automatic update print its update command and change nothing.
+- **Per-proxy metric series are limited to the top earners.** A host with thousands of proxies used to export tens of thousands of per-proxy lines at every scrape. Only the 200 top earning proxies now get their own series by default. A proxy keeps its series once it is in, so counters do not reset, and a new earner joins at the next scrape. The totals still count every proxy. Zero gauges for clients and session age are left out. New gauges report the tracked and exported proxies, the idle ones, and the share of recent traffic held by the lowest earners. `urnet-tools set metrics-proxy-series <count|all>` changes the limit.
+- **A rendered scrape is reused for 15 seconds.** Scrapes that arrive within that time share one render, and concurrent scrapes wait for it. `urnet-tools set metrics-cache-seconds <0-3600>` changes the time, and 0 turns the cache off.
+- **Memory shed in shadow mode.** When the live heap stays at its limit and the host is short of memory for ten minutes, the shed lowers a running-proxy cap by up to 5 percent every 5 minutes. It never goes below 50 proxies and never sheds more than 30 percent of the starting pool in a day. It stops for an hour when a step frees too little and lets the pool regrow slowly once the host is calm. The default mode only logs what it would do. `urnet-tools set mem-shed on` makes the cap bind through the same path as the OOM and thrash caps.
+- **`urnet-tools top` shows operator actions in the Events panel.** A trim, a setting change or a shutdown request now appears as an event, with secrets left out. A restarted provider starts its numbering again.
 
 ### Fixed
 
@@ -87,6 +91,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 - **A dead hotswap candidate no longer leaves the parent retrying forever.** When the candidate has ended, no other process answers the control socket and the parent's final lifetime flush keeps failing or is stuck in a disk write, the parent now gives up once a 30 second retry budget is spent. It logs one line with the traffic bytes and client records it could not save, or says that a stuck save keeps those counts from being read, then exits 1. Under the installed systemd unit the restart follows how the candidate ended. With a live successor the retry stays unbounded, because it is still serving.
 - **Lifetime recovery.** A failed journal replay falls back to the stored totals instead of starting from zero, and a backward clock correction no longer drops live clients or rewrites their timestamps during replay.
 - **A failed proxy removal reload trigger is reported.** A removal whose reload trigger could not be written during the debounce window now returns the error instead of reporting success.
+- **`urnet-tools top` keeps the Internals rows when the Extender box or an optional block changes size.** Internals keeps its minimum rows whenever the column can hold it next to a minimum Extender box. Shorter columns keep the old order.
 
 ### Changed
 
@@ -95,6 +100,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 - **A usage error names the missing flags** and prints the one usage line instead of every form of the command.
 
 - **Mainnet fleet runtime refusals say which runtime the chain runs and what to do next.** A missing authority document still names both flags. A document for another runtime names the document's runtime next to the chain's, then asks for the document for the chain's runtime without claiming one is published. When the document matches a runtime this build cannot consume, the message asks for a newer build and says a different document will not help. A document whose bytes, digest or fields are wrong stays a file problem.
+- **Trim breaks ties toward UDP-capable and dual-stack proxies.** When two running proxies tie on health, traffic and grade, trim sheds the one with fewer confirmed capabilities. A fresh UDP relay result and a confirmed IPv6 path count as one point each. Capability never overrides earnings or grade.
 
 ### CI
 
