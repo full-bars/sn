@@ -160,6 +160,39 @@ type liveTraffic struct {
 	BillableTxBytesV6 uint64 `json:"billable_tx_bytes_v6"`
 	TotalRxBytesV6    uint64 `json:"total_rx_bytes_v6"`
 	TotalTxBytesV6    uint64 `json:"total_tx_bytes_v6"`
+
+	// Transports is the per-kind transport block. A provider that predates it
+	// sends nothing here.
+	Transports *liveTransports `json:"transports,omitempty"`
+}
+
+// liveTransport is one transport kind's cumulative payload counters and the
+// number of its connections up now. The counters are cumulative like the byte
+// totals, so a reader derives a window share from two samples. The diagnostic
+// fields are optional: a provider omits the ones it has no source for.
+type liveTransport struct {
+	BytesTx         uint64  `json:"bytes_tx"`
+	BytesRx         uint64  `json:"bytes_rx"`
+	FramesTx        uint64  `json:"frames_tx"`
+	FramesRx        uint64  `json:"frames_rx"`
+	Up              int64   `json:"up"`
+	Attempts        *uint64 `json:"attempts,omitempty"`
+	Failures        *uint64 `json:"failures,omitempty"`
+	LastErrorClass  string  `json:"last_error_class,omitempty"`
+	OldestSessionMS *int64  `json:"oldest_session_ms,omitempty"`
+	NextRetryMS     *int64  `json:"next_retry_ms,omitempty"`
+	DatagramDrops   *uint64 `json:"datagram_drops,omitempty"`
+}
+
+// liveTransports is the per-kind transport block of the traffic reply. The two
+// H1 carriers are always present because they are the segments the bar splits;
+// a mode the provider never ran is left out rather than sent as zeros.
+type liveTransports struct {
+	H1WebSocket *liveTransport `json:"h1_websocket,omitempty"`
+	H1Plus      *liveTransport `json:"h1_plus,omitempty"`
+	H3          *liveTransport `json:"h3,omitempty"`
+	DNS         *liveTransport `json:"dns,omitempty"`
+	DNSPump     *liveTransport `json:"dns_pump,omitempty"`
 }
 
 // snapshotRate is billable throughput in bytes per second, with the per-second
@@ -174,8 +207,25 @@ type snapshotRate struct {
 }
 
 type snapshotSessions struct {
-	PQE       int64 `json:"pqe"`
-	Classical int64 `json:"classical"`
+	PQE       int64              `json:"pqe"`
+	Classical int64              `json:"classical"`
+	Handshake *snapshotHandshake `json:"handshake,omitempty"`
+}
+
+type snapshotHandshake struct {
+	Attempts       *int64                   `json:"attempts,omitempty"`
+	TLSOK          *int64                   `json:"tls_ok,omitempty"`
+	TLSFailed      *int64                   `json:"tls_failed,omitempty"`
+	Verified       *int64                   `json:"verified,omitempty"`
+	IdentityFailed *int64                   `json:"identity_failed,omitempty"`
+	PQE            *int64                   `json:"pqe,omitempty"`
+	NoPQE          *int64                   `json:"no_pqe,omitempty"`
+	Curves         []snapshotHandshakeCurve `json:"curves,omitempty"`
+}
+
+type snapshotHandshakeCurve struct {
+	Curve string `json:"curve,omitempty"`
+	Count *int64 `json:"count,omitempty"`
 }
 
 type snapshotProxies struct {

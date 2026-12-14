@@ -2105,6 +2105,10 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			proxyTransport = device
 		}
 		defer watchProxySlotSampler(proxyCtx, proxyKey, proxyTransport, bw, device, providerBillingSampleInterval)()
+		// The live traffic reply's H1 gauges sum this slot's provider packet
+		// stats. Registered after the device close defer, so the teardown runs
+		// while the device is still live.
+		defer registerLiveProviderStatsSource(device)()
 		defer watchProxyClientLimitHold(device, clientId, jwtStoreKey(proxySettings))()
 
 		// Fork hook: count this slot's acquired contracts for
