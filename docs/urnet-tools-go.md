@@ -123,7 +123,7 @@ The dashboard uses the writable `/root/.urnetwork` mount for its settings when t
 `urnet-tools top` groups its screens into pages. The strip under the header lists them and marks the one on screen:
 
 ```
-[1 Overview] [2 Remote] [3 Transports] [4 Bytes]
+[1 Overview] [2 Remote] [3 Billable] [4 Total] [5 Transports] [6 IPv4 / IPv6] [7 Bytes]
 ```
 
 Press `]` or `[`, or `PageDown` and `PageUp`, to move between pages. A number key goes straight to a page, a click on a strip tab does the same, and `b` opens the Bytes page directly. The strip is on by default and `p` hides it or shows it again. A hidden strip gives its row back to the page. Page 1 keeps the dashboard that earlier versions drew.
@@ -161,7 +161,13 @@ The bar is one row across the content width. Each kind takes a run of cells in p
 
 The legend gives the whole percent of each kind that carried traffic, and a kind under one percent is shown as `<1%` rather than rounded to zero. The footer lists every kind the provider runs that carried nothing, with a hollow marker, so a kind that sat out is not read as a zero share. A window with no traffic at all says `idle` and lists every kind in the footer. The caption also names the effective H3 mode when the provider reports it.
 
-This provider build does not report transport counters yet. The page says `no transport data yet` and names what brings the data in; it fills in when the miner reports its per-transport block.
+Above 78 columns, the table adds up to six detail columns, with one value per kind that the provider reports, when the width has room for them. They are `attempts` and `failures` per minute over the window, `last error`, `next retry`, `oldest session` (the age of the kind's oldest open session) and `datagram RX drops` per minute. A column with no value is left out. As the width shrinks, the rightmost columns go first. A counter shows its total with `since start` when the window has no earlier reading or the counter went down. `last error` shows the class, with the stage in front when the provider sends one. `next retry` reads `<1s` for a retry due in under a second. The miner reports these details for H3, DNS and the DNS pump. The H1 carriers show their byte and frame counters and live connection counts only, because the pinned library does not expose their upgrade attempts, failures, last error or connection ages to the miner.
+
+Below the table, the page lists the end-to-end handshake counts the provider has kept since start, under `E2E handshake since start`. The block has attempts, TLS ok and TLS failed, identity verified and identity failed, PQE and no-PQE sessions, and up to eight TLS curves, most frequent first. Until the first full window, the page draws the detail table and this block without the bar. A provider that sends no handshake counts leaves the block out.
+
+The page reads the `transports` block of the control socket's `traffic` reply. Each kind carries `bytes_tx`, `bytes_rx`, `frames_tx`, `frames_rx` and `up`, plus whichever of `attempts`, `failures`, `last_error_class`, `oldest_session_ms`, `next_retry_ms` and `datagram_drops` the provider reports. The reader also accepts `last_error_stage` for an H3 setup error. H1 is split into `h1_websocket` and `h1_plus`, both are always present, and a kind the provider never ran is left out. The snapshot's `sessions.handshake` block carries the handshake counts and curves.
+
+A provider that predates the transport block sends none. The page says `no transport data yet` and names what brings the data in; it fills in when the provider reports its per-transport block.
 
 ## IPv4 and IPv6 traffic
 
