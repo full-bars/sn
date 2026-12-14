@@ -249,6 +249,7 @@ type metricsCounterStore struct {
 	generation     map[int]uint64
 	revision       uint64
 	applied        map[int]minerMetricsProxyCounters
+	known          map[int]minerMetricsProxyCounters
 	appliedControl minerMetricsControlCounters
 
 	// wait pauses between final save attempts.
@@ -275,6 +276,7 @@ func newMetricsCounterStore(path string) *metricsCounterStore {
 		addControl:      addMinerControlCounters,
 		base:            map[int]minerMetricsProxyCounters{},
 		applied:         map[int]minerMetricsProxyCounters{},
+		known:           map[int]minerMetricsProxyCounters{},
 		pending:         map[int]minerMetricsProxyCounters{},
 		generation:      map[int]uint64{},
 		excludedRetired: map[int]minerMetricsProxyCounters{},
@@ -430,7 +432,7 @@ func (s *metricsCounterStore) catchUp() error {
 		}
 		overlap := s.liveRetirementOverlap(index)
 		counters := addMetricsProxyCounters(file.Proxies[index], overlap)
-		delta := addCounterDelta(bw, counters, s.applied[index])
+		delta := addCounterDelta(bw, counters, s.known[index])
 		if !delta.isZero() {
 			if imported == nil {
 				imported = make(map[*bandwidth.ProxyBandwidth]lifetimeTrafficBaseline)
@@ -439,7 +441,8 @@ func (s *metricsCounterStore) catchUp() error {
 			cur.addSaturating(delta)
 			imported[bw] = cur
 		}
-		s.applied[index] = maxMinerProxyCounters(s.applied[index], counters)
+		s.applied[index] = addMetricsProxyCounters(s.applied[index], proxyCountersDelta(counters, s.known[index]))
+		s.known[index] = maxMinerProxyCounters(s.known[index], counters)
 	}
 	controlDelta := controlCountersDelta(file.Control, s.appliedControl)
 	s.appliedControl = maxMinerControlCounters(s.appliedControl, file.Control)
@@ -709,6 +712,7 @@ func (s *metricsCounterStore) flush() error {
 	s.base = proxies
 	for index, saved := range pending {
 		s.pending[index] = proxyCountersDelta(s.pending[index], saved)
+		s.known[index] = addMetricsProxyCounters(s.known[index], saved)
 	}
 	s.retired = file.Retired
 	s.setRetiredByProxyLocked(file.RetiredByProxy)
@@ -718,6 +722,7 @@ func (s *metricsCounterStore) flush() error {
 			continue
 		}
 		s.liveRetirementOverlap(index)
+		s.known[index] = addMetricsProxyCounters(s.known[index], proxyCountersDelta(counters, applied[index]))
 		s.applied[index] = maxMinerProxyCounters(s.applied[index], counters)
 	}
 	s.appliedControl = maxMinerControlCounters(s.appliedControl, snap.Control)
@@ -761,6 +766,7 @@ func (s *metricsCounterStore) proxySeed(index int) (minerMetricsProxyCounters, b
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	counters, ok := s.base[index]
+	s.known[index] = counters
 	if pending, exists := s.pending[index]; exists {
 		counters = addMetricsProxyCounters(counters, pending)
 		ok = true
