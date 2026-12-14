@@ -497,10 +497,13 @@ func addCounterDelta(bw *bandwidth.ProxyBandwidth, stored, applied minerMetricsP
 	totalTx := subFloor(stored.TotalTx, applied.TotalTx)
 	billableRx := subFloor(stored.BillableRx, applied.BillableRx)
 	billableTx := subFloor(stored.BillableTx, applied.BillableTx)
-	bw.TotalRx.Add(totalRx)
-	bw.TotalTx.Add(totalTx)
-	bw.BillableRx.Add(billableRx)
-	bw.BillableTx.Add(billableTx)
+	bw.WithTrafficUpdate(func() {
+		bw.TotalRx.Add(totalRx)
+		bw.TotalTx.Add(totalTx)
+		bw.BillableRx.Add(billableRx)
+		bw.BillableTx.Add(billableTx)
+		bw.RecordInherited(billableRx, billableTx, totalRx, totalTx)
+	})
 	bw.ContractUsedIngress.Add(subFloor(stored.ContractUsedIngress, applied.ContractUsedIngress))
 	bw.ContractUsedEgress.Add(subFloor(stored.ContractUsedEgress, applied.ContractUsedEgress))
 	return lifetimeTrafficBaseline{
