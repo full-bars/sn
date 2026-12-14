@@ -260,3 +260,54 @@ func TestWriteTrafficMetricsLimitsPerProxySeries(t *testing.T) {
 		t.Fatalf("all: billable series = %d, want 24", got)
 	}
 }
+
+// Sampling billable totals inside proxySeriesMu ensures an older counter read
+// cannot be committed after a newer scrape has already advanced lastTotal.
+func TestWriteTrafficMetricsSamplesBillableUnderLock(t *testing.T) {
+	t.Cleanup(globalProxyControlState.reset)
+	globalProxyControlState.reset()
+	savedSel := proxySeries
+	proxySeries = newProxySeriesSelector()
+	t.Cleanup(func() { proxySeries = savedSel })
+	t.Cleanup(func() { onBeforeProxySeriesLock = nil })
+
+	reg := bandwidth.NewRegistry()
+	key := "10.0.0.1:1080"
+	bw := reg.Register(int(addressHash(key) & 0x7fffffff))
+	bw.BillableRx.Store(100)
+
+	controlRuntime.mu.Lock()
+	prevReg, prevKeys := controlRuntime.registry, controlRuntime.runningKeys
+	controlRuntime.registry, controlRuntime.runningKeys = reg, []string{key}
+	controlRuntime.mu.Unlock()
+	t.Cleanup(func() {
+		controlRuntime.mu.Lock()
+		controlRuntime.registry, controlRuntime.runningKeys = prevReg, prevKeys
+		controlRuntime.mu.Unlock()
+	})
+
+	// Simulate a newer scrape advancing the counter and committing 200 right
+	// before this scrape takes proxySeriesMu.
+	onBeforeProxySeriesLock = func() {
+		bw.BillableRx.Store(200)
+		proxySeriesMu.Lock()
+		proxySeries.selectKeys(time.Now(), map[string]uint64{key: 200}, -1)
+		proxySeriesMu.Unlock()
+	}
+
+	var b strings.Builder
+	writeTrafficMetrics(&b)
+
+	proxySeriesMu.Lock()
+	st := proxySeries.state[key]
+	proxySeriesMu.Unlock()
+	if st == nil {
+		t.Fatalf("missing selector state for %s", key)
+	}
+	if st.lastTotal != 200 {
+		t.Fatalf("lastTotal = %d, want 200 (older sample overwrote newer commit)", st.lastTotal)
+	}
+	if st.score > 200.01 {
+		t.Fatalf("score = %v, want <= 200 (stale sample triggered restart inflation)", st.score)
+	}
+}

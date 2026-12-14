@@ -59,13 +59,16 @@ func writeTrafficMetrics(b *strings.Builder) {
 		labels := proxyMetricLabels(sortedKeys)
 		// Only the selected proxies get their own series. The aggregate counters
 		// below still cover every proxy.
+		if onBeforeProxySeriesLock != nil {
+			onBeforeProxySeriesLock()
+		}
+		proxySeriesMu.Lock()
 		billableTotals := make(map[string]uint64, len(sortedKeys))
 		for _, key := range sortedKeys {
 			if bw := perProxy[key]; bw != nil {
 				billableTotals[key] = bw.BillableRx.Load() + bw.BillableTx.Load()
 			}
 		}
-		proxySeriesMu.Lock()
 		exported, seriesStats := proxySeries.selectKeys(time.Now(), billableTotals, metricsProxySeriesLimit())
 		proxySeriesMu.Unlock()
 		for _, key := range sortedKeys {

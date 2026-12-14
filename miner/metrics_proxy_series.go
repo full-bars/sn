@@ -171,6 +171,7 @@ func (s *proxySeriesSelector) selectKeys(now time.Time, totals map[string]uint64
 // serialised by the metrics cache lock or run one at a time, and the mutex keeps
 // it safe when the cache is off.
 var (
-	proxySeries   = newProxySeriesSelector()
-	proxySeriesMu sync.Mutex
+	proxySeries             = newProxySeriesSelector()
+	proxySeriesMu           sync.Mutex
+	onBeforeProxySeriesLock func() // test seam run right before acquiring proxySeriesMu
 )
