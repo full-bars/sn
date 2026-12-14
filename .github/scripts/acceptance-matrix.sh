@@ -588,7 +588,24 @@ say "hot-restart identity matrix (a)"
 
 # h1: a fresh state mints an identity.
 start_run h1
+MINT_SEEN=0
 if wait_marker h1 '\[new\] client_id: [0-9a-fA-F-]+' "$IDENTITY_TIMEOUT_S"; then
+    MINT_SEEN=1
+else
+    # The live platform sometimes hands out no identity inside the window. Print what the run
+    # logged (token-shaped strings removed), then try once more from a clean store before the
+    # check is judged. A real regression fails both attempts.
+    printf 'hr-fresh-mint: attempt 1 produced no identity. Last lines of the run log:\n'
+    tail -n 25 "$LOGDIR/h1.err" 2>/dev/null | sed 's/eyJ[A-Za-z0-9._-]*/REDACTED/g'
+    stop_current >/dev/null 2>&1 || true
+    rm -f "$STORE"
+    start_run h1
+    if wait_marker h1 '\[new\] client_id: [0-9a-fA-F-]+' "$IDENTITY_TIMEOUT_S"; then
+        MINT_SEEN=1
+        record "hr-fresh-mint: identity minted on attempt 2"
+    fi
+fi
+if [ "$MINT_SEEN" = "1" ]; then
     ID1="$(run_id_new h1)"
     if [ -f "$STORE" ] && [ "$(store_id "$STORE")" = "$ID1" ]; then
         MINT_OK=1
