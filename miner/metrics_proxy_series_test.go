@@ -167,6 +167,14 @@ func TestCachedMinerMetrics(t *testing.T) {
 	if got := cachedMinerMetrics(t0.Add(17*time.Second), 0, render); got != "body3" {
 		t.Fatalf("off = %q", got)
 	}
+	// Re-enabling caching before the previous cached body's TTL expires must
+	// render fresh instead of returning stale body2.
+	if got := cachedMinerMetrics(t0.Add(18*time.Second), 15*time.Second, render); got != "body4" {
+		t.Fatalf("re-enabled = %q, want body4", got)
+	}
+	if got := cachedMinerMetrics(t0.Add(19*time.Second), 15*time.Second, render); got != "body4" {
+		t.Fatalf("cached after re-enable = %q, want body4", got)
+	}
 }
 
 func TestMetricsCacheTTLSetting(t *testing.T) {

@@ -38,6 +38,9 @@ var metricsCache struct {
 // is younger than the cache time.
 func cachedMinerMetrics(now time.Time, ttl time.Duration, render func() string) string {
 	if ttl <= 0 {
+		metricsCache.mu.Lock()
+		metricsCache.at, metricsCache.body = time.Time{}, ""
+		metricsCache.mu.Unlock()
 		return render()
 	}
 	metricsCache.mu.Lock()
