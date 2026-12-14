@@ -24,6 +24,30 @@ type runtimeTransport struct {
 	generation atomic.Uint64
 	failed     atomic.Uint64
 	websocket  bool
+
+	mu       sync.Mutex
+	closedCh chan struct{}
+}
+
+// closedSignal returns a channel that closes when any active underlying
+// connection fails or closes, allowing in-flight reads to detect sockets
+// that geth closed without waking an orphaned request waiter.
+func (self *runtimeTransport) closedSignal() <-chan struct{} {
+	self.mu.Lock()
+	defer self.mu.Unlock()
+	if self.closedCh == nil {
+		self.closedCh = make(chan struct{})
+	}
+	return self.closedCh
+}
+
+func (self *runtimeTransport) notifyClosed() {
+	self.mu.Lock()
+	defer self.mu.Unlock()
+	if self.closedCh != nil {
+		close(self.closedCh)
+		self.closedCh = nil
+	}
 }
 
 // Socket creation and one terminal event each invalidate prior observations.
@@ -69,7 +93,10 @@ type runtimeConn struct {
 
 // A physical failure remains distinct from a decoder or application error.
 func (self *runtimeConn) failed() {
-	self.once.Do(func() { self.owner.failed.Store(self.owner.advance()) })
+	self.once.Do(func() {
+		self.owner.failed.Store(self.owner.advance())
+		self.owner.notifyClosed()
+	})
 }
 
 func (self *runtimeConn) Read(value []byte) (int, error) {
@@ -91,7 +118,10 @@ func (self *runtimeConn) Write(value []byte) (int, error) {
 // Explicit closure revokes proofs without making a caller-requested close a
 // retryable physical read error. Repeated close never consumes another epoch.
 func (self *runtimeConn) Close() error {
-	self.once.Do(func() { self.owner.advance() })
+	self.once.Do(func() {
+		self.owner.advance()
+		self.owner.notifyClosed()
+	})
 	return self.Conn.Close()
 }
 
