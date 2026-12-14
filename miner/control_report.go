@@ -59,6 +59,11 @@ type nodeSnapshot struct {
 	// Traffic carries the byte totals and the total-traffic rate.
 	Traffic *snapshotTraffic `json:"traffic,omitempty"`
 
+	// Actions are the newest operator actions (a setting changed, a trim cap
+	// set), oldest first. A viewer remembers the last Seq it saw and shows only
+	// newer ones. Omitted when nothing has happened yet.
+	Actions []OperatorAction `json:"actions,omitempty"`
+
 	// MinerNotes is an additive field (clients ignore unknown fields) naming
 	// data the miner cannot supply or qualifying what it does supply, so the
 	// reply never reads as more complete than it is.

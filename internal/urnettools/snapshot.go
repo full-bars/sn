@@ -45,6 +45,18 @@ type NodeSnapshot struct {
 	// started. Nil from a provider that predates the field or has not started
 	// a provide run, so zeros never mean "measured, all minted".
 	ClientIDs *SnapshotClientIDs `json:"client_ids,omitempty"`
+	// Actions are the provider's newest operator and capacity actions, oldest
+	// first. Nil from a provider that predates them.
+	Actions []SnapshotAction `json:"actions,omitempty"`
+}
+
+// SnapshotAction is one entry of the provider's operator feed. Seq counts up for
+// the life of the provider process.
+type SnapshotAction struct {
+	Seq   uint64 `json:"seq"`
+	At    string `json:"at"`
+	Level string `json:"level"` // info or warn
+	Text  string `json:"text"`
 }
 
 // SnapshotTraffic mirrors the provider's traffic block: session byte totals,
