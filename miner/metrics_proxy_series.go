@@ -35,7 +35,7 @@ const (
 // metricsProxySeriesLimit reads the per-proxy series limit: unset gives
 // DefaultProxySeriesLimit, "all" gives -1 (no limit), otherwise a non-negative N.
 func metricsProxySeriesLimit() int {
-	v, ok := globalProxyControlState.get("metrics_proxy_series")
+	v, ok := controlLiveValue("metrics_proxy_series")
 	if !ok || v == "" {
 		return DefaultProxySeriesLimit
 	}

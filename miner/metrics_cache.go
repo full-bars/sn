@@ -17,7 +17,7 @@ var metricsCacheDefaultSeconds = 15
 
 func metricsCacheTTL() time.Duration {
 	def := time.Duration(metricsCacheDefaultSeconds) * time.Second
-	v, ok := globalProxyControlState.get("metrics_cache_seconds")
+	v, ok := controlLiveValue("metrics_cache_seconds")
 	if !ok || v == "" {
 		return def
 	}

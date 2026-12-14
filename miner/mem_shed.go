@@ -98,7 +98,7 @@ func parseMemShedMode(v string) (memShedModeKind, bool) {
 // memShedMode is the live mode: the control setting, shadow when unset or
 // invalid.
 func memShedMode() memShedModeKind {
-	v, ok := globalProxyControlState.get(memShedKey)
+	v, ok := controlLiveValue(memShedKey)
 	if !ok {
 		return memShedShadow
 	}
