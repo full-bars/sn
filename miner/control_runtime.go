@@ -191,6 +191,7 @@ func (s *controlRuntimeState) setBandwidthRegistry(registry *bandwidth.ProxyRegi
 	// IPv6 bytes counted neither live nor retired.
 	if prev := s.registry; prev != nil && prev != registry {
 		for index, bw := range prev.Snapshot() {
+			metricsCounters.retireProxyCounters(index, bw)
 			metricsCounters.retireProxyV6(index, bw)
 		}
 	}
