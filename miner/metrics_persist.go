@@ -280,7 +280,6 @@ func newMetricsCounterStore(path string) *metricsCounterStore {
 		known:            map[int]minerMetricsProxyCounters{},
 		pending:          map[int]minerMetricsProxyCounters{},
 		inheritedPending: map[int]minerMetricsProxyCounters{},
-		generation:       map[int]uint64{},
 		excludedRetired:  map[int]minerMetricsProxyCounters{},
 		expiredOverlap:   map[int]minerMetricsProxyCounters{},
 	}
@@ -644,10 +643,13 @@ func (s *metricsCounterStore) flush() error {
 	for index, counters := range s.applied {
 		applied[index] = counters
 	}
-	generation := make(map[int]uint64, len(s.generation))
-	for index, value := range s.generation {
-		generation[index] = value
-	}
+	// Only changes after this sample can invalidate it.
+	s.generation = make(map[int]uint64)
+	defer func() {
+		s.mu.Lock()
+		s.generation = nil
+		s.mu.Unlock()
+	}()
 	pending := make(map[int]minerMetricsProxyCounters, len(s.pending))
 	for index, counters := range s.pending {
 		pending[index] = counters
@@ -738,7 +740,7 @@ func (s *metricsCounterStore) flush() error {
 	s.retired = file.Retired
 	s.setRetiredByProxyLocked(file.RetiredByProxy)
 	for index, counters := range snap.Proxies {
-		if s.generation[index] != generation[index] {
+		if s.generation[index] != 0 {
 			saved := proxyCountersDelta(counters, applied[index])
 			s.pending[index] = proxyCountersDelta(s.pending[index], saved)
 			if s.pending[index] == (minerMetricsProxyCounters{}) {
@@ -801,7 +803,9 @@ func (s *metricsCounterStore) proxySeed(index int) (minerMetricsProxyCounters, b
 	// stays entirely in Retired, even if its predecessor had held some live.
 	s.applied[index] = counters
 	s.inheritedPending[index] = s.pending[index]
-	s.generation[index]++
+	if s.generation != nil {
+		s.generation[index]++
+	}
 	s.revision++
 	s.excludedRetired[index] = s.retiredByProxy[index]
 	delete(s.expiredOverlap, index)
@@ -941,7 +945,9 @@ func (s *metricsCounterStore) retireProxyCounters(index int, bw *bandwidth.Proxy
 	pending.LastSeen = s.now().Unix()
 	s.pending[index] = pending
 	s.applied[index] = live
-	s.generation[index]++
+	if s.generation != nil {
+		s.generation[index]++
+	}
 	s.revision++
 }
 
