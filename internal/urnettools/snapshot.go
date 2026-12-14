@@ -139,6 +139,33 @@ type LiveTraffic struct {
 	BillableTxBytesV6 *uint64 `json:"billable_tx_bytes_v6,omitempty"`
 	TotalRxBytesV6    *uint64 `json:"total_rx_bytes_v6,omitempty"`
 	TotalTxBytesV6    *uint64 `json:"total_tx_bytes_v6,omitempty"`
+
+	// Transports is the per-kind transport block of the reply. Nil from a
+	// provider that predates it, which is every provider until the transport
+	// counters land in connect.
+	Transports *LiveTransports `json:"transports,omitempty"`
+}
+
+// LiveTransport is one transport kind's cumulative counters plus its live
+// connection gauge. A nil Up means the provider omitted the gauge.
+type LiveTransport struct {
+	BytesTx  uint64 `json:"bytes_tx"`
+	BytesRx  uint64 `json:"bytes_rx"`
+	FramesTx uint64 `json:"frames_tx"`
+	FramesRx uint64 `json:"frames_rx"`
+	Up       *int64 `json:"up,omitempty"`
+}
+
+// LiveTransports is the per-kind transport block of the traffic reply. A kind
+// the provider does not run is absent; h1_websocket and h1_plus are always
+// present so a provider with H1+ off reports zero for it. Window shares are
+// reported in the order h3, h1_websocket, h1_plus, dns, dns_pump.
+type LiveTransports struct {
+	H1WebSocket *LiveTransport `json:"h1_websocket,omitempty"`
+	H1Plus      *LiveTransport `json:"h1_plus,omitempty"`
+	H3          *LiveTransport `json:"h3,omitempty"`
+	DNS         *LiveTransport `json:"dns,omitempty"`
+	DNSPump     *LiveTransport `json:"dns_pump,omitempty"`
 }
 
 // errTrafficUnsupported means the provider predates the "traffic" command. top

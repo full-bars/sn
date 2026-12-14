@@ -72,11 +72,13 @@ func (m *topModel) render(b *tui.Buffer) {
 	m.regions = m.regions[:0]
 	m.proxyGridW, m.proxyGridH = 0, 0
 	m.proxyHeatmapHits = nil
+	m.compact = false
 	if m.overview {
 		m.drawOverview(b)
 		return
 	}
 	if !topMin.FitsRect(b.Rect()) {
+		m.compact = true
 		m.drawCompact(b)
 		if m.help {
 			m.drawHelp(b)
@@ -86,7 +88,7 @@ func (m *topModel) render(b *tui.Buffer) {
 		}
 		return
 	}
-	m.drawFull(b)
+	m.drawFrame(b)
 	if m.proxyPopup {
 		m.drawProxyPopup(b)
 	}
@@ -112,22 +114,37 @@ func topSideCols(width int) int {
 	return min(topSideWidth+(width-120)/2, topSideMaxWidth)
 }
 
-func (m *topModel) drawFull(b *tui.Buffer) {
-	th := m.theme
+// drawFrame draws the chrome every page shares and then the selected page
+// inside the content rectangle it leaves. The strip takes a row of its own on
+// every page when it is shown, so the pages are visible without switching.
+func (m *topModel) drawFrame(b *tui.Buffer) {
 	footerRows, _ := m.footerPlan(b.Width(), b.Height())
 	rows := tui.SplitRows(b.Rect(), tui.Fixed(1), tui.Flex(1), tui.Fixed(footerRows))
-	m.drawHeader(b.Sub(rows[0]))
-	m.drawFooter(b.Sub(rows[2]))
+	header, content, footer := rows[0], rows[1], rows[2]
+	pages, current := m.pageStrip(content)
+	if m.stripShown(b.Rect(), len(pages)) {
+		frame := tui.SplitRows(b.Rect(), tui.Fixed(1), tui.Fixed(topPageStripRows), tui.Flex(1), tui.Fixed(footerRows))
+		content = frame[2]
+		m.drawPageStrip(frame[1], b, pages, current)
+	}
+	m.drawHeader(b.Sub(header))
+	m.drawFooter(b.Sub(footer))
 	// The footer hints are clickable: record one region per hint.
-	for _, r := range footerHintRects(rows[2], m.footerHints()) {
+	for _, r := range footerHintRects(footer, m.footerHints()) {
 		if r.Rect.W > 0 {
 			m.record(r.Name, r.Rect)
 		}
 	}
+	m.contentRect = content
+	m.selectedPage().draw(m, b, content)
+}
 
-	m.contentRect = rows[1]
-	sideW := m.sideCols(rows[1].W)
-	cols := tui.SplitCols(rows[1], tui.Flex(1), tui.Fixed(sideW))
+// drawDashboard is page 1: the layout every earlier version of top drew.
+func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
+	th := m.theme
+
+	sideW := m.sideCols(content.W)
+	cols := tui.SplitCols(content, tui.Flex(1), tui.Fixed(sideW))
 	left := m.splitLeft(cols[0])
 	// The side column is Now over Resources; when the provider reports runtime
 	// internals and the column is tall enough, Resources shrinks to its three
@@ -234,7 +251,7 @@ func (m *topModel) drawFull(b *tui.Buffer) {
 		m.recordBox("internals", side[internalsAt])
 	}
 	// The vertical divider between the main column and the side column.
-	m.record("side", tui.Rect{X: cols[1].X, Y: rows[1].Y, W: 1, H: rows[1].H})
+	m.record("side", tui.Rect{X: cols[1].X, Y: content.Y, W: 1, H: content.H})
 	// The horizontal dividers between the boxes of each column.
 	m.record("left:proxies", tui.Rect{X: left[0].X, Y: left[1].Y - 1, W: left[0].W, H: 1})
 	m.record("left:events", tui.Rect{X: left[0].X, Y: left[2].Y - 1, W: left[0].W, H: 1})
@@ -1389,6 +1406,8 @@ func (m *topModel) drawCompact(b *tui.Buffer) {
 var helpLines = []string{
 	"q, Esc, Ctrl-C   quit",
 	"Tab, Shift-Tab   next or previous provider",
+	"]  [             next or previous page   1 - 9   go to a page",
+	"p                show or hide page tabs",
 	"+  -             change refresh interval, down to 100ms",
 	"w                zoom the graphs to the last 15 seconds",
 	"u                switch units between GiB (binary) and GB (decimal)",
@@ -1400,8 +1419,10 @@ var helpLines = []string{
 	"a / i / v        alerts / resource gauges / carriers",
 	"g                list where goroutines are parked",
 	"h                toggle Proxies heatmap between health and IPv6",
+	"Transports page  share of the window's traffic by transport (H3, H1, H1+, WhoDis)",
 	"billable, moved  billable bytes versus every socket byte moved",
 	"?                show or hide this help",
+	"The page tabs need a 20 row terminal. Smaller screens keep the compact view.",
 	"Grid state: up green (UDP ok bright, unch mid, no UDP lime), dead slate.",
 	"Connecting/dropped blue, parked dim. Green brightness is throughput.",
 	"IPv6 layer (h): yes+UDP blue, unch mid blue, no UDP lime, no gray, unk navy.",

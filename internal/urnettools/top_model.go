@@ -332,6 +332,20 @@ type topModel struct {
 	contentRect                 tui.Rect
 	nowRows, resRows, extRows   int
 	showExtender, withInternals bool
+
+	// page is the selected page's index in topPages. It belongs to the
+	// session, not to a provider, so switching provider keeps the page.
+	page int
+	// stripHidden is set by the p key: the page strip is drawn by default and
+	// this hides it for the session.
+	stripHidden bool
+	// compact is set by the frame while the terminal is below the full
+	// layout's minimum, where there is no strip and the page keys do nothing.
+	compact bool
+	// transportsHistory keeps the live transport readings so the Transports
+	// page can difference two of them into a window share. Empty while the
+	// provider does not report the block.
+	transportsHistory topTransportHistory
 	// gorScroll is the wheel offset of the goroutine list.
 	gorScroll int
 	gorHeight int
@@ -595,6 +609,7 @@ func (m *topModel) applyTraffic(gen int, lt *LiveTraffic, err error) {
 		m.trafficOK = false
 		m.live.reset()
 		m.liveFamilyBytes = topFamilyBytes{}
+		m.transportsHistory.reset()
 	case err != nil || lt == nil:
 	default:
 		m.markAnswered(m.now())
@@ -611,6 +626,10 @@ func (m *topModel) applyTraffic(gen int, lt *LiveTraffic, err error) {
 			tV6 = *lt.TotalRxBytesV6 + *lt.TotalTxBytesV6
 		}
 		m.live.addWithV6(lt.AtUnixNano, lt.BillableBytes, lt.TotalBytes, hasV6, bV6, tV6)
+		// The Transports page differences two of these readings into a
+		// window share, so they are kept next to the live window that
+		// accepted them.
+		m.transportsHistory.push(lt.AtUnixNano, lt.Transports)
 		// One zoom column per reading the window accepted; a stalled clock adds
 		// none, and a restarted window has no span yet, so `recent` says not ok.
 		if n := len(m.live.samples); n > 0 && m.live.samples[n-1].at != last {
@@ -730,6 +749,7 @@ func (m *topModel) lost(now time.Time, err error) {
 	// The family byte totals come from the same live replies, so they go too.
 	m.liveFamilyBytes = topFamilyBytes{}
 	m.zoom.reset()
+	m.transportsHistory.reset()
 	m.failStreak, m.backoff, m.slowReported = 0, 0, false
 	// Clear only the Internals DATA, not its state. ok/gOK say whether the
 	// provider knows the command (its refusal survives the outage apparent,
@@ -968,6 +988,14 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			return m.selectProvider(1)
 		case tcellui.KeyBacktab:
 			return m.selectProvider(-1)
+		case tcellui.KeyPageDown:
+			if m.pageKeysActive() {
+				m.stepPage(1)
+			}
+		case tcellui.KeyPageUp:
+			if m.pageKeysActive() {
+				m.stepPage(-1)
+			}
 		}
 	case tcellui.EventRune:
 		switch ev.Rune {
@@ -984,6 +1012,21 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			m.openMenu()
 		case 'M':
 			m.mouse = !m.mouse
+		case 'p':
+			// The page strip belongs to the page keys: a popup, the overview,
+			// the help or the menu keeps the key for itself, and the compact
+			// view has no strip to toggle.
+			if m.pageKeysActive() {
+				m.togglePageStrip()
+			}
+		case ']':
+			if m.pageKeysActive() {
+				m.stepPage(1)
+			}
+		case '[':
+			if m.pageKeysActive() {
+				m.stepPage(-1)
+			}
 		case 't':
 			switch m.windowHours {
 			case 0:
@@ -1027,6 +1070,12 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			if m.proxyHeatmapIPv6 {
 				m.proxyLayerFetch = true
 			}
+		default:
+			// 1 to 9 jump straight to a page, numbered as the strip numbers
+			// them.
+			if ev.Rune >= '1' && ev.Rune <= '9' && m.pageKeysActive() {
+				m.selectPage(int(ev.Rune - '1'))
+			}
 		}
 	}
 	return topNone
@@ -1057,6 +1106,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.live.reset()
 	m.liveFamilyBytes = topFamilyBytes{}
 	m.trafficHistory = topTrafficHistory{}
+	m.transportsHistory.reset()
 	m.trafficOK, m.trafficBusy, m.lastTraffic = true, false, time.Time{}
 	m.proxyCells, m.proxyCellsAt = nil, time.Time{}
 	m.proxyHeatmapHits = nil
