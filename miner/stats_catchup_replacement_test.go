@@ -45,3 +45,34 @@ func TestStatsCatchUpRegistryReplacement(t *testing.T) {
 		t.Fatalf("replacement = %+v, want %+v, detached rx = %d", got, want, departing.TotalRx.Load())
 	}
 }
+
+func TestStatsRetirementAfterCatchUpKeepsLocalDelta(t *testing.T) {
+	parent := newTestMetricsCounterStore(t)
+	const index = 7
+	parent.setProxy(index, minerMetricsProxyCounters{TotalRx: 20, ContractUsedIngress: 9})
+	if err := parent.store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	store := swapMetricsCounterStore(t, parent.path)
+	resetControlRuntimeForTest()
+	t.Cleanup(resetControlRuntimeForTest)
+	registry := bandwidth.NewRegistry()
+	controlRuntime.setBandwidthRegistry(registry)
+	bw := registry.Register(index)
+	bw.TotalRx.Add(5)
+	bw.ContractUsedIngress.Add(2)
+	if err := store.catchUp(); err != nil {
+		t.Fatal(err)
+	}
+	controlRuntime.setBandwidthRegistry(nil)
+	pending := store.pending[index]
+	if pending.TotalRx != 5 || pending.ContractUsedIngress != 2 {
+		t.Fatalf("pending = %+v, want 5 local bytes and 2 local contracts", pending)
+	}
+	if err := store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	if stored := parent.readFile(t).Proxies[index]; stored.TotalRx != 25 || stored.ContractUsedIngress != 11 {
+		t.Fatalf("stored = %+v, want 25 bytes and 11 contracts", stored)
+	}
+}

@@ -919,9 +919,9 @@ func (s *metricsCounterStore) retireProxyCounters(index int, bw *bandwidth.Proxy
 	if bw == nil {
 		return
 	}
-	live := minerMetricsProxyCounters{TotalRx: bw.TotalRx.Load(), TotalTx: bw.TotalTx.Load(), BillableRx: bw.BillableRx.Load(), BillableTx: bw.BillableTx.Load(), ContractUsedIngress: bw.ContractUsedIngress.Load(), ContractUsedEgress: bw.ContractUsedEgress.Load()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	live := minerMetricsProxyCounters{TotalRx: bw.TotalRx.Load(), TotalTx: bw.TotalTx.Load(), BillableRx: bw.BillableRx.Load(), BillableTx: bw.BillableTx.Load(), ContractUsedIngress: bw.ContractUsedIngress.Load(), ContractUsedEgress: bw.ContractUsedEgress.Load()}
 	delta := proxyCountersDelta(live, s.applied[index])
 	s.pending[index] = addMetricsProxyCounters(s.pending[index], delta)
 	pending := s.pending[index]
