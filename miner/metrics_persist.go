@@ -402,6 +402,11 @@ func (s *metricsCounterStore) catchUp() error {
 	defer s.flushMu.Unlock()
 	release, err := tryFileLock(path)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			if _, dirErr := os.Stat(filepath.Dir(path)); errors.Is(dirErr, fs.ErrNotExist) {
+				return nil
+			}
+		}
 		return err
 	}
 	defer release()

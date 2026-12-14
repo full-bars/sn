@@ -1123,3 +1123,22 @@ func TestStatsFindingFinalWaitUsesElapsedTime(t *testing.T) {
 		t.Fatalf("waits = %d, want 1", waits)
 	}
 }
+
+func TestMetricsCounterCatchUpWithMissingStoreDirectory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing", "counters.json")
+	store := newMetricsCounterStore(path)
+	if err := store.catchUp(); err != nil {
+		t.Fatalf("catch-up with missing directory: %v", err)
+	}
+	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	release, err := tryFileLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if err := store.catchUp(); !errors.Is(err, errFileLockBusy) {
+		t.Fatalf("catch-up with held lock and missing file = %v, want busy", err)
+	}
+}
