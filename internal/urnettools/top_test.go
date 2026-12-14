@@ -282,7 +282,13 @@ func TestTopGraphIsPopulatedFromTheFirstSnapshot(t *testing.T) {
 	m.apply(0, topFlowing(t), nil)
 	b := tui.New(120, 40)
 	m.render(b)
-	if !strings.Contains(b.String(), "⣿") {
+	dots := 0
+	for _, r := range b.String() {
+		if r > '\u2800' && r <= '\u28ff' {
+			dots++
+		}
+	}
+	if dots < 20 {
 		t.Fatal("the braille graph should be drawn on the first frame")
 	}
 	if got := len(m.history()); got != 600 {

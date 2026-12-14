@@ -182,15 +182,15 @@ func (m *topModel) drawFull(b *tui.Buffer) {
 	secondGraphTitle := -1
 	if sr.total != nil && left[0].H >= topTwoGraphsMinRows {
 		graphs := tui.SplitRows(left[0], tui.Flex(1), tui.Flex(1))
-		m.drawGraph(box(graphs[0], "graph", m.graphTitle("Billable", sr, sr.billable, sr.scaleB, graphs[0].W-2)), sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph)
-		m.drawGraph(box(graphs[1], "graph", m.graphTitle("Total traffic", sr, sr.total, sr.scaleT, graphs[1].W-2)), sr, sr.total, sr.scaleT, sr.tailTotal, th.Accent)
+		m.drawThroughputBox(b.Sub(graphs[0]), "Billable", sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph)
+		m.drawThroughputBox(b.Sub(graphs[1]), "Total traffic", sr, sr.total, sr.scaleT, sr.tailTotal, th.Accent)
 		secondGraphTitle = graphs[1].Y
 	} else {
 		title := "Throughput"
 		if sr.total != nil {
 			title = "Billable"
 		}
-		m.drawGraph(box(left[0], "graph", m.graphTitle(title, sr, sr.billable, sr.scaleB, left[0].W-2)), sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph)
+		m.drawThroughputBox(b.Sub(left[0]), title, sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph)
 	}
 	proxiesTitle := "Proxies"
 	if _, _, gridOK := m.proxiesGridLayout(max(0, left[1].W-2), max(0, left[1].H-2)); m.proxyHeatmapIPv6 && gridOK {
@@ -414,26 +414,32 @@ func (m *topModel) throughputTitle(name string, sr topSeries) string {
 
 // graphColumns matches DrawGraph's axis and symbol geometry.
 func (m *topModel) graphColumns(width int, samples []float64, scale *topScale) int {
-	top := 0.0
-	if scale != nil {
-		top = scale.top
+	g := tui.Graph{Symbols: m.graph, MirroredTrace: true}
+	return g.TraceColumns(width, m.theme.ASCII)
+}
+
+func (m *topModel) drawThroughputBox(b *tui.Buffer, title string, sr topSeries, samples []float64, scale *topScale, tail float64, live tui.Style) {
+	th := m.theme
+	inside := tui.DrawBox(b, m.graphTitle(title, sr, samples, scale, b.Width()-2), th.Frame, th.Border, m.hoverStyle("title:graph", th.Accent), th.ASCII)
+	peak := m.drawGraph(inside, sr, samples, scale, tail, live)
+	if len(samples) == 0 || inside.Height() == 0 {
+		return
 	}
-	if p := tui.NiceCeil(seriesPeak(samples), !tui.DecimalUnits()); p > top {
-		top = p
+	legend := "Cube-root scale"
+	room := b.Width() - 4
+	if peak > 0 {
+		marker := "◆"
+		if th.ASCII || m.graph == tui.GraphTTY {
+			marker = "^"
+		}
+		legend += "  " + marker + " peak"
 	}
-	axis := tui.StringWidth(tui.RateShort(0))
-	if top > 0 {
-		axis = max(axis, tui.StringWidth(tui.RateShort(top)))
+	if tui.StringWidth(legend) > room {
+		legend = "Cube-root scale"
 	}
-	plot := width - axis - 1
-	if plot < 1 {
-		plot = width
+	if tui.StringWidth(legend) <= room {
+		b.Put(" "+legend+" ", 1, b.Height()-1, th.Dim)
 	}
-	perCell := 2
-	if m.graph == tui.GraphBlock && !m.theme.ASCII {
-		perCell = 1
-	}
-	return max(0, plot*perCell)
 }
 
 func (m *topModel) graphTitle(name string, sr topSeries, samples []float64, scale *topScale, width int) string {
@@ -464,7 +470,7 @@ func (m *topModel) graphTitle(name string, sr topSeries, samples []float64, scal
 // graph scrolls; the live rate is the tail, its own newest column. scale holds
 // the axis steady: it never sits below what the series needs, and only comes
 // down after the peak has stayed low for a while.
-func (m *topModel) drawGraph(b *tui.Buffer, sr topSeries, samples []float64, scale *topScale, tail float64, live tui.Style) {
+func (m *topModel) drawGraph(b *tui.Buffer, sr topSeries, samples []float64, scale *topScale, tail float64, live tui.Style) float64 {
 	th := m.theme
 	if len(samples) == 0 {
 		msg := "waiting for the provider"
@@ -475,30 +481,36 @@ func (m *topModel) drawGraph(b *tui.Buffer, sr topSeries, samples []float64, sca
 			msg = "no data: " + m.lastErr
 		}
 		b.Put(tui.Truncate(msg, b.Width(), th.ASCII), 0, 0, th.Dim)
-		return
+		return 0
 	}
 	style := live
 	if m.conn == topDisconnected {
 		style = th.Dim
 	}
-	top := 0.0
-	if scale != nil {
-		top = scale.top
-	}
-	// A series that outgrew the held axis (nothing has folded it in yet) still
-	// fits: the axis never sits below what is drawn.
-	if p := tui.NiceCeil(seriesPeak(samples), !tui.DecimalUnits()); p > top {
-		top = p
-	}
 	if sr.columns {
 		n := min(m.graphColumns(b.Width(), samples, scale), len(samples))
+		if sr.live && n > 0 {
+			n = min(m.graphColumns(b.Width(), samples, scale)-1, len(samples))
+		}
 		samples = samples[len(samples)-n:]
 		sr.anchor, sr.capacity = 0, len(samples)
 	}
+	peak := seriesPeak(samples)
+	if sr.live && tail > peak {
+		peak = tail
+	}
+	top := 0.0
+	if scale != nil {
+		top = scale.update(peak, m.now(), !tui.DecimalUnits())
+	}
+	if p := tui.NiceCeil(peak, !tui.DecimalUnits()); p > top {
+		top = p
+	}
 	tui.DrawGraph(b, tui.Graph{
 		Samples: samples, Binary: !tui.DecimalUnits(), Format: tui.RateShort, Style: style, AxisStyle: th.Dim,
-		Anchor: sr.anchor, Capacity: sr.capacity, Tail: tail, HasTail: sr.live, Max: top, Symbols: m.graph, Mirror: true,
+		Anchor: sr.anchor, Capacity: sr.capacity, Tail: tail, HasTail: sr.live, Max: top, Symbols: m.graph, MirroredTrace: true,
 	}, th.ASCII)
+	return peak
 }
 
 // hasTraffic reports whether the provider sends billable-versus-total figures.
