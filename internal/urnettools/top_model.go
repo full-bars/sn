@@ -238,6 +238,11 @@ type topModel struct {
 	peaks     topPeaks
 	showPeaks bool
 
+	// remote shows the mirrored transfer chart under the throughput graphs,
+	// and remoteScales holds its easing state per scale group.
+	remote       bool
+	remoteScales map[string]*remoteScale
+
 	// The steady axis of each graph: the ten minute pair and the zoom pair.
 	scaleB, scaleT         topScale
 	zoomScaleB, zoomScaleT topScale
@@ -1077,6 +1082,13 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 		case 'b':
 			if m.pageKeysActive() {
 				m.selectPageID("bytes")
+			}
+		case 'r', 'R':
+			// The mirrored Remote transfer chart shares the graph band on page
+			// 1; the Remote page always draws it. In the page strip or the
+			// dashboard, the key only changes the dashboard.
+			if m.pageKeysActive() {
+				m.remote = !m.remote
 			}
 		case 'o':
 			if len(m.providers) > 1 {

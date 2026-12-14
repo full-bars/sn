@@ -24,6 +24,8 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Added
 
+- **A Remote page and mirrored transfer chart in `urnet-tools top`.** Billable traffic draws above a center line and total traffic below it, as a smoothed curve with a stippled fill and a peak label per half. The chart follows the `w` / `W` time scale, shows the newest-sample averages in its corners, and `r` folds it into page 1 when the graph band has thirteen rows to spare.
+
 - **Rate peaks in the `urnet-tools top` Now panel.** The side column lists the highest billable and total rates since top started: the live peak and the one and five minute peak from the provider's own averages, each after its window has been watched in full. The block takes three spare rows and stays out of a short panel.
 
 - **Fixed graph time scales in `urnet-tools top`.** `w` and `W` step the throughput graphs through 10s, 1m, 5m and 15m. Every scale fills the plot edge to edge, a young window grows in from the right with a collecting caption, and `graph.window` in `top.conf` remembers the choice. The live zoom moves to `z`.

@@ -207,9 +207,13 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 	}
 
 	sr := m.series()
+	// [remote chart] The Remote panel takes the bottom of the graph band when
+	// it is on and the band can hold both, so the rest of the layout is
+	// untouched. See top_remote_panel.go.
+	graphArea, remoteArea, showRemote := m.remoteSplit(left[0])
 	secondGraphTitle := -1
-	if sr.total != nil && left[0].H >= topTwoGraphsMinRows {
-		graphs := tui.SplitRows(left[0], tui.Flex(1), tui.Flex(1))
+	if sr.total != nil && graphArea.H >= topTwoGraphsMinRows {
+		graphs := tui.SplitRows(graphArea, tui.Flex(1), tui.Flex(1))
 		m.drawThroughputBox(b.Sub(graphs[0]), "Billable", sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph)
 		m.drawThroughputBox(b.Sub(graphs[1]), "Total traffic", sr, sr.total, sr.scaleT, sr.tailTotal, th.Accent)
 		secondGraphTitle = graphs[1].Y
@@ -218,7 +222,11 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 		if sr.total != nil {
 			title = "Billable"
 		}
-		m.drawThroughputBox(b.Sub(left[0]), title, sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph)
+		m.drawThroughputBox(b.Sub(graphArea), title, sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph)
+	}
+	if showRemote {
+		m.drawRemote(box(remoteArea, "remote", "Remote"))
+		m.recordBox("remote", remoteArea)
 	}
 	proxiesTitle := "Proxies"
 	if _, _, gridOK := m.proxiesGridLayout(max(0, left[1].W-2), max(0, left[1].H-2)); m.proxyHeatmapIPv6 && gridOK {
@@ -1467,6 +1475,7 @@ var helpLines = []string{
 	"S                start a UDP and IPv6 capability scan on the selected provider",
 	"M                mouse on/off (Shift+drag selects text in most terminals)",
 	"t                cycle graph history: 10m, 1h, 24h",
+	"r                show or hide the mirrored Remote transfer chart",
 	"o                show all providers",
 	"a / i / v        alerts / resource gauges / carriers",
 	"g                list where goroutines are parked",

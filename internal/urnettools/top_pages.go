@@ -44,6 +44,7 @@ type topPage struct {
 // feature from the operator.
 var topPages = []topPage{
 	{id: "overview", title: "Overview", available: func(*topModel, tui.Rect) bool { return true }, draw: (*topModel).drawDashboard},
+	{id: "remote", title: "Remote", available: (*topModel).remotePageAvailable, draw: (*topModel).drawRemotePage},
 	{id: "transports", title: "Transports", available: func(*topModel, tui.Rect) bool { return true }, draw: (*topModel).drawTransportsPage},
 	{id: "bytes", title: "Bytes", available: func(m *topModel, _ tui.Rect) bool { return m.hasTraffic() }, draw: (*topModel).drawBytesPage},
 }

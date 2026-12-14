@@ -123,10 +123,12 @@ The dashboard uses the writable `/root/.urnetwork` mount for its settings when t
 `urnet-tools top` groups its screens into pages. The strip under the header lists them and marks the one on screen:
 
 ```
-[1 Overview] [2 Transports] [3 Bytes]
+[1 Overview] [2 Remote] [3 Transports] [4 Bytes]
 ```
 
 Press `]` or `[`, or `PageDown` and `PageUp`, to move between pages. A number key goes straight to a page, a click on a strip tab does the same, and `b` opens the Bytes page directly. The strip is on by default and `p` hides it or shows it again. A hidden strip gives its row back to the page. Page 1 keeps the dashboard that earlier versions drew.
+
+The Remote page is the mirrored transfer chart on a screen of its own. `r` puts the same chart under the throughput graphs on page 1, in a thirteen row panel that only appears when the graph band can hold it next to both throughput graphs. Billable traffic draws above the center line and total traffic below it, as a smoothed curve with a stippled fill and the peak of each half labelled where it happened. The corner figures show the mean of the newest samples for each direction, and the chart follows the same `w` / `W` time scale as the throughput graphs, capped at the ten minutes the provider's ring holds. Sn has no separate upload and download counters or packet counters, so the chart draws the two byte curves it has; the renderer takes more series per half for the line that reports them. The page is left out of the strip until the provider has answered with history.
 
 Page 1's throughput graphs draw as a mirrored cube-root trace, so a short burst does not flatten the rest of the window. The legend in the box border names the cube-root scale and marks the peak. The axis stays steady while the peak holds, and it comes back down only after the peak has stayed low for a while.
 
