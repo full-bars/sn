@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1001,11 +1002,17 @@ func TestMetricsCounterFinalFlushWaitsForTheLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var releaseOnce sync.Once
+	releaseLock := func() { releaseOnce.Do(release) }
+	t.Cleanup(releaseLock)
 	waits := 0
-	h.store.wait = func(time.Duration) {
+	now := time.Time{}
+	h.store.waitNow = func() time.Time { return now }
+	h.store.wait = func(delay time.Duration) {
+		now = now.Add(delay)
 		waits++
 		if waits == 2 {
-			release()
+			releaseLock()
 		}
 	}
 	if err := h.store.flushFinal(); err != nil {
@@ -1025,7 +1032,9 @@ func TestMetricsCounterFinalFlushGivesUp(t *testing.T) {
 	}
 	defer release()
 	var waited time.Duration
-	h.store.wait = func(d time.Duration) { waited += d }
+	now := time.Time{}
+	h.store.waitNow = func() time.Time { return now }
+	h.store.wait = func(d time.Duration) { waited += d; now = now.Add(d) }
 	if err := h.store.flushFinal(); !errors.Is(err, errMetricsCountersBusy) {
 		t.Fatalf("error = %v, want busy", err)
 	}
@@ -1096,5 +1105,24 @@ func TestMetricsCounterExpiredRecordKeepsLiveOverlap(t *testing.T) {
 	}
 	if got := holder.store.retiredTotals(nil).TotalRx; got < 10 {
 		t.Fatalf("retired total = %d, want the aggregate kept", got)
+	}
+}
+
+func TestStatsFindingFinalWaitUsesElapsedTime(t *testing.T) {
+	h := newTestMetricsCounterStore(t)
+	release, err := acquireFileLock(h.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	now := time.Time{}
+	waits := 0
+	h.store.waitNow = func() time.Time { return now }
+	h.store.wait = func(d time.Duration) { waits++; now = now.Add(metricsCounterFinalLockWait + d) }
+	if err := h.store.flushFinal(); !errors.Is(err, errMetricsCountersBusy) {
+		t.Fatalf("got %v, want busy", err)
+	}
+	if waits != 1 {
+		t.Fatalf("waits = %d, want 1", waits)
 	}
 }

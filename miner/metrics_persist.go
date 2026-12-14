@@ -249,7 +249,8 @@ type metricsCounterStore struct {
 	appliedControl minerMetricsControlCounters
 
 	// wait pauses between final save attempts.
-	wait func(time.Duration)
+	wait    func(time.Duration)
+	waitNow func() time.Time
 
 	// flushMu serialises flushes inside this process, so the periodic writer
 	// and a shutdown flush cannot interleave their read-merge-write sequences.
@@ -265,6 +266,7 @@ func newMetricsCounterStore(path string) *metricsCounterStore {
 		path:            path,
 		now:             time.Now,
 		wait:            time.Sleep,
+		waitNow:         time.Now,
 		write:           writeMetricsCounterBytes,
 		snapshot:        metricsCounterLiveSnapshot,
 		addControl:      addMinerControlCounters,
@@ -687,14 +689,17 @@ func (s *metricsCounterStore) flush() error {
 // flushFinal is flush for a handoff or a shutdown, where no later tick will
 // retry. It waits a bounded time for the other process to release the store.
 func (s *metricsCounterStore) flushFinal() error {
-	var waited time.Duration
+	deadline := s.waitNow().Add(metricsCounterFinalLockWait)
 	for {
 		err := s.flush()
-		if !errors.Is(err, errMetricsCountersBusy) || waited >= metricsCounterFinalLockWait {
+		if !errors.Is(err, errMetricsCountersBusy) {
 			return err
 		}
-		s.wait(metricsCounterFinalLockStep)
-		waited += metricsCounterFinalLockStep
+		remaining := deadline.Sub(s.waitNow())
+		if remaining <= 0 {
+			return err
+		}
+		s.wait(min(metricsCounterFinalLockStep, remaining))
 	}
 }
 
