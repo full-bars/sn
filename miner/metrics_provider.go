@@ -60,6 +60,10 @@ var minerMetricsStartTime = time.Now()
 // minerExtraMetrics generates the Prometheus text-format payload the miner
 // serves on /metrics. Called by the handler on every scrape.
 func minerExtraMetrics() string {
+	return cachedMinerMetrics(time.Now(), metricsCacheTTL(), renderMinerExtraMetrics)
+}
+
+func renderMinerExtraMetrics() string {
 	var b strings.Builder
 
 	// --- Provider info (version) ---
