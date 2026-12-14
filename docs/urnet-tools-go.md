@@ -178,6 +178,10 @@ The provider counts IPv6 traffic and derives IPv4 by subtraction, so both curves
 
 The page appears only when the provider reports the split. A provider that predates it keeps its pages and offers no IP family page.
 
+## The logo, splash and About window
+
+`urnet-tools top` draws the URnetwork artwork in three places: as a splash for the first 1.5 seconds (any key or click skips it), as a dim watermark behind a graph or page that has no data yet, and in the About window on `A`. The About window names the tool version, the commit the binary was built from when the build recorded one, the repository and the switches that turn the logo off. The artwork is chosen for the terminal size: the wide wordmark on a wide screen, the icon on a standard one, and nothing when the terminal cannot show it. `--no-logo`, `URNET_NO_LOGO=1` or `ui.logo = off` in `top.conf` turns all three off, and `--copy`, `--plain`, a non-terminal stdout and the ASCII theme keep the art out as well.
+
 ## Lingering for systemd user units
 
 A provider that runs as a systemd user unit stops when the account logs out unless lingering is on for that user. On Linux, `urnet-tools top` reads `loginctl show-user <user> -p Linger --value` for every applicable provider at most every 30 seconds. When it is off, a red banner under the header says `LINGERING IS OFF for <user>` and that the provider stops at logout. The banner keeps its row on every page and in the compact view. Press `L` or click the banner for a confirmation dialog that names the commands it will run, `loginctl enable-linger <user>` first and `sudo loginctl enable-linger <user>` if that is refused. Yes hands the terminal back for the sudo password prompt and takes it over again, and top rechecks before it claims success; a refusal or a terminal that does not come back is reported on the footer. The banner clears only when the recheck says lingering is on.

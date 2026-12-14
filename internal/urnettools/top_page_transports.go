@@ -144,6 +144,7 @@ func (m *topModel) drawTransportsPage(b *tui.Buffer, content tui.Rect) {
 		return
 	}
 	if !ready {
+		m.drawWatermark(box, 1)
 		return
 	}
 
@@ -173,13 +174,16 @@ func (m *topModel) drawTransportsPage(b *tui.Buffer, content tui.Rect) {
 // about it, not just that there is nothing. The lines are the same on every
 // terminal, and a short box drops them rather than cutting one in half.
 func (m *topModel) drawNoTransportData(box *tui.Buffer, th tui.Theme) {
+	m.drawWatermark(box, 1)
 	lines := []string{
 		"Share of the window's traffic by transport: H3, H1, H1+, WhoDis.",
 		"",
 		"This provider build does not report transport counters yet.",
 		"The page fills in when the miner reports its per-transport block.",
 	}
-	top := max((box.Height()-len(lines))/2, 1)
+	// The lines sit under the caption so the centered watermark behind them
+	// stays whole; a centered block would cover most of the icon.
+	top := min(2, max(box.Height()-len(lines), 0))
 	for i, line := range lines {
 		if top+i >= box.Height() {
 			break

@@ -24,6 +24,8 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Added
 
+- **The logo, a splash and an About window in `urnet-tools top`.** The artwork shows as a short splash, as a dim watermark behind a page with no data, and in the About window on `A`, with the version, build and repository. `--no-logo`, `URNET_NO_LOGO=1` and `ui.logo = off` turn it off, and pipes, `--copy`, `--plain` and the ASCII theme keep it out.
+
 - **Copy the screen with `c` in `urnet-tools top`.** A local clipboard tool is tried first, then an OSC 52 terminal sequence, then the state-dir copy file, and the footer says which one took the text. The terminal path is reported as sent rather than confirmed.
 
 - **A lingering banner in `urnet-tools top`.** A provider that runs as a systemd user unit with lingering off gets a red banner under the header, and `L` or a click opens a confirmation dialog. Yes runs `loginctl enable-linger`, falls back to sudo with the terminal handed back for the password prompt, and rechecks before it claims success.

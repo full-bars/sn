@@ -31,6 +31,25 @@ type topSettings struct {
 	// missing value means the default for the terminal size.
 	LayoutSideWidth int            // explicit right column width; 0 = auto
 	LayoutDividers  map[string]int // divider name -> content row index
+	// Logo is the ui.logo setting for the commands that print outside top.
+	// nil means the operator never chose, and the default is on.
+	Logo *bool
+}
+
+// logoOn reports whether the program may draw its logo. The default is on.
+func (s topSettings) logoOn() bool { return s.Logo == nil || *s.Logo }
+
+// parseOnOff reads the on/off spellings a settings file or an environment
+// variable may hold.
+func parseOnOff(value string) (on, ok bool) {
+	v := strings.ToLower(strings.TrimSpace(value))
+	switch v {
+	case "on", "true", "1", "yes":
+		return true, true
+	case "off", "false", "0", "no":
+		return false, true
+	}
+	return false, false
 }
 
 // topSettingsPath is ~/.config/urnet-tools/top.conf (or the platform's
@@ -101,6 +120,10 @@ func loadTopSettings(path string) topSettings {
 					s.LayoutDividers = map[string]int{}
 				}
 				s.LayoutDividers[strings.TrimPrefix(key, "layout.divider.")] = v
+			}
+		case key == "ui.logo":
+			if on, ok := parseOnOff(val); ok {
+				s.Logo = &on
 			}
 		}
 	}
@@ -176,6 +199,15 @@ func saveTopSettings(path string, s topSettings) error {
 	}
 	if werr == nil && s.GraphWindow != "" {
 		if _, err := fmt.Fprintf(tmp, "graph.window = %s\n", s.GraphWindow); err != nil {
+			werr = err
+		}
+	}
+	if werr == nil && s.Logo != nil {
+		value := "on"
+		if !*s.Logo {
+			value = "off"
+		}
+		if _, err := fmt.Fprintf(tmp, "ui.logo = %s\n", value); err != nil {
 			werr = err
 		}
 	}

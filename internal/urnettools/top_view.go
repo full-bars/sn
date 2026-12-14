@@ -73,8 +73,16 @@ func (m *topModel) render(b *tui.Buffer) {
 	m.proxyGridW, m.proxyGridH = 0, 0
 	m.proxyHeatmapHits = nil
 	m.compact = false
+	if m.splashActive(b.Rect()) {
+		// The splash is the whole frame. The polls run behind it as usual.
+		m.drawSplash(b)
+		return
+	}
 	if m.overview {
 		m.drawOverview(b)
+		if m.about {
+			m.drawAbout(b)
+		}
 		return
 	}
 	if !topMin.FitsRect(b.Rect()) {
@@ -85,6 +93,9 @@ func (m *topModel) render(b *tui.Buffer) {
 		}
 		if m.menu {
 			m.drawMenu(b)
+		}
+		if m.about {
+			m.drawAbout(b)
 		}
 		if m.lingerFix.dialog {
 			m.drawLingerDialog(b)
@@ -104,6 +115,9 @@ func (m *topModel) render(b *tui.Buffer) {
 	}
 	if m.menu {
 		m.drawMenu(b)
+	}
+	if m.about {
+		m.drawAbout(b)
 	}
 	if m.lingerFix.dialog {
 		m.drawLingerDialog(b)
@@ -560,6 +574,7 @@ func (m *topModel) drawGraph(b *tui.Buffer, sr topSeries, samples []float64, sca
 		if m.conn == topDisconnected {
 			msg = "no data: " + m.lastErr
 		}
+		m.drawWatermark(b, 1)
 		b.Put(tui.Truncate(msg, b.Width(), th.ASCII), 0, 0, th.Dim)
 		return 0
 	}
@@ -1507,6 +1522,7 @@ var helpLines = []string{
 	"s                page 6: one combined IPv4/IPv6 chart or one chart per family",
 	"L                enable lingering for the provider's user",
 	"c                copy the screen to the clipboard",
+	"A                about: logo, version and build",
 	"o                show all providers",
 	"a / i / v        alerts / resource gauges / carriers",
 	"g                list where goroutines are parked",

@@ -119,6 +119,7 @@ func cmdTop(args []string) error {
 	m := newTopModel(providers, cur, interval, tui.ThemeFromEnv(os.Getenv), time.Now)
 	m.colorDepth = tui.DepthFromEnv(os.Getenv)
 	m.copyOnQuit, m.copyPlain = copyOnQuit, plain
+	m.enableLogo(plain, copyOnQuit)
 	if !demo && systemdDiscoveryCutShort {
 		m.discoveryNote = discoveryCutShortWarning(len(providers))
 	} else if hiddenStopped > 0 {
@@ -345,6 +346,9 @@ func parseTopFlags(args []string) (interval time.Duration, copyOnQuit, plain boo
 			continue
 		case a == "--plain":
 			plain = true
+			continue
+		case a == "--no-logo" || a == "--no-logo=true" || a == "--no-logo=1":
+			logoOffByFlag = true
 			continue
 		default:
 			rest = append(rest, a)
