@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Wait for the provider's live reload to apply one churn change.
 
-usage: check-churn-reload.py LOG START added|removed PROXY [ADD_START]
+usage: check-churn-reload.py LOG START added|removed|final PROXY [ADD_START]
 
 LOG is the provider log, START the byte offset taken just before the proxy
 change and PROXY the churn proxy as host:port. The check polls the log until
@@ -17,7 +17,10 @@ the matching add: the removal also passes when the watcher applied the change
 and the churn slot is logged as stopped between that add and START. That case prints a
 warning, as it did not exercise a live removal.
 
-A churn proxy slot refused with client_limit fails the check at once.
+A churn proxy slot refused with client_limit fails the check at once. The
+log is scanned again after a passing verdict, and `final` only runs that scan
+over everything logged since START, so the soak can check the whole run once
+the last window is done.
 
 CHURN_RELOAD_TIMEOUT and CHURN_RELOAD_INTERVAL (seconds) tune the poll.
 """
@@ -60,16 +63,31 @@ def verdict(path, start, expected, proxy, add_start):
     return False, None
 
 
+def refused(path, offset, proxy):
+    """True when the account refused the churn slot (client_limit). The proxy
+    must start at a boundary, so 145.74.31.40:4052 is not 45.74.31.40:4052."""
+    pattern = r'(?<![\w.:-])' + re.escape(proxy) + r' [^\n]*' + re.escape(REFUSED)
+    return re.search(pattern, read_from(path, offset)) is not None
+
+
+REFUSED_MESSAGE = 'The account refused a client for the churn proxy (client_limit). This run proves nothing.'
+
+
 def diagnostics(path, offset):
     lines = [line for line in read_from(path, offset).splitlines() if '[proxy]' in line]
     return '\n'.join(lines[-40:])
 
 
 def main(argv):
-    if len(argv) not in (5, 6) or argv[3] not in ('added', 'removed'):
+    if len(argv) not in (5, 6) or argv[3] not in ('added', 'removed', 'final'):
         sys.exit(__doc__.strip().splitlines()[2])
     path, start, expected, proxy = argv[1], int(argv[2]), argv[3], argv[4]
     add_start = int(argv[5]) if len(argv) == 6 else None
+    if expected == 'final':
+        if refused(path, start, proxy):
+            sys.exit(REFUSED_MESSAGE)
+        print('no client_limit refusal for the churn slot')
+        return 0
     timeout = float(os.environ.get('CHURN_RELOAD_TIMEOUT', '60'))
     interval = float(os.environ.get('CHURN_RELOAD_INTERVAL', '2'))
     deadline = time.monotonic() + timeout
@@ -77,10 +95,13 @@ def main(argv):
     while True:
         # A slot the account refused never ran, so its add and removal
         # exercise nothing and the resource bounds after them prove nothing.
-        if re.search(re.escape(proxy) + r' [^\n]*' + REFUSED, read_from(path, since)):
-            sys.exit('The account refused a client for the churn proxy (client_limit). This run proves nothing.')
+        if refused(path, since, proxy):
+            sys.exit(REFUSED_MESSAGE)
         passed, message = verdict(path, start, expected, proxy, add_start)
         if passed:
+            # A refusal logged while the verdict was read still voids the run.
+            if refused(path, since, proxy):
+                sys.exit(REFUSED_MESSAGE)
             print(message)
             return 0
         if time.monotonic() >= deadline:

@@ -25,6 +25,11 @@ REFUSED = (f'❌ [proxy] reloaded slot {PROXY} (provider 5) stopped: provider cl
            'client registration requires recovery: client_limit\n')
 
 
+def refused_for(proxy):
+    return (f'❌ [proxy] reloaded slot {proxy} (provider 5) stopped: provider client identity requires recovery: '
+            'client registration requires recovery: client_limit\n')
+
+
 def run(name, before, after, expected, want_pass, add_before='', late='', delay=0.0, timeout='3'):
     """before is logged before ADD_START, add_before between ADD_START and
     START, after right after START and late after delay seconds."""
@@ -75,6 +80,10 @@ def main():
         run('a slot the account refused does not excuse a removal', '', complete(), 'removed', False,
             add_before=complete(added=1) + REFUSED),
         run('a refused slot fails the add as well', '', complete(added=1) + REFUSED, 'added', False),
+        run('a refusal for a longer address is another slot', '', complete(added=1) + refused_for('1' + PROXY), 'added', True),
+        run('the final scan finds a late refusal', '', REFUSED, 'final', False),
+        run('the final scan passes a clean log', '', complete(added=1), 'final', True),
+        run('the final scan ignores a longer address', '', refused_for('1' + PROXY), 'final', True),
     ]
     failures = sum(1 for good, _ in results if not good)
     print(f'{len(results) - failures}/{len(results)} cases ok')

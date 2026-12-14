@@ -81,6 +81,7 @@ jobs:
           # samples, so a goroutine that drains on its own is not counted.
           python3 .github/scripts/soak_settled.py baseline "$pid" http://127.0.0.1:19100/metrics http://127.0.0.1:19101 /tmp/soak
           proxy=$(cat /tmp/churn-proxy)
+          churn_start=$(wc -c < /tmp/provider.log)
           for i in $(seq 1 6); do
             echo "churn window $i"
             began=$(date +%s)
@@ -102,6 +103,8 @@ jobs:
             rest=$((began + 60 - $(date +%s)))
             if [ "$rest" -gt 0 ]; then sleep "$rest"; fi
           done
+          # A refusal logged after the last window's check still voids the run.
+          python3 .github/scripts/check-churn-reload.py /tmp/provider.log "$churn_start" final "$proxy"
           # Wait for the provider to settle, then compare. A failure lists the
           # goroutine stack groups that grew.
           python3 .github/scripts/soak_settled.py check "$pid" http://127.0.0.1:19100/metrics http://127.0.0.1:19101 /tmp/soak
