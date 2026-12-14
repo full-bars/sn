@@ -233,6 +233,10 @@ func (self *TunnelTransport) newRegisteredClient(ctx context.Context, firstHop c
 	clientCtx, cancel := context.WithCancel(self.ctx)
 	registered := &registeredTunnelClient{owner: self, cleanup: &tunnelAttempt{cancel: cancel}, ctx: clientCtx}
 	settings := connect.DefaultApiMultiClientGeneratorSettings()
+	if isLoopbackPlaintextConnectURL(self.cfg.ConnectUrl) {
+		settings.PlatformTransportMode = connect.TransportModeH1
+		settings.PlatformTransportModePreferences = map[connect.TransportMode]int{connect.TransportModeH1: 1}
+	}
 	settings.PlatformTransportCreated = func(_ *connect.Client, transport *connect.PlatformTransport) {
 		// This private generator never changes transport policy or adds clients.
 		registered.cleanup.addTransport(transport)
