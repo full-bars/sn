@@ -408,23 +408,28 @@ func (s *metricsCounterStore) catchUp() error {
 		return err
 	}
 
-	// Snapshot before the registry is copied: Register records its seed in
-	// s.applied before it publishes the entry, so taking this first means
-	// every slot seen here already has its record in the copy below. Taken
-	// after, a slot registered in the gap would have its stored total added
-	// on top of its own seed, then lose the seed when applied is committed.
-	// s.mu is not held here on purpose: Register takes r.mu then s.mu.
-	live := catchUpLiveSnapshot()
+	// Registration and retirement take the registry locks before s.mu.
+	// Copy the pointers without s.mu, then retry if either changed the
+	// baselines before we could apply the import to that snapshot.
+	var live map[int]*bandwidth.ProxyBandwidth
+	for {
+		s.mu.Lock()
+		revision := s.revision
+		s.mu.Unlock()
+		live = catchUpLiveSnapshot()
 
-	// Add the part of the stored total this process has not folded in yet.
-	// A live slot may already hold a seed and its own bytes. Keep
-	// lifetimeFoldMu across the counter updates and the baseline advance that
-	// follows: the imported parent bytes reach the counters and the baselines
-	// as one step, so no fold can run between and count them as new traffic,
-	// and live bytes that arrive meanwhile still fold once.
+		// Keep the lifetime fold out until both the counters and their
+		// baselines reflect the import.
+		lifetimeFoldMu.Lock()
+		s.mu.Lock()
+		if revision == s.revision {
+			break
+		}
+		s.mu.Unlock()
+		lifetimeFoldMu.Unlock()
+	}
+
 	var imported map[*bandwidth.ProxyBandwidth]lifetimeTrafficBaseline
-	lifetimeFoldMu.Lock()
-	s.mu.Lock()
 	s.base = file.Proxies
 	s.retired = file.Retired
 	s.setRetiredByProxyLocked(file.RetiredByProxy)
