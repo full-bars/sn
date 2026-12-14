@@ -1154,15 +1154,16 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 				}
 			}
 		}()
-		oldValue, oldMeta, hadOld := state.getWithMeta(req.Key)
-		if err := state.set(req.Key, req.Value); err != nil {
+		oldValue, _, hadOld := state.getWithMeta(req.Key)
+		candidate, err := state.snapshotV2WithSet(req.Key, req.Value, SourceSocket)
+		if err != nil {
 			tlog("❌ [control] set %s=%s rejected: %s\n", req.Key, req.Value, err)
 			return controlResponse{OK: false, Error: err.Error()}
 		}
 		if isExtenderCarrierKey(req.Key) {
 			restartCarrier = carrierChangeOnSet(req.Key, req.Value, oldValue, hadOld)
 		}
-		if err := state.persist(); err != nil {
+		if err := persistControlStateEnvelopeFn(candidate); err != nil {
 			persistFailed = true
 			// The supersession records must not outlive a value nobody wrote:
 			// a later persist would drop the queued op with no replacement.
@@ -1170,17 +1171,12 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			// queued value it removed is still the operator's newest.
 			state.restoreSuperseded(supersededBefore)
 			drain.restoreFreshQueue()
-			state.mu.Lock()
-			if hadOld {
-				state.values[req.Key] = oldValue
-				state.meta[req.Key] = oldMeta
-			} else {
-				delete(state.values, req.Key)
-				delete(state.meta, req.Key)
-			}
-			state.mu.Unlock()
 			tlog("❌ [control] set %s=%s failed to persist, rolled back: %s\n", req.Key, req.Value, err)
 			return controlResponse{OK: false, Error: "set applied in memory but failed to persist: " + err.Error()}
+		}
+		if err := state.set(req.Key, req.Value); err != nil {
+			tlog("❌ [control] set %s=%s rejected: %s\n", req.Key, req.Value, err)
+			return controlResponse{OK: false, Error: err.Error()}
 		}
 		// The write is durable, so the queue lock has done its job. Release it
 		// before the live apply and the carrier restart: a role restart binds

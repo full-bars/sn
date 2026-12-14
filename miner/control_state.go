@@ -344,6 +344,26 @@ func (s *controlState) snapshotV2() controlStateEnvelope {
 		SupersededKeys: append([]supersededKeyOp(nil), s.supersededKeys...)}
 }
 
+// snapshotV2WithSet returns a candidate v2 envelope with key set to value
+// without mutating the live in-memory state, so callers can persist before
+// publishing to concurrent readers.
+func (s *controlState) snapshotV2WithSet(key, value string, src Source) (controlStateEnvelope, error) {
+	if !controlKeys[key] {
+		return controlStateEnvelope{}, fmt.Errorf("unknown control key %q", key)
+	}
+	if key == "tls_hello" {
+		var ok bool
+		value, ok = canonicalTlsHelloValue(value)
+		if !ok {
+			return controlStateEnvelope{}, tlsHelloValueError
+		}
+	}
+	env := s.snapshotV2()
+	env.Values[key] = value
+	env.Meta[key] = configMeta{Source: src, SetAt: time.Now()}
+	return env, nil
+}
+
 // statusSnapshot returns every known setting with its value and metadata so
 // the operator always sees the full picture, not just socket-overridden keys.
 func (s *controlState) statusSnapshot() map[string]struct {
@@ -1482,11 +1502,19 @@ func archivedClaimOpSeen(archive []rejectedPendingOverride, claimID string, inde
 	return false
 }
 
+// persistControlStateEnvelopeFn is a seam so tests can observe or fail the
+// atomic write without touching the filesystem.
+var persistControlStateEnvelopeFn = persistControlStateEnvelope
+
 // persist atomically writes the current snapshot to controlStatePath() in v2
 // envelope format: temp file in the same directory, fsync, rename, then
 // fsync the parent directory. No flock is needed: the provider is the only
 // process that ever writes this file.
 func (s *controlState) persist() error {
+	return persistControlStateEnvelopeFn(s.snapshotV2())
+}
+
+func persistControlStateEnvelope(envelope controlStateEnvelope) error {
 	path, err := controlStatePath()
 	if err != nil {
 		return err
@@ -1495,7 +1523,6 @@ func (s *controlState) persist() error {
 		return err
 	}
 
-	envelope := s.snapshotV2()
 	data, err := json.MarshalIndent(envelope, "", "  ")
 	if err != nil {
 		return err

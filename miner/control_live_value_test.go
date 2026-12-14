@@ -1,6 +1,7 @@
 package miner
 
 import (
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -94,5 +95,49 @@ func TestControlMemShedTriggersProxyReload(t *testing.T) {
 	}
 	if !hasTrigger() {
 		t.Fatalf("clear mem_shed did not trigger a proxy reload")
+	}
+}
+
+// A mem_shed=on set whose persistence fails must never expose "on" to live
+// readers (such as memShedMode) during the persist window.
+func TestControlSetMemShedDoesNotExposeUncommittedValue(t *testing.T) {
+	t.Setenv("URNETWORK_STATE_DIR", t.TempDir())
+	prevControl := globalControlState
+	prevPersist := persistControlStateEnvelopeFn
+	t.Cleanup(func() {
+		globalControlState = prevControl
+		persistControlStateEnvelopeFn = prevPersist
+		globalProxyControlState.reset()
+	})
+	globalProxyControlState.reset()
+
+	state := newControlState()
+	globalControlState = state
+
+	var sawDuringPersist memShedModeKind
+	persistControlStateEnvelopeFn = func(env controlStateEnvelope) error {
+		sawDuringPersist = memShedMode()
+		return errors.New("disk full")
+	}
+
+	resp := handleControlRequest(state, controlRequest{Cmd: "set", Key: "mem_shed", Value: "on"})
+	if resp.OK {
+		t.Fatalf("expected set to fail when persist fails")
+	}
+	if sawDuringPersist == memShedOn {
+		t.Fatalf("memShedMode() observed uncommitted 'on' during failing persist")
+	}
+	if got := memShedMode(); got != memShedShadow {
+		t.Fatalf("memShedMode() after failed persist = %v, want shadow", got)
+	}
+
+	// Once persistence succeeds, the new value is published and visible.
+	persistControlStateEnvelopeFn = persistControlStateEnvelope
+	resp = handleControlRequest(state, controlRequest{Cmd: "set", Key: "mem_shed", Value: "on"})
+	if !resp.OK {
+		t.Fatalf("expected set to succeed: %+v", resp)
+	}
+	if got := memShedMode(); got != memShedOn {
+		t.Fatalf("memShedMode() after committed set = %v, want on", got)
 	}
 }
