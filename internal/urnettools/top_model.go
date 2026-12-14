@@ -335,6 +335,19 @@ type topModel struct {
 	// a stray Enter or arrow key can never clear anything.
 	resetLifetimeConfirm bool
 
+	// notice is a one-line message shown in place of the footer hints for a
+	// few seconds, and noticeUntil is when it gives the row back.
+	notice      string
+	noticeUntil time.Time
+
+	// linger holds the per-account lingering readings and the fix dialog.
+	// lingerFixable is set by the run loop when a screen is there to run the
+	// fix on; a check failure keeps the last reading so the banner stays.
+	linger        []topLingerReading
+	lingerFix     topLingerFix
+	lingerFixable bool
+	lingerRev     int
+
 	// extender is the last reading the control socket gave for the current
 	// provider. It is fetched off the UI loop (see wantExtender) and shown only
 	// once a reading, available or not, has arrived for this selection.
@@ -977,6 +990,9 @@ type topEffect int
 const (
 	topNone topEffect = iota
 	topQuit
+	// topLingerEnable means the operator confirmed the lingering fix and the
+	// run loop should run it, with the terminal handed over for sudo.
+	topLingerEnable
 	// topRefetch means the selection changed and the new provider should be
 	// asked at once.
 	topRefetch
@@ -984,6 +1000,11 @@ const (
 
 // handle applies one input event.
 func (m *topModel) handle(ev tcellui.Event) topEffect {
+	// The lingering confirmation dialog is modal: it takes every event while
+	// it is up, so a key or a click meant for it cannot reach the dashboard.
+	if m.lingerFix.dialog {
+		return m.lingerDialogEvent(ev)
+	}
 	// Whether this event may switch pages is decided before the event closes
 	// anything: the key that dismisses a popup must not also jump to another
 	// page.
@@ -1124,6 +1145,10 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			m.panel = "alerts"
 		case 'i':
 			m.panel = "gauges"
+		case 'l', 'L':
+			// The banner is the only thing that offers the fix, so the key
+			// does nothing when lingering is on.
+			m.openLingerDialog()
 		case 'v':
 			m.panel = "carriers"
 		// Like btop: + lengthens the update interval (slower), - shortens it.

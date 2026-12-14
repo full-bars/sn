@@ -606,9 +606,18 @@ type closeCounter struct {
 	closes      atomic.Int32
 	draws       atomic.Int32
 	panicOnDraw int32
+	// failResume makes Resume fail, for a terminal that does not come back.
+	failResume atomic.Bool
 }
 
 func (c *closeCounter) Close() { c.closes.Add(1); c.Screen.Close() }
+
+func (c *closeCounter) Resume() error {
+	if c.failResume.Load() {
+		return errors.New("resume failed")
+	}
+	return c.Screen.Resume()
+}
 
 func (c *closeCounter) Draw(b *tui.Buffer) {
 	c.drawMu.Lock()

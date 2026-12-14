@@ -24,6 +24,8 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Added
 
+- **A lingering banner in `urnet-tools top`.** A provider that runs as a systemd user unit with lingering off gets a red banner under the header, and `L` or a click opens a confirmation dialog. Yes runs `loginctl enable-linger`, falls back to sudo with the terminal handed back for the password prompt, and rechecks before it claims success.
+
 - **Reset rows in the `urnet-tools top` menu.** `Reset lifetime traffic` and `Reset unique clients` send the provider's guarded reset commands after an uppercase `R`, and the menu reports the provider's answer. Any other key cancels.
 
 - **Billable, Total and IPv4 / IPv6 pages in `urnet-tools top`.** Pages 3 and 4 draw billable and total traffic by direction, upload above the center line and download below. Page 6 splits billable traffic by IP version, with a window share line and `s` switching between one combined chart and one chart per family. A page stays out of the strip until the provider reports its block.

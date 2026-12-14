@@ -86,6 +86,10 @@ func (m *topModel) render(b *tui.Buffer) {
 		if m.menu {
 			m.drawMenu(b)
 		}
+		if m.lingerFix.dialog {
+			m.drawLingerDialog(b)
+		}
+		m.drawNotice(b)
 		return
 	}
 	m.drawFrame(b)
@@ -101,6 +105,10 @@ func (m *topModel) render(b *tui.Buffer) {
 	if m.menu {
 		m.drawMenu(b)
 	}
+	if m.lingerFix.dialog {
+		m.drawLingerDialog(b)
+	}
+	m.drawNotice(b)
 }
 
 // topSideCols sizes the right column from the terminal width: 30 cells up to
@@ -118,21 +126,33 @@ func topSideCols(width int) int {
 // inside the content rectangle it leaves. The strip takes a row of its own on
 // every page when it is shown, so the pages are visible without switching.
 func (m *topModel) drawFrame(b *tui.Buffer) {
-	footerRows, _ := m.footerPlan(b.Width(), b.Height())
-	rows := tui.SplitRows(b.Rect(), tui.Fixed(1), tui.Flex(1), tui.Fixed(footerRows))
-	header, content, footer := rows[0], rows[1], rows[2]
-	pages, current := m.pageStrip(content)
-	if m.stripShown(b.Rect(), len(pages)) {
-		frame := tui.SplitRows(b.Rect(), tui.Fixed(1), tui.Fixed(topPageStripRows), tui.Flex(1), tui.Fixed(footerRows))
-		content = frame[2]
-		m.drawPageStrip(frame[1], b, pages, current)
+	r := b.Rect()
+	if r.H < 1 {
+		return
 	}
-	m.drawHeader(b.Sub(header))
+	// The banner is the row under the header while lingering is off, so it
+	// cannot be missed and the rest of the layout keeps its shape.
+	m.drawHeader(b.Sub(tui.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}))
+	rest := tui.Rect{X: r.X, Y: r.Y + 1, W: r.W, H: r.H - 1}
+	if m.lingerBannerActive() && rest.H > 1 {
+		band := tui.Rect{X: rest.X, Y: rest.Y, W: rest.W, H: 1}
+		m.drawLingerBanner(b.Sub(band), band)
+		rest = tui.Rect{X: rest.X, Y: rest.Y + 1, W: rest.W, H: rest.H - 1}
+	}
+	footerRows, _ := m.footerPlan(rest.W, rest.H)
+	rows := tui.SplitRows(rest, tui.Flex(1), tui.Fixed(footerRows))
+	content, footer := rows[0], rows[1]
+	pages, current := m.pageStrip(content)
+	if m.stripShown(r, len(pages)) {
+		frame := tui.SplitRows(rest, tui.Fixed(topPageStripRows), tui.Flex(1), tui.Fixed(footerRows))
+		content = frame[1]
+		m.drawPageStrip(frame[0], b, pages, current)
+	}
 	m.drawFooter(b.Sub(footer))
 	// The footer hints are clickable: record one region per hint.
-	for _, r := range footerHintRects(footer, m.footerHints()) {
-		if r.Rect.W > 0 {
-			m.record(r.Name, r.Rect)
+	for _, hint := range footerHintRects(footer, m.footerHints()) {
+		if hint.Rect.W > 0 {
+			m.record(hint.Name, hint.Rect)
 		}
 	}
 	m.contentRect = content
@@ -1414,6 +1434,14 @@ func (m *topModel) drawExtender(b *tui.Buffer) {
 
 // drawCompact is the single-panel view for terminals below topMin.
 func (m *topModel) drawCompact(b *tui.Buffer) {
+	// The banner keeps its row at the top even here: a terminal too small for
+	// the full layout is exactly where the provider stopping at logout is
+	// easiest to miss.
+	if r := b.Rect(); m.lingerBannerActive() && r.H > 2 {
+		band := tui.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}
+		m.drawLingerBanner(b.Sub(band), band)
+		b = b.Sub(tui.Rect{X: r.X, Y: r.Y + 1, W: r.W, H: r.H - 1})
+	}
 	th := m.theme
 	in := tui.DrawBox(b, "urnet-tools top", th.Frame, th.Border, th.Accent, th.ASCII)
 	if in.Height() == 0 {
@@ -1477,6 +1505,7 @@ var helpLines = []string{
 	"t                cycle graph history: 10m, 1h, 24h",
 	"r                show or hide the mirrored Remote transfer chart",
 	"s                page 6: one combined IPv4/IPv6 chart or one chart per family",
+	"L                enable lingering for the provider's user",
 	"o                show all providers",
 	"a / i / v        alerts / resource gauges / carriers",
 	"g                list where goroutines are parked",

@@ -49,6 +49,11 @@ func (m *topModel) footerHints() []topFooterHint {
 	if m.selectedPage().id == familyPageID {
 		hints = append(hints, topFooterHint{"footer:family-split", m.familySplitHint()})
 	}
+	// The banner's own hint is the main way to the fix; this footer hint names
+	// the key while it applies and drops off with the banner.
+	if m.lingerBannerActive() && m.lingerFixable {
+		hints = append(hints, topFooterHint{"footer:linger", "L fix"})
+	}
 	hints = append(hints, topFooterHint{"footer:help", "? help"}, topFooterHint{"footer:menu", "m menu"})
 	if m.trafficOK {
 		hints = append(hints, topFooterHint{"footer:zoom", "w zoom " + topGraphWindowNames[m.winLevel]})

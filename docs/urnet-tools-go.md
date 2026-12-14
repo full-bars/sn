@@ -178,6 +178,10 @@ The provider counts IPv6 traffic and derives IPv4 by subtraction, so both curves
 
 The page appears only when the provider reports the split. A provider that predates it keeps its pages and offers no IP family page.
 
+## Lingering for systemd user units
+
+A provider that runs as a systemd user unit stops when the account logs out unless lingering is on for that user. On Linux, `urnet-tools top` reads `loginctl show-user <user> -p Linger --value` for every applicable provider at most every 30 seconds. When it is off, a red banner under the header says `LINGERING IS OFF for <user>` and that the provider stops at logout. The banner keeps its row on every page and in the compact view. Press `L` or click the banner for a confirmation dialog that names the commands it will run, `loginctl enable-linger <user>` first and `sudo loginctl enable-linger <user>` if that is refused. Yes hands the terminal back for the sudo password prompt and takes it over again, and top rechecks before it claims success; a refusal or a terminal that does not come back is reported on the footer. The banner clears only when the recheck says lingering is on.
+
 ## The Bytes page
 
 Press `b` for the Bytes page. It lists the session billable and moved bytes, the lifetime billable and moved bytes in full units, and then, under the caption `proxy counter sums, restored history included`, the IPv4 and IPv6 billable and moved sums that the proxy records report. The caption means each record's counters carry the history restored from the per-proxy store, so the sums are not live or session figures. Each family row carries that family's whole-number share of the pair. A missing lifetime figure shows `-`. When the provider records when the saved traffic totals began, a line under them says `lifetime moved since <date>`. The page appears only when the provider reports traffic. `moved` counts every byte on the provider's sockets, including traffic forwarded for other peers and control traffic, so it is expected to be larger than billable.

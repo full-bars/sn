@@ -104,6 +104,8 @@ func (m *topModel) mouseClick(name string, ev tcellui.Event) topEffect {
 		if m.pageKeysActive() && m.selectedPage().id == familyPageID {
 			m.familySplit = !m.familySplit
 		}
+	case lingerBannerHit, "footer:linger":
+		m.openLingerDialog()
 	case "footer:quit":
 		m.quit = true
 		return topQuit

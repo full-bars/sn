@@ -48,6 +48,12 @@ func (s *frameScreen) Draw(b *tui.Buffer) {
 
 func (s *frameScreen) Events() <-chan tcellui.Event { return s.events }
 
+func (s *frameScreen) Suspend() error { return nil }
+
+func (s *frameScreen) Resume() error { return nil }
+
+func (s *frameScreen) WriteTerminal([]byte) error { return nil }
+
 func (s *frameScreen) Close() {
 	s.mu.Lock()
 	s.closes++
