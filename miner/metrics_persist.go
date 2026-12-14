@@ -730,6 +730,9 @@ func (s *metricsCounterStore) flush() error {
 	s.base = proxies
 	for index, saved := range pending {
 		s.pending[index] = proxyCountersDelta(s.pending[index], saved)
+		if s.pending[index] == (minerMetricsProxyCounters{}) {
+			delete(s.pending, index)
+		}
 		s.creditInheritedPending(index, saved)
 	}
 	s.retired = file.Retired
@@ -738,6 +741,9 @@ func (s *metricsCounterStore) flush() error {
 		if s.generation[index] != generation[index] {
 			saved := proxyCountersDelta(counters, applied[index])
 			s.pending[index] = proxyCountersDelta(s.pending[index], saved)
+			if s.pending[index] == (minerMetricsProxyCounters{}) {
+				delete(s.pending, index)
+			}
 			s.creditInheritedPending(index, saved)
 			continue
 		}
@@ -907,6 +913,13 @@ func (s *metricsCounterStore) retiredTotals(live map[int]struct{}) minerMetricsB
 		totals.ContractUsedEgress = subFloor(totals.ContractUsedEgress, overlap.ContractUsedEgress)
 	}
 	for index, counters := range s.base {
+		if _, ok := live[index]; !ok {
+			totals = addMinerMetricsByteTotals(totals, metricsProxyByteTotals(counters))
+		}
+	}
+	// Retired bytes not saved yet are exported too, or the totals would dip at
+	// a registry replacement and a rate query would read the dip as a reset.
+	for index, counters := range s.pending {
 		if _, ok := live[index]; !ok {
 			totals = addMinerMetricsByteTotals(totals, metricsProxyByteTotals(counters))
 		}
