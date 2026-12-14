@@ -640,7 +640,7 @@ func startReleaseOperatorWithAdmission(ctx context.Context, cfg *ReleaseConfig, 
 	clientOOB := connect.NewApiOutOfBandControl(ctx, strategy, byClientJWT, op.APIURL)
 	identityClient := connect.NewClient(ctx, clientID, clientOOB, clientSettings)
 	instanceID := connect.NewId()
-	platformTransport := connect.NewPlatformTransportWithDefaults(ctx, strategy, identityClient.RouteManager(), op.ConnectURL, &connect.ClientAuth{
+	platformTransport := newReleasePlatformTransport(ctx, strategy, identityClient.RouteManager(), op.ConnectURL, &connect.ClientAuth{
 		ByJwt: byClientJWT, InstanceId: instanceID, AppVersion: RequireVersion(),
 	})
 	transport := NewTunnelTransport(ctx, strategy, TunnelTransportConfig{ApiUrl: op.APIURL, ConnectUrl: op.ConnectURL, ByClientJwt: api.GetByJwt, SourceClientId: clientID, Clients: op.Concurrency})
@@ -786,6 +786,27 @@ func dialPinnedNative(ctx context.Context, cfg *ReleaseConfig) (*crv4.Chain, err
 		return chain, nil
 	}
 	return nil, fmt.Errorf("no pinned Substrate endpoint answered: %w", errors.Join(errs...))
+}
+
+// isLoopbackPlaintextConnectURL reports a local ws:// loopback endpoint such as
+// an httptest server. Plaintext loopback WebSockets cannot use QUIC/H3 on port
+// 443 or DNS pump fallback, so those callers pin PlatformTransport to H1.
+func isLoopbackPlaintextConnectURL(raw string) bool {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme != "ws" {
+		return false
+	}
+	address := net.ParseIP(parsed.Hostname())
+	return address != nil && address.IsLoopback()
+}
+
+func newReleasePlatformTransport(ctx context.Context, strategy *connect.ClientStrategy, routeManager *connect.RouteManager, connectURL string, auth *connect.ClientAuth) *connect.PlatformTransport {
+	if isLoopbackPlaintextConnectURL(connectURL) {
+		settings := connect.DefaultPlatformTransportSettings()
+		settings.ModePreferences = map[connect.TransportMode]int{connect.TransportModeH1: 1}
+		return connect.NewPlatformTransportWithTargetMode(ctx, strategy, routeManager, connectURL, auth, connect.TransportModeH1, settings)
+	}
+	return connect.NewPlatformTransportWithDefaults(ctx, strategy, routeManager, connectURL, auth)
 }
 
 func typesHash(value [32]byte) [32]byte { return value }

@@ -25,6 +25,9 @@ type releaseDiagnosticHooks struct {
 	writer      io.Writer
 	afterCreate func(context.Context, *releaseDiagnostics)
 	afterClose  func(*releaseDiagnostics, error)
+	// Optional tests observe formatted records at offer time so a full bounded
+	// exporter queue under CPU load does not hide a one-shot diagnostic.
+	onOffer func(string, []byte)
 }
 
 // This key is distinct from the running exporter and carries no protocol state.
@@ -36,19 +39,24 @@ type releaseDiagnostics struct {
 	exporter *diagnostics.Exporter
 	now      func() time.Time
 	trails   trailDiagnosticSummary
+	onOffer  func(string, []byte)
 }
 
 // Even when no progress path is configured, production diagnostics have an
 // owned bounded path to the existing journal/socket/pipe log collection.
 func newReleaseDiagnostics(ctx context.Context, writer io.Writer, now func() time.Time) (context.Context, *releaseDiagnostics, error) {
-	if hooks, ok := ctx.Value(releaseDiagnosticHooksKey{}).(releaseDiagnosticHooks); ok && hooks.writer != nil {
-		writer = hooks.writer
+	var onOffer func(string, []byte)
+	if hooks, ok := ctx.Value(releaseDiagnosticHooksKey{}).(releaseDiagnosticHooks); ok {
+		if hooks.writer != nil {
+			writer = hooks.writer
+		}
+		onOffer = hooks.onOffer
 	}
 	owner, err := diagnostics.NewWithClock(ctx, writer, []string{"startup", "steering", "progress", "operator", "runtime"}, now)
 	if err != nil {
 		return ctx, nil, err
 	}
-	self := &releaseDiagnostics{exporter: owner, now: now}
+	self := &releaseDiagnostics{exporter: owner, now: now, onOffer: onOffer}
 	return context.WithValue(ctx, releaseDiagnosticContextKey{}, self), self, nil
 }
 
@@ -268,6 +276,9 @@ func releaseDiagnostic(ctx context.Context, domain, code string, epoch uint64, k
 		facts.operatorId = 0
 	}
 	raw := []byte(fmt.Sprintf("validator diagnostic: domain=%s code=%s native_epoch=%d epoch_known=%t attempt=%d phase=%s cause=%s operator_id=%d operator_known=%t cache_stage=%s\n", domain, code, epoch, known, attempt, phase, cause, facts.operatorId, facts.operatorKnown, cache))
+	if self.onOffer != nil {
+		self.onOffer(domain, raw)
+	}
 	self.exporter.Offer(domain, raw)
 }
 

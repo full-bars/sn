@@ -232,7 +232,7 @@ func (self measurementRunSettings) run(parent context.Context, output io.Writer)
 	outOfBand := connect.NewApiOutOfBandControl(ctx, strategy, token, self.apiUrl)
 	identity := connect.NewClient(ctx, id, outOfBand, settings)
 	instanceId := connect.NewId()
-	platform := connect.NewPlatformTransportWithDefaults(ctx, strategy, identity.RouteManager(), self.connectUrl, &connect.ClientAuth{ByJwt: token, InstanceId: instanceId, AppVersion: RequireVersion()})
+	platform := newReleasePlatformTransport(ctx, strategy, identity.RouteManager(), self.connectUrl, &connect.ClientAuth{ByJwt: token, InstanceId: instanceId, AppVersion: RequireVersion()})
 	var durableCredential atomic.Value
 	durableCredential.Store(token)
 	transport := NewTunnelTransport(ctx, strategy, TunnelTransportConfig{ApiUrl: self.apiUrl, ConnectUrl: self.connectUrl, ByClientJwt: func() string { return durableCredential.Load().(string) }, SourceClientId: id, Clients: self.concurrency})

@@ -46,10 +46,15 @@ func (self *productionAuthenticationTestOutput) Write([]byte) (int, error) {
 // behind it.
 const releaseRunStallBound = 2 * time.Minute
 
-func (self *productionAuthenticationTestOutput) WriteContext(ctx context.Context, raw []byte) (int, error) {
-	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
+func (self *productionAuthenticationTestOutput) hooks() releaseDiagnosticHooks {
+	return releaseDiagnosticHooks{writer: self, onOffer: self.observeOffer}
+}
+
+func (self *productionAuthenticationTestOutput) observeOffer(_ string, raw []byte) {
+	self.observe(raw)
+}
+
+func (self *productionAuthenticationTestOutput) observe(raw []byte) {
 	if bytes.Contains(raw, []byte("code=authentication_pending ")) {
 		self.once.Do(func() { close(self.wait) })
 	}
@@ -65,6 +70,13 @@ func (self *productionAuthenticationTestOutput) WriteContext(ctx context.Context
 	if self.signInRejected != nil && bytes.Contains(raw, []byte("code=network_sign_in_rejected ")) && bytes.Contains(raw, []byte("cause=hard_error")) {
 		self.signInOnce.Do(func() { close(self.signInRejected) })
 	}
+}
+
+func (self *productionAuthenticationTestOutput) WriteContext(ctx context.Context, raw []byte) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	self.observe(raw)
 	return len(raw), nil
 }
 
@@ -101,7 +113,7 @@ func TestProductionAuthenticationRunReleaseInvalidApiKeepsObservation(t *testing
 				withdrawnOnce.Do(func() { close(withdrawn) })
 			}
 		}})
-		ctx, cancel := context.WithCancel(context.WithValue(observed, releaseDiagnosticHooksKey{}, releaseDiagnosticHooks{writer: output}))
+		ctx, cancel := context.WithCancel(context.WithValue(observed, releaseDiagnosticHooksKey{}, output.hooks()))
 		// A release run that stalls in the connect platform transport has held
 		// this test for minutes, and a package-wide -timeout then fails the
 		// whole shard instead of this case. Bound the run so a stall fails
@@ -113,7 +125,7 @@ func TestProductionAuthenticationRunReleaseInvalidApiKeepsObservation(t *testing
 		select {
 		case err := <-done:
 			cancel()
-			if errors.Is(err, context.DeadlineExceeded) {
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 				t.Fatalf("release run did not finish within %s (admitted=%v)", releaseRunStallBound, admitted)
 			}
 			t.Fatalf("API-local malformed reply stopped retained native observation: admitted=%v error=%v", admitted, err)
@@ -137,6 +149,9 @@ func TestProductionAuthenticationRunReleaseInvalidApiKeepsObservation(t *testing
 			case <-mark.ch:
 			case err := <-done:
 				cancel()
+				if errors.Is(err, context.DeadlineExceeded) || errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+					t.Fatalf("%s: release run did not finish within %s (admitted=%v)", mark.what, releaseRunStallBound, admitted)
+				}
 				t.Fatalf("%s: run ended early: %v", mark.what, err)
 			case <-t.Context().Done():
 				cancel()
@@ -210,7 +225,7 @@ func TestProductionAuthenticationRunReleaseRevocationKeepsObservation(t *testing
 			withdrawnOnce.Do(func() { close(withdrawn) })
 		}
 	}})
-	ctx, cancel := context.WithCancel(context.WithValue(observed, releaseDiagnosticHooksKey{}, releaseDiagnosticHooks{writer: output}))
+	ctx, cancel := context.WithCancel(context.WithValue(observed, releaseDiagnosticHooksKey{}, output.hooks()))
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- RunRelease(fixture.storageContext(ctx), fixture.configPath) }()
@@ -223,19 +238,27 @@ func TestProductionAuthenticationRunReleaseRevocationKeepsObservation(t *testing
 		err := <-done
 		t.Fatalf("revoked operator did not retain observed native work: %v", err)
 	}
+	for _, mark := range []struct {
+		ch   <-chan struct{}
+		what string
+	}{
+		{withdrawn, "native receipt escaped actual revocation and persistence attempt"},
+		{output.revoked, "native receipt escaped the actual live revocation boundary"},
+	} {
+		select {
+		case <-mark.ch:
+		case err := <-done:
+			cancel()
+			t.Fatalf("%s: run ended early: %v", mark.what, err)
+		case <-t.Context().Done():
+			cancel()
+			<-done
+			t.Fatal(mark.what)
+		}
+	}
 	cancel()
 	if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
-	}
-	select {
-	case <-withdrawn:
-	default:
-		t.Fatal("native receipt escaped actual revocation and persistence attempt")
-	}
-	select {
-	case <-output.revoked:
-	default:
-		t.Fatal("native receipt escaped the actual live revocation boundary")
 	}
 	var stored steeringIntentFile
 	if err := json.Unmarshal(fixture.storedIntentBytes(t), &stored); err != nil {
@@ -273,7 +296,7 @@ func TestProductionAuthenticationRunReleaseRevocationJoinsActiveTrail(t *testing
 		}
 	}
 	output := &productionAuthenticationTestOutput{wait: make(chan struct{}), revoked: make(chan struct{})}
-	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), releaseDiagnosticHooksKey{}, releaseDiagnosticHooks{writer: output}))
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), releaseDiagnosticHooksKey{}, output.hooks()))
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- RunRelease(fixture.storageContext(ctx), fixture.configPath) }()
@@ -355,7 +378,7 @@ func TestProductionAuthenticationRunReleaseObservesRetainedWithoutClient(t *test
 	}
 	fixture.closePreparation(t)
 	output := &productionAuthenticationTestOutput{wait: make(chan struct{})}
-	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), releaseDiagnosticHooksKey{}, releaseDiagnosticHooks{writer: output}))
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), releaseDiagnosticHooksKey{}, output.hooks()))
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- RunRelease(fixture.storageContext(ctx), fixture.configPath) }()
@@ -606,7 +629,7 @@ func TestProductionAuthenticationRunReleaseRefreshTimeoutKeepsObservation(t *tes
 		}
 		return productionAuthenticationDeadlineTestContext{Context: base}, cancel
 	}}
-	ctx, cancel := context.WithCancel(context.WithValue(context.WithValue(t.Context(), releaseDiagnosticHooksKey{}, releaseDiagnosticHooks{writer: output}), productionAuthenticationReadHooksKey{}, hooks))
+	ctx, cancel := context.WithCancel(context.WithValue(context.WithValue(t.Context(), releaseDiagnosticHooksKey{}, output.hooks()), productionAuthenticationReadHooksKey{}, hooks))
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- RunRelease(fixture.storageContext(ctx), fixture.configPath) }()
@@ -690,7 +713,7 @@ func TestProductionAuthenticationRunReleaseNamesARejectedSignIn(t *testing.T) {
 		fixture.origins[index].registrationRejected = true
 	}
 	output := &productionAuthenticationTestOutput{wait: make(chan struct{}), signInRejected: make(chan struct{})}
-	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), releaseDiagnosticHooksKey{}, releaseDiagnosticHooks{writer: output}))
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), releaseDiagnosticHooksKey{}, output.hooks()))
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- RunRelease(fixture.storageContext(ctx), fixture.configPath) }()
@@ -726,4 +749,83 @@ func TestProductionRegistrationRecoveryCodeNamesARejectedSignIn(t *testing.T) {
 	if productionRegistrationLocalFailure(errors.Join(rejected, errors.New("synthetic shared custody failure"))) {
 		t.Fatal("a rejected sign-in hid a shared integrity cause")
 	}
+}
+
+func TestLoopbackPlaintextConnectURLDetection(t *testing.T) {
+	for _, sample := range []struct {
+		raw  string
+		want bool
+	}{
+		{raw: "ws://127.0.0.1:43210/connect", want: true},
+		{raw: "ws://[::1]:43210/connect", want: true},
+		{raw: "wss://127.0.0.1:443/connect", want: false},
+		{raw: "wss://connect.example/connect", want: false},
+		{raw: "ws://connect.example/connect", want: false},
+		{raw: "http://127.0.0.1:43210/connect", want: false},
+		{raw: "://bad", want: false},
+	} {
+		if got := isLoopbackPlaintextConnectURL(sample.raw); got != sample.want {
+			t.Fatalf("isLoopbackPlaintextConnectURL(%q) = %v, want %v", sample.raw, got, sample.want)
+		}
+	}
+}
+
+// Even when the bounded exporter queue for the operator domain is full, the
+// offer hook still observes a one-shot hard-error diagnostic deterministically.
+func TestProductionAuthenticationOutputObservesOfferWhenQueueFull(t *testing.T) {
+	blocked := make(chan struct{})
+	release := make(chan struct{})
+	var blockedOnce sync.Once
+	output := &productionAuthenticationTestOutput{wait: make(chan struct{}), invalid: make(chan struct{})}
+	blockingSink := blockingDiagnosticTestWriter{
+		onWrite: func(ctx context.Context, raw []byte) (int, error) {
+			blockedOnce.Do(func() { close(blocked) })
+			select {
+			case <-release:
+				return output.WriteContext(ctx, raw)
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			}
+		},
+	}
+	ctx := context.WithValue(t.Context(), releaseDiagnosticHooksKey{}, releaseDiagnosticHooks{
+		writer:  blockingSink,
+		onOffer: output.observeOffer,
+	})
+	diagCtx, owner, err := newReleaseDiagnostics(ctx, os.Stderr, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		close(release)
+		_ = owner.close()
+	})
+	// First record occupies the active sink write; next two fill RecordsPerDomain=2.
+	releaseDiagnostic(diagCtx, "operator", "authentication_ready", 0, false, 0, releaseDiagnosticFacts{operatorId: 9, operatorKnown: true})
+	<-blocked
+	releaseDiagnostic(diagCtx, "operator", "authentication_ready", 0, false, 0, releaseDiagnosticFacts{operatorId: 10, operatorKnown: true})
+	releaseDiagnostic(diagCtx, "operator", "authentication_pending", 0, false, 0, releaseDiagnosticFacts{operatorId: 9, operatorKnown: true})
+	// Fourth record exceeds the 2-slot queue and is dropped by the exporter,
+	// yet the offer hook must still observe it.
+	releaseDiagnostic(diagCtx, "operator", "authentication_recovery_required", 0, false, 0, releaseDiagnosticFacts{operatorId: 9, operatorKnown: true, cause: releaseDiagnosticHardError})
+	select {
+	case <-output.invalid:
+	default:
+		t.Fatal("one-shot authentication_recovery_required diagnostic was lost when the operator queue was full")
+	}
+	if snap := owner.exporter.Snapshot("operator"); snap.Dropped == 0 {
+		t.Fatal("expected the 2-slot operator queue to drop the overflowing record")
+	}
+}
+
+type blockingDiagnosticTestWriter struct {
+	onWrite func(context.Context, []byte) (int, error)
+}
+
+func (blockingDiagnosticTestWriter) Write([]byte) (int, error) {
+	panic("operator authentication used synchronous diagnostics")
+}
+
+func (self blockingDiagnosticTestWriter) WriteContext(ctx context.Context, raw []byte) (int, error) {
+	return self.onWrite(ctx, raw)
 }
