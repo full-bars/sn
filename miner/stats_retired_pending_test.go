@@ -70,3 +70,32 @@ func TestStatsFindingRetiredRegistryDeltaAfterForeignWrite(t *testing.T) {
 		t.Fatalf("repeated save = %d, want 115", got)
 	}
 }
+
+func TestStatsFindingReplacementBeforeFlushRetainsPending(t *testing.T) {
+	withTempHome(t)
+	resetControlRuntimeForTest()
+	t.Cleanup(resetControlRuntimeForTest)
+	store := swapMetricsCounterStore(t, filepath.Join(t.TempDir(), "counters.json"))
+	reg := bandwidth.NewRegistry()
+	controlRuntime.setBandwidthRegistry(reg)
+	reg.Register(7).TotalRx.Add(10)
+	replacement := bandwidth.NewRegistry()
+	controlRuntime.setBandwidthRegistry(replacement)
+	bw := replacement.Register(7)
+	if got := bw.TotalRx.Load(); got != 10 {
+		t.Fatalf("replacement seed = %d, want 10", got)
+	}
+	bw.TotalRx.Add(5)
+	for i := 0; i < 2; i++ {
+		if err := store.flush(); err != nil {
+			t.Fatal(err)
+		}
+		file, err := store.load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := file.Proxies[7].TotalRx; got != 15 {
+			t.Fatalf("flush %d = %d, want 15", i, got)
+		}
+	}
+}

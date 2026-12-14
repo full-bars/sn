@@ -643,12 +643,7 @@ func (s *metricsCounterStore) flush() error {
 	control := prior.Control
 	for index, counters := range snap.Proxies {
 		old := merged[index]
-		if priorErr == nil {
-			old = addMetricsProxyCounters(old, proxyCountersDelta(counters, s.applied[index]))
-		} else {
-			// Retired already holds part of this slot's counters.
-			old = maxMinerProxyCounters(old, proxyCountersDelta(counters, s.liveRetirementOverlap(index)))
-		}
+		old = addMetricsProxyCounters(old, proxyCountersDelta(counters, s.applied[index]))
 		old.LastSeen = max(old.LastSeen, now.Unix())
 		merged[index] = old
 		live[index] = struct{}{}
@@ -766,6 +761,10 @@ func (s *metricsCounterStore) proxySeed(index int) (minerMetricsProxyCounters, b
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	counters, ok := s.base[index]
+	if pending, exists := s.pending[index]; exists {
+		counters = addMetricsProxyCounters(counters, pending)
+		ok = true
+	}
 	// A replacement slot starts at the current seed. Its retired history
 	// stays entirely in Retired, even if its predecessor had held some live.
 	s.applied[index] = counters
