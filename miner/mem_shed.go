@@ -314,6 +314,10 @@ func activeMemShedCap(now time.Time) (int, bool) {
 	return memShedLive.Cap, true
 }
 
+func memShedFrozenByThrash(now time.Time) bool {
+	return thrashEscalationRecent(now, memShedStepEvery)
+}
+
 // memShedTick runs once per pressure monitor tick. running is only read when the
 // shed has something to decide, because counting the running set is real work on a
 // node with thousands of proxies.
@@ -333,7 +337,7 @@ func memShedTick(now time.Time, hostSignal bool, running func() int) {
 	if idle {
 		return
 	}
-	_, frozen := activeThrashCap(now)
+	frozen := memShedFrozenByThrash(now)
 	n := running()
 	memShedMu.Lock()
 	memShedLoadLocked()

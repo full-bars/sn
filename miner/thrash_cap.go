@@ -241,6 +241,29 @@ func activeThrashCap(now time.Time) (int, bool) {
 	return activeThrashCapLocked(now)
 }
 
+// thrashEscalationRecent reports whether a thrash escalation happened within
+// window of now, so mem-shed freezes only while an escalation is in progress
+// rather than for the full 24-hour cap hold.
+func thrashEscalationRecent(now time.Time, window time.Duration) bool {
+	if window <= 0 {
+		return false
+	}
+	thrashCapMu.Lock()
+	defer thrashCapMu.Unlock()
+	st := readThrashCapState()
+	var latest int64
+	for _, ts := range st.Restarts {
+		if ts > latest {
+			latest = ts
+		}
+	}
+	if latest <= 0 {
+		return false
+	}
+	since := now.Sub(time.Unix(latest, 0))
+	return since >= 0 && since < window
+}
+
 func activeThrashCapLocked(now time.Time) (int, bool) {
 	st := readThrashCapState()
 	if st.Cap <= 0 {

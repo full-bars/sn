@@ -331,3 +331,22 @@ func TestMemShedShadowToOnResetsVirtualCapAndKeepsRealCapOnRestart(t *testing.T)
 		t.Fatalf("activeMemShedCap after restart in mode on = (%d, %v), want (950, true)", capVal, ok)
 	}
 }
+
+// A thrash escalation freezes mem-shed only for a short window (memShedStepEvery)
+// after the escalation, not for the entire 24-hour thrash cap hold.
+func TestMemShedThrashFreezeWindow(t *testing.T) {
+	t.Setenv("URNETWORK_STATE_DIR", t.TempDir())
+	if err := recordThrashEscalation(600, shedT0); err != nil {
+		t.Fatalf("recordThrashEscalation: %v", err)
+	}
+	if !memShedFrozenByThrash(shedT0.Add(2 * time.Minute)) {
+		t.Fatalf("expected freeze 2m after escalation")
+	}
+	later := shedT0.Add(memShedStepEvery + time.Minute)
+	if _, active := activeThrashCap(later); !active {
+		t.Fatalf("expected thrash cap to still be active at +%v", memShedStepEvery+time.Minute)
+	}
+	if memShedFrozenByThrash(later) {
+		t.Fatalf("still frozen after %v, want unfrozen while thrash cap holds", memShedStepEvery+time.Minute)
+	}
+}
