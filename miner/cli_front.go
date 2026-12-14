@@ -942,7 +942,7 @@ func cliPanicMessage(args []string, recovered any) string {
 		}
 		return fmt.Sprintf("The state folder %s can be changed by other users, so the miner won't keep its keys there.\n"+
 			"  Make it private, then run the command again:\n"+
-			"  %s", dir, privateDirFix(dir))
+			"  %s", dir, stateDirFix(dir))
 	}
 	return fmt.Sprintf("%v\n  For technical details run the command again with -vv.", recovered)
 }

@@ -18,6 +18,12 @@ func privateDirFix(dir string) string {
 	return "chmod 700 " + cliShellQuote(dir)
 }
 
+// stateDirFix is the private-folder command (the Windows one also takes
+// ownership).
+func stateDirFix(dir string) string {
+	return privateDirFix(dir)
+}
+
 func rootOnlyProblem(string) string {
 	return ""
 }

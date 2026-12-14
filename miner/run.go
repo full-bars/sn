@@ -2697,7 +2697,7 @@ func registrationRefusalHint(err error) string {
 		if dirErr != nil {
 			dir = "~/.urnetwork"
 		}
-		return fmt.Sprintf("The state folder %s belongs to another user or can be changed by other users, so the provider won't keep its keys there. Make it private to the user that runs the provider, then start it again: %s", dir, privateDirFix(dir))
+		return fmt.Sprintf("The state folder %s belongs to another user or can be changed by other users, so the provider won't keep its keys there. Make it private to the user that runs the provider, then start it again: %s", dir, stateDirFix(dir))
 	}
 	if !strings.Contains(text, "requires_explicit_recovery") {
 		return ""

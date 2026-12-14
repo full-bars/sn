@@ -23,6 +23,24 @@ func privateDirFix(dir string) string {
 	return "chmod 700 " + cliShellQuote(dir)
 }
 
+// stateDirFix is the command that gets the state folder right for this user:
+// an ownership fix when another user owns it (a mode change would fail), the
+// private mode otherwise.
+func stateDirFix(dir string) string {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return privateDirFix(dir)
+	}
+	return stateDirFixFor(dir, info)
+}
+
+func stateDirFixFor(dir string, info os.FileInfo) string {
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok && int(stat.Uid) != os.Geteuid() {
+		return "sudo chown -R $(id -un) " + cliShellQuote(dir)
+	}
+	return privateDirFix(dir)
+}
+
 // ownerProblem says when a folder isn't owned by this user.
 func ownerProblem(dir string, info os.FileInfo) string {
 	stat, ok := info.Sys().(*syscall.Stat_t)

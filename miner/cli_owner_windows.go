@@ -35,6 +35,11 @@ func privateDirFix(dir string) string {
 	return "icacls " + quoted + " /reset /T; icacls " + quoted + " /setowner '" + user + "' /T; icacls " + quoted + ` /inheritance:r /grant:r "` + user + `:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" /T`
 }
 
+// stateDirFix is the private-folder command, which also takes ownership.
+func stateDirFix(dir string) string {
+	return privateDirFix(dir)
+}
+
 // A system service doesn't exist on Windows (provider service says so).
 func rootOnlyProblem(string) string {
 	return ""
