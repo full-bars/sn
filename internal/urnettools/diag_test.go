@@ -23,6 +23,9 @@ func fakeDiagProvider(t *testing.T, reply controlResponse, delay time.Duration) 
 	}
 	dir, err := os.MkdirTemp("/tmp", "dg")
 	if err != nil {
+		dir, err = os.MkdirTemp("", "dg")
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
