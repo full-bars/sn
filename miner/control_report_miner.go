@@ -157,6 +157,7 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 		Now:             now.UTC(),
 		UptimeSeconds:   uptime.Seconds(),
 		Busy:            avg1m >= snapshotIdleBps,
+		H3Mode:          resolveH3Mode(globalControlState, currentProxyResolution()).String(),
 		Rate: snapshotRate{
 			NowBps:                 nowRate,
 			Avg1mBps:               avg1m,

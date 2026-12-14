@@ -32,6 +32,7 @@ type nodeSnapshot struct {
 	StateReason    string `json:"state_reason,omitempty"`
 	Busy           bool   `json:"busy"`
 	RestartPending bool   `json:"restart_pending"`
+	H3Mode         string `json:"h3_mode,omitempty"`
 
 	Rate          snapshotRate           `json:"rate"`
 	Clients       int64                  `json:"clients"`

@@ -29,6 +29,9 @@ func TestMinerSnapshotReportsRealState(t *testing.T) {
 	resetProxyLiveHealthRegistryForTest()
 	saved := globalControlState
 	globalControlState = newControlState()
+	if err := globalControlState.set("h3", "off"); err != nil {
+		t.Fatal(err)
+	}
 	defer func() {
 		globalControlState = saved
 		resetControlRuntimeForTest()
@@ -61,6 +64,9 @@ func TestMinerSnapshotReportsRealState(t *testing.T) {
 	}
 	if snap.Version == "" {
 		t.Fatalf("snapshot has no version")
+	}
+	if snap.H3Mode != "off" {
+		t.Fatalf("h3 mode = %q, want off", snap.H3Mode)
 	}
 	if snap.Proxies.Up != 1 || snap.Proxies.Dead != 1 || snap.Proxies.total() != 2 {
 		t.Fatalf("proxy counts = %+v", snap.Proxies)
