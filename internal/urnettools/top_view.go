@@ -199,7 +199,11 @@ func (m *topModel) drawFull(b *tui.Buffer) {
 	m.drawProxies(box(left[1], "proxies", proxiesTitle))
 	m.proxyPopupRect = tui.Rect{X: left[1].X + 1, Y: left[1].Y + 1, W: max(0, left[1].W-2), H: max(0, left[1].H-2)}
 	m.drawEvents(box(left[2], "events", "Events"))
-	m.drawNow(box(side[0], "now", "Now"))
+	nowTitle := "Now"
+	if m.snap != nil && m.snap.H3Mode != "" && m.snap.H3Mode != "direct" {
+		nowTitle += "  h3:" + m.snap.H3Mode
+	}
+	m.drawNow(box(side[0], "now", nowTitle))
 	m.drawResources(box(side[1], "resources", "Resources"))
 	internalsAt := 2
 	if showExtender {
