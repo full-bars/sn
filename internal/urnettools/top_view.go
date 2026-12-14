@@ -140,9 +140,9 @@ func (m *topModel) drawFull(b *tui.Buffer) {
 		nowRows = topNowRowsTraffic
 		m.showLifetimeTraffic = true
 		_, _, _, _, haveFamilyRates := m.familyRates()
-		reserved := resRows
+		reserved := resRows + m.internalsReserve(cols[1].H, nowRows, resRows)
 		if m.hasExtender() {
-			reserved += min(m.extenderRows(), max(0, cols[1].H-nowRows-resRows))
+			reserved += m.extenderBudget(cols[1].H, nowRows, resRows)
 		}
 		m.showFamilyRates = haveFamilyRates && cols[1].H >= nowRows+1+reserved
 		if m.showFamilyRates {
@@ -159,9 +159,12 @@ func (m *topModel) drawFull(b *tui.Buffer) {
 		resRows = max(cols[1].H-nowRows-topExtenderMinRows, topResourcesMinRows)
 	}
 	avail := max(cols[1].H-nowRows-resRows, 0)
+	// Internals keeps its rows when the column can hold it next to at least a
+	// minimum Extender box, so a tall Extender list does not push it out.
+	extBudget := max(avail-m.internalsReserve(cols[1].H, nowRows, resRows), 0)
 	extRows := 0
-	if withExtender && avail >= topExtenderMinRows {
-		extRows = min(m.extenderRows(), avail)
+	if withExtender && extBudget >= topExtenderMinRows {
+		extRows = min(m.extenderRows(), extBudget)
 	}
 	showExtender := extRows >= topMinBoxRows
 	if !showExtender {
