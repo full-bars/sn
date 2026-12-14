@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -306,14 +307,11 @@ func TestMetricsCounterRestoreSeedsBaseAndControl(t *testing.T) {
 func TestMetricsCounterFlushLeavesNewerStoreAlone(t *testing.T) {
 	h := newTestMetricsCounterStore(t)
 	h.setProxy(7, minerMetricsProxyCounters{TotalRx: 1})
-	raw, err := json.Marshal(minerMetricsCountersFile{Version: metricsCounterStoreVersion + 1})
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
+	raw := []byte(`{"version":99,"proxies":[{"total_rx":7}]}`)
 	if err := os.WriteFile(h.path, raw, 0o600); err != nil {
 		t.Fatalf("seed newer store: %v", err)
 	}
-	err = h.store.flush()
+	err := h.store.flush()
 	if !errors.Is(err, errMetricsCountersNewer) {
 		t.Fatalf("flush over a newer store = %v, want errMetricsCountersNewer", err)
 	}
@@ -1001,11 +999,17 @@ func TestMetricsCounterFinalFlushWaitsForTheLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var releaseOnce sync.Once
+	releaseLock := func() { releaseOnce.Do(release) }
+	t.Cleanup(releaseLock)
 	waits := 0
-	h.store.wait = func(time.Duration) {
+	now := time.Time{}
+	h.store.waitNow = func() time.Time { return now }
+	h.store.wait = func(delay time.Duration) {
+		now = now.Add(delay)
 		waits++
 		if waits == 2 {
-			release()
+			releaseLock()
 		}
 	}
 	if err := h.store.flushFinal(); err != nil {
@@ -1025,7 +1029,9 @@ func TestMetricsCounterFinalFlushGivesUp(t *testing.T) {
 	}
 	defer release()
 	var waited time.Duration
-	h.store.wait = func(d time.Duration) { waited += d }
+	now := time.Time{}
+	h.store.waitNow = func() time.Time { return now }
+	h.store.wait = func(d time.Duration) { waited += d; now = now.Add(d) }
 	if err := h.store.flushFinal(); !errors.Is(err, errMetricsCountersBusy) {
 		t.Fatalf("error = %v, want busy", err)
 	}
@@ -1096,5 +1102,43 @@ func TestMetricsCounterExpiredRecordKeepsLiveOverlap(t *testing.T) {
 	}
 	if got := holder.store.retiredTotals(nil).TotalRx; got < 10 {
 		t.Fatalf("retired total = %d, want the aggregate kept", got)
+	}
+}
+
+func TestStatsFindingFinalWaitUsesElapsedTime(t *testing.T) {
+	h := newTestMetricsCounterStore(t)
+	release, err := acquireFileLock(h.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	now := time.Time{}
+	waits := 0
+	h.store.waitNow = func() time.Time { return now }
+	h.store.wait = func(d time.Duration) { waits++; now = now.Add(metricsCounterFinalLockWait + d) }
+	if err := h.store.flushFinal(); !errors.Is(err, errMetricsCountersBusy) {
+		t.Fatalf("got %v, want busy", err)
+	}
+	if waits != 1 {
+		t.Fatalf("waits = %d, want 1", waits)
+	}
+}
+
+func TestMetricsCounterCatchUpWithMissingStoreDirectory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing", "counters.json")
+	store := newMetricsCounterStore(path)
+	if err := store.catchUp(); err != nil {
+		t.Fatalf("catch-up with missing directory: %v", err)
+	}
+	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	release, err := tryFileLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if err := store.catchUp(); !errors.Is(err, errFileLockBusy) {
+		t.Fatalf("catch-up with held lock and missing file = %v, want busy", err)
 	}
 }

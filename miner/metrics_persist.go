@@ -245,11 +245,17 @@ type metricsCounterStore struct {
 	// run twice (takeover and post-drain) without double counting, and it can
 	// add at all instead of taking the max, which discarded whichever side was
 	// smaller: the parent's drain bytes or this process's own.
-	applied        map[int]minerMetricsProxyCounters
-	appliedControl minerMetricsControlCounters
+	inheritedPending map[int]minerMetricsProxyCounters
+	pending          map[int]minerMetricsProxyCounters
+	generation       map[int]uint64
+	revision         uint64
+	applied          map[int]minerMetricsProxyCounters
+	known            map[int]minerMetricsProxyCounters
+	appliedControl   minerMetricsControlCounters
 
 	// wait pauses between final save attempts.
-	wait func(time.Duration)
+	wait    func(time.Duration)
+	waitNow func() time.Time
 
 	// flushMu serialises flushes inside this process, so the periodic writer
 	// and a shutdown flush cannot interleave their read-merge-write sequences.
@@ -262,16 +268,20 @@ type metricsCounterStore struct {
 
 func newMetricsCounterStore(path string) *metricsCounterStore {
 	return &metricsCounterStore{
-		path:            path,
-		now:             time.Now,
-		wait:            time.Sleep,
-		write:           writeMetricsCounterBytes,
-		snapshot:        metricsCounterLiveSnapshot,
-		addControl:      addMinerControlCounters,
-		base:            map[int]minerMetricsProxyCounters{},
-		applied:         map[int]minerMetricsProxyCounters{},
-		excludedRetired: map[int]minerMetricsProxyCounters{},
-		expiredOverlap:  map[int]minerMetricsProxyCounters{},
+		path:             path,
+		now:              time.Now,
+		wait:             time.Sleep,
+		waitNow:          time.Now,
+		write:            writeMetricsCounterBytes,
+		snapshot:         metricsCounterLiveSnapshot,
+		addControl:       addMinerControlCounters,
+		base:             map[int]minerMetricsProxyCounters{},
+		applied:          map[int]minerMetricsProxyCounters{},
+		known:            map[int]minerMetricsProxyCounters{},
+		pending:          map[int]minerMetricsProxyCounters{},
+		inheritedPending: map[int]minerMetricsProxyCounters{},
+		excludedRetired:  map[int]minerMetricsProxyCounters{},
+		expiredOverlap:   map[int]minerMetricsProxyCounters{},
 	}
 }
 
@@ -305,14 +315,20 @@ func (s *metricsCounterStore) load() (minerMetricsCountersFile, error) {
 	if err != nil {
 		return file, err
 	}
-	if err := json.Unmarshal(raw, &file); err != nil {
+	var header struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(raw, &header); err != nil {
 		return file, fmt.Errorf("%w: parse %s: %v", errMetricsCountersInvalid, path, err)
 	}
-	if file.Version > metricsCounterStoreVersion {
+	if header.Version > metricsCounterStoreVersion {
 		return file, errMetricsCountersNewer
 	}
-	if file.Version < 1 {
-		return file, fmt.Errorf("%w: parse %s: unknown version %d", errMetricsCountersInvalid, path, file.Version)
+	if header.Version < 1 {
+		return file, fmt.Errorf("%w: parse %s: unknown version %d", errMetricsCountersInvalid, path, header.Version)
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		return file, fmt.Errorf("%w: parse %s: %v", errMetricsCountersInvalid, path, err)
 	}
 	return file, nil
 }
@@ -385,6 +401,11 @@ func (s *metricsCounterStore) catchUp() error {
 	defer s.flushMu.Unlock()
 	release, err := tryFileLock(path)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			if _, dirErr := os.Stat(filepath.Dir(path)); errors.Is(dirErr, fs.ErrNotExist) {
+				return nil
+			}
+		}
 		return err
 	}
 	defer release()
@@ -397,23 +418,28 @@ func (s *metricsCounterStore) catchUp() error {
 		return err
 	}
 
-	// Snapshot before the registry is copied: Register records its seed in
-	// s.applied before it publishes the entry, so taking this first means
-	// every slot seen here already has its record in the copy below. Taken
-	// after, a slot registered in the gap would have its stored total added
-	// on top of its own seed, then lose the seed when applied is committed.
-	// s.mu is not held here on purpose: Register takes r.mu then s.mu.
-	live := catchUpLiveSnapshot()
+	// Registration and retirement take the registry locks before s.mu.
+	// Copy the pointers without s.mu, then retry if either changed the
+	// baselines before we could apply the import to that snapshot.
+	var live map[int]*bandwidth.ProxyBandwidth
+	for {
+		s.mu.Lock()
+		revision := s.revision
+		s.mu.Unlock()
+		live = catchUpLiveSnapshot()
 
-	// Add the part of the stored total this process has not folded in yet.
-	// A live slot may already hold a seed and its own bytes. Keep
-	// lifetimeFoldMu across the counter updates and the baseline advance that
-	// follows: the imported parent bytes reach the counters and the baselines
-	// as one step, so no fold can run between and count them as new traffic,
-	// and live bytes that arrive meanwhile still fold once.
+		// Keep the lifetime fold out until both the counters and their
+		// baselines reflect the import.
+		lifetimeFoldMu.Lock()
+		s.mu.Lock()
+		if revision == s.revision {
+			break
+		}
+		s.mu.Unlock()
+		lifetimeFoldMu.Unlock()
+	}
+
 	var imported map[*bandwidth.ProxyBandwidth]lifetimeTrafficBaseline
-	lifetimeFoldMu.Lock()
-	s.mu.Lock()
 	s.base = file.Proxies
 	s.retired = file.Retired
 	s.setRetiredByProxyLocked(file.RetiredByProxy)
@@ -423,7 +449,7 @@ func (s *metricsCounterStore) catchUp() error {
 		}
 		overlap := s.liveRetirementOverlap(index)
 		counters := addMetricsProxyCounters(file.Proxies[index], overlap)
-		delta := addCounterDelta(bw, counters, s.applied[index])
+		delta := addCounterDelta(bw, counters, s.known[index])
 		if !delta.isZero() {
 			if imported == nil {
 				imported = make(map[*bandwidth.ProxyBandwidth]lifetimeTrafficBaseline)
@@ -432,7 +458,8 @@ func (s *metricsCounterStore) catchUp() error {
 			cur.addSaturating(delta)
 			imported[bw] = cur
 		}
-		s.applied[index] = maxMinerProxyCounters(s.applied[index], counters)
+		s.applied[index] = addMetricsProxyCounters(s.applied[index], proxyCountersDelta(counters, s.known[index]))
+		s.known[index] = maxMinerProxyCounters(s.known[index], counters)
 	}
 	controlDelta := controlCountersDelta(file.Control, s.appliedControl)
 	s.appliedControl = maxMinerControlCounters(s.appliedControl, file.Control)
@@ -587,7 +614,10 @@ func (s *metricsCounterStore) flush() error {
 	}
 	release, err := tryFileLock(path)
 	if err != nil {
-		return fmt.Errorf("%w: %v", errMetricsCountersBusy, err)
+		if errors.Is(err, errFileLockBusy) {
+			return fmt.Errorf("%w: %w", errMetricsCountersBusy, err)
+		}
+		return err
 	}
 	defer release()
 
@@ -596,9 +626,34 @@ func (s *metricsCounterStore) flush() error {
 		return priorErr
 	}
 	now := s.now()
-	snap := s.snapshot()
+	var snap minerMetricsCounterSnapshot
+	for {
+		s.mu.Lock()
+		revision := s.revision
+		s.mu.Unlock()
+		snap = s.snapshot()
+		s.mu.Lock()
+		if revision == s.revision {
+			break
+		}
+		s.mu.Unlock()
+	}
 	live := make(map[int]struct{}, len(snap.Proxies))
-	s.mu.Lock()
+	applied := make(map[int]minerMetricsProxyCounters, len(s.applied))
+	for index, counters := range s.applied {
+		applied[index] = counters
+	}
+	// Only changes after this sample can invalidate it.
+	s.generation = make(map[int]uint64)
+	defer func() {
+		s.mu.Lock()
+		s.generation = nil
+		s.mu.Unlock()
+	}()
+	pending := make(map[int]minerMetricsProxyCounters, len(s.pending))
+	for index, counters := range s.pending {
+		pending[index] = counters
+	}
 	if priorErr != nil {
 		prior.Proxies = s.base
 		prior.Retired = s.retired
@@ -611,15 +666,17 @@ func (s *metricsCounterStore) flush() error {
 	control := prior.Control
 	for index, counters := range snap.Proxies {
 		old := merged[index]
-		if priorErr == nil {
-			old = addMetricsProxyCounters(old, proxyCountersDelta(counters, s.applied[index]))
-		} else {
-			// Retired already holds part of this slot's counters.
-			old = maxMinerProxyCounters(old, proxyCountersDelta(counters, s.liveRetirementOverlap(index)))
-		}
+		old = addMetricsProxyCounters(old, proxyCountersDelta(counters, s.applied[index]))
 		old.LastSeen = max(old.LastSeen, now.Unix())
 		merged[index] = old
 		live[index] = struct{}{}
+	}
+	for index, delta := range pending {
+		old := merged[index]
+		lastSeen := max(old.LastSeen, delta.LastSeen)
+		old = addMetricsProxyCounters(old, delta)
+		old.LastSeen = lastSeen
+		merged[index] = old
 	}
 	if priorErr == nil {
 		delta := controlCountersDelta(snap.Control, s.appliedControl)
@@ -673,10 +730,27 @@ func (s *metricsCounterStore) flush() error {
 	// beyond these baselines still needs to reach a live counter at catch-up.
 	s.mu.Lock()
 	s.base = proxies
+	for index, saved := range pending {
+		s.pending[index] = proxyCountersDelta(s.pending[index], saved)
+		if s.pending[index] == (minerMetricsProxyCounters{}) {
+			delete(s.pending, index)
+		}
+		s.creditInheritedPending(index, saved)
+	}
 	s.retired = file.Retired
 	s.setRetiredByProxyLocked(file.RetiredByProxy)
 	for index, counters := range snap.Proxies {
+		if s.generation[index] != 0 {
+			saved := proxyCountersDelta(counters, applied[index])
+			s.pending[index] = proxyCountersDelta(s.pending[index], saved)
+			if s.pending[index] == (minerMetricsProxyCounters{}) {
+				delete(s.pending, index)
+			}
+			s.creditInheritedPending(index, saved)
+			continue
+		}
 		s.liveRetirementOverlap(index)
+		s.known[index] = addMetricsProxyCounters(s.known[index], proxyCountersDelta(counters, applied[index]))
 		s.applied[index] = maxMinerProxyCounters(s.applied[index], counters)
 	}
 	s.appliedControl = maxMinerControlCounters(s.appliedControl, snap.Control)
@@ -687,14 +761,17 @@ func (s *metricsCounterStore) flush() error {
 // flushFinal is flush for a handoff or a shutdown, where no later tick will
 // retry. It waits a bounded time for the other process to release the store.
 func (s *metricsCounterStore) flushFinal() error {
-	var waited time.Duration
+	deadline := s.waitNow().Add(metricsCounterFinalLockWait)
 	for {
 		err := s.flush()
-		if !errors.Is(err, errMetricsCountersBusy) || waited >= metricsCounterFinalLockWait {
+		if !errors.Is(err, errMetricsCountersBusy) {
 			return err
 		}
-		s.wait(metricsCounterFinalLockStep)
-		waited += metricsCounterFinalLockStep
+		remaining := deadline.Sub(s.waitNow())
+		if remaining <= 0 {
+			return err
+		}
+		s.wait(min(metricsCounterFinalLockStep, remaining))
 	}
 }
 
@@ -717,9 +794,19 @@ func (s *metricsCounterStore) proxySeed(index int) (minerMetricsProxyCounters, b
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	counters, ok := s.base[index]
+	s.known[index] = counters
+	if pending, exists := s.pending[index]; exists {
+		counters = addMetricsProxyCounters(counters, pending)
+		ok = true
+	}
 	// A replacement slot starts at the current seed. Its retired history
 	// stays entirely in Retired, even if its predecessor had held some live.
 	s.applied[index] = counters
+	s.inheritedPending[index] = s.pending[index]
+	if s.generation != nil {
+		s.generation[index]++
+	}
+	s.revision++
 	s.excludedRetired[index] = s.retiredByProxy[index]
 	delete(s.expiredOverlap, index)
 	return counters, ok
@@ -741,6 +828,15 @@ func (s *metricsCounterStore) retiredOverlap(index int) minerMetricsProxyCounter
 
 func (s *metricsCounterStore) retirementOffset(index int) minerMetricsProxyCounters {
 	return maxMinerProxyCounters(s.excludedRetired[index], proxyCountersDelta(s.retiredByProxy[index], s.applied[index]))
+}
+
+// creditInheritedPending advances only the saved counts the current record inherited. Caller holds s.mu.
+func (s *metricsCounterStore) creditInheritedPending(index int, saved minerMetricsProxyCounters) {
+	inherited := s.inheritedPending[index]
+	remaining := proxyCountersDelta(inherited, saved)
+	credit := proxyCountersDelta(inherited, remaining)
+	s.inheritedPending[index] = remaining
+	s.known[index] = addMetricsProxyCounters(s.known[index], credit)
 }
 
 func proxyCountersDelta(a, b minerMetricsProxyCounters) minerMetricsProxyCounters {
@@ -825,7 +921,34 @@ func (s *metricsCounterStore) retiredTotals(live map[int]struct{}) minerMetricsB
 			totals = addMinerMetricsByteTotals(totals, metricsProxyByteTotals(counters))
 		}
 	}
+	// Retired bytes not saved yet are exported too, or the totals would dip at
+	// a registry replacement and a rate query would read the dip as a reset.
+	for index, counters := range s.pending {
+		if _, ok := live[index]; !ok {
+			totals = addMinerMetricsByteTotals(totals, metricsProxyByteTotals(counters))
+		}
+	}
 	return totals
+}
+
+// retireProxyCounters holds unsaved bytes from a registry that is being replaced.
+func (s *metricsCounterStore) retireProxyCounters(index int, bw *bandwidth.ProxyBandwidth) {
+	if bw == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	live := minerMetricsProxyCounters{TotalRx: bw.TotalRx.Load(), TotalTx: bw.TotalTx.Load(), BillableRx: bw.BillableRx.Load(), BillableTx: bw.BillableTx.Load(), ContractUsedIngress: bw.ContractUsedIngress.Load(), ContractUsedEgress: bw.ContractUsedEgress.Load()}
+	delta := proxyCountersDelta(live, s.applied[index])
+	s.pending[index] = addMetricsProxyCounters(s.pending[index], delta)
+	pending := s.pending[index]
+	pending.LastSeen = s.now().Unix()
+	s.pending[index] = pending
+	s.applied[index] = live
+	if s.generation != nil {
+		s.generation[index]++
+	}
+	s.revision++
 }
 
 // retireProxyV6 records the IPv6 bytes a departing registry entry carried. It

@@ -3,6 +3,7 @@
 package miner
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -34,6 +35,9 @@ func lockFile(path string, flags uint32) (func(), error) {
 	overlapped := new(windows.Overlapped)
 	if err := windows.LockFileEx(windows.Handle(f.Fd()), flags, 0, 1, 0, overlapped); err != nil {
 		f.Close()
+		if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+			return nil, fmt.Errorf("%w: %w", errFileLockBusy, err)
+		}
 		return nil, fmt.Errorf("lock file: %w", err)
 	}
 	return func() {
