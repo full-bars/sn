@@ -565,6 +565,8 @@ var controlLiveEffectKeys = map[string]bool{
 	"metrics_listen":              true,
 	"proxy_self_heal":             true,
 	"proxy_url_max":               true,
+	"metrics_proxy_series":        true,
+	"metrics_cache_seconds":       true,
 	"proxy_url_refresh":           true,
 	"proxy_dead_cleanup_scope":    true,
 	"proxy_dead_cleanup_interval": true,
@@ -751,7 +753,7 @@ func applyControlLiveDefault(key string) error {
 	switch key {
 	case "extender_udp443", "extender_udp4053", "extender_udp53":
 		return nil
-	case "proxy_url_max", "proxy_url_refresh", "proxy_dead_cleanup_scope", "proxy_dead_cleanup_interval", "proxy_self_heal":
+	case "proxy_url_max", "proxy_url_refresh", "proxy_dead_cleanup_scope", "proxy_dead_cleanup_interval", "proxy_self_heal", "metrics_proxy_series", "metrics_cache_seconds":
 		globalProxyControlState.clear(key)
 		return nil
 	case "tls_hello":
@@ -822,6 +824,18 @@ func validateControlValue(key, value string) error {
 		n, err := strconv.Atoi(value)
 		if err != nil || n < 0 {
 			return fmt.Errorf("%s: must be a non-negative integer (got %q)", key, value)
+		}
+	case "metrics_proxy_series":
+		if value != "all" {
+			n, err := strconv.Atoi(value)
+			if err != nil || n < 0 {
+				return fmt.Errorf("%s: must be all or a non-negative integer (got %q)", key, value)
+			}
+		}
+	case "metrics_cache_seconds":
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 0 || n > 3600 {
+			return fmt.Errorf("%s: must be 0 to 3600 seconds (got %q)", key, value)
 		}
 	case "proxy_dead_cleanup_scope":
 		switch value {
@@ -1730,7 +1744,7 @@ var applyControlLiveSideEffect = func(key, value string) error {
 		return applyMetricsLive(value)
 	case "metrics_listen":
 		return applyMetricsListenLive()
-	case "proxy_url_max", "proxy_url_refresh", "proxy_dead_cleanup_scope", "proxy_dead_cleanup_interval", "proxy_self_heal":
+	case "proxy_url_max", "proxy_url_refresh", "proxy_dead_cleanup_scope", "proxy_dead_cleanup_interval", "proxy_self_heal", "metrics_proxy_series", "metrics_cache_seconds":
 		// The running URL fetcher/reaper/cleanup loops re-read these on every
 		// cycle through the P1 resolvers, which check this in-process map
 		// first and the legacy override file second.

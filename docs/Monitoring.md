@@ -41,6 +41,22 @@ Services:
 
 The Grafana dashboard auto-loads from `monitoring/grafana/dashboards/urnetwork-providers.json`. Provisioning files live under `monitoring/grafana/provisioning/`.
 
+## Per-proxy series limit
+
+A provider with thousands of proxies would export tens of thousands of per-proxy lines at every scrape, and Prometheus keeps each one as a series. By default only the 200 proxies that earn the most have their own `proxy` series (`urnet_proxy_bytes_total`, `urnet_proxy_billable_bytes_total`, `urnet_proxy_clients` and `urnet_proxy_session_age_seconds`). The totals (`urnet_billable_bytes_total`, `urnet_bytes_total`, `urnet_clients_active`) still count every proxy.
+
+A proxy that has its own series keeps it. It leaves only when its rank is well below the limit for a full day, and a proxy that starts to earn gets in at the next scrape, so `rate()` and `topk()` see no counter reset. The dashboard graphs the top 15 proxies, so the default keeps it unchanged.
+
+```
+urnet-tools set metrics-proxy-series 1000   # more proxies
+urnet-tools set metrics-proxy-series all    # every proxy, as in earlier versions
+urnet-tools set metrics-proxy-series 0      # no per-proxy series
+```
+
+A rendered scrape is reused for 15 seconds, so several scrapers or retries cost one render. `urnet-tools set metrics-cache-seconds <n>` changes that time, and `0` turns the cache off.
+
+`urnet_proxy_series_exported` and `urnet_proxy_series_tracked` show how many proxies have their own series. `urnet_proxy_earnings_share{bottom="10|25|50"}` shows how much of the recent billable traffic the lowest earners carry, and `urnet_proxy_zero_earners` counts the idle ones. Use them to size a pool without per-proxy series.
+
 ## Scrape configuration
 
 The Prometheus config in `monitoring/prometheus/` targets your provider nodes. Refer to `monitoring/prometheus/prometheus.yml` and the `targets/` directory for the exact scrape job definitions. The same bundle ships with every release as `urnetwork-monitoring-<version>.tar.gz`.
