@@ -16,6 +16,7 @@ func TestTopGraphRefreshColumns(t *testing.T) {
 				m.applyTraffic(m.gen, &LiveTraffic{AtUnixNano: clock.Now().UnixNano(), BillableBytes: uint64(i) * 1000, TotalBytes: uint64(i) * 2000}, nil)
 			}
 			before := len(m.trafficHistory.billable)
+			beforeWin := len(m.winRing.at)
 			zoom := len(m.zoom.billable)
 			for i := 0; i < 10; i++ {
 				clock.Advance(interval)
@@ -32,8 +33,11 @@ func TestTopGraphRefreshColumns(t *testing.T) {
 				t.Fatalf("goroutine trend added %d columns", got)
 			}
 			sr := m.series()
-			if !sr.columns || len(sr.billable) != len(sr.total) {
-				t.Fatal("traffic series is not paired columns")
+			if !sr.window || len(sr.billable) != len(sr.total) {
+				t.Fatal("traffic series is not a paired graph window")
+			}
+			if got := len(m.winRing.at) - beforeWin; got != 10 {
+				t.Fatalf("window added %d readings", got)
 			}
 		})
 	}

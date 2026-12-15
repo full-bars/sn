@@ -35,6 +35,24 @@ func TestNowLayoutWidths(t *testing.T) {
 	}
 }
 
+func TestNowTitleShowsNonDefaultH3Mode(t *testing.T) {
+	for _, tc := range []struct{ mode, want string }{{"on", "h3:on"}, {"off", "h3:off"}, {"direct", ""}, {"", ""}} {
+		m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+		snap := topFlowing(t)
+		snap.H3Mode = tc.mode
+		m.apply(0, snap, nil)
+		b := tui.New(120, 40)
+		m.render(b)
+		got := b.String()
+		if tc.want != "" && !strings.Contains(got, tc.want) {
+			t.Errorf("mode %q: missing %q", tc.mode, tc.want)
+		}
+		if tc.want == "" && strings.Contains(got, "h3:") {
+			t.Errorf("mode %q: unexpected h3 tag", tc.mode)
+		}
+	}
+}
+
 // The billable rate and the family shares are dim when there is nothing
 // moving, or when the connection is stale, and carry their colors when the
 // provider is live.

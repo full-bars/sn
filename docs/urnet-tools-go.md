@@ -35,7 +35,7 @@ Both are cross-compiled from one Go source. The shell/PowerShell drift is gone.
 | `hotswap` (`hot-swap`) | Zero-downtime in-process binary reload: hands the live service to a verified candidate with no restart. |
 | `self-update` (`selfupdate`) | Update the tool binary itself without touching running providers. |
 | `logs [target] [N]` (also `urlogs`) | Stream provider logs (N lines). RAMLOGS-aware. The ramlog and file views use a native follower, so they work on Windows (no `tail` needed) and wherever `tail` is missing. It prints the last N lines and then follows. If the log is rotated or replaced it finishes the old file and follows the new one from its start, and a truncated log is followed from its start. |
-| `top [target] [--interval D] [--no-mouse] [--copy] [--plain]` (also `urtop`) | Live full-screen view of one provider: throughput graphs, clients, proxy pool, memory and recent events. Read-only. Press `?` for keys, `q` to quit. Needs an interactive terminal; use `status` in scripts. `--copy` writes the screen to `~/.local/state/urnet-tools/top-<time>.txt` and prints it to stdout on exit; `--plain` turns the box characters into `+ - \|` for pasting. The Events panel shows relative times (`12m ago`), severity icons and collapsed repeats (`x12`). It also lists what an operator changed on the provider, such as a `set` or `clear`, a `proxy trim`, a hot swap or a shutdown request, and a failed change shows as a warning. A setting value appears only when it is short and plain (`on`, `off`, a number), so a proxy URL never shows; the graphs cover the provider's ten minutes or top's own binned `1h` and `24h` windows; press `t` to cycle graph history, `o` for the provider overview, and `a`, `i`, or `v` for alerts, resource gauges, or carriers. Drag panel dividers to resize them; `M` toggles mouse reporting. The Now box groups the rates under `RATE`, with `now`, `1m` and `5m` columns, and the byte totals under `BYTES`, with `session` and `lifetime` columns. When the provider reports the IPv4 / IPv6 split, a `family` line shows each family's share of the billable rate. The lifetime column shows the saved totals from the provider store, and a missing figure shows `-`. The family line drops out first on a short terminal. |
+| `top [target] [--interval D] [--no-mouse] [--copy] [--plain]` (also `urtop`) | Live full-screen view of one provider: throughput graphs, clients, proxy pool, memory and recent events. Read-only. Press `?` for keys, `q` to quit. Needs an interactive terminal; use `status` in scripts. `--copy` writes the screen to `~/.local/state/urnet-tools/top-<time>.txt` and prints it to stdout on exit; `--plain` turns the box characters into `+ - \|` for pasting. Press `c` to copy the current screen instead: top tries a local clipboard tool (`pbcopy`, `clip.exe` under WSL, `wl-copy`, `xclip` or `xsel`) and then an OSC 52 terminal sequence, and falls back to the same state-dir file when neither takes it. The footer says which method took the text or where the file went; a terminal copy is reported as sent, not confirmed, because OSC 52 has no reply. The Events panel shows relative times (`12m ago`), severity icons and collapsed repeats (`x12`). It also lists what an operator changed on the provider, such as a `set` or `clear`, a `proxy trim`, a hot swap or a shutdown request, and a failed change shows as a warning. A setting value appears only when it is short and plain (`on`, `off`, a number), so a proxy URL never shows; the graphs cover the provider's ten minutes or top's own binned `1h` and `24h` windows; press `t` to cycle graph history, `o` for the provider overview, and `a`, `i`, or `v` for alerts, resource gauges, or carriers. Press `]` or `[` (or `PageDown`, `PageUp`, or a digit) to move between pages, and `p` to hide or show the page tabs. Drag panel dividers to resize them; `M` toggles mouse reporting. The Now box groups the rates under `RATE`, with `now`, `1m` and `5m` columns, and the byte totals under `BYTES`, with `session` and `lifetime` columns. When the panel has three rows to spare, a `peak/s` block lists the highest billable and total rates since top started, each as a live peak and as one and five minute peak from the provider's own averages. An average peak counts only after its window has been watched in full, so a fresh start shows `-` until then. The peaks live in memory and reset with the process. When the provider reports the IPv4 / IPv6 split, a `family` line shows each family's share of the billable rate. The Now title names the effective H3 mode when the provider reports one. The lifetime column shows the saved totals from the provider store, and a missing figure shows `-`. The family line drops out first on a short terminal. |
 | `version` (`--version`, `-v`) | Print stamped binary version and build metadata. |
 
 ### Provider and Session Commands
@@ -117,6 +117,84 @@ Exclusion uses `proxy remove --match=<pattern>`. Matching removes proxies and pe
 `urnet-docker top [container]` opens the dashboard in the selected running container. It needs an interactive terminal and an image that includes the Go dashboard. The image keeps the existing shell tool for other Docker commands. Update and recreate an older image if the dashboard executable is missing.
 
 The dashboard uses the writable `/root/.urnetwork` mount for its settings when that mount is present. Use a named volume or a bind mount and reuse it when recreating the container. An anonymous volume is not automatically reused. Without a writable state mount, settings remain in the container and can be lost on recreation. Terminal colors follow `TERM` and `COLORTERM` when they are set on the host. Container network interfaces describe the container namespace, not necessarily the host network.
+
+## Pages and the Transports page
+
+`urnet-tools top` groups its screens into pages. The strip under the header lists them and marks the one on screen:
+
+```
+[1 Overview] [2 Remote] [3 Billable] [4 Total] [5 Transports] [6 IPv4 / IPv6] [7 Bytes]
+```
+
+Press `]` or `[`, or `PageDown` and `PageUp`, to move between pages. A number key goes straight to a page, a click on a strip tab does the same, and `b` opens the Bytes page directly. The strip is on by default and `p` hides it or shows it again. A hidden strip gives its row back to the page. Page 1 keeps the dashboard that earlier versions drew.
+
+The Remote page is the mirrored transfer chart on a screen of its own. `r` puts the same chart under the throughput graphs on page 1, in a thirteen row panel that only appears when the graph band can hold it next to both throughput graphs. Billable traffic draws above the center line and total traffic below it, as a smoothed curve with a stippled fill and the peak of each half labelled where it happened. The corner figures show the mean of the newest samples for each direction, and the chart follows the same `w` / `W` time scale as the throughput graphs, capped at the ten minutes the provider's ring holds. Sn has no separate upload and download counters or packet counters, so the chart draws the two byte curves it has; the renderer takes more series per half for the line that reports them. The page is left out of the strip until the provider has answered with history.
+
+Pages 3 and 4 draw billable and total traffic by direction, with upload above the center line and download below it. They reuse the Remote renderer, so the legends, corner averages and peak labels are the same. Upload is tx, the bytes the provider sent away from the client, and download is rx, the bytes it received toward the client. Sn reports no packet counters, so both pages draw byte curves only. Each page is left out of the strip until the provider sends the per-direction block.
+
+Page 1's throughput graphs draw as a mirrored cube-root trace, so a short burst does not flatten the rest of the window. The legend in the box border names the cube-root scale and marks the peak. The axis stays steady while the peak holds, and it comes back down only after the peak has stayed low for a while.
+
+Press `w` and `W` to step the graph time scale through `10s`, `1m`, `5m` and `15m`. The scale starts at `1m`, and every level fills the plot from edge to edge whatever the terminal width and the refresh rate. A young window grows in from the right and its title says how much it covers, such as `Billable, 15m (collecting 37s)`, so the graph never claims a span it does not have. The footer names the level (`w zoom 1m`), a click on a graph title steps it on, and the choice is saved as `graph.window` in `top.conf`. The older live zoom, the last 15 seconds at the poll rate, moved to `z` and `Z`.
+
+Page 5 draws the share of the window's traffic that each transport carried, in the shape of the client app's transport bar:
+
+```
+last 60s
+▌████████████████████████████████████████████████████████████████████████████▐
+
+● H3 60%   ● H1 30%   ● H1+ 9%   ● whodis 1%
+
+unused ○ whodis pump
+
+transport      share                                               rate  conns
+H3               60%                                          1.0 MiB/s
+H1               30%                                        512.0 KiB/s     20
+H1+               9%                                        153.6 KiB/s      5
+whodis            1%                                         17.1 KiB/s
+whodis pump   unused                                              0 B/s
+H1 connections: 25, of them 5 on the H1+ carrier (20%)
+```
+
+The window is 60 seconds. The page differences the newest transport counters against the newest reading a window back; a session shorter than a window uses the oldest reading it has, so the bar is live from the second poll and the caption names the span it covers.
+
+The bar is one row across the content width. Each kind takes a run of cells in proportion to the bytes it carried, by the largest remainder, so the runs add up to exactly the bar width and every kind that carried traffic keeps at least one cell. H1 and H1+ are separate carriers and separate segments. The colors are green for H3, light blue for H1, the URnetwork blue for H1+, pink for WhoDis and yellow for its pump. The mono and ASCII themes draw the bar in `#` cells and use `*` and `o` for the markers.
+
+The legend gives the whole percent of each kind that carried traffic, and a kind under one percent is shown as `<1%` rather than rounded to zero. The footer lists every kind the provider runs that carried nothing, with a hollow marker, so a kind that sat out is not read as a zero share. A window with no traffic at all says `idle` and lists every kind in the footer. The caption also names the effective H3 mode when the provider reports it.
+
+Above 78 columns, the table adds up to six detail columns, with one value per kind that the provider reports, when the width has room for them. They are `attempts` and `failures` per minute over the window, `last error`, `next retry`, `oldest session` (the age of the kind's oldest open session) and `datagram RX drops` per minute. A column with no value is left out. As the width shrinks, the rightmost columns go first. A counter shows its total with `since start` when the window has no earlier reading or the counter went down. `last error` shows the class, with the stage in front when the provider sends one. `next retry` reads `<1s` for a retry due in under a second. The miner reports these details for H1, H1+, H3, DNS and the DNS pump when available. H1 connection counts and upgrade outcomes sum across the direct slot and proxy slots, and the upgrade outcomes keep their totals when a slot stops. The oldest session and next retry use the earliest time across slots, and a retry that is already due is left out. H1 and H1+ share one dial retry loop, so the retry time belongs to H1.
+
+Below the table, the page lists the end-to-end handshake counts the provider has kept since start, under `E2E handshake since start`. The block has attempts, TLS ok and TLS failed, identity verified and identity failed, PQE and no-PQE sessions, and up to eight TLS curves, most frequent first. Until the first full window, the page draws the detail table and this block without the bar. The miner emits process-wide handshake counts while a provider device is running. A provider that sends no handshake counts leaves the block out.
+
+The page reads the `transports` block of the control socket's `traffic` reply. Each kind carries `bytes_tx`, `bytes_rx`, `frames_tx`, `frames_rx` and `up`, plus whichever of `attempts`, `failures`, `last_error_class`, `oldest_session_ms`, `next_retry_ms` and `datagram_drops` the provider reports. The reader also accepts `last_error_stage` for an H3 setup error. H1 is split into `h1_websocket` and `h1_plus`, both are always present, and a kind the provider never ran is left out. `h1_plus` carries no `next_retry_ms`, because both H1 carriers share one dial retry loop and the retry belongs to `h1_websocket`. The snapshot's `sessions.handshake` block carries the handshake counts and curves.
+
+A provider that predates the transport block sends none. The page says `no transport data yet` and names what brings the data in; it fills in when the provider reports its per-transport block.
+
+## IPv4 and IPv6 traffic
+
+Page 6 splits billable traffic by IP version. It uses the same mirrored layout as the direction pages, with two curves in each half:
+
+- IPv4 is drawn in the green the other pages use.
+- IPv6 is drawn in the URnetwork blue. The colorblind theme uses its own pair, and a theme without colour tells the two apart by the `#` and `+` glyphs. A `*` marks a cell where the IPv4 and IPv6 curves overlap.
+
+Each half carries two series, so the legend, the corner averages and the peak label all name both figures, in the same order as the legend. The line under the box title is the window share, for example `IPv4 78%  IPv6 22%`. The two percentages are whole numbers and always add to 100, IPv6 taking the remainder. A window with no traffic reads `IPv4 0%  IPv6 0%  idle`.
+
+Press `s` on page 6 to switch between the combined view and a split view with one chart per family. Elsewhere `s` still starts a capability scan; `S` always does. In split view, IPv4 and IPv6 each get a title row and their own scale, so a small IPv6 flow fills its own chart height. The two charts stack vertically when the box is tall enough, move side by side on shorter wide screens, and fall back to the combined chart when the screen has too little room. The choice lasts for the current session only.
+
+The provider counts IPv6 traffic and derives IPv4 by subtraction, so both curves are real figures from the same second. The IPv6 counters start at zero on every provider start and are not persisted, so a provider that just restarted reads as IPv4 until new IPv6 traffic arrives.
+
+The page appears only when the provider reports the split. A provider that predates it keeps its pages and offers no IP family page.
+
+## The logo, splash and About window
+
+`urnet-tools top` draws the URnetwork artwork in three places: as a splash for the first 1.5 seconds (any key or click skips it), as a dim watermark behind a graph or page that has no data yet, and in the About window on `A`. The About window names the tool version, the commit the binary was built from when the build recorded one, the repository and the switches that turn the logo off. The artwork is chosen for the terminal size: the wide wordmark on a wide screen, the icon on a standard one, and nothing when the terminal cannot show it. `--no-logo`, `URNET_NO_LOGO=1` or `ui.logo = off` in `top.conf` turns all three off, and `--copy`, `--plain`, a non-terminal stdout and the ASCII theme keep the art out as well.
+
+## Lingering for systemd user units
+
+A provider that runs as a systemd user unit stops when the account logs out unless lingering is on for that user. On Linux, `urnet-tools top` reads `loginctl show-user <user> -p Linger --value` for every applicable provider at most every 30 seconds. When it is off, a red banner under the header says `LINGERING IS OFF for <user>` and that the provider stops at logout. The banner keeps its row on every page and in the compact view. Press `L` or click the banner for a confirmation dialog that names the commands it will run, `loginctl enable-linger <user>` first and `sudo loginctl enable-linger <user>` if that is refused. Yes hands the terminal back for the sudo password prompt and takes it over again, and top rechecks before it claims success; a refusal or a terminal that does not come back is reported on the footer. The banner clears only when the recheck says lingering is on.
+
+## The Bytes page
+
+Press `b` for the Bytes page. It lists the session billable and moved bytes, the lifetime billable and moved bytes in full units, and then, under the caption `proxy counter sums, restored history included`, the IPv4 and IPv6 billable and moved sums that the proxy records report. The caption means each record's counters carry the history restored from the per-proxy store, so the sums are not live or session figures. Each family row carries that family's whole-number share of the pair. A missing lifetime figure shows `-`. When the provider records when the saved traffic totals began, a line under them says `lifetime moved since <date>`. The page appears only when the provider reports traffic. `moved` counts every byte on the provider's sockets, including traffic forwarded for other peers and control traffic, so it is expected to be larger than billable.
 
 ## The Proxies heatmap in `urnet-tools top`
 
@@ -285,7 +363,7 @@ The miner keeps all-time counters in `provider_state.db`, so they survive a rest
 
 Tooling that needs the raw figures can read the control socket's `snapshot` reply. It carries `traffic.lifetime_billable_bytes`, `traffic.lifetime_total_bytes`, `traffic.lifetime_traffic_since` (the date the saved totals began, when the store has an exact start to report), and `unique_clients` with `lifetime`, `hour`, `day` and `since`.
 
-Two control-socket commands reset the store. `reset_lifetime_traffic` zeroes the billed and moved totals and starts a new traffic generation; `reset_unique_clients` starts the client count again. Both need the value `RESET`, and `urnet-tools` has no row for them in this line. The `usage` command's `LIFETIME` card is a different figure, summed from `usage_history.jsonl`.
+Two control-socket commands reset the store. `reset_lifetime_traffic` zeroes the billed and moved totals and starts a new traffic generation; `reset_unique_clients` starts the client count again. Both need the value `RESET`. In `urnet-tools top`, the `m` menu has a `Reset lifetime traffic` row and a `Reset unique clients` row for them. Select a row and press `Enter`; the row then waits for an uppercase `R`, and any other key or `Esc` cancels. The menu reports the provider's answer on its note line, so a missing socket or a refused request says the reset failed. The `usage` command's `LIFETIME` card is a different figure, summed from `usage_history.jsonl`.
 
 ---
 

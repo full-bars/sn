@@ -60,9 +60,22 @@ func cmdTop(args []string) error {
 	// SIGINT and SIGTERM end the loop through the context, so the terminal is
 	// restored by runTop's own exit path rather than by the signal killing the
 	// process mid-frame. In raw mode Ctrl-C arrives as a key, not a signal, and
-	// is handled by the model.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	// is handled by the model. While a child command owns the terminal (a sudo
+	// password prompt) Ctrl-C is meant for the child, so top ignores SIGINT for
+	// that stretch and keeps running after the child ends.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sigs := make(chan os.Signal, 2)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigs)
+	go func() {
+		for sig := range sigs {
+			if topSignalEndsTop(sig) {
+				cancel()
+				return
+			}
+		}
+	}()
 
 	providers, cur := []Provider{demoProvider()}, 0
 	hiddenStopped := 0
@@ -106,6 +119,7 @@ func cmdTop(args []string) error {
 	m := newTopModel(providers, cur, interval, tui.ThemeFromEnv(os.Getenv), time.Now)
 	m.colorDepth = tui.DepthFromEnv(os.Getenv)
 	m.copyOnQuit, m.copyPlain = copyOnQuit, plain
+	m.enableLogo(plain, copyOnQuit)
 	if !demo && systemdDiscoveryCutShort {
 		m.discoveryNote = discoveryCutShortWarning(len(providers))
 	} else if hiddenStopped > 0 {
@@ -332,6 +346,9 @@ func parseTopFlags(args []string) (interval time.Duration, copyOnQuit, plain boo
 			continue
 		case a == "--plain":
 			plain = true
+			continue
+		case a == "--no-logo" || a == "--no-logo=true" || a == "--no-logo=1":
+			logoOffByFlag = true
 			continue
 		default:
 			rest = append(rest, a)

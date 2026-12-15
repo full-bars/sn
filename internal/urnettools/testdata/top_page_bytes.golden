@@ -1,0 +1,40 @@
+ urnet-tools top   tornado   v3.23.0-fix.32.1   up 3d 4h                                            FLOWING    16:04:31
+ [1 Overview] [2 Remote] [5 Transports] [7 Bytes]
+╭ Bytes ───────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│session billable    45.0 GiB                                                                                          │
+│session moved       90.0 GiB                                                                                          │
+│lifetime billable   256.0 TiB                                                                                         │
+│lifetime moved      -                                                                                                 │
+│                                                                                                                      │
+│proxy counter sums, restored history included                                                                         │
+│billable v4         80.0 MiB (80%)                                                                                    │
+│billable v6         20.0 MiB (20%)                                                                                    │
+│moved v4            130.0 MiB (81%)                                                                                   │
+│moved v6            30.0 MiB (19%)                                                                                    │
+│moved counts every socket byte, so it exceeds billable                                                                │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ q quit   [/] page   p tabs   ? help   m menu   w zoom 1m   - 1s +   M mouse on

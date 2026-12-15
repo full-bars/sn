@@ -40,9 +40,23 @@ func (m *topModel) footerHints() []topFooterHint {
 	if len(m.providers) > 1 {
 		hints = append(hints, topFooterHint{"footer:provider", "tab provider"})
 	}
+	// The page hints are on every page with more than one to offer, whether the
+	// strip row is drawn or hidden: the hints are the way back to both the
+	// pages and the tabs.
+	if pages, _ := m.pageStrip(m.pageArea()); len(pages) > 1 {
+		hints = append(hints, topFooterHint{"footer:pages", "[/] page"}, topFooterHint{"footer:tabs", "p tabs"})
+	}
+	if m.selectedPage().id == familyPageID {
+		hints = append(hints, topFooterHint{"footer:family-split", m.familySplitHint()})
+	}
+	// The banner's own hint is the main way to the fix; this footer hint names
+	// the key while it applies and drops off with the banner.
+	if m.lingerBannerActive() && m.lingerFixable {
+		hints = append(hints, topFooterHint{"footer:linger", "L fix"})
+	}
 	hints = append(hints, topFooterHint{"footer:help", "? help"}, topFooterHint{"footer:menu", "m menu"})
 	if m.trafficOK {
-		hints = append(hints, topFooterHint{"footer:zoom", "w zoom"})
+		hints = append(hints, topFooterHint{"footer:zoom", "w zoom " + topGraphWindowNames[m.winLevel]})
 	}
 	if m.rt.ok && m.rt.gOK && m.hasInternals() {
 		hints = append(hints, topFooterHint{"footer:goroutines", "g goroutines"})

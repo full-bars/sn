@@ -278,7 +278,7 @@ func TestTopZoomKeyTogglesTheGraphs(t *testing.T) {
 	var at int64 = 1_000_000_000_000
 	var bytes uint64
 
-	pressKey(m, 'w')
+	pressKey(m, 'z')
 	if sr := m.series(); !sr.zoom || len(sr.billable) != 0 {
 		t.Fatalf("zoom before any reading: %+v", sr.zoom)
 	}
@@ -296,7 +296,7 @@ func TestTopZoomKeyTogglesTheGraphs(t *testing.T) {
 		t.Fatalf("total graph did not zoom:\n%s", txt)
 	}
 
-	pressKey(m, 'w')
+	pressKey(m, 'z')
 	txt, _ = showOnSim(t, m, 120, 40)
 	if !strings.Contains(txt, "Billable,") || strings.Contains(txt, "collecting") {
 		t.Fatalf("zoom did not toggle off:\n%s", txt)
@@ -307,7 +307,7 @@ func TestTopZoomFallsBackForAProviderWithoutTheTrafficCommand(t *testing.T) {
 	m, clock := liveModel(t, 100*time.Millisecond)
 	gen, _, _ := m.wantTraffic(clock.Now())
 	m.applyTraffic(gen, nil, errTrafficUnsupported)
-	pressKey(m, 'w')
+	pressKey(m, 'z')
 	if sr := m.series(); sr.zoom {
 		t.Fatal("zoom needs the live counters; without them the graphs stay on the provider's history")
 	}
@@ -667,7 +667,7 @@ func TestTopZoomGoldenScreen(t *testing.T) {
 		}
 		feedTraffic(t, m, clock, 1, step, &at, &bytes)
 	}
-	pressKey(m, 'w')
+	pressKey(m, 'z')
 	got, _ := showOnSim(t, m, 120, 40)
 	assertGolden(t, "top_zoom_120x40", got)
 }

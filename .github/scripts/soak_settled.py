@@ -25,12 +25,23 @@ When the goroutine bound fails, the check prints the goroutine stack groups
 that grew, taken from the provider's loopback profile listener, so a red run
 names what leaked.
 
+Right after start RSS rises to a plateau, and a baseline taken on the way up
+reads as growth at the check even when nothing leaked. So the baseline mode
+first polls RSS and the running slot count every SOAK_INTERVAL seconds. It
+goes on to sample only when the slot count is unchanged across the last
+SOAK_PLATEAU_SAMPLES readings and their RSS spans less than SOAK_PLATEAU_PCT
+percent. When SOAK_PLATEAU_MAX seconds pass first, it prints a WARNING line
+saying the plateau was not reached and takes the baseline anyway. The check
+does not wait for a plateau: it compares against the baseline, so a settled
+baseline is what makes the comparison fair.
+
 usage:
   soak_settled.py baseline PID METRICS_URL PPROF_URL DIR
   soak_settled.py check    PID METRICS_URL PPROF_URL DIR
 
 Environment: SOAK_SAMPLES (5), SOAK_INTERVAL seconds (10), SOAK_SETTLE seconds
-before the check (60), SOAK_GOROUTINE_PCT (5), SOAK_RSS_PCT (10).
+before the check (60), SOAK_GOROUTINE_PCT (5), SOAK_RSS_PCT (10),
+SOAK_PLATEAU_SAMPLES (6), SOAK_PLATEAU_PCT (2), SOAK_PLATEAU_MAX seconds (300).
 """
 import os
 import pathlib
@@ -102,6 +113,42 @@ def settled(samples):
     out['slots_owned'] = min(samples, key=lambda s: s['owned']).get('slots') if out['owned'] is not None else None
     out['slots'] = out['slots_owned'] if out['owned'] is not None else out['slots_raw']
     return out
+
+
+def _plateau_ok(rows, plateau_samples, plateau_pct):
+    if len(rows) < plateau_samples:
+        return False
+    window = rows[-plateau_samples:]
+    if len({r.get('slots') for r in window}) != 1:
+        return False
+    rss = [r['rss_kib'] for r in window]
+    lo = min(rss)
+    if lo <= 0:
+        return False
+    return (max(rss) - lo) * 100 < plateau_pct * lo
+
+
+def wait_for_plateau(sampler, clock, sleep, interval=10, plateau_samples=6,
+                     plateau_pct=2, plateau_max=300):
+    """Poll sampler() until RSS settles at an unchanged slot count.
+
+    sampler() returns a row with rss_kib and slots. clock() returns seconds
+    and sleep(seconds) waits, so a test injects a fake pair and needs no real
+    time. Returns (rows, reached). A slot change fails the window test until
+    a full window has the new count, so the window resets on its own. On the
+    cap it prints a WARNING line and returns the rows collected so far.
+    """
+    rows = []
+    start = clock()
+    while True:
+        rows.append(sampler())
+        if _plateau_ok(rows, plateau_samples, plateau_pct):
+            return rows, True
+        if clock() - start >= plateau_max:
+            print(f'WARNING: RSS plateau was not reached within {plateau_max:g} seconds; '
+                  'taking the baseline anyway', file=sys.stderr)
+            return rows, False
+        sleep(interval)
 
 
 def compare(base, now, goroutine_pct=5, rss_pct=10, fd_limit=1000):
@@ -236,6 +283,17 @@ def main(argv):
     tmp = d / 'sample.tmp'
     if mode == 'check':
         time.sleep(float(os.environ.get('SOAK_SETTLE', '60')))
+    if mode == 'baseline':
+        plateau_rows, reached = wait_for_plateau(
+            lambda: sample(pid, url, tmp), time.monotonic, time.sleep,
+            interval=interval,
+            plateau_samples=int(os.environ.get('SOAK_PLATEAU_SAMPLES', '6')),
+            plateau_pct=float(os.environ.get('SOAK_PLATEAU_PCT', '2')),
+            plateau_max=float(os.environ.get('SOAK_PLATEAU_MAX', '300')))
+        print('plateau reached:', reached, 'rss_kib:', [r['rss_kib'] for r in plateau_rows],
+              'slots:', [r['slots'] for r in plateau_rows])
+        if len({(r['pid'], r['start']) for r in plateau_rows}) != 1:
+            raise SystemExit('FAIL: provider restarted while waiting for the plateau')
     rows = take(pid, url, count, interval, tmp, pprof_url)
     now = settled(rows)
     print('samples goroutines:', [r['goroutines'] for r in rows], 'slot-owned:', [r['owned'] for r in rows],

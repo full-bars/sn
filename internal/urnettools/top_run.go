@@ -3,7 +3,10 @@ package urnettools
 import (
 	"context"
 	"fmt"
+	"os"
 	"runtime/debug"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/urfoundation/sn/internal/tui"
@@ -15,9 +18,27 @@ import (
 // that is a multiple of it is met exactly.
 const topTick = topMinInterval
 
+// topSignalIgnore is set while a child command owns the terminal, so a Ctrl-C
+// at its prompt reaches the child instead of ending top.
+var topSignalIgnore atomic.Bool
+
+// topSignalEndsTop reports whether a signal should cancel the loop. SIGTERM
+// always does. SIGINT does unless a child owns the terminal, where it is the
+// child's to handle.
+func topSignalEndsTop(sig os.Signal) bool {
+	if sig == syscall.SIGTERM {
+		return true
+	}
+	return !topSignalIgnore.Load()
+}
+
 // topResult is one finished fetch, tagged with the selection it was for. A
 // traffic result carries the light live counters instead of a snapshot.
 type topResult struct {
+	isLinger  bool
+	linger    []topLingerReading
+	lingerRev int
+
 	gen       int
 	snap      *NodeSnapshot
 	err       error
@@ -247,8 +268,39 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 			m.copyOnExit(buf)
 		}
 	}()
+	// The linger check is cheap but runs loginctl, so it is read once at start
+	// and every 30 seconds, not on the poll cadence.
+	var lingerAt time.Time
+	var lingerBusy bool
+	fetchLinger := func() {
+		lingerBusy = true
+		lingerAt = m.now()
+		providers := append([]Provider(nil), m.providers...)
+		// The merge runs on the fetch goroutine, which must not read the
+		// model's own slice while the loop may write it.
+		previous := append([]topLingerReading(nil), m.linger...)
+		rev := m.lingerRev
+		go func() {
+			res := topResult{isLinger: true, lingerRev: rev}
+			defer func() {
+				if recover() != nil {
+					res.linger = nil
+				}
+				select {
+				case results <- res:
+				case <-ctx.Done():
+				}
+			}()
+			res.linger = collectTopLinger(providers, previous, time.Now(), statusLingerApplicable, statusLingerCheckFn)
+		}()
+	}
 	scr.SetMouse(m.mouse)
 	lastMouse := m.mouse
+	// A screen is here, so the banner may offer the fix.
+	m.lingerFixable = true
+	// The clipboard shares the screen: the local tools and the terminal
+	// sequence both need it, and the --copy file stays the last resort.
+	m.clip = newTopClipboard(scr)
 	var motionTicker *time.Ticker
 	var motionC <-chan time.Time
 	defer func() {
@@ -257,6 +309,9 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 		}
 	}()
 	for {
+		if _, ok := src.(socketTopSource); ok && !lingerBusy && (lingerAt.IsZero() || m.now().Sub(lingerAt) >= 30*time.Second) {
+			fetchLinger()
+		}
 		if m.mouse != lastMouse {
 			scr.SetMouse(m.mouse)
 			lastMouse = m.mouse
@@ -325,11 +380,27 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 			if !ok {
 				return nil
 			}
-			if m.handle(ev) == topQuit {
+			switch m.handle(ev) {
+			case topQuit:
 				return nil
+			case topCopy:
+				m.copyFrame(buf)
+			case topLingerEnable:
+				// The terminal is handed to the child for the length of a
+				// password prompt and taken back here. A terminal that did not
+				// come back cannot take a frame or a key, so top ends and the
+				// caller reports the error.
+				if err := m.enableLingering(scr); err != nil {
+					return err
+				}
+				lingerBusy, lingerAt = false, m.now()
 			}
 		case r := <-results:
 			switch {
+			case r.isLinger:
+				lingerBusy = false
+				// A check that started before a fix carries the old answer.
+				m.applyLinger(r.linger, r.lingerRev)
 			case r.isProxyDetail:
 				detailBusy = false
 				m.applyProxyCellDetail(r.gen, r.proxyDetail, r.err)

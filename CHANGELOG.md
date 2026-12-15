@@ -24,6 +24,32 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Added
 
+- **The logo, a splash and an About window in `urnet-tools top`.** The artwork shows as a short splash, as a dim watermark behind a page with no data, and in the About window on `A`, with the version, build and repository. `--no-logo`, `URNET_NO_LOGO=1` and `ui.logo = off` turn it off, and pipes, `--copy`, `--plain` and the ASCII theme keep it out.
+
+- **Copy the screen with `c` in `urnet-tools top`.** A local clipboard tool is tried first, then an OSC 52 terminal sequence, then the state-dir copy file, and the footer says which one took the text. The terminal path is reported as sent rather than confirmed.
+
+- **A lingering banner in `urnet-tools top`.** A provider that runs as a systemd user unit with lingering off gets a red banner under the header, and `L` or a click opens a confirmation dialog. Yes runs `loginctl enable-linger`, falls back to sudo with the terminal handed back for the password prompt, and rechecks before it claims success.
+
+- **Reset rows in the `urnet-tools top` menu.** `Reset lifetime traffic` and `Reset unique clients` send the provider's guarded reset commands after an uppercase `R`, and the menu reports the provider's answer. Any other key cancels.
+
+- **Billable, Total and IPv4 / IPv6 pages in `urnet-tools top`.** Pages 3 and 4 draw billable and total traffic by direction, upload above the center line and download below. Page 6 splits billable traffic by IP version, with a window share line and `s` switching between one combined chart and one chart per family. A page stays out of the strip until the provider reports its block.
+
+- **A Remote page and mirrored transfer chart in `urnet-tools top`.** Billable traffic draws above a center line and total traffic below it, as a smoothed curve with a stippled fill and a peak label per half. The chart follows the `w` / `W` time scale, shows the newest-sample averages in its corners, and `r` folds it into page 1 when the graph band has thirteen rows to spare.
+
+- **Rate peaks in the `urnet-tools top` Now panel.** The side column lists the highest billable and total rates since top started: the live peak and the one and five minute peak from the provider's own averages, each after its window has been watched in full. The block takes three spare rows and stays out of a short panel.
+
+- **Fixed graph time scales in `urnet-tools top`.** `w` and `W` step the throughput graphs through 10s, 1m, 5m and 15m. Every scale fills the plot edge to edge, a young window grows in from the right with a collecting caption, and `graph.window` in `top.conf` remembers the choice. The live zoom moves to `z`.
+
+- **A Bytes page in `urnet-tools top`.** Press `b` or use the new third tab. It lists the session billable and moved bytes, the saved lifetime totals in full units, their start date when recorded, and the IPv4 and IPv6 proxy counter sums with each family's whole-number share. The page appears when the provider reports traffic.
+
+- **A Transports page in `urnet-tools top`.** Page 5 draws the share of the last 60 seconds that each transport carried, with H1 and H1+ as separate segments, a legend of whole percents, the kinds that carried nothing, and a table of share, rate and reported connection counts. The page strip under the header lists `[1 Overview] [2 Remote] [3 Billable] [4 Total] [5 Transports] [6 IPv4 / IPv6] [7 Bytes]`. `]` and `[`, `PageDown` and `PageUp`, a number key or a click on a tab switch pages, and `p` hides or shows the strip. A provider that predates the block shows `no transport data yet`.
+
+- **Transport diagnostics in `urnet-tools top` and the miner traffic reply.** The `traffic` reply carries the per-kind transport block: H1 and H1+ byte and frame counters, live connection counts, upgrade attempts, failures, last error, oldest session and next retry. The H1 upgrade counters keep their totals when a slot stops, and next retry reports only a time still ahead. H3, DNS and DNS pump counters also carry diagnostics, with H3 datagram RX drops. Above 78 columns the Transports table adds attempts, failures, last error, next retry, oldest session and datagram RX drops, dropping columns from the right as the width shrinks, and below it an `E2E handshake since start` block lists process-wide handshake stages and TLS curves while a provider device is running. Every operator who watches `urnet-tools top` gets the missing transport block, most of all those on H3, DNS or mixed H1 fleets, where the columns show which carrier is failing and when it retries.
+
+- **Readable throughput graphs in `urnet-tools top`.** The braille graphs draw as a mirrored cube-root trace with a peak marker, so a short burst no longer flattens the rest of the window. The box border carries the scale and peak legend, and the axis holds while the peak stays high instead of dropping the moment a burst scrolls off.
+
+- **The effective H3 mode is reported and shown.** The control snapshot carries `h3_mode`, the Now title names it when it is not `direct`, and the Transports page spells out what the mode does. The value is the setting in force, so a persisted `h3` key and the environment defaults both show up.
+
 - **Heatmap dot motion and onset flashes in `urnet-tools top`.** Busy up cells breathe faster and deeper with traffic, while idle and non-up cells stay still. An up proxy flashes white for 350 ms on traffic onset or a three-bucket jump, with a two-second per-proxy cooldown and a frame strobe guard when more than a quarter of visible up cells would flash. The `m` menu adds `Dot motion` (`proxy.motion`: `off`, `flash`, `pulse`, default `pulse`). `mono` and `ASCII` use bold, dim and reverse. A shared 150 ms redraw ticker runs only when Sonar or active heatmap motion needs it.
 
 - **A labelled Now panel in `urnet-tools top`.** The panel groups the rates under `RATE`, with now, 1m and 5m columns and a family share line, and the byte totals under `BYTES`, with session and lifetime columns. The lifetime column shows the totals the provider store already reports.
@@ -97,7 +123,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Changed
 
-- **The connect library counts carried traffic and handshake stages per transport** (connect pin). It counts frames and bytes for each carrier (H1, H1+, H3 streams and H3 datagrams), upgrade outcomes with their retry waits and the handshake stages. A takeover no longer counts as an H3 drop, and an H1+ batch that fails midway counts the payload it already wrote. The miner does not report these counters yet.
+- **The connect library counts carried traffic and handshake stages per transport** (connect pin). It counts frames and bytes for each carrier (H1, H1+, H3 streams and H3 datagrams), upgrade outcomes with their retry waits and the handshake stages. A takeover no longer counts as an H3 drop, and an H1+ batch that fails midway counts the payload it already wrote.
 - **The `moved` figure says what it counts, and the lifetime totals say when they began.** `moved` is every byte on the provider's sockets, including forwarded and control traffic, so it is expected to be larger than billable. `urnet-tools status` prints lifetime moved on its `moved` row and, when the store recorded an exact start, the date the totals began. The snapshot reply carries that date as `traffic.lifetime_traffic_since`.
 
 - **A usage error names the missing flags** and prints the one usage line instead of every form of the command.

@@ -282,7 +282,13 @@ func TestTopGraphIsPopulatedFromTheFirstSnapshot(t *testing.T) {
 	m.apply(0, topFlowing(t), nil)
 	b := tui.New(120, 40)
 	m.render(b)
-	if !strings.Contains(b.String(), "⣿") {
+	dots := 0
+	for _, r := range b.String() {
+		if r > '\u2800' && r <= '\u28ff' {
+			dots++
+		}
+	}
+	if dots < 20 {
 		t.Fatal("the braille graph should be drawn on the first frame")
 	}
 	if got := len(m.history()); got != 600 {
@@ -600,9 +606,18 @@ type closeCounter struct {
 	closes      atomic.Int32
 	draws       atomic.Int32
 	panicOnDraw int32
+	// failResume makes Resume fail, for a terminal that does not come back.
+	failResume atomic.Bool
 }
 
 func (c *closeCounter) Close() { c.closes.Add(1); c.Screen.Close() }
+
+func (c *closeCounter) Resume() error {
+	if c.failResume.Load() {
+		return errors.New("resume failed")
+	}
+	return c.Screen.Resume()
+}
 
 func (c *closeCounter) Draw(b *tui.Buffer) {
 	c.drawMu.Lock()

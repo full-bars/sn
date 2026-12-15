@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/urfoundation/sn/internal/brand"
 	"github.com/urfoundation/sn/internal/tui"
 	"github.com/urfoundation/sn/internal/tui/tcellui"
 )
@@ -164,8 +165,11 @@ type topModel struct {
 	retry         time.Duration // pause between attempts on a silent provider
 	now           func() time.Time
 
-	conn      topConn
-	snap      *NodeSnapshot // last good snapshot of the current provider
+	conn topConn
+	snap *NodeSnapshot // last good snapshot of the current provider
+	// snapAt is when that snapshot was accepted, so a page can age its samples
+	// from the moment they arrived rather than the wall clock.
+	snapAt    time.Time
 	downSince time.Time
 	nextRetry time.Time
 	lastErr   string
@@ -199,7 +203,7 @@ type topModel struct {
 	// liveFamilyBytes holds the live-proxy-sum IPv4 / IPv6 byte totals from the
 	// latest LiveTraffic reply. trafficOK goes false once a provider says it
 	// does not know the command, and trafficBusy marks a traffic poll in flight.
-	// lossSeq counts the provider losses seen since top started, and
+	// lossSeq counts provider losses and restarts seen since top started, and
 	// trafficLossSeq is the count the in-flight traffic request started under:
 	// a reply whose count has moved was requested before an outage, so its
 	// counters were sampled before the window was reset.
@@ -220,8 +224,34 @@ type topModel struct {
 
 	// zoomOn shows the last topZoomWindow at the poll rate instead of the
 	// provider's ten minutes. zoom is its ring, filled from the traffic polls.
+	// It stays on z so w and W can step the fixed graph window.
 	zoomOn bool
 	zoom   topZoom
+
+	// winLevel selects the fixed graph window and winRing holds the readings
+	// it draws, one per traffic poll, trimmed to the longest window.
+	winLevel int
+	winRing  topGraphRing
+	// winScaleB and winScaleT are one steady axis per level, so a level change
+	// does not carry a scale over from another span.
+	winScaleB [len(topGraphWindows)]topScale
+	winScaleT [len(topGraphWindows)]topScale
+
+	// peaks keeps the highest rates since start, and showPeaks says the Now
+	// panel had the rows for them this frame.
+	peaks     topPeaks
+	showPeaks bool
+
+	// remote shows the mirrored transfer chart under the throughput graphs,
+	// and remoteScales holds its easing state per scale group. The direction
+	// and family pages each keep their own scales, keyed by group.
+	remote          bool
+	remoteScales    map[string]*remoteScale
+	directionScales map[string]*remoteScale
+	familyScales    map[string]*remoteScale
+	// familySplit draws IPv4 and IPv6 on separate charts instead of one chart
+	// with two curves per half.
+	familySplit bool
 
 	// The steady axis of each graph: the ten minute pair and the zoom pair.
 	scaleB, scaleT         topScale
@@ -299,9 +329,32 @@ type topModel struct {
 	themeLocked  bool
 	savedTheme   string
 	settingsPath string
-	menu         bool
-	menuSel      int
-	menuNote     string
+	// logoSetting is the ui.logo value read from the settings file. top does
+	// not change it, but a save rewrites the whole file, so it is written back.
+	logoSetting *bool
+	menu        bool
+	menuSel     int
+	menuNote    string
+	// resetLifetimeConfirm is set while a reset row waits for uppercase R, so
+	// a stray Enter or arrow key can never clear anything.
+	resetLifetimeConfirm bool
+
+	// notice is a one-line message shown in place of the footer hints for a
+	// few seconds, and noticeUntil is when it gives the row back.
+	notice      string
+	noticeUntil time.Time
+
+	// linger holds the per-account lingering readings and the fix dialog.
+	// lingerFixable is set by the run loop when a screen is there to run the
+	// fix on; a check failure keeps the last reading so the banner stays.
+	linger        []topLingerReading
+	lingerFix     topLingerFix
+	lingerFixable bool
+	lingerRev     int
+
+	// clip sends the screen to the clipboard for the c key. It is nil when top
+	// has no terminal to copy from, and c is not offered then.
+	clip *topClipboard
 
 	// extender is the last reading the control socket gave for the current
 	// provider. It is fetched off the UI loop (see wantExtender) and shown only
@@ -332,9 +385,32 @@ type topModel struct {
 	contentRect                 tui.Rect
 	nowRows, resRows, extRows   int
 	showExtender, withInternals bool
+
+	// page is the selected page's index in topPages. It belongs to the
+	// session, not to a provider, so switching provider keeps the page.
+	page int
+	// stripHidden is set by the p key: the page strip is drawn by default and
+	// this hides it for the session.
+	stripHidden bool
+	// compact is set by the frame while the terminal is below the full
+	// layout's minimum, where there is no strip and the page keys do nothing.
+	compact bool
+	// transportsHistory keeps the live transport readings so the Transports
+	// page can difference two of them into a window share. Empty while the
+	// provider does not report the block.
+	transportsHistory topTransportHistory
 	// gorScroll is the wheel offset of the goroutine list.
 	gorScroll int
 	gorHeight int
+
+	// logo says the logo may be drawn in this run, and logoCaps is what the
+	// terminal can show. splash is the logo shown once at start, and about and
+	// aboutRect are the About window and where it was drawn (top_logo.go).
+	logo      bool
+	logoCaps  brand.Capabilities
+	splash    topSplash
+	about     bool
+	aboutRect tui.Rect
 
 	help        bool
 	quit        bool
@@ -369,7 +445,7 @@ func newTopModel(providers []Provider, cur int, interval time.Duration, th tui.T
 	if cur < 0 || cur >= len(providers) {
 		cur = 0
 	}
-	m := &topModel{theme: th, providers: providers, cur: cur, interval: interval, retry: topRetryDelay, now: now, trafficOK: true, mouse: true}
+	m := &topModel{theme: th, providers: providers, cur: cur, interval: interval, retry: topRetryDelay, now: now, trafficOK: true, mouse: true, winLevel: topGraphWindowDefault}
 	m.providerSnaps = make([]*NodeSnapshot, len(providers))
 	m.providerExt = make([]ExtenderReading, len(providers))
 	m.rt.reset()
@@ -595,6 +671,7 @@ func (m *topModel) applyTraffic(gen int, lt *LiveTraffic, err error) {
 		m.trafficOK = false
 		m.live.reset()
 		m.liveFamilyBytes = topFamilyBytes{}
+		m.transportsHistory.reset()
 	case err != nil || lt == nil:
 	default:
 		m.markAnswered(m.now())
@@ -611,6 +688,20 @@ func (m *topModel) applyTraffic(gen int, lt *LiveTraffic, err error) {
 			tV6 = *lt.TotalRxBytesV6 + *lt.TotalTxBytesV6
 		}
 		m.live.addWithV6(lt.AtUnixNano, lt.BillableBytes, lt.TotalBytes, hasV6, bV6, tV6)
+		// The peak is the reading's own rate, per second however fast the poll
+		// is. A counter that went backwards restarts the live window, so the
+		// pair is only read when it moves forward.
+		if n := len(m.live.samples); n >= 2 {
+			a, b := m.live.samples[n-2], m.live.samples[n-1]
+			if span := time.Duration(b.at - a.at); span > 0 && b.billable >= a.billable && b.total >= a.total {
+				secs := span.Seconds()
+				m.peaks.observeLive(m.now(), float64(b.billable-a.billable)/secs, float64(b.total-a.total)/secs)
+			}
+		}
+		// The Transports page differences two of these readings into a
+		// window share, so they are kept next to the live window that
+		// accepted them.
+		m.transportsHistory.push(lt.AtUnixNano, lt.Transports)
 		// One zoom column per reading the window accepted; a stalled clock adds
 		// none, and a restarted window has no span yet, so `recent` says not ok.
 		if n := len(m.live.samples); n > 0 && m.live.samples[n-1].at != last {
@@ -624,6 +715,10 @@ func (m *topModel) applyTraffic(gen int, lt *LiveTraffic, err error) {
 						}
 						at := lt.AtUnixNano - int64(len(history)-i)*int64(time.Second)
 						m.trafficHistory.push(at, value, total)
+						// The graphs draw the window from the same history, so
+						// a provider that has been up for a while fills the
+						// longer levels at once instead of from the first poll.
+						m.winRing.push(at-int64(time.Second), time.Second, value, total)
 					}
 				}
 				if m.interval <= time.Second {
@@ -631,6 +726,7 @@ func (m *topModel) applyTraffic(gen int, lt *LiveTraffic, err error) {
 				} else {
 					m.trafficHistory.pushSlot(lt.AtUnixNano, b, t)
 				}
+				m.winRing.push(lt.AtUnixNano, time.Duration(lt.AtUnixNano-last), b, t)
 				m.zoom.push(lt.AtUnixNano, b, t)
 				m.zoom.spans[len(m.zoom.spans)-1] = time.Duration(lt.AtUnixNano - last)
 				m.scaleB.update(seriesPeak(m.trafficHistory.billable), m.now(), true)
@@ -685,6 +781,7 @@ func (m *topModel) apply(gen int, snap *NodeSnapshot, err error) {
 	m.noteActions(now, snap)
 	m.conn = topConnected
 	m.snap = snap
+	m.snapAt = now
 	if m.cur < len(m.providerSnaps) {
 		// The overview rows read the same snapshot the live screen does, so
 		// the per provider history accumulates as top polls.
@@ -693,10 +790,13 @@ func (m *topModel) apply(gen int, snap *NodeSnapshot, err error) {
 	m.lastErr = ""
 	m.scaleB.update(seriesPeak(snap.Rate.HistoryBps), now, true)
 	m.windowB.push(snap.Rate.NowBps, now)
+	total1m, total5m := 0.0, 0.0
 	if snap.Traffic != nil {
 		m.scaleT.update(seriesPeak(snap.Traffic.TotalHistoryBps), now, true)
 		m.windowT.push(snap.Traffic.TotalNowBps, now)
+		total1m, total5m = snap.Traffic.TotalAvg1mBps, snap.Traffic.TotalAvg5mBps
 	}
+	m.peaks.observeAverages(now, snap.Rate.Avg1mBps, snap.Rate.Avg5mBps, total1m, total5m)
 	if m.windowHours > 0 {
 		m.windowScaleB.update(seriesPeak(m.windowB.windowFor(m.windowHours, now)), now, true)
 		if snap.Traffic != nil {
@@ -730,6 +830,12 @@ func (m *topModel) lost(now time.Time, err error) {
 	// The family byte totals come from the same live replies, so they go too.
 	m.liveFamilyBytes = topFamilyBytes{}
 	m.zoom.reset()
+	m.winRing.reset()
+	for i := range m.winScaleB {
+		m.winScaleB[i].reset()
+		m.winScaleT[i].reset()
+	}
+	m.transportsHistory.reset()
 	m.failStreak, m.backoff, m.slowReported = 0, 0, false
 	// Clear only the Internals DATA, not its state. ok/gOK say whether the
 	// provider knows the command (its refusal survives the outage apparent,
@@ -810,6 +916,8 @@ func (m *topModel) noteChange(now time.Time, prev, cur *NodeSnapshot) {
 	restarted := (prev.StartedAt != "" && cur.StartedAt != "" && prev.StartedAt != cur.StartedAt) ||
 		cur.UptimeSeconds+5 < prev.UptimeSeconds
 	if restarted {
+		m.lossSeq++
+		m.transportsHistory.reset()
 		txt := restartEventText(cur)
 		if txt == "" {
 			txt = "restart"
@@ -901,6 +1009,11 @@ type topEffect int
 const (
 	topNone topEffect = iota
 	topQuit
+	// topLingerEnable means the operator confirmed the lingering fix and the
+	// run loop should run it, with the terminal handed over for sudo.
+	topLingerEnable
+	// topCopy asks the loop to send the frame it last drew to the clipboard.
+	topCopy
 	// topRefetch means the selection changed and the new provider should be
 	// asked at once.
 	topRefetch
@@ -908,6 +1021,21 @@ const (
 
 // handle applies one input event.
 func (m *topModel) handle(ev tcellui.Event) topEffect {
+	// The lingering confirmation dialog is modal: it takes every event while
+	// it is up, so a key or a click meant for it cannot reach the dashboard.
+	if m.lingerFix.dialog {
+		return m.lingerDialogEvent(ev)
+	}
+	if eff, done := m.splashHandle(ev); done {
+		return eff
+	}
+	if eff, done := m.aboutHandle(ev); done {
+		return eff
+	}
+	// Whether this event may switch pages is decided before the event closes
+	// anything: the key that dismisses a popup must not also jump to another
+	// page.
+	pageKeys := m.pageKeysActive()
 	if ev.Kind == tcellui.EventKey || ev.Kind == tcellui.EventRune {
 		m.proxyPopup = false
 	}
@@ -968,6 +1096,14 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			return m.selectProvider(1)
 		case tcellui.KeyBacktab:
 			return m.selectProvider(-1)
+		case tcellui.KeyPageDown:
+			if pageKeys {
+				m.stepPage(1)
+			}
+		case tcellui.KeyPageUp:
+			if pageKeys {
+				m.stepPage(-1)
+			}
 		}
 	case tcellui.EventRune:
 		switch ev.Rune {
@@ -976,7 +1112,16 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			return topQuit
 		case '?':
 			m.help = !m.help
-		case 's', 'S':
+		case 's':
+			// On the IPv4 / IPv6 page, s switches between one combined chart
+			// and one chart per family. Everywhere else it starts the
+			// capability scan, as it always has.
+			if pageKeys && m.selectedPage().id == familyPageID {
+				m.familySplit = !m.familySplit
+			} else if !m.overview && !m.help && !m.menu && m.panel == "" && m.drag == nil {
+				m.triggerProxyScan()
+			}
+		case 'S':
 			if !m.overview && !m.help && !m.menu && m.panel == "" && m.drag == nil {
 				m.triggerProxyScan()
 			}
@@ -984,6 +1129,21 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			m.openMenu()
 		case 'M':
 			m.mouse = !m.mouse
+		case 'p':
+			// The page strip belongs to the page keys: a popup, the overview,
+			// the help or the menu keeps the key for itself, and the compact
+			// view has no strip to toggle.
+			if pageKeys {
+				m.togglePageStrip()
+			}
+		case ']':
+			if pageKeys {
+				m.stepPage(1)
+			}
+		case '[':
+			if pageKeys {
+				m.stepPage(-1)
+			}
 		case 't':
 			switch m.windowHours {
 			case 0:
@@ -993,14 +1153,43 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			default:
 				m.windowHours = 0
 			}
+		case 'b':
+			if pageKeys {
+				m.selectPageID("bytes")
+			}
+		case 'r', 'R':
+			// The mirrored Remote transfer chart shares the graph band on page
+			// 1; the Remote page always draws it. In the page strip or the
+			// dashboard, the key only changes the dashboard.
+			if pageKeys {
+				m.remote = !m.remote
+			}
 		case 'o':
 			if len(m.providers) > 1 {
 				m.overview, m.overviewSel = true, m.cur
 			}
 		case 'a':
 			m.panel = "alerts"
+		case 'c':
+			// The loop holds the frame, so the key only asks for the copy.
+			if m.clip == nil {
+				m.setNotice(topNoticeNoClipboard)
+				return topNone
+			}
+			return topCopy
+		case 'A':
+			// The About window carries the logo and the build it came from.
+			if m.drag != nil {
+				m.saveLayout()
+			}
+			m.drag, m.lastPress = nil, topPress{}
+			m.about, m.help = true, false
 		case 'i':
 			m.panel = "gauges"
+		case 'l', 'L':
+			// The banner is the only thing that offers the fix, so the key
+			// does nothing when lingering is on.
+			m.openLingerDialog()
 		case 'v':
 			m.panel = "carriers"
 		// Like btop: + lengthens the update interval (slower), - shortens it.
@@ -1009,6 +1198,14 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 		case '-', '_':
 			m.stepInterval(-1)
 		case 'w', 'W':
+			// w steps the fixed graph window on, W steps it back. The live
+			// zoom stays on z so the two views never share a key.
+			if ev.Rune == 'w' {
+				m.stepGraphWindow(1)
+			} else {
+				m.stepGraphWindow(-1)
+			}
+		case 'z', 'Z':
 			m.zoomOn = !m.zoomOn
 		case 'u', 'U':
 			tui.SetDecimalUnits(!tui.DecimalUnits())
@@ -1026,6 +1223,12 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			m.proxyHeatmapIPv6 = !m.proxyHeatmapIPv6
 			if m.proxyHeatmapIPv6 {
 				m.proxyLayerFetch = true
+			}
+		default:
+			// 1 to 9 jump straight to a page, numbered as the strip numbers
+			// them.
+			if ev.Rune >= '1' && ev.Rune <= '9' && pageKeys {
+				m.selectPage(int(ev.Rune - '1'))
 			}
 		}
 	}
@@ -1051,12 +1254,20 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.cur = i
 	m.gen++
 	m.conn, m.snap, m.events = topConnecting, nil, nil
+	m.snapAt = time.Time{}
 	m.actionRun, m.actionSeq = "", 0
 	m.downSince, m.nextRetry, m.lastErr = time.Time{}, time.Time{}, ""
 	m.fetching, m.lastFetch = false, time.Time{}
 	m.live.reset()
 	m.liveFamilyBytes = topFamilyBytes{}
 	m.trafficHistory = topTrafficHistory{}
+	m.winRing.reset()
+	m.peaks.reset()
+	for i := range m.winScaleB {
+		m.winScaleB[i].reset()
+		m.winScaleT[i].reset()
+	}
+	m.transportsHistory.reset()
 	m.trafficOK, m.trafficBusy, m.lastTraffic = true, false, time.Time{}
 	m.proxyCells, m.proxyCellsAt = nil, time.Time{}
 	m.proxyHeatmapHits = nil
@@ -1278,11 +1489,19 @@ type topSeries struct {
 	tailBillable, tailTotal float64
 	live                    bool
 	// capacity is the most columns the graph holds, and scaleB and scaleT the
-	// steady axis of each graph. zoom marks the fifteen second window.
+	// steady axis of each graph. window says the series is one fixed graph
+	// window with level its index in topGraphWindows. at, spans and covered
+	// describe the readings behind the window so drawGraph can place them on a
+	// time axis of the plot width.
 	capacity       int
 	scaleB, scaleT *topScale
 	zoom           bool
+	window         bool
 	columns        bool
+	level          int
+	covered        time.Duration
+	full           bool
+	at             []int64
 	spans          []time.Duration
 }
 
@@ -1308,6 +1527,22 @@ func (m *topModel) series() topSeries {
 			// Non-nil even while the ring is empty: nil would read as "this
 			// provider has no total graph" and drop the second panel.
 			out.total = append([]float64{}, total...)
+		}
+		return out
+	}
+	if len(m.winRing.at) > 0 {
+		level := m.winLevel
+		if level < 0 || level >= len(topGraphWindows) {
+			level = topGraphWindowDefault
+		}
+		out.window, out.level = true, level
+		out.scaleB, out.scaleT = &m.winScaleB[level], &m.winScaleT[level]
+		out.at, out.spans = m.winRing.at, m.winRing.spans
+		out.anchor = m.winRing.at[len(m.winRing.at)-1]
+		out.covered, out.full = m.winRing.cover(topGraphWindows[level])
+		out.billable = m.winRing.billable
+		if m.snap.Traffic != nil {
+			out.total = m.winRing.total
 		}
 		return out
 	}

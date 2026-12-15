@@ -157,6 +157,7 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 		Now:             now.UTC(),
 		UptimeSeconds:   uptime.Seconds(),
 		Busy:            avg1m >= snapshotIdleBps,
+		H3Mode:          resolveH3Mode(globalControlState, currentProxyResolution()).String(),
 		Rate: snapshotRate{
 			NowBps:                 nowRate,
 			Avg1mBps:               avg1m,
@@ -208,9 +209,12 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 		snap.PreviousVersion = ""
 	}
 
-	// Per-slot sessions: the progress owner knows how many slots are connected
-	// and ready. The SDK does not expose the PQE/classical session split, so
-	// sessions stays zero and the note says so.
+	// The SDK supplies process-wide sessions while a provider device is running.
+	sessionsKnown := false
+	if pq, ok := minerSnapshotPQECounts(); ok {
+		snap.Sessions = snapshotSessionsFromPQE(pq)
+		sessionsKnown = true
+	}
 	slotTotal, slotConnected, slotReady, haveSlots := controlRuntime.slotSummary(context.Background())
 	notes := []string{}
 	if haveSlots {
@@ -221,7 +225,9 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 	} else {
 		notes = append(notes, "traffic counters cover TCP through the connect engine; billable bytes come from the relay observers")
 	}
-	notes = append(notes, "sessions.pqe/classical are not exposed by the miner SDK (reported as 0)")
+	if !sessionsKnown {
+		notes = append(notes, "sessions.pqe/classical and handshake stages are unavailable while no provider device is running (reported as 0, handshake omitted)")
+	}
 	notes = append(notes, smartDialerNote())
 	if proxyNote != "" {
 		notes = append(notes, proxyNote)
@@ -391,8 +397,9 @@ func buildMinerTraffic() (*liveTraffic, error) {
 	if !reading.OK {
 		return nil, fmt.Errorf("traffic counters are not available yet (the provide loop has not started)")
 	}
+	now := time.Now()
 	return &liveTraffic{
-		AtUnixNano:        time.Now().UnixNano(),
+		AtUnixNano:        now.UnixNano(),
 		BillableBytes:     reading.BillableRx + reading.BillableTx,
 		TotalBytes:        reading.TotalRx + reading.TotalTx,
 		BillableRxBytes:   reading.BillableRx,
@@ -403,6 +410,7 @@ func buildMinerTraffic() (*liveTraffic, error) {
 		BillableTxBytesV6: reading.BillableTxV6,
 		TotalRxBytesV6:    reading.TotalRxV6,
 		TotalTxBytesV6:    reading.TotalTxV6,
+		Transports:        observedLiveTransports(now),
 	}, nil
 }
 

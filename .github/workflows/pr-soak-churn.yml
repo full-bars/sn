@@ -79,6 +79,9 @@ jobs:
           pid=$(cat /tmp/provider.pid)
           # The baseline and the final check each use the minimum of several
           # samples, so a goroutine that drains on its own is not counted.
+          # The baseline now waits for the RSS plateau before it samples, so
+          # a baseline taken while RSS was still rising on the way up is not
+          # read as growth at the check.
           python3 .github/scripts/soak_settled.py baseline "$pid" http://127.0.0.1:19100/metrics http://127.0.0.1:19101 /tmp/soak
           proxy=$(cat /tmp/churn-proxy)
           churn_start=$(wc -c < /tmp/provider.log)

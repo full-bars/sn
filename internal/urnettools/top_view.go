@@ -72,11 +72,21 @@ func (m *topModel) render(b *tui.Buffer) {
 	m.regions = m.regions[:0]
 	m.proxyGridW, m.proxyGridH = 0, 0
 	m.proxyHeatmapHits = nil
+	m.compact = false
+	if m.splashActive(b.Rect()) {
+		// The splash is the whole frame. The polls run behind it as usual.
+		m.drawSplash(b)
+		return
+	}
 	if m.overview {
 		m.drawOverview(b)
+		if m.about {
+			m.drawAbout(b)
+		}
 		return
 	}
 	if !topMin.FitsRect(b.Rect()) {
+		m.compact = true
 		m.drawCompact(b)
 		if m.help {
 			m.drawHelp(b)
@@ -84,9 +94,16 @@ func (m *topModel) render(b *tui.Buffer) {
 		if m.menu {
 			m.drawMenu(b)
 		}
+		if m.about {
+			m.drawAbout(b)
+		}
+		if m.lingerFix.dialog {
+			m.drawLingerDialog(b)
+		}
+		m.drawNotice(b)
 		return
 	}
-	m.drawFull(b)
+	m.drawFrame(b)
 	if m.proxyPopup {
 		m.drawProxyPopup(b)
 	}
@@ -99,6 +116,13 @@ func (m *topModel) render(b *tui.Buffer) {
 	if m.menu {
 		m.drawMenu(b)
 	}
+	if m.about {
+		m.drawAbout(b)
+	}
+	if m.lingerFix.dialog {
+		m.drawLingerDialog(b)
+	}
+	m.drawNotice(b)
 }
 
 // topSideCols sizes the right column from the terminal width: 30 cells up to
@@ -112,28 +136,56 @@ func topSideCols(width int) int {
 	return min(topSideWidth+(width-120)/2, topSideMaxWidth)
 }
 
-func (m *topModel) drawFull(b *tui.Buffer) {
-	th := m.theme
-	footerRows, _ := m.footerPlan(b.Width(), b.Height())
-	rows := tui.SplitRows(b.Rect(), tui.Fixed(1), tui.Flex(1), tui.Fixed(footerRows))
-	m.drawHeader(b.Sub(rows[0]))
-	m.drawFooter(b.Sub(rows[2]))
+// drawFrame draws the chrome every page shares and then the selected page
+// inside the content rectangle it leaves. The strip takes a row of its own on
+// every page when it is shown, so the pages are visible without switching.
+func (m *topModel) drawFrame(b *tui.Buffer) {
+	r := b.Rect()
+	if r.H < 1 {
+		return
+	}
+	// The banner is the row under the header while lingering is off, so it
+	// cannot be missed and the rest of the layout keeps its shape.
+	m.drawHeader(b.Sub(tui.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}))
+	rest := tui.Rect{X: r.X, Y: r.Y + 1, W: r.W, H: r.H - 1}
+	if m.lingerBannerActive() && rest.H > 1 {
+		band := tui.Rect{X: rest.X, Y: rest.Y, W: rest.W, H: 1}
+		m.drawLingerBanner(b.Sub(band), band)
+		rest = tui.Rect{X: rest.X, Y: rest.Y + 1, W: rest.W, H: rest.H - 1}
+	}
+	footerRows, _ := m.footerPlan(rest.W, rest.H)
+	rows := tui.SplitRows(rest, tui.Flex(1), tui.Fixed(footerRows))
+	content, footer := rows[0], rows[1]
+	pages, current := m.pageStrip(content)
+	if m.stripShown(r, len(pages)) {
+		frame := tui.SplitRows(rest, tui.Fixed(topPageStripRows), tui.Flex(1), tui.Fixed(footerRows))
+		content = frame[1]
+		m.drawPageStrip(frame[0], b, pages, current)
+	}
+	m.drawFooter(b.Sub(footer))
 	// The footer hints are clickable: record one region per hint.
-	for _, r := range footerHintRects(rows[2], m.footerHints()) {
-		if r.Rect.W > 0 {
-			m.record(r.Name, r.Rect)
+	for _, hint := range footerHintRects(footer, m.footerHints()) {
+		if hint.Rect.W > 0 {
+			m.record(hint.Name, hint.Rect)
 		}
 	}
+	m.contentRect = content
+	m.selectedPage().draw(m, b, content)
+}
 
-	m.contentRect = rows[1]
-	sideW := m.sideCols(rows[1].W)
-	cols := tui.SplitCols(rows[1], tui.Flex(1), tui.Fixed(sideW))
+// drawDashboard is page 1: the layout every earlier version of top drew.
+func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
+	th := m.theme
+
+	sideW := m.sideCols(content.W)
+	cols := tui.SplitCols(content, tui.Flex(1), tui.Fixed(sideW))
 	left := m.splitLeft(cols[0])
 	// The side column is Now over Resources; when the provider reports runtime
 	// internals and the column is tall enough, Resources shrinks to its three
 	// rows and Internals takes the rest.
 	resRows := m.resourceRows() + 2
 	nowRows := topNowRows
+	m.showPeaks = false
 	m.showFamilyRates = false
 	m.showLifetimeTraffic = false
 	if m.hasTraffic() {
@@ -148,6 +200,16 @@ func (m *topModel) drawFull(b *tui.Buffer) {
 		if m.showFamilyRates {
 			nowRows++
 		}
+	}
+	// The peaks block takes three rows from the side column only when the
+	// column has them to spare, so the panels below never lose a figure to it.
+	peakReserve := resRows + m.internalsReserve(cols[1].H, nowRows, resRows)
+	if m.hasExtender() {
+		peakReserve += m.extenderBudget(cols[1].H, nowRows, resRows)
+	}
+	if m.hasTraffic() && m.peaks.watching() && cols[1].H >= nowRows+topPeakRows+peakReserve {
+		m.showPeaks = true
+		nowRows += topPeakRows
 	}
 	withExtender := m.hasExtender()
 	// The Extender box has priority over Internals: whether the extender is up and
@@ -179,18 +241,26 @@ func (m *topModel) drawFull(b *tui.Buffer) {
 	}
 
 	sr := m.series()
+	// [remote chart] The Remote panel takes the bottom of the graph band when
+	// it is on and the band can hold both, so the rest of the layout is
+	// untouched. See top_remote_panel.go.
+	graphArea, remoteArea, showRemote := m.remoteSplit(left[0])
 	secondGraphTitle := -1
-	if sr.total != nil && left[0].H >= topTwoGraphsMinRows {
-		graphs := tui.SplitRows(left[0], tui.Flex(1), tui.Flex(1))
-		m.drawGraph(box(graphs[0], "graph", m.graphTitle("Billable", sr, sr.billable, sr.scaleB, graphs[0].W-2)), sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph)
-		m.drawGraph(box(graphs[1], "graph", m.graphTitle("Total traffic", sr, sr.total, sr.scaleT, graphs[1].W-2)), sr, sr.total, sr.scaleT, sr.tailTotal, th.Accent)
+	if sr.total != nil && graphArea.H >= topTwoGraphsMinRows {
+		graphs := tui.SplitRows(graphArea, tui.Flex(1), tui.Flex(1))
+		m.drawThroughputBox(b.Sub(graphs[0]), "Billable", sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph)
+		m.drawThroughputBox(b.Sub(graphs[1]), "Total traffic", sr, sr.total, sr.scaleT, sr.tailTotal, th.Accent)
 		secondGraphTitle = graphs[1].Y
 	} else {
 		title := "Throughput"
 		if sr.total != nil {
 			title = "Billable"
 		}
-		m.drawGraph(box(left[0], "graph", m.graphTitle(title, sr, sr.billable, sr.scaleB, left[0].W-2)), sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph)
+		m.drawThroughputBox(b.Sub(graphArea), title, sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph)
+	}
+	if showRemote {
+		m.drawRemote(box(remoteArea, "remote", "Remote"))
+		m.recordBox("remote", remoteArea)
 	}
 	proxiesTitle := "Proxies"
 	if _, _, gridOK := m.proxiesGridLayout(max(0, left[1].W-2), max(0, left[1].H-2)); m.proxyHeatmapIPv6 && gridOK {
@@ -199,7 +269,11 @@ func (m *topModel) drawFull(b *tui.Buffer) {
 	m.drawProxies(box(left[1], "proxies", proxiesTitle))
 	m.proxyPopupRect = tui.Rect{X: left[1].X + 1, Y: left[1].Y + 1, W: max(0, left[1].W-2), H: max(0, left[1].H-2)}
 	m.drawEvents(box(left[2], "events", "Events"))
-	m.drawNow(box(side[0], "now", "Now"))
+	nowTitle := "Now"
+	if m.snap != nil && m.snap.H3Mode != "" && m.snap.H3Mode != "direct" {
+		nowTitle += "  h3:" + m.snap.H3Mode
+	}
+	m.drawNow(box(side[0], "now", nowTitle))
 	m.drawResources(box(side[1], "resources", "Resources"))
 	internalsAt := 2
 	if showExtender {
@@ -230,7 +304,7 @@ func (m *topModel) drawFull(b *tui.Buffer) {
 		m.recordBox("internals", side[internalsAt])
 	}
 	// The vertical divider between the main column and the side column.
-	m.record("side", tui.Rect{X: cols[1].X, Y: rows[1].Y, W: 1, H: rows[1].H})
+	m.record("side", tui.Rect{X: cols[1].X, Y: content.Y, W: 1, H: content.H})
 	// The horizontal dividers between the boxes of each column.
 	m.record("left:proxies", tui.Rect{X: left[0].X, Y: left[1].Y - 1, W: left[0].W, H: 1})
 	m.record("left:events", tui.Rect{X: left[0].X, Y: left[2].Y - 1, W: left[0].W, H: 1})
@@ -337,7 +411,9 @@ func (m *topModel) footerKeys(compact bool) string {
 	}
 	keys += sep + "? help" + sep + "m menu"
 	if m.trafficOK {
-		keys += sep + "w zoom" // the zoom window is built from the live counters
+		// The graph window is built from the live counters; z keeps the older
+		// fifteen second live zoom.
+		keys += sep + "w zoom " + topGraphWindowNames[m.winLevel]
 	}
 	if m.rt.ok && m.rt.gOK && m.hasInternals() {
 		keys += sep + "g goroutines"
@@ -410,29 +486,54 @@ func (m *topModel) throughputTitle(name string, sr topSeries) string {
 
 // graphColumns matches DrawGraph's axis and symbol geometry.
 func (m *topModel) graphColumns(width int, samples []float64, scale *topScale) int {
-	top := 0.0
-	if scale != nil {
-		top = scale.top
+	g := tui.Graph{Symbols: m.graph, MirroredTrace: true}
+	return g.TraceColumns(width, m.theme.ASCII)
+}
+
+func (m *topModel) drawThroughputBox(b *tui.Buffer, title string, sr topSeries, samples []float64, scale *topScale, tail float64, live tui.Style) {
+	th := m.theme
+	inside := tui.DrawBox(b, m.graphTitle(title, sr, samples, scale, b.Width()-2), th.Frame, th.Border, m.hoverStyle("title:graph", th.Accent), th.ASCII)
+	peak := m.drawGraph(inside, sr, samples, scale, tail, live)
+	if len(samples) == 0 || inside.Height() == 0 {
+		return
 	}
-	if p := tui.NiceCeil(seriesPeak(samples), !tui.DecimalUnits()); p > top {
-		top = p
+	legend := "Cube-root scale"
+	room := b.Width() - 4
+	if peak > 0 {
+		marker := "◆"
+		if th.ASCII || m.graph == tui.GraphTTY {
+			marker = "^"
+		}
+		legend += "  " + marker + " peak"
+		// Window columns keep their highest reading, so this value is also the
+		// value of the marked point.
+		if value := " " + tui.RateShort(peak); sr.window && tui.StringWidth(legend+value) <= room {
+			legend += value
+		}
 	}
-	axis := tui.StringWidth(tui.RateShort(0))
-	if top > 0 {
-		axis = max(axis, tui.StringWidth(tui.RateShort(top)))
+	if tui.StringWidth(legend) > room {
+		legend = "Cube-root scale"
 	}
-	plot := width - axis - 1
-	if plot < 1 {
-		plot = width
+	if tui.StringWidth(legend) <= room {
+		b.Put(" "+legend+" ", 1, b.Height()-1, th.Dim)
 	}
-	perCell := 2
-	if m.graph == tui.GraphBlock && !m.theme.ASCII {
-		perCell = 1
-	}
-	return max(0, plot*perCell)
 }
 
 func (m *topModel) graphTitle(name string, sr topSeries, samples []float64, scale *topScale, width int) string {
+	if sr.window {
+		title := name + ", " + topGraphWindowNames[sr.level]
+		if !sr.full {
+			if sr.covered < time.Second {
+				title += " (collecting)"
+			} else {
+				title += " (collecting " + tui.Duration(sr.covered) + ")"
+			}
+		}
+		if m.conn == topDisconnected {
+			title += " (stale)"
+		}
+		return title
+	}
 	if !sr.columns {
 		return m.throughputTitle(name, sr)
 	}
@@ -460,41 +561,64 @@ func (m *topModel) graphTitle(name string, sr topSeries, samples []float64, scal
 // graph scrolls; the live rate is the tail, its own newest column. scale holds
 // the axis steady: it never sits below what the series needs, and only comes
 // down after the peak has stayed low for a while.
-func (m *topModel) drawGraph(b *tui.Buffer, sr topSeries, samples []float64, scale *topScale, tail float64, live tui.Style) {
+func (m *topModel) drawGraph(b *tui.Buffer, sr topSeries, samples []float64, scale *topScale, tail float64, live tui.Style) float64 {
 	th := m.theme
 	if len(samples) == 0 {
 		msg := "waiting for the provider"
 		if sr.zoom {
 			msg = "collecting live readings"
 		}
+		if sr.window {
+			msg = "collecting readings"
+		}
 		if m.conn == topDisconnected {
 			msg = "no data: " + m.lastErr
 		}
+		m.drawWatermark(b, 1)
 		b.Put(tui.Truncate(msg, b.Width(), th.ASCII), 0, 0, th.Dim)
-		return
+		return 0
 	}
 	style := live
 	if m.conn == topDisconnected {
 		style = th.Dim
 	}
-	top := 0.0
-	if scale != nil {
-		top = scale.top
-	}
-	// A series that outgrew the held axis (nothing has folded it in yet) still
-	// fits: the axis never sits below what is drawn.
-	if p := tui.NiceCeil(seriesPeak(samples), !tui.DecimalUnits()); p > top {
-		top = p
-	}
-	if sr.columns {
+	hold := topScaleHold
+	if sr.window {
+		// A window is placed on a time axis of the plot's own width: readings
+		// become step bars when they are fewer than the columns, and the
+		// highest reading in each column wins when they are more.
+		window := topGraphWindows[sr.level]
+		samples = spreadSeries(sr.at, sr.spans, samples, sr.anchor, window, m.graphColumns(b.Width(), samples, scale))
+		hold = min(hold, window)
+		// The spread series is already one value per column on its own time
+		// axis. The graph must not bucket it again on an absolute index: the
+		// anchor here is a nanosecond time, which loses its precision as a
+		// float64 sample index and folded the whole window into one column.
+		sr.anchor, sr.capacity, sr.live = 0, len(samples), false
+	} else if sr.columns {
 		n := min(m.graphColumns(b.Width(), samples, scale), len(samples))
+		if sr.live && n > 0 {
+			n = min(m.graphColumns(b.Width(), samples, scale)-1, len(samples))
+		}
 		samples = samples[len(samples)-n:]
 		sr.anchor, sr.capacity = 0, len(samples)
 	}
+	peak := seriesPeak(samples)
+	if sr.live && tail > peak {
+		peak = tail
+	}
+	top := 0.0
+	if scale != nil {
+		top = scale.updateHold(peak, m.now(), !tui.DecimalUnits(), hold)
+	}
+	if p := tui.NiceCeil(peak, !tui.DecimalUnits()); p > top {
+		top = p
+	}
 	tui.DrawGraph(b, tui.Graph{
 		Samples: samples, Binary: !tui.DecimalUnits(), Format: tui.RateShort, Style: style, AxisStyle: th.Dim,
-		Anchor: sr.anchor, Capacity: sr.capacity, Tail: tail, HasTail: sr.live, Max: top, Symbols: m.graph, Mirror: true,
+		Anchor: sr.anchor, Capacity: sr.capacity, Tail: tail, HasTail: sr.live, Max: top, Symbols: m.graph, MirroredTrace: true,
 	}, th.ASCII)
+	return peak
 }
 
 // hasTraffic reports whether the provider sends billable-versus-total figures.
@@ -947,6 +1071,10 @@ func (m *topModel) drawNow(b *tui.Buffer) {
 		byteRow("billable", tr.BillableBytes, tr.LifetimeBillableBytes)
 		byteRow("moved", tr.TotalBytes, tr.LifetimeTotalBytes)
 		y++
+		if m.showPeaks {
+			m.drawPeaks(b, y)
+			y += topPeakRows
+		}
 	} else {
 		row("current", tui.Rate(rates.billable), rateStyle(rates.billable))
 		row("1m avg", tui.Rate(s.Rate.Avg1mBps), tui.Style{})
@@ -1321,6 +1449,14 @@ func (m *topModel) drawExtender(b *tui.Buffer) {
 
 // drawCompact is the single-panel view for terminals below topMin.
 func (m *topModel) drawCompact(b *tui.Buffer) {
+	// The banner keeps its row at the top even here: a terminal too small for
+	// the full layout is exactly where the provider stopping at logout is
+	// easiest to miss.
+	if r := b.Rect(); m.lingerBannerActive() && r.H > 2 {
+		band := tui.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}
+		m.drawLingerBanner(b.Sub(band), band)
+		b = b.Sub(tui.Rect{X: r.X, Y: r.Y + 1, W: r.W, H: r.H - 1})
+	}
 	th := m.theme
 	in := tui.DrawBox(b, "urnet-tools top", th.Frame, th.Border, th.Accent, th.ASCII)
 	if in.Height() == 0 {
@@ -1373,19 +1509,29 @@ func (m *topModel) drawCompact(b *tui.Buffer) {
 var helpLines = []string{
 	"q, Esc, Ctrl-C   quit",
 	"Tab, Shift-Tab   next or previous provider",
+	"]  [             next or previous page   1 - 9   go to a page",
+	"p                show or hide page tabs",
 	"+  -             change refresh interval, down to 100ms",
-	"w                zoom the graphs to the last 15 seconds",
+	"w  W             graph time scale: 10s, 1m, 5m, 15m   z  live zoom 15s",
 	"u                switch units between GiB (binary) and GB (decimal)",
 	"m                menu: color theme and graph style",
 	"S                start a UDP and IPv6 capability scan on the selected provider",
 	"M                mouse on/off (Shift+drag selects text in most terminals)",
 	"t                cycle graph history: 10m, 1h, 24h",
+	"r                show or hide the mirrored Remote transfer chart",
+	"s                page 6: one combined IPv4/IPv6 chart or one chart per family",
+	"L                enable lingering for the provider's user",
+	"c                copy the screen to the clipboard",
+	"A                about: logo, version and build",
 	"o                show all providers",
 	"a / i / v        alerts / resource gauges / carriers",
 	"g                list where goroutines are parked",
 	"h                toggle Proxies heatmap between health and IPv6",
+	"Transports page  share of the window's traffic by transport (H3, H1, H1+, WhoDis)",
+	"b                bytes page: session, lifetime, proxy counter sums, moved counts socket bytes",
 	"billable, moved  billable bytes versus every socket byte moved",
 	"?                show or hide this help",
+	"The page tabs need a 20 row terminal. Smaller screens keep the compact view.",
 	"Grid state: up green (UDP ok bright, unch mid, no UDP lime), dead slate.",
 	"Connecting/dropped blue, parked dim. Green brightness is throughput.",
 	"IPv6 layer (h): yes+UDP blue, unch mid blue, no UDP lime, no gray, unk navy.",
@@ -1397,15 +1543,32 @@ var helpLines = []string{
 	"ASCII uses symbols for state and activity.",
 }
 
+// helpText is the key reference the ? overlay shows, less the copy line when
+// this run has no clipboard to copy to.
+func (m *topModel) helpText() []string {
+	if m.clip != nil {
+		return helpLines
+	}
+	out := make([]string, 0, len(helpLines))
+	for _, l := range helpLines {
+		if strings.HasPrefix(l, "c ") {
+			continue
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
 // drawHelp draws the key reference centered over whatever is on screen.
 func (m *topModel) drawHelp(b *tui.Buffer) {
 	th := m.theme
+	lines := m.helpText()
 	w := 0
-	for _, l := range helpLines {
+	for _, l := range lines {
 		w = max(w, tui.StringWidth(l))
 	}
 	w += 4
-	h := len(helpLines) + 2
+	h := len(lines) + 2
 	if b.Width() < topHelpMinWidth || b.Height() < h {
 		w, h = min(w, b.Width()), min(h, b.Height())
 	}
@@ -1413,7 +1576,7 @@ func (m *topModel) drawHelp(b *tui.Buffer) {
 	panel := b.Sub(r)
 	panel.Fill(panel.Rect(), ' ', tui.Style{})
 	in := tui.DrawBox(panel, "Keys", th.Frame, th.Border, th.Accent, th.ASCII)
-	for i, l := range helpLines {
+	for i, l := range lines {
 		in.Put(tui.Truncate(" "+l, in.Width(), th.ASCII), 0, i, tui.Style{})
 	}
 }

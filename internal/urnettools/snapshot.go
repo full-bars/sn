@@ -29,6 +29,7 @@ type NodeSnapshot struct {
 	State           string            `json:"state"` // starting, degraded, idle, flowing
 	Busy            bool              `json:"busy"`
 	RestartPending  bool              `json:"restart_pending"`
+	H3Mode          string            `json:"h3_mode,omitempty"`
 	Rate            SnapshotRate      `json:"rate"`
 	Clients         int               `json:"clients"`
 	Sessions        SnapshotSessions  `json:"sessions"`
@@ -138,6 +139,40 @@ type LiveTraffic struct {
 	BillableTxBytesV6 *uint64 `json:"billable_tx_bytes_v6,omitempty"`
 	TotalRxBytesV6    *uint64 `json:"total_rx_bytes_v6,omitempty"`
 	TotalTxBytesV6    *uint64 `json:"total_tx_bytes_v6,omitempty"`
+
+	// Transports is the per-kind transport block of the reply. Nil from a
+	// provider that predates it, which is every provider until the transport
+	// counters land in connect.
+	Transports *LiveTransports `json:"transports,omitempty"`
+}
+
+// LiveTransport is one transport kind's cumulative counters plus its live
+// connection gauge. A nil Up means the provider omitted the gauge.
+type LiveTransport struct {
+	BytesTx         uint64  `json:"bytes_tx"`
+	BytesRx         uint64  `json:"bytes_rx"`
+	FramesTx        uint64  `json:"frames_tx"`
+	FramesRx        uint64  `json:"frames_rx"`
+	Up              *int64  `json:"up,omitempty"`
+	Attempts        *uint64 `json:"attempts,omitempty"`
+	Failures        *uint64 `json:"failures,omitempty"`
+	LastErrorClass  string  `json:"last_error_class,omitempty"`
+	LastErrorStage  string  `json:"last_error_stage,omitempty"` // optional H3 setup, resolve, dial or auth
+	OldestSessionMS *int64  `json:"oldest_session_ms,omitempty"`
+	NextRetryMS     *int64  `json:"next_retry_ms,omitempty"`
+	DatagramDrops   *uint64 `json:"datagram_drops,omitempty"`
+}
+
+// LiveTransports is the per-kind transport block of the traffic reply. A kind
+// the provider does not run is absent; h1_websocket and h1_plus are always
+// present so a provider with H1+ off reports zero for it. Window shares are
+// reported in the order h3, h1_websocket, h1_plus, dns, dns_pump.
+type LiveTransports struct {
+	H1WebSocket *LiveTransport `json:"h1_websocket,omitempty"`
+	H1Plus      *LiveTransport `json:"h1_plus,omitempty"`
+	H3          *LiveTransport `json:"h3,omitempty"`
+	DNS         *LiveTransport `json:"dns,omitempty"`
+	DNSPump     *LiveTransport `json:"dns_pump,omitempty"`
 }
 
 // errTrafficUnsupported means the provider predates the "traffic" command. top
@@ -198,8 +233,25 @@ type SnapshotRate struct {
 }
 
 type SnapshotSessions struct {
-	PQE       int `json:"pqe"`
-	Classical int `json:"classical"`
+	PQE       int                `json:"pqe"`
+	Classical int                `json:"classical"`
+	Handshake *SnapshotHandshake `json:"handshake,omitempty"`
+}
+
+type SnapshotHandshake struct {
+	Attempts       *int64                   `json:"attempts,omitempty"`
+	TLSOK          *int64                   `json:"tls_ok,omitempty"`
+	TLSFailed      *int64                   `json:"tls_failed,omitempty"`
+	Verified       *int64                   `json:"verified,omitempty"`
+	IdentityFailed *int64                   `json:"identity_failed,omitempty"`
+	PQE            *int64                   `json:"pqe,omitempty"`
+	NoPQE          *int64                   `json:"no_pqe,omitempty"`
+	Curves         []SnapshotHandshakeCurve `json:"curves,omitempty"`
+}
+
+type SnapshotHandshakeCurve struct {
+	Curve string `json:"curve,omitempty"`
+	Count *int64 `json:"count,omitempty"`
 }
 
 type SnapshotProxies struct {

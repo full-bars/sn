@@ -128,10 +128,9 @@ func TestTopLiveRatesReplaceTheSnapshotRateWhenAvailable(t *testing.T) {
 }
 
 // The graph is the provider's per-second history, bucketed against the provider's
-// own sample count, with the live rate as a separate tail column. The tail is not
-// appended to the series: a sample at a guessed index would be replaced by the
-// provider's real one a second later, changing a column that was already complete.
-func TestTopSeriesKeepsTheLiveRateAsASeparateTail(t *testing.T) {
+// own sample count, until the first readings make the fixed graph window the
+// series.
+func TestTopWindowSeriesDrawsTheAcceptedReadings(t *testing.T) {
 	m, clock := liveModel(t, 100*time.Millisecond)
 	m.snap.Rate.HistorySeq = 4242
 	base := len(m.snap.Rate.HistoryBps)
@@ -150,11 +149,16 @@ func TestTopSeriesKeepsTheLiveRateAsASeparateTail(t *testing.T) {
 		m.applyTraffic(gen, &LiveTraffic{AtUnixNano: clock.Now().UnixNano(), BillableBytes: uint64(i) * 1000, TotalBytes: uint64(i) * 3000}, nil)
 	}
 	sr = m.series()
-	if sr.live || len(sr.billable) != base+11 || len(sr.total) != len(m.snap.Traffic.TotalHistoryBps)+11 {
-		t.Fatalf("the series now includes the live rate: live=%v %d samples (want %d)", sr.live, len(sr.billable), base+11)
+	// The accepted readings make the fixed graph window the series now. It
+	// draws the readings themselves, so there is no live tail column to add.
+	if !sr.window || sr.live {
+		t.Fatalf("the graph window is not drawn from readings: window=%v live=%v", sr.window, sr.live)
 	}
-	if sr.anchor != m.trafficHistory.seq {
-		t.Fatalf("the live rate moved the anchor to %d, want %d", sr.anchor, m.trafficHistory.seq)
+	if len(sr.at) != len(sr.billable) || len(sr.spans) != len(sr.billable) {
+		t.Fatalf("window series is not paired with its readings: %d at, %d spans, %d values", len(sr.at), len(sr.spans), len(sr.billable))
+	}
+	if sr.anchor != sr.at[len(sr.at)-1] {
+		t.Fatalf("window anchor = %d, want the newest reading %d", sr.anchor, sr.at[len(sr.at)-1])
 	}
 	last := sr.billable[len(sr.billable)-1]
 	lastTotal := sr.total[len(sr.total)-1]

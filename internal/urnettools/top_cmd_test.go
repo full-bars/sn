@@ -138,8 +138,43 @@ func TestDemoSourceProducesValidSnapshotsThatMove(t *testing.T) {
 	if first.Proxies.Up+first.Proxies.Degraded+first.Proxies.Connecting+first.Proxies.Dead == 0 {
 		t.Fatal("demo needs proxies to draw the pool panel")
 	}
+	if first.H3Mode != "on" {
+		t.Fatalf("demo H3 mode = %q, want on", first.H3Mode)
+	}
+	if first.Sessions.Handshake == nil || len(first.Sessions.Handshake.Curves) == 0 {
+		t.Fatalf("demo has no handshake funnel: %+v", first.Sessions)
+	}
 
+	tr, ok := src.(interface {
+		FetchTraffic(Provider) (*LiveTraffic, error)
+	})
+	if !ok {
+		t.Fatal("the demo source does not serve the light traffic reply")
+	}
+	lt, _ := tr.FetchTraffic(Provider{})
 	now = t0.Add(37 * time.Second)
+	moved, err := tr.FetchTraffic(Provider{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shares := transportWindowShares(lt.Transports, moved.Transports)
+	if len(shares) != 4 || shares[0].Kind != "h3" || shares[0].Bytes == 0 || transportShareLabel(shares[0]) != "<1%" {
+		t.Fatalf("demo did not produce a tiny H3 share: %+v", shares)
+	}
+	if got := transportConns("h3", moved.Transports); got != "1" {
+		t.Fatalf("demo H3 conns = %q, want 1", got)
+	}
+	var carried uint64
+	for _, share := range shares {
+		carried += share.Bytes
+	}
+	if carried != moved.TotalBytes-lt.TotalBytes {
+		t.Fatalf("demo transport bytes do not sum to total bytes: %+v", shares)
+	}
+	if dns := moved.Transports.DNS; dns.NextRetryMS == nil || dns.Failures == nil || dns.LastErrorClass != "timeout" {
+		t.Fatalf("demo WhoDis has no retry details: %+v", dns)
+	}
+
 	later, _ := src.Fetch(Provider{})
 	if later.UptimeSeconds <= first.UptimeSeconds {
 		t.Fatal("uptime must advance with the clock")
