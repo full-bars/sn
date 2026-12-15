@@ -58,6 +58,9 @@ const (
 	poolVerdictMostlyHealthy  = "mostly healthy"
 	poolVerdictNeedsAttention = "needs attention"
 	poolVerdictDown           = "down"
+	// poolVerdictHeld is the rung for a pool whose every admitted member waits
+	// on the platform's concurrent client limit. It is not a proxy fault.
+	poolVerdictHeld = "held"
 )
 
 // poolScope* answers "how much of the pool is this?" — the axis the provider's
@@ -136,6 +139,10 @@ type proxyPoolMemberCounts struct {
 	Connecting int
 	Parked     int
 	Held       int
+	// PlatformHeld is the part of Held that waits on the platform's concurrent
+	// client limit. The rest of Held is kept back by the trim cap. A platform
+	// hold is neither a proxy fault nor a pool decision, and the verdict says so.
+	PlatformHeld int
 }
 
 func (c proxyPoolMemberCounts) admittedMembers() int {
@@ -257,6 +264,7 @@ func readProxyPoolComposition() proxyPoolComposition {
 		}
 	}
 	counts := countProxyPoolMembers(admitted)
+	counts.PlatformHeld = counts.Held
 	counts.Held += len(held)
 	comp := proxyPoolComposition{
 		Counts:   counts,
@@ -374,13 +382,16 @@ type proxyPoolHealthReading struct {
 	// poolScopeNone when everything is up.
 	Scope string
 
-	Members    int
-	Held       int
-	Up         int
-	Down       int
-	Degraded   int
-	Dead       int
-	Connecting int
+	Members int
+	Held    int
+	// PlatformHeld is how many of the Held members wait on the platform's
+	// concurrent client limit (see proxyPoolMemberCounts.PlatformHeld).
+	PlatformHeld int
+	Up           int
+	Down         int
+	Degraded     int
+	Dead         int
+	Connecting   int
 	// Parked counts members the audit is deliberately holding out for a
 	// backoff window. They are not a health failure, so they are excluded from
 	// Down, Degraded and the judged denominator, and reported on their own.
@@ -425,16 +436,17 @@ func (w *proxyPoolHealthWindow) observeFor(counts proxyPoolMemberCounts, target 
 	}, w.window)
 
 	r := proxyPoolHealthReading{
-		Members:    counts.members(),
-		Held:       counts.Held,
-		Up:         counts.Up,
-		Down:       counts.down(),
-		Degraded:   counts.Degraded,
-		Dead:       counts.Dead,
-		Connecting: counts.Connecting,
-		Parked:     counts.Parked,
-		Target:     target,
-		Floor:      counts.Up,
+		Members:      counts.members(),
+		Held:         counts.Held,
+		Up:           counts.Up,
+		PlatformHeld: counts.PlatformHeld,
+		Down:         counts.down(),
+		Degraded:     counts.Degraded,
+		Dead:         counts.Dead,
+		Connecting:   counts.Connecting,
+		Parked:       counts.Parked,
+		Target:       target,
+		Floor:        counts.Up,
 	}
 	// The floor is only comparable across ticks with the same member count. A
 	// pool that grew or shrank has a different denominator, and a low-water mark
@@ -487,6 +499,11 @@ func (w *proxyPoolHealthWindow) observeFor(counts proxyPoolMemberCounts, target 
 		// Nothing to judge. The same rung the provider's heartbeat uses before
 		// it trusts a failure; the sentence says which of the two cases it is.
 		r.Verdict = poolVerdictStartingUp
+	case r.Up == 0 && r.Down == 0 && r.Connecting == 0 && r.PlatformHeld > 0:
+		// Every admitted member waits on the platform's client limit. Nothing
+		// failed and nothing is starting, so neither "down" nor "starting up"
+		// is true.
+		r.Verdict = poolVerdictHeld
 	case r.Up == 0 && r.Down == 0:
 		// Every member is still connecting: nothing has been observed yet, so
 		// "none is up" would be true but misleading. No member has failed
@@ -629,6 +646,24 @@ func proxyPoolHealthLine(r proxyPoolHealthReading) string {
 // network or at specific proxies. This is the line that makes the distinction
 // readable without knowing what a scope is.
 func proxyPoolVerdictSentence(r proxyPoolHealthReading) string {
+	if r.Verdict == poolVerdictHeld {
+		return fmt.Sprintf(
+			"❤️ [health] Verdict: held — all %d proxies are on a platform client limit hold (not a proxy fault); nothing can earn until it lifts.",
+			r.Members,
+		)
+	}
+	line := proxyPoolVerdictLadder(r)
+	if r.PlatformHeld > 0 {
+		// Held members count in the total above. Say so, because they are
+		// neither up nor down: the platform set the hold, not the proxy.
+		line += fmt.Sprintf(" %d of %d on a platform client limit hold (not a proxy fault).", r.PlatformHeld, r.Members)
+	}
+	return line
+}
+
+// proxyPoolVerdictLadder is the verdict sentence without the platform-hold
+// clause.
+func proxyPoolVerdictLadder(r proxyPoolHealthReading) string {
 	switch r.Verdict {
 	case poolVerdictStartingUp:
 		if r.Members == 0 {

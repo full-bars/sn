@@ -6,6 +6,8 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Fixed
 
+- **Held proxies show in the health verdict.** The `[health][proxies]` line already carried `held=N`. The `Verdict` line now names the members on a platform client limit hold, for example `300 of 1000 on a platform client limit hold (not a proxy fault)`. A pool where every admitted member is on such a hold reads `held — all N proxies are on a platform client limit hold`, where it read `starting up`. The `[profit]` line gives `reason=held` when no proxy is up and members are held, where it gave `no_proxies`. The pool reading gains a `PlatformHeld` count, apart from the members the trim cap holds back.
+
 - **Saved client identities are no longer deleted after 30 days.** The store pruned an entry 30 days after its mint time, at load and on every flush. The token lives about as long, so the identity was gone before the renewal path (`stored client JWT expired`) could renew it with the same client ID. A host reissued 489 client IDs this way. An entry whose proxy is still configured is now never pruned, however old. Parked, held, trimmed, capped and failing proxies still count as configured, and so does the direct identity. An entry whose proxy is no longer configured is kept for 90 days after it was last used or minted, then pruned. The store records a last-use time for this (`last_used_at`, stamped at most once a day in memory and saved with the next write). While the configured set is not known, for example when the URL cache could not be read, nothing is pruned. The count of pruned entries is written to the important log at load and at each flush.
 
 ## [v2026.12.15-1125678320-sn] - 2026-12-15

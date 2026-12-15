@@ -83,11 +83,20 @@ func formatRate(bytesPerSec float64) string {
 // healthy earning node needs proxies up, clients matched to them, and bytes
 // actually moving.
 func earningReason(earning bool, proxiesUp int, clients int64, warmup bool) string {
+	return earningReasonHeld(earning, proxiesUp, clients, warmup, 0)
+}
+
+// earningReasonHeld is earningReason that also knows how many slots wait on a
+// platform client limit hold. With nothing up and slots held the reason is
+// "held", so the operator does not read a platform hold as a proxy outage.
+func earningReasonHeld(earning bool, proxiesUp int, clients int64, warmup bool, held int) string {
 	switch {
 	case earning:
 		return "-"
 	case warmup:
 		return "warmup"
+	case proxiesUp == 0 && held > 0:
+		return "held"
 	case proxiesUp == 0:
 		return "no_proxies"
 	case clients == 0:
@@ -113,6 +122,8 @@ type profitSample struct {
 	// connecting counts identities whose last health note was "connecting",
 	// which is what the provider's warmup test consumes.
 	connecting int
+	// held counts identities waiting on the platform's client limit.
+	held int
 	// clients is the number of live client contracts across the published
 	// slots (see proxyBillingSampler.sampleClients), and serving is how many
 	// identities have at least one.
@@ -159,6 +170,9 @@ func readProfitSample() profitSample {
 		}
 		if h.Health == "connecting" {
 			s.connecting++
+		}
+		if h.Health == "held" {
+			s.held++
 		}
 	}
 	for _, p := range bw {
@@ -208,7 +222,7 @@ func profitLine(earning bool, s profitSample, delta uint64, elapsed float64) str
 		idle = 0
 	}
 	warmup := s.connecting >= profitWarmupConnecting
-	reason := earningReason(earning, s.proxiesUp, s.clients, warmup)
+	reason := earningReasonHeld(earning, s.proxiesUp, s.clients, warmup, s.held)
 	line := fmt.Sprintf("%s[profit] earning=%s reason=%s clients=%d rate=%s proxies_up=%d serving=%d idle=%d",
 		profitEmoji, status, reason, s.clients, formatRate(float64(delta)/elapsed), s.proxiesUp, s.serving, idle)
 	// The billable-vs-settled cross-check, cumulative over the run. Both

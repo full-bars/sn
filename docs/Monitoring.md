@@ -258,7 +258,7 @@ operating point), then the operator's trim cap over that total. It is `0` when
 there is no combined size to judge, which is a curated-only pool or a URL pool
 with no cap set. `floor` is the lowest `up` count over the history window rather
 than the current value, and `dips` counts how often the pool went below it.
-`verdict` is one of starting up, down, needs attention, mostly healthy or
+`verdict` is one of starting up, held, down, needs attention, mostly healthy or
 healthy. `scope` says whether the failure is none, isolated to specific proxies,
 or the pool failing as a unit; a member that has not been observed is never a
 failure, so a pool still filling its target is starting up rather than down.
@@ -270,6 +270,20 @@ measures the shortfall against it: 482 up against a target of 500 is 96% and
 mostly healthy, while the same 482 against 1077 members would read as half the
 pool being down. `target=0` means there is no combined size to judge, and the
 verdict then falls back to every member.
+
+Some of the `held` members can wait on the platform's concurrent client limit
+and not on the trim cap. That is a hold the platform set, and it is not a proxy
+fault. The plain-sentence `Verdict` line counts those members in its total and
+names them:
+
+```
+❤️ [health] Verdict: mostly healthy — 480 of 500 wanted proxies up, 20 down of 1000 members (12 dead, 8 failing). Only a minority of the pool is down, so this is about those proxies rather than the pool. 300 of 1000 on a platform client limit hold (not a proxy fault).
+❤️ [health] Verdict: held — all 7 proxies are on a platform client limit hold (not a proxy fault); nothing can earn until it lifts.
+```
+
+A pool where every admitted member is on such a hold reads `held` and not
+`starting up` or `down`. The `[profit]` line gives `reason=held` when no proxy is
+up and members are held, where it gave `no_proxies`.
 
 ## Proxy capability scan
 
