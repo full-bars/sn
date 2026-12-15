@@ -8,20 +8,6 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 - **Sonar shows a rotating radar with afterglow.** A capability scan shows its progress in a scan view and restores the chosen heatmap when it ends.
 
-- **`urnet-tools usage direct` shows direct traffic.** The command displays direct-only cards and graphs from tracked hourly snapshots. The aggregate usage view includes the direct share since tracking began.
-- Status shows identities held by the platform and their retry times separately from dropped proxies.
-- Added `urlogs` as a shortcut for provider logs. The installer and `urnet-tools update` create its link.
-- Fixed URL source labels for safe paths containing `@` and gave hidden sources distinct position labels.
-
-### Security
-
-- **Required post-quantum encryption is enforced** (connect pin). A session in required mode allows TLS 1.3 with a post-quantum key exchange only. It refuses a TLS 1.2 ceiling or a per-connection config callback, and it checks the negotiated version and group again after the handshake. A provider advertises post-quantum support only when its own server config can deliver it. The provider binary keeps running opportunistic encryption, and no provider option turns required mode on.
-- **Provider-local observed public address** (connect pin). The miner publishes `URNETWORK_PUBLIC_IP` to the provider-local guard at startup, so a destination that resolves to the NAT gateway address is refused with the host's own interface addresses. The guard also checks every numeric destination again at the NAT socket, because a host's addresses can change between the packet check and the socket open.
-- **Provider-local rule widths** (connect pin). A public IPv4 interface address is local as itself, and its interface subnet is local whole only when that subnet is `/28` or narrower. A public IPv6 interface address is local with the `/56` around it, never narrower than its `/64`, and an interface prefix wider than `/56` is kept as reported down to `/48`. The platform-observed addresses and `URNETWORK_PUBLIC_IP` are local as an IPv4 address itself or an IPv6 `/56`. Until the first interface address read succeeds the guard allows public destinations, logs one warning, and logs one recovery line when the read returns. A refusal drops the packet and is not reported as abuse. The widths are narrower than upstream's rule and are temporary while the long term design is undecided.
-- **Blocklist data set refreshed** (connect pin). The CFAA and blocker tables move to the 2026-12-01 data set.
-- **Messaging network prefixes refreshed** (connect pin).
-- **DTLS library 3.1.14.** The WebRTC path now uses `pion/dtls` 3.1.14. The library release fixes security issues in session resumption, cookie checks and certificate checks.
-
 ### Added
 
 - **The logo, a splash and an About window in `urnet-tools top`.** The artwork shows as a short splash, as a dim watermark behind a page with no data, and in the About window on `A`, with the version, build and repository. `--no-logo`, `URNET_NO_LOGO=1` and `ui.logo = off` turn it off, and pipes, `--copy`, `--plain` and the ASCII theme keep it out.
@@ -54,43 +40,132 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 - **A labelled Now panel in `urnet-tools top`.** The panel groups the rates under `RATE`, with now, 1m and 5m columns and a family share line, and the byte totals under `BYTES`, with session and lifetime columns. The lifetime column shows the totals the provider store already reports.
 
-- **The overview graphs in `urnet-tools top` are mirrored.** The braille graphs on page 1 draw like btop. An idle graph is a thin line on the middle row, a busy graph grows up and down from it, and the axis shows the top value on the first and last row and zero on the middle row. A graph with fewer than three rows keeps the plain form.
-
-- **Lifetime traffic and unique clients persist in the provider store** (`miner/lifetime_metrics.go`, `miner/lifetime_clients.go`, `miner/state_store.go`). Billed and moved totals, session and contract counts and proxy transitions now live in `provider_state.db` (bbolt) instead of `lifetime_metrics.json`. An existing `lifetime_metrics.json` is imported once and left on disk, and a store that predates moved totals starts that total at zero. The miner counts clients for all time, the last hour and the last day. Client IDs stay in memory, are dropped 24 hours after their last observation and are never written to disk. Only the count is saved. Digests saved by an earlier build from the main branch become the starting count and are removed. Brien Colwell found the client record problem and wrote the original fix. The `snapshot` control reply adds `unique_clients` and `traffic.lifetime_total_bytes`, and `urnet-tools top` keeps showing the billable lifetime total from the store.
-- **Lifetime resets over the control socket.** `reset_lifetime_traffic` zeroes the billed and moved totals and starts a new traffic generation, and `reset_unique_clients` starts the client count again. Both require the value `RESET`.
-- **The TLS ClientHello can be switched at run time** (`miner/tls_hello.go`). `urnet-tools set tls-hello go` uses Go's hello and `urnet-tools set tls-hello chrome` uses Chrome's, for new connect TCP dials. Open connections keep their handshake. With no saved value the miner reads `URNETWORK_TLS_HELLO` and defaults to Chrome. `urnet-tools status` and the `urnet_tls_hello_info` metric show the running choice.
-- **The Chrome hello follows Chrome 158** (connect pin). It sends the trust anchors extension. A dial that sent it and then failed its certificate check is made once more without it.
-- **`urnet-tools unset <key>`** clears a setting back to its unit and code default, including the keys where `off` is a value.
-- **`provider head-status`** reports whether the node is in the head tier and gives one next step as text or JSON. A binding for another manifest generation or another seat yields `Head tier: no`. An endpoint environment value of only spaces produces a configuration error when the corresponding flag is absent.
-- **Claim timing.** A `provider claim` that is refused because the epoch is not final says when it finalizes. `provider sn-status` prints `Claimable From` and adds `claimable_from` to its JSON. The dates are estimates at 12 seconds a block.
-- **`--message-file` for wallet consent.** `provider wallet challenge` and `provider wallet hotkey challenge` save the exact message to a file, and the matching `set` command reads it with `--message-file`, so no shell changes it.
-- **A package-managed binary is not replaced.** When a package manager installed the miner, `provider update` and the automatic update print its update command and change nothing.
 - **Per-proxy metric series are limited to the top earners.** A host with thousands of proxies used to export tens of thousands of per-proxy lines at every scrape. Only the 200 top earning proxies now get their own series by default. A proxy keeps its series once it is in, so counters do not reset, and a new earner joins at the next scrape. The totals still count every proxy. Zero gauges for clients and session age are left out. New gauges report the tracked and exported proxies, the idle ones, and the share of recent traffic held by the lowest earners. `urnet-tools set metrics-proxy-series <count|all>` changes the limit. Setting the limit to 0 clears the members at once, so no proxy keeps a series. The zero-earner gauge counts proxies with no billable bytes in the last 24 hours.
+
 - **A rendered scrape is reused for 15 seconds.** Scrapes that arrive within that time share one render, and concurrent scrapes wait for it. `urnet-tools set metrics-cache-seconds <0-3600>` changes the time, and 0 turns the cache off.
+
 - **Memory shed in shadow mode.** When the live heap stays at its limit and the host is short of memory for ten minutes, the shed lowers a running-proxy cap by up to 5 percent every 5 minutes. It never goes below 50 proxies and never sheds more than 30 percent of the starting pool in a day. It stops for an hour when a step frees too little and lets the pool regrow slowly once the host is calm. The default mode only logs what it would do. `urnet-tools set mem-shed on` makes the cap bind through the same path as the OOM and thrash caps. `urnet-tools set mem-shed off` disables the shed. Setting or clearing the key reloads the proxy pool at once, so a change takes hold without waiting for another reload.
+
 - **`urnet-tools top` shows operator actions in the Events panel.** A trim, a setting change or a shutdown request now appears as an event, with secrets left out. A refused change with a value that is not a short token stores a fixed reason in the feed instead of the rejected value, so a proxy URL or credential in it never reaches Events or a snapshot. The command still returns the full reason to the caller. A restarted provider starts its numbering again.
+
+### Changed
+
+- **The connect library counts carried traffic and handshake stages per transport** (connect pin). It counts frames and bytes for each carrier (H1, H1+, H3 streams and H3 datagrams), upgrade outcomes with their retry waits and the handshake stages. A takeover no longer counts as an H3 drop, and an H1+ batch that fails midway counts the payload it already wrote.
+
+- **The connect and sdk pins move to `deaf708a12a7` and `e55ae743a9bb`.** Both pins sit on the fork mains. The connect pin drops a UDP or ICMP packet at once when the flow the send opened itself closes before handoff, instead of opening a second flow and dialing again, and retires a flow whose open fails instead of leaving it in the flow indexes. Where the other queues' floors take the whole shared pool, a send window now stops at its own floor instead of jumping to the whole pool. A keyed API call returns a nil-pointer error and a not-sent marker unchanged, with its idempotency key kept, instead of rewriting them. The sdk pin exposes the transport diagnostics the miner reports, retires the post-quantum session manager after its client stops so late handshake outcomes fold into the totals once, and keeps first counts when a manager registers again.
+
+- **The build is Go 1.27.5.** `go.mod`, the Dockerfile builder and the workflows move to Go 1.27.5.
+
+- **The `moved` figure says what it counts, and the lifetime totals say when they began.** `moved` is every byte on the provider's sockets, including forwarded and control traffic, so it is expected to be larger than billable. `urnet-tools status` prints lifetime moved on its `moved` row and, when the store recorded an exact start, the date the totals began. The snapshot reply carries that date as `traffic.lifetime_traffic_since`.
+
+- **Trim breaks ties toward UDP-capable and dual-stack proxies.** When two running proxies tie on health, traffic and grade, trim sheds the one with fewer confirmed capabilities. A fresh UDP relay result and a confirmed IPv6 path count as one point each. Capability never overrides earnings or grade.
 
 ### Fixed
 
 - **Rate and direction samplers no longer absorb a hot-swap catch-up jump.** The snapshot rate and direction samplers read raw per-proxy byte totals while the lifetime path subtracted inherited bytes, so a delayed counter catch-up after takeover added up to one flush window of the retiring parent's traffic as a one-tick spike in billed, total and directional rates. The samplers now read process-local bytes with persisted seed and catch-up totals subtracted, while `/metrics` and snapshot byte totals stay cumulative (`miner/bandwidth/tracker.go`, `miner/metrics_persist.go`, `miner/control_runtime.go`).
+
 - **Lifetime traffic totals keep a committed floor within the same traffic epoch.** A stored record that came back lower at the same epoch, from a restore, a hand edit or a lagging writer, could roll `billable_bytes` and `moved_bytes` back on disk while the miner held the higher totals. A write now floors both to what this process has already committed. A record from a different epoch is a reset, and it stays authoritative (`miner/lifetime_metrics.go`).
+
 - **`urtop` and `urnet-tools` explain when a running provider's control socket does not answer.** When dialing `provider.sock` fails with a missing socket or connection refused and a provider process of the same user is running, the error names the socket path and says restarting the provider rebinds it. When no provider process is running, the error says the provider is not running. On Windows, a network-down answer (Winsock 10050) counts as an unavailable socket too, so the same hint and the queued-change fallback run there as well.
+
 - **A refused state folder now says how to fix it.** When the provider refuses to start because the state folder belongs to another user or other users can change it, the startup line names the folder and prints the command that makes it private to the provider user - a mode change for a folder the user owns, or an ownership change for one another user owns. The miner command line gives the same ownership command in the same case. The refusal itself is unchanged.
+
 - **A failed `set` no longer publishes its value to live readers.** The miner saves a candidate first and shows the new value to the running provider only after the save succeeds. A value whose save fails stays out of live settings, so nothing acts on a setting that was rolled back.
+
 - **Chain runtime reads no longer stall when the websocket closes.** When the chain endpoint closes its websocket under a read, the read now ends at once with the close error and retries, instead of waiting out the full 60-second attempt time. A fleet read that lost its connection recovers on the next try instead of after the timeout.
+
 - **`urnet-tools top` clears stale transport readings.** When a reply carries no `transports` block, the Transports page drops its stored readings and shows its no-data state again, instead of differencing against readings from before a restart on an older build.
+
 - **`urnet-tools top` shows recent actions again after a provider switch.** Switching providers resets the action counter, so switching back does not skip recent actions.
+
+- **Unsaved proxy counters stay in the totals when a proxy is replaced.** The bytes a proxy slot counted but had not saved yet still count in the exported totals until the next save. Before, a total could dip at a replacement, and a rate query read the dip as a reset. An older build no longer overwrites a `.metrics-counters.json` store that a newer build wrote, even when the older build cannot parse the newer file. A catch-up with no state directory returns without an error. Operators who hot swap or rotate proxies see no dip in the totals at a replacement.
+
+- **`urnet-tools top` keeps the Internals rows when the Extender box or an optional block changes size.** Internals keeps its minimum rows whenever the column can hold it next to a minimum Extender box. Shorter columns keep the old order.
+
+## [v2026.12.11-1122121040-sn] - 2026-12-11
+
+Changes after `v2026.12.10-1121301690-sn`. Notes: `releases/v2026.12.11-1122121040-sn.md`.
+
+- **`urnet-tools usage direct` shows direct traffic.** The command displays direct-only cards and graphs from tracked hourly snapshots. The aggregate usage view includes the direct share since tracking began.
+
+### Fixed
+
 - **Mainnet fleet commands run on Finney runtimes 500 to 502.** The runtime profile, the transaction version 3 handling and the signing extension list admit runtimes 500, 501 and 502. Register and publish sign with the new post-quantum binding check, so they need this build on runtime 501 and 502.
+
+## [v2026.12.10-1121301690-sn] - 2026-12-10
+
+Changes after `v2026.12.2-1114265350-sn`. Notes: `releases/v2026.12.10-1121301690-sn.md`.
+
+- Status shows identities held by the platform and their retry times separately from dropped proxies.
+
+- Added `urlogs` as a shortcut for provider logs. The installer and `urnet-tools update` create its link.
+
+- Fixed URL source labels for safe paths containing `@` and gave hidden sources distinct position labels.
+
+### Security
+
+- **Required post-quantum encryption is enforced** (connect pin). A session in required mode allows TLS 1.3 with a post-quantum key exchange only. It refuses a TLS 1.2 ceiling or a per-connection config callback, and it checks the negotiated version and group again after the handshake. A provider advertises post-quantum support only when its own server config can deliver it. The provider binary keeps running opportunistic encryption, and no provider option turns required mode on.
+
+- **Provider-local observed public address** (connect pin). The miner publishes `URNETWORK_PUBLIC_IP` to the provider-local guard at startup, so a destination that resolves to the NAT gateway address is refused with the host's own interface addresses. The guard also checks every numeric destination again at the NAT socket, because a host's addresses can change between the packet check and the socket open.
+
+- **Provider-local rule widths** (connect pin). A public IPv4 interface address is local as itself, and its interface subnet is local whole only when that subnet is `/28` or narrower. A public IPv6 interface address is local with the `/56` around it, never narrower than its `/64`, and an interface prefix wider than `/56` is kept as reported down to `/48`. The platform-observed addresses and `URNETWORK_PUBLIC_IP` are local as an IPv4 address itself or an IPv6 `/56`. Until the first interface address read succeeds the guard allows public destinations, logs one warning, and logs one recovery line when the read returns. A refusal drops the packet and is not reported as abuse. The widths are narrower than upstream's rule and are temporary while the long term design is undecided.
+
+- **Blocklist data set refreshed** (connect pin). The CFAA and blocker tables move to the 2026-12-01 data set.
+
+- **Messaging network prefixes refreshed** (connect pin).
+
+- **DTLS library 3.1.14.** The WebRTC path now uses `pion/dtls` 3.1.14. The library release fixes security issues in session resumption, cookie checks and certificate checks.
+
+### Added
+
+- **The overview graphs in `urnet-tools top` are mirrored.** The braille graphs on page 1 draw like btop. An idle graph is a thin line on the middle row, a busy graph grows up and down from it, and the axis shows the top value on the first and last row and zero on the middle row. A graph with fewer than three rows keeps the plain form.
+
+- **Lifetime traffic and unique clients persist in the provider store** (`miner/lifetime_metrics.go`, `miner/lifetime_clients.go`, `miner/state_store.go`). Billed and moved totals, session and contract counts and proxy transitions now live in `provider_state.db` (bbolt) instead of `lifetime_metrics.json`. An existing `lifetime_metrics.json` is imported once and left on disk, and a store that predates moved totals starts that total at zero. The miner counts clients for all time, the last hour and the last day. Client IDs stay in memory, are dropped 24 hours after their last observation and are never written to disk. Only the count is saved. Digests saved by an earlier build from the main branch become the starting count and are removed. Brien Colwell found the client record problem and wrote the original fix. The `snapshot` control reply adds `unique_clients` and `traffic.lifetime_total_bytes`, and `urnet-tools top` keeps showing the billable lifetime total from the store.
+
+- **Lifetime resets over the control socket.** `reset_lifetime_traffic` zeroes the billed and moved totals and starts a new traffic generation, and `reset_unique_clients` starts the client count again. Both require the value `RESET`.
+
+- **The TLS ClientHello can be switched at run time** (`miner/tls_hello.go`). `urnet-tools set tls-hello go` uses Go's hello and `urnet-tools set tls-hello chrome` uses Chrome's, for new connect TCP dials. Open connections keep their handshake. With no saved value the miner reads `URNETWORK_TLS_HELLO` and defaults to Chrome. `urnet-tools status` and the `urnet_tls_hello_info` metric show the running choice.
+
+- **The Chrome hello follows Chrome 158** (connect pin). It sends the trust anchors extension. A dial that sent it and then failed its certificate check is made once more without it.
+
+- **`urnet-tools unset <key>`** clears a setting back to its unit and code default, including the keys where `off` is a value.
+
+- **`provider head-status`** reports whether the node is in the head tier and gives one next step as text or JSON. A binding for another manifest generation or another seat yields `Head tier: no`. An endpoint environment value of only spaces produces a configuration error when the corresponding flag is absent.
+
+- **Claim timing.** A `provider claim` that is refused because the epoch is not final says when it finalizes. `provider sn-status` prints `Claimable From` and adds `claimable_from` to its JSON. The dates are estimates at 12 seconds a block.
+
+- **`--message-file` for wallet consent.** `provider wallet challenge` and `provider wallet hotkey challenge` save the exact message to a file, and the matching `set` command reads it with `--message-file`, so no shell changes it.
+
+- **A package-managed binary is not replaced.** When a package manager installed the miner, `provider update` and the automatic update print its update command and change nothing.
+
+### Changed
+
+- **A usage error names the missing flags** and prints the one usage line instead of every form of the command.
+
+- **Mainnet fleet runtime refusals say which runtime the chain runs and what to do next.** A missing authority document still names both flags. A document for another runtime names the document's runtime next to the chain's, then asks for the document for the chain's runtime without claiming one is published. When the document matches a runtime this build cannot consume, the message asks for a newer build and says a different document will not help. A document whose bytes, digest or fields are wrong stays a file problem.
+
+### Fixed
+
 - **`provider setup` shows the wallet message as it is signed.** It showed the message indented and submitted it without the indent, so a signature over the shown text never verified.
+
 - **`sn-status` shows the paying coldkey from the wallet consent**, with a `Coldkey source` line. Before, a network that had just signed read as not configured until its first payout.
+
 - **Ledger reads are retried, and an unreadable pool is named.** `snclaim v2 status`, `claim` and `check` retry a 429, 408, 425, 500, 502, 503 or 504 answer up to six times. A pool the ledger cannot read shows as unavailable instead of `none`.
+
 - **A refused client registration backs off.** A slot asked again every second. It now waits from half a second up to five minutes, spread at random, and honors a longer `Retry-After` up to one hour.
+
 - **A 429 `Retry-After` is honored** (connect pin). One wait is shared by every request with the same credential and route. A request the library holds back does not slow the auth rate a second time.
+
 - **Platform connection dials** (connect pin). A stream reset from the platform counts as a failed dial and backs off. A canceled HTTP/3 dial ends at once instead of waiting for the auth timeout.
+
 - **The extender's QUIC carrier works on a small path MTU** (connect pin). Its first packets are 1200 bytes, so a client on a 1280 byte IPv6 path receives the handshake.
+
 - **A queued `oom-cap off` forgets the standing cap** at startup, as the same command does on a running provider.
+
 - **The short profile names `v4` and `v8` get their turbo window sizes.** The sizing step compared the raw value and skipped them.
+
 - **`provider start` behaves like `provider provide`** for the RAM log, the startup audit and the proxy UDP state.
+
 - **An error message no longer prints an option's value.** `provider auth --password -secret --bogus` named `-secret` as an unknown option, and so echoed a password that starts with a dash. The word after an option that takes a value is skipped when the command names the unknown option.
 
 - **The build admits chain runtime 499.** Subtensor enacted runtime 499 on Finney on 2026-12-08, at block 9,679,903. Runtime 499 keeps every runtime API at runtime 498's version, keeps transaction version 2 and only appends one call, one event, one error and one storage item, so the producer's consumed interfaces and signed extensions do not change. The producer admits node-subtensor/499/2/1 at SubnetInfoRuntimeApi version 4, and the reviewed mainnet fleet authority document for runtime 499 is published with its approved SHA-256 in `mainnet/fleet-runtime-authority/README.md`. Mainnet fleet commands read and write across the upgrade once the operator passes that document.
@@ -98,9 +173,11 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 - **A raised transaction version is admitted only as a reviewed identity.** Runtimes 494, 495, 497, 498 and 499 sign at transaction version 2. The validator's production successor path, the producer interface checks and the source-commitment encoding check admit exactly those five identities, and every other raised version, a changed state version and a spec that was never enacted stay refused. Before this, a production validator refused runtime 494 and later as "not a successor", so a validator that crossed the upgrade stopped signing weights.
 
 - **A proxy slot's UDP decision no longer holds up its flows, and a dead relay opens the circuit** (`miner/proxy_slot_udp.go`). Each proxy slot checks its proxy at slot start, spread by a small jitter so a fleet does not probe at one instant. Until the first answer it carries flows optimistically, with a short association bound and a small cap on unproven flows per proxy; past the cap a flow is refused at once. A check that fails, and an association that fails or drops, open the circuit: the slot is TCP only at once, every association of the slot is closed, and nothing ever falls back to a socket on the host. The slot asks again on a backoff: 10 seconds doubling to 30 minutes for a transient failure, and 30 minutes doubling to three hours for a refusal that names the command or its address type. There is no permanent refusal memory, and a restart starts the schedule again. A slot whose proxy has a recent failed check starts as TCP only. The check result is kept in the running process, so after a restart a slot starts optimistically until its first check ends. A failure reported by an association the slot already closed does not turn UDP off, and closing an endpoint ends a pending SOCKS5 ASSOCIATE at once. The slot logs what it carries and records `proxy_udp_enabled` or `proxy_udp_tcp_only` in its diagnostics.
+
 - The slot reports an association failure as it opens the circuit, probes the proxy again if a failure arrived while the first check waited, and starts TCP-only if a fresh rejection is still in effect during a recheck.
 
 - **A queued control change is applied once** (`miner/control_state.go`, `miner/control_claim_plan.go`). The provider renames `pending_overrides.json` to `pending_overrides.claimed.<seq>.<id>` before it applies anything and saves the values with a receipt for that file in one write. A crash, a restart, a hot swap or a concurrent socket write can no longer apply a queued value twice or put an older queued value over a newer socket value. A socket `set`, `clear` or `proxy audit` drains the queue first. The drain applies the older queued values, including one for the same key, and its live effect runs before the socket value is written. Only a same-key value the drain could not commit is dropped from the queue. The provider never stops for the queue, it keeps at most 8 claimed files that wait for an apply, and it refuses a change only when it cannot lock the queue, cannot rewrite a queue file it could not apply, or cannot list the claim directory. A new claim takes a sequence one past every number in use, the superseded-key records included, so a stale record cannot mark a newer claim dead. The provider probes `pending_overrides.rejected.json` once per drain and reports an archive it cannot read in one line per process. A write that fails adds one line per drain, however many files are kept. Every refused batch still applies. A queued value gets the socket check and the 4 KiB cap. The guarantee covers a process crash and does not cover a power loss.
+
 - **A proxy command no longer exits 75.** `proxy remove-source` exited 75 when it could not take the proxy lock. Exit 75 is the supervisor contract for a planned restart or a rejected sign-in, and systemd, the container start scripts and `provide --all-operators` read it. The command exits 83 now, so an operator script can no longer read a lock failure as a restart request. The other proxy subcommand codes keep their per-command meanings, and a test fails if any other exit path uses 3, 75, 78 or 79.
 
 - **A client-limit refusal is named as one.** A registration the server refused because the network's client allowance was full was reported as `startup_recovery_required`, with guidance to restore provider custody, which sends an operator after a key that is intact. It reports `client_limit_refused` now, names which limit was reached and keeps the server's own sentence when it sent one. The record is required, so stderr also carries it when the diagnostic destination is refused.
@@ -111,32 +188,27 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 - **Saved miner statistics survive overlapping flushes.** Processes running this build serialize access to the counter store and retry unsaved increments on the next flush. Catch-up counts a proxy's retired traffic once. A save at a handoff or shutdown waits up to 250 ms for the other process.
 
-- **Unsaved proxy counters stay in the totals when a proxy is replaced.** The bytes a proxy slot counted but had not saved yet still count in the exported totals until the next save. Before, a total could dip at a replacement, and a rate query read the dip as a reset. An older build no longer overwrites a `.metrics-counters.json` store that a newer build wrote, even when the older build cannot parse the newer file. A catch-up with no state directory returns without an error. Operators who hot swap or rotate proxies see no dip in the totals at a replacement.
-
 - **Rolling client counts survive a clock that runs ahead and is corrected.** A snapshot taken while the clock was more than a day ahead evicted every recent client from the hour and day counts, and they stayed out until each was seen again. A snapshot whose window starts before the last eviction now counts from the full last-seen set.
+
 - **Lifetime byte totals saturate instead of wrapping.** A replayed handoff delta or a live traffic add could carry a stored total past the maximum and wrap it to a small value, while the traffic fold saturates the same sums. All three paths saturate now, so a migrated or hand-edited counter cannot put one path behind the other.
+
 - **`proxy remove-dead` removes long-down proxies.** A proxy down for 7 days or more showed as dead in `urnet-tools top`, but the command answered `Nothing to remove`. It now lists these as inactive, using the same 7 day rule. Removed proxies also leave `proxy.state`, so they do not stay on the grid. `--degraded=<duration>`, as the help text shows it, is now accepted.
+
 - **A parked proxy no longer hides a live one in the `urnet-tools top` heatmap.** A grouped cell takes the worst state of the proxies it covers, and parked ranked above up, so a cell holding one parked and one live proxy drew as parked. Up now ranks above parked, so an active proxy stays visible in a mixed cell.
+
 - **Control connection family fallback** (connect pin). A DNS timeout no longer counts as path evidence, and Windows unreachable errors count as they do on POSIX. A demotion is no longer extended by dials that began before it, so one incident stays one backoff. A name that only the demoted family can resolve now clears the demotion and redials without family restriction, instead of staying unreachable for up to six hours.
+
 - **Task ceiling on a hybrid cgroup host.** The miner reports the pids limit of the hierarchy the process belongs to instead of the smaller limit from either hierarchy.
+
 - **Clipped wide characters.** The dashboard buffer clears a clipped wide character at the left and right edge instead of leaving half of it on screen.
+
 - **Lifetime data survives a hot swap.** The draining parent is kept until the successor has replayed its per-slot deltas, the in-place handoff waits for slot teardown before it flushes, and a failed post-teardown flush exits instead of leaving the totals behind.
+
 - **A dead hotswap candidate no longer leaves the parent retrying forever.** When the candidate has ended, no other process answers the control socket and the parent's final lifetime flush keeps failing or is stuck in a disk write, the parent now gives up once a 30 second retry budget is spent. It logs one line with the traffic bytes and client records it could not save, or says that a stuck save keeps those counts from being read, then exits 1. Under the installed systemd unit the restart follows how the candidate ended. With a live successor the retry stays unbounded, because it is still serving.
+
 - **Lifetime recovery.** A failed journal replay falls back to the stored totals instead of starting from zero, and a backward clock correction no longer drops live clients or rewrites their timestamps during replay.
+
 - **A failed proxy removal reload trigger is reported.** A removal whose reload trigger could not be written during the debounce window now returns the error instead of reporting success.
-- **`urnet-tools top` keeps the Internals rows when the Extender box or an optional block changes size.** Internals keeps its minimum rows whenever the column can hold it next to a minimum Extender box. Shorter columns keep the old order.
-
-### Changed
-
-- **The connect library counts carried traffic and handshake stages per transport** (connect pin). It counts frames and bytes for each carrier (H1, H1+, H3 streams and H3 datagrams), upgrade outcomes with their retry waits and the handshake stages. A takeover no longer counts as an H3 drop, and an H1+ batch that fails midway counts the payload it already wrote.
-- **The connect and sdk pins move to `deaf708a12a7` and `e55ae743a9bb`.** Both pins sit on the fork mains. The connect pin drops a UDP or ICMP packet at once when the flow the send opened itself closes before handoff, instead of opening a second flow and dialing again, and retires a flow whose open fails instead of leaving it in the flow indexes. Where the other queues' floors take the whole shared pool, a send window now stops at its own floor instead of jumping to the whole pool. A keyed API call returns a nil-pointer error and a not-sent marker unchanged, with its idempotency key kept, instead of rewriting them. The sdk pin exposes the transport diagnostics the miner reports, retires the post-quantum session manager after its client stops so late handshake outcomes fold into the totals once, and keeps first counts when a manager registers again.
-- **The build is Go 1.27.5.** `go.mod`, the Dockerfile builder and the workflows move to Go 1.27.5.
-- **The `moved` figure says what it counts, and the lifetime totals say when they began.** `moved` is every byte on the provider's sockets, including forwarded and control traffic, so it is expected to be larger than billable. `urnet-tools status` prints lifetime moved on its `moved` row and, when the store recorded an exact start, the date the totals began. The snapshot reply carries that date as `traffic.lifetime_traffic_since`.
-
-- **A usage error names the missing flags** and prints the one usage line instead of every form of the command.
-
-- **Mainnet fleet runtime refusals say which runtime the chain runs and what to do next.** A missing authority document still names both flags. A document for another runtime names the document's runtime next to the chain's, then asks for the document for the chain's runtime without claiming one is published. When the document matches a runtime this build cannot consume, the message asks for a newer build and says a different document will not help. A document whose bytes, digest or fields are wrong stays a file problem.
-- **Trim breaks ties toward UDP-capable and dual-stack proxies.** When two running proxies tie on health, traffic and grade, trim sheds the one with fewer confirmed capabilities. A fresh UDP relay result and a confirmed IPv6 path count as one point each. Capability never overrides earnings or grade.
 
 ### CI
 
@@ -145,6 +217,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 ### Documentation
 
 - **The troubleshooting guide is rebuilt around symptoms.** `docs/Troubleshooting.md` opens with a symptom index and then groups the entries by area: install and service, exit codes, containers, login and auth, proxies, memory, CPU and disk, updates and restarts, and the extender. The exit code table is corrected: `remove-source` reports 83 for the lock, 75 belongs to the provider runtime as a planned restart or a rejected sign-in, and the one-shot proxy codes are listed per command.
+
 - **The Bittensor pages are corrected.** The Quick Start, Head Tier, Hotkey Delegation, Operations, Fleet, Claim Daemons and Glossary pages are checked against the code and the live chain: the wallet consent scope and command forms, the v2 claim daemon's threshold and timing, return-to-pool eligibility, the fleet runtime status lines, and the reviewed authority document a mainnet fleet write needs.
 
 ## [v2026.12.2-1114265350-sn] - 2026-12-02
