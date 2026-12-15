@@ -73,8 +73,9 @@ func TestLiveTransportsOmitsUnusedModes(t *testing.T) {
 }
 
 // The observations for H3, DNS and the DNS pump report oldest session, next
-// retry, last error and datagram drops; the H1 carriers omit fields the sdk
-// does not expose rather than reporting zeros.
+// retry, last error and datagram drops. This builder takes no H1 device
+// readings, so the H1 carriers carry only their counters and the live gauge
+// until applyLiveH1Observations layers the device observations on.
 func TestLiveTransportsReportsDiagnosticsJSON(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	modes := connect.TransportModeStatsSnapshot{
@@ -119,8 +120,8 @@ func TestLiveTransportsReportsDiagnosticsJSON(t *testing.T) {
 			}
 		}
 	}
-	// The sdk exposes neither H1 upgrade observations nor H1 connection ages,
-	// so those fields stay absent on the H1 carriers.
+	// No H1 device reading was supplied, so the H1 carriers carry no
+	// observation fields.
 	for _, kind := range []string{"h1_websocket", "h1_plus"} {
 		for _, field := range []string{"attempts", "failures", "last_error_class", "oldest_session_ms", "next_retry_ms"} {
 			if _, ok := got[kind][field]; ok {
@@ -167,51 +168,263 @@ func TestLiveTransportsOmitsUnusedModesJSON(t *testing.T) {
 	}
 }
 
-// The live H1 gauges are summed over the registered provider devices, reading
-// only the H1 carrier row from each device's packet stats.
-func TestLiveProviderH1ConnectionsSumDevices(t *testing.T) {
-	resetLiveProviderStatsForTest()
-	t.Cleanup(resetLiveProviderStatsForTest)
-	a := &fakeProviderPacketStats{webSocket: 2, h1Plus: 3}
-	b := &fakeProviderPacketStats{webSocket: 5, h1Plus: 7}
-	none := &fakeProviderPacketStats{noProvider: true}
-	stopA := registerLiveProviderStatsSource(a)
-	stopB := registerLiveProviderStatsSource(b)
-	stopNone := registerLiveProviderStatsSource(none)
-	t.Cleanup(stopA)
-	t.Cleanup(stopB)
-	t.Cleanup(stopNone)
-
-	ws, plus := liveProviderH1Connections()
-	if ws != 7 || plus != 10 {
-		t.Fatalf("h1 connections = %d/%d, want 7/10", ws, plus)
-	}
-	stopA()
-	ws, plus = liveProviderH1Connections()
-	if ws != 5 || plus != 7 {
-		t.Fatalf("after retire = %d/%d, want 5/7", ws, plus)
-	}
-}
-
+// fakeProviderPacketStats stands in for one slot's provider device. A closed
+// device reports empty diagnostics, as the SDK does once a slot stops.
 type fakeProviderPacketStats struct {
 	diagnostics *sdk.ProviderTransportDiagnostics
 	noProvider  bool
+	closed      bool
 	webSocket   int64
 	h1Plus      int64
 }
 
-func (f *fakeProviderPacketStats) GetProviderPacketStats() *sdk.PacketStats {
+func (f *fakeProviderPacketStats) GetProviderTransportDiagnostics() *sdk.ProviderTransportDiagnostics {
+	if f.closed {
+		return &sdk.ProviderTransportDiagnostics{}
+	}
+	if f.diagnostics != nil {
+		return f.diagnostics
+	}
 	if f.noProvider {
 		return nil
 	}
-	carriers := sdk.NewTransportPacketStatsList()
-	carriers.Add(&sdk.TransportPacketStats{
-		TransportType:              sdk.TransportTypeH1,
-		H1WebSocketConnectionCount: f.webSocket,
-		H1PlusConnectionCount:      f.h1Plus,
-	})
-	carriers.Add(&sdk.TransportPacketStats{TransportType: sdk.TransportTypeH3})
-	return &sdk.PacketStats{TransportStats: carriers}
+	return &sdk.ProviderTransportDiagnostics{H1Connections: &sdk.ProviderH1ConnectionSnapshot{WebSocketConnectionCount: f.webSocket, H1PlusConnectionCount: f.h1Plus}}
+}
+
+// A retry whose time has passed is not the next retry: another slot's future
+// retry still reports, and a snapshot with only past retries reports none.
+func TestLiveProviderH1RetryIgnoresPastRetry(t *testing.T) {
+	resetLiveProviderStatsForTest()
+	t.Cleanup(resetLiveProviderStatsForTest)
+	now := time.UnixMilli(1_800_000_000_000)
+	past := &fakeProviderPacketStats{diagnostics: &sdk.ProviderTransportDiagnostics{
+		H1Connections: &sdk.ProviderH1ConnectionSnapshot{WebSocketConnectionCount: 1, NextRetryUnixMilli: now.UnixMilli() - 2_500},
+	}}
+	future := &fakeProviderPacketStats{diagnostics: &sdk.ProviderTransportDiagnostics{
+		H1Connections: &sdk.ProviderH1ConnectionSnapshot{WebSocketConnectionCount: 1, H1PlusConnectionCount: 1, NextRetryUnixMilli: now.UnixMilli() + 42_000},
+	}}
+	stopPast := registerLiveProviderStatsSource(past)
+	stopFuture := registerLiveProviderStatsSource(future)
+	t.Cleanup(stopPast)
+	t.Cleanup(stopFuture)
+
+	tr := observedLiveTransports(now)
+	if tr.H1WebSocket.NextRetryMS == nil || *tr.H1WebSocket.NextRetryMS != 42_000 {
+		t.Fatalf("next retry = %v, want 42000 from the future slot", tr.H1WebSocket.NextRetryMS)
+	}
+	stopFuture()
+	tr = observedLiveTransports(now)
+	if tr.H1WebSocket.NextRetryMS != nil {
+		t.Fatalf("past-only retry reported as %d", *tr.H1WebSocket.NextRetryMS)
+	}
+}
+
+// H1 and H1+ share one dial retry loop, so only the websocket carrier reports
+// the retry time while H1+ still reports its own connection age.
+func TestLiveProviderH1PlusOmitsSharedNextRetry(t *testing.T) {
+	resetLiveProviderStatsForTest()
+	t.Cleanup(resetLiveProviderStatsForTest)
+	now := time.UnixMilli(1_800_000_000_000)
+	device := &fakeProviderPacketStats{diagnostics: &sdk.ProviderTransportDiagnostics{
+		H1Connections: &sdk.ProviderH1ConnectionSnapshot{
+			H1PlusConnectionCount: 1,
+			H1PlusOldestUnixMilli: now.UnixMilli() - 5_000,
+			NextRetryUnixMilli:    now.UnixMilli() + 3_000,
+		},
+	}}
+	stop := registerLiveProviderStatsSource(device)
+	t.Cleanup(stop)
+
+	tr := observedLiveTransports(now)
+	if tr.H1WebSocket.NextRetryMS == nil || *tr.H1WebSocket.NextRetryMS != 3_000 {
+		t.Fatalf("h1_websocket next retry = %v, want 3000", tr.H1WebSocket.NextRetryMS)
+	}
+	if tr.H1Plus.NextRetryMS != nil {
+		t.Fatalf("h1_plus reported the shared retry as %d", *tr.H1Plus.NextRetryMS)
+	}
+	if tr.H1Plus.OldestSessionMS == nil || *tr.H1Plus.OldestSessionMS != 5_000 {
+		t.Fatalf("h1_plus oldest session = %v, want 5000", tr.H1Plus.OldestSessionMS)
+	}
+}
+
+// The H1 carriers report their device observations in the traffic JSON, with
+// the shared retry left off h1_plus.
+func TestLiveTransportsReportsH1DiagnosticsJSON(t *testing.T) {
+	resetLiveProviderStatsForTest()
+	t.Cleanup(resetLiveProviderStatsForTest)
+	now := time.Unix(1_800_000_000, 0)
+	nowMilli := now.UnixMilli()
+	device := &fakeProviderPacketStats{diagnostics: &sdk.ProviderTransportDiagnostics{
+		H1Connections: &sdk.ProviderH1ConnectionSnapshot{
+			WebSocketConnectionCount: 2,
+			H1PlusConnectionCount:    1,
+			WebSocketOldestUnixMilli: nowMilli - 20_000,
+			H1PlusOldestUnixMilli:    nowMilli - 5_000,
+			NextRetryUnixMilli:       nowMilli + 3_000,
+		},
+		H1WebSocketUpgrade: &sdk.ProviderH1UpgradeObservation{Attempts: 7, Failures: 2, LastErrorClass: "timeout"},
+		H1PlusUpgrade:      &sdk.ProviderH1UpgradeObservation{Attempts: 3, Failures: 1, LastErrorClass: "io"},
+	}}
+	stop := registerLiveProviderStatsSource(device)
+	t.Cleanup(stop)
+
+	raw, err := json.Marshal(observedLiveTransports(now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	for kind, fields := range map[string]map[string]string{
+		"h1_websocket": {
+			"up": "2", "attempts": "7", "failures": "2", "last_error_class": `"timeout"`,
+			"oldest_session_ms": "20000", "next_retry_ms": "3000",
+		},
+		"h1_plus": {
+			"up": "1", "attempts": "3", "failures": "1", "last_error_class": `"io"`,
+			"oldest_session_ms": "5000",
+		},
+	} {
+		for field, want := range fields {
+			if value := string(got[kind][field]); value != want {
+				t.Fatalf("%s %s = %q, want %q: %s", kind, field, value, want, raw)
+			}
+		}
+	}
+	if _, ok := got["h1_plus"]["next_retry_ms"]; ok {
+		t.Fatalf("h1_plus reported the shared retry: %s", raw)
+	}
+}
+
+// A partial snapshot keeps the two H1 readings apart: a device that reports
+// only its connections reports no upgrade counters, and one that reports only
+// the upgrades reports no connection ages.
+func TestLiveProviderH1PartialSnapshotOmitsMissingFields(t *testing.T) {
+	resetLiveProviderStatsForTest()
+	t.Cleanup(resetLiveProviderStatsForTest)
+	now := time.UnixMilli(1_800_000_000_000)
+
+	connectionsOnly := &fakeProviderPacketStats{diagnostics: &sdk.ProviderTransportDiagnostics{
+		H1Connections: &sdk.ProviderH1ConnectionSnapshot{
+			WebSocketConnectionCount: 1,
+			WebSocketOldestUnixMilli: now.UnixMilli() - 12_000,
+			NextRetryUnixMilli:       now.UnixMilli() + 1_500,
+		},
+	}}
+	stopConnections := registerLiveProviderStatsSource(connectionsOnly)
+	tr := observedLiveTransports(now)
+	stopConnections()
+	if tr.H1WebSocket.Attempts != nil || tr.H1WebSocket.Failures != nil || tr.H1Plus.Attempts != nil || tr.H1Plus.Failures != nil {
+		t.Fatalf("upgrade counters invented without an observation: %+v %+v", tr.H1WebSocket, tr.H1Plus)
+	}
+	if tr.H1WebSocket.OldestSessionMS == nil || *tr.H1WebSocket.OldestSessionMS != 12_000 {
+		t.Fatalf("oldest session = %v, want 12000", tr.H1WebSocket.OldestSessionMS)
+	}
+	if tr.H1WebSocket.NextRetryMS == nil || *tr.H1WebSocket.NextRetryMS != 1_500 {
+		t.Fatalf("next retry = %v, want 1500", tr.H1WebSocket.NextRetryMS)
+	}
+
+	resetLiveProviderStatsForTest()
+	upgradesOnly := &fakeProviderPacketStats{diagnostics: &sdk.ProviderTransportDiagnostics{
+		H1WebSocketUpgrade: &sdk.ProviderH1UpgradeObservation{Attempts: 5, Failures: 1, LastErrorClass: "timeout"},
+	}}
+	stopUpgrades := registerLiveProviderStatsSource(upgradesOnly)
+	t.Cleanup(stopUpgrades)
+	tr = observedLiveTransports(now)
+	if tr.H1WebSocket.Attempts == nil || *tr.H1WebSocket.Attempts != 5 || tr.H1WebSocket.Failures == nil || *tr.H1WebSocket.Failures != 1 {
+		t.Fatalf("upgrade counters = %+v", tr.H1WebSocket)
+	}
+	if tr.H1WebSocket.LastErrorClass != "timeout" {
+		t.Fatalf("last error class = %q", tr.H1WebSocket.LastErrorClass)
+	}
+	if tr.H1WebSocket.OldestSessionMS != nil || tr.H1WebSocket.NextRetryMS != nil {
+		t.Fatalf("connection ages invented without a gauge: %+v", tr.H1WebSocket)
+	}
+	if tr.H1Plus.Attempts != nil || tr.H1Plus.Failures != nil {
+		t.Fatalf("h1_plus upgrade counters invented without an observation: %+v", tr.H1Plus)
+	}
+}
+
+// A stopped slot folds its H1 upgrade counts into the process-wide totals, so
+// the counters keep their value after the slot leaves, even when the device
+// has closed and reports nothing more.
+func TestLiveProviderH1UpgradesRetireWhenSlotStops(t *testing.T) {
+	resetLiveProviderStatsForTest()
+	t.Cleanup(resetLiveProviderStatsForTest)
+	now := time.UnixMilli(1_800_000_000_000)
+
+	first := &fakeProviderPacketStats{diagnostics: &sdk.ProviderTransportDiagnostics{
+		H1Connections:      &sdk.ProviderH1ConnectionSnapshot{WebSocketConnectionCount: 2},
+		H1WebSocketUpgrade: &sdk.ProviderH1UpgradeObservation{Attempts: 4, Failures: 1, LastErrorClass: "timeout"},
+		H1PlusUpgrade:      &sdk.ProviderH1UpgradeObservation{Attempts: 2, Failures: 1, LastErrorClass: "io"},
+	}}
+	stopFirst := registerLiveProviderStatsSource(first)
+	tr := observedLiveTransports(now)
+	if tr.H1WebSocket.Attempts == nil || *tr.H1WebSocket.Attempts != 4 || tr.H1Plus.Attempts == nil || *tr.H1Plus.Attempts != 2 {
+		t.Fatalf("live upgrade counters = %+v %+v", tr.H1WebSocket, tr.H1Plus)
+	}
+
+	// The slot stops: the device closes and reports nothing more.
+	first.closed = true
+	stopFirst()
+	stopFirst()
+
+	tr = observedLiveTransports(now)
+	if tr.H1WebSocket.Up != 0 {
+		t.Fatalf("stopped slot still counts connections: %+v", tr.H1WebSocket)
+	}
+	if tr.H1WebSocket.Attempts == nil || *tr.H1WebSocket.Attempts != 4 || *tr.H1WebSocket.Failures != 1 {
+		t.Fatalf("websocket upgrades dropped on stop: %+v", tr.H1WebSocket)
+	}
+	if tr.H1WebSocket.LastErrorClass != "timeout" {
+		t.Fatalf("websocket last error = %q, want timeout", tr.H1WebSocket.LastErrorClass)
+	}
+	if tr.H1Plus.Attempts == nil || *tr.H1Plus.Attempts != 2 || *tr.H1Plus.Failures != 1 || tr.H1Plus.LastErrorClass != "io" {
+		t.Fatalf("h1_plus upgrades dropped on stop: %+v", tr.H1Plus)
+	}
+
+	// A second slot adds to the retired totals instead of replacing them.
+	second := &fakeProviderPacketStats{diagnostics: &sdk.ProviderTransportDiagnostics{
+		H1WebSocketUpgrade: &sdk.ProviderH1UpgradeObservation{Attempts: 6, Failures: 2},
+	}}
+	stopSecond := registerLiveProviderStatsSource(second)
+	t.Cleanup(stopSecond)
+	tr = observedLiveTransports(now)
+	if *tr.H1WebSocket.Attempts != 10 || *tr.H1WebSocket.Failures != 3 {
+		t.Fatalf("websocket upgrades after the second slot = %d/%d, want 10/3", *tr.H1WebSocket.Attempts, *tr.H1WebSocket.Failures)
+	}
+	stopSecond()
+	tr = observedLiveTransports(now)
+	if *tr.H1WebSocket.Attempts != 10 || *tr.H1WebSocket.Failures != 3 || *tr.H1Plus.Attempts != 2 {
+		t.Fatalf("upgrade counters stepped back after every slot stopped: %+v %+v", tr.H1WebSocket, tr.H1Plus)
+	}
+}
+
+// With no slot device running the H1 carriers keep their zeros and omit the
+// per-device observation fields.
+func TestLiveProviderH1ZeroDevicesOmitsObservations(t *testing.T) {
+	resetLiveProviderStatsForTest()
+	t.Cleanup(resetLiveProviderStatsForTest)
+
+	raw, err := json.Marshal(observedLiveTransports(time.UnixMilli(1_800_000_000_000)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"h1_websocket", "h1_plus"} {
+		if _, ok := got[kind]; !ok {
+			t.Fatalf("%s missing with no device: %s", kind, raw)
+		}
+		for _, field := range []string{"attempts", "failures", "last_error_class", "oldest_session_ms", "next_retry_ms"} {
+			if _, ok := got[kind][field]; ok {
+				t.Fatalf("%s reported %s with no device: %s", kind, field, raw)
+			}
+		}
+	}
 }
 
 // The traffic reply carries the transports block beside the byte totals and
@@ -375,12 +588,51 @@ func TestProviderDiagnosticsH1AndPQE(t *testing.T) {
 	}
 }
 
-func (f *fakeProviderPacketStats) GetProviderTransportDiagnostics() *sdk.ProviderTransportDiagnostics {
-	if f.diagnostics != nil {
-		return f.diagnostics
+// An unstubbed buildMinerSnapshot reads the PQE and H1 diagnostics from the
+// registered device through the process-wide sources, with nothing stubbed.
+func TestBuildMinerSnapshotUnstubbedReadsDeviceDiagnostics(t *testing.T) {
+	t.Setenv("URNETWORK_STATE_DIR", t.TempDir())
+	resetControlRuntimeForTest()
+	t.Cleanup(resetControlRuntimeForTest)
+	resetLiveProviderStatsForTest()
+	t.Cleanup(resetLiveProviderStatsForTest)
+
+	curves := sdk.NewProviderPQECurveList()
+	curves.Add(&sdk.ProviderPQECurve{Curve: "X25519", Count: 5})
+	device := &fakeProviderPacketStats{diagnostics: &sdk.ProviderTransportDiagnostics{
+		H1Connections: &sdk.ProviderH1ConnectionSnapshot{WebSocketConnectionCount: 1},
+		PQE:           &sdk.ProviderPQECounts{ActivePQE: 2, Attempts: 3, Established: 2, Curves: curves},
+	}}
+	stop := registerLiveProviderStatsSource(device)
+
+	snap, err := buildMinerSnapshot()
+	if err != nil {
+		t.Fatalf("buildMinerSnapshot: %v", err)
 	}
-	if f.noProvider {
-		return nil
+	if snap.Version == "" {
+		t.Fatalf("snapshot has no version: %+v", snap)
 	}
-	return &sdk.ProviderTransportDiagnostics{H1Connections: &sdk.ProviderH1ConnectionSnapshot{WebSocketConnectionCount: f.webSocket, H1PlusConnectionCount: f.h1Plus}}
+	if snap.Sessions.PQE != 2 {
+		t.Fatalf("sessions = %+v", snap.Sessions)
+	}
+	h := snap.Sessions.Handshake
+	if h == nil || h.Attempts == nil || *h.Attempts != 3 || h.TLSOK == nil || *h.TLSOK != 2 || len(h.Curves) != 1 {
+		t.Fatalf("handshake = %+v", h)
+	}
+	for _, note := range snap.MinerNotes {
+		if strings.Contains(note, "handshake") {
+			t.Fatalf("a live device still carries the missing-source note: %q", note)
+		}
+	}
+
+	// With the device stopped the process has no source, and the snapshot says
+	// so instead of reporting a handshake.
+	stop()
+	snap, err = buildMinerSnapshot()
+	if err != nil {
+		t.Fatalf("buildMinerSnapshot after stop: %v", err)
+	}
+	if snap.Sessions.Handshake != nil || snap.Sessions.PQE != 0 {
+		t.Fatalf("sessions after stop = %+v", snap.Sessions)
+	}
 }

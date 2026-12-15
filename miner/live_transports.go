@@ -12,77 +12,192 @@ import (
 // (provider/node_snapshot.go, liveTransportsSample and observedLiveTransports)
 // onto the miner's control socket replies.
 //
-// H1 diagnostics are per device. PQE counts are process-wide in the SDK.
+// H1 connection gauges and ages are per device. The H1 upgrade counters sum
+// across the running devices and the slots that have stopped, so they never
+// step down when a slot retires. PQE counts are process-wide in the SDK.
 
 type liveProviderStatsSource interface {
-	GetProviderPacketStats() *sdk.PacketStats
 	GetProviderTransportDiagnostics() *sdk.ProviderTransportDiagnostics
+}
+
+// liveH1UpgradeCounts is one H1 carrier's upgrade attempts, failures and last
+// error class: one device's reading, or the process-wide retired total.
+type liveH1UpgradeCounts struct {
+	attempts       uint64
+	failures       uint64
+	lastErrorClass string
+}
+
+// add folds another reading into the counts. The lexically first non-empty
+// error class wins, so the sum does not depend on map iteration order.
+func (c *liveH1UpgradeCounts) add(other liveH1UpgradeCounts) {
+	c.attempts += other.attempts
+	c.failures += other.failures
+	if other.lastErrorClass != "" && (c.lastErrorClass == "" || other.lastErrorClass < c.lastErrorClass) {
+		c.lastErrorClass = other.lastErrorClass
+	}
+}
+
+// liveH1UpgradePair is both carriers' upgrade readings. The reported flags
+// separate "zero attempts" from "no observation", so a partial snapshot leaves
+// the field out instead of sending a zero.
+type liveH1UpgradePair struct {
+	webSocket         liveH1UpgradeCounts
+	h1Plus            liveH1UpgradeCounts
+	webSocketReported bool
+	h1PlusReported    bool
+}
+
+// liveProviderSource is one registered slot device and the highest upgrade
+// counts read from it. The last reading is kept so a device that has already
+// closed still contributes its final totals when it retires.
+type liveProviderSource struct {
+	src  liveProviderStatsSource
+	last liveH1UpgradePair
 }
 
 var liveProviderStats = struct {
 	mu      sync.Mutex
-	sources map[liveProviderStatsSource]struct{}
-}{sources: map[liveProviderStatsSource]struct{}{}}
+	sources map[liveProviderStatsSource]*liveProviderSource
+	retired liveH1UpgradePair
+}{sources: map[liveProviderStatsSource]*liveProviderSource{}}
 
 // registerLiveProviderStatsSource adds one slot's provider device to the live
-// H1 connection gauge and returns the teardown. Call it after the device close
-// has been deferred so the teardown runs before the device closes.
+// H1 gauges and upgrade counters and returns the teardown. Call it after the
+// device close has been deferred so the teardown runs while the device is
+// still live. A device registers once for its life; the teardown moves its
+// final upgrade counts into the process-wide retired totals so the counters
+// never step down when the slot stops.
 func registerLiveProviderStatsSource(src liveProviderStatsSource) (retire func()) {
 	if src == nil {
 		return func() {}
 	}
 	liveProviderStats.mu.Lock()
-	liveProviderStats.sources[src] = struct{}{}
+	if _, ok := liveProviderStats.sources[src]; !ok {
+		liveProviderStats.sources[src] = &liveProviderSource{src: src}
+	}
 	liveProviderStats.mu.Unlock()
 	var once sync.Once
 	return func() {
 		once.Do(func() {
+			final := readLiveH1Upgrades(src)
 			liveProviderStats.mu.Lock()
+			defer liveProviderStats.mu.Unlock()
+			entry, ok := liveProviderStats.sources[src]
+			if !ok {
+				return
+			}
 			delete(liveProviderStats.sources, src)
-			liveProviderStats.mu.Unlock()
+			retireLiveH1Upgrades(&liveProviderStats.retired, mergeLiveH1UpgradePair(entry.last, final))
 		})
 	}
 }
 
 func resetLiveProviderStatsForTest() {
 	liveProviderStats.mu.Lock()
-	liveProviderStats.sources = map[liveProviderStatsSource]struct{}{}
+	liveProviderStats.sources = map[liveProviderStatsSource]*liveProviderSource{}
+	liveProviderStats.retired = liveH1UpgradePair{}
 	liveProviderStats.mu.Unlock()
 }
 
-// liveProviderH1Connections sums the live H1 carrier gauges across the
-// registered provider devices. It reads each device's packet stats outside the
-// registry lock.
-func liveProviderH1Connections() (webSocket, h1Plus int64) {
+// snapshotLiveProviderStats copies the registered sources and the retired
+// totals so device readings happen outside the registry lock.
+func snapshotLiveProviderStats() (sources []*liveProviderSource, retired liveH1UpgradePair) {
 	liveProviderStats.mu.Lock()
-	sources := make([]liveProviderStatsSource, 0, len(liveProviderStats.sources))
-	for src := range liveProviderStats.sources {
-		sources = append(sources, src)
+	defer liveProviderStats.mu.Unlock()
+	sources = make([]*liveProviderSource, 0, len(liveProviderStats.sources))
+	for _, entry := range liveProviderStats.sources {
+		sources = append(sources, entry)
 	}
-	liveProviderStats.mu.Unlock()
-	for _, src := range sources {
-		ws, plus := providerH1Connections(src)
-		webSocket += ws
-		h1Plus += plus
-	}
-	return webSocket, h1Plus
+	return sources, liveProviderStats.retired
 }
 
-// providerH1Connections reads the H1 carrier row from one device's provider
-// packet stats.
-func providerH1Connections(src liveProviderStatsSource) (webSocket, h1Plus int64) {
-	stats := src.GetProviderPacketStats()
-	if stats == nil || stats.TransportStats == nil {
-		return 0, 0
+// readLiveH1Upgrades reads both carriers' upgrade observations from one device.
+func readLiveH1Upgrades(src liveProviderStatsSource) liveH1UpgradePair {
+	if src == nil {
+		return liveH1UpgradePair{}
 	}
-	for i := 0; i < stats.TransportStats.Len(); i += 1 {
-		carrier := stats.TransportStats.Get(i)
-		if carrier == nil || carrier.TransportType != sdk.TransportTypeH1 {
+	return liveH1UpgradesFromDiagnostics(src.GetProviderTransportDiagnostics())
+}
+
+// liveH1UpgradesFromDiagnostics copies the two upgrade observations out of one
+// device's diagnostics.
+func liveH1UpgradesFromDiagnostics(d *sdk.ProviderTransportDiagnostics) liveH1UpgradePair {
+	if d == nil {
+		return liveH1UpgradePair{}
+	}
+	var out liveH1UpgradePair
+	if h := d.H1WebSocketUpgrade; h != nil {
+		out.webSocketReported = true
+		out.webSocket = liveH1UpgradeCounts{
+			attempts:       uint64(max(h.Attempts, 0)),
+			failures:       uint64(max(h.Failures, 0)),
+			lastErrorClass: h.LastErrorClass,
+		}
+	}
+	if h := d.H1PlusUpgrade; h != nil {
+		out.h1PlusReported = true
+		out.h1Plus = liveH1UpgradeCounts{
+			attempts:       uint64(max(h.Attempts, 0)),
+			failures:       uint64(max(h.Failures, 0)),
+			lastErrorClass: h.LastErrorClass,
+		}
+	}
+	return out
+}
+
+// mergeLiveH1UpgradePair keeps the highest counts of two readings of one
+// device. The freshest non-empty error class wins.
+func mergeLiveH1UpgradePair(older, newer liveH1UpgradePair) liveH1UpgradePair {
+	out := older
+	if newer.webSocketReported {
+		out.webSocket = mergeLiveH1UpgradeCounts(older.webSocket, newer.webSocket)
+		out.webSocketReported = true
+	}
+	if newer.h1PlusReported {
+		out.h1Plus = mergeLiveH1UpgradeCounts(older.h1Plus, newer.h1Plus)
+		out.h1PlusReported = true
+	}
+	return out
+}
+
+func mergeLiveH1UpgradeCounts(older, newer liveH1UpgradeCounts) liveH1UpgradeCounts {
+	out := liveH1UpgradeCounts{
+		attempts:       max(older.attempts, newer.attempts),
+		failures:       max(older.failures, newer.failures),
+		lastErrorClass: older.lastErrorClass,
+	}
+	if newer.lastErrorClass != "" {
+		out.lastErrorClass = newer.lastErrorClass
+	}
+	return out
+}
+
+// retireLiveH1Upgrades folds a departed device's readings into the
+// process-wide totals.
+func retireLiveH1Upgrades(retired *liveH1UpgradePair, pair liveH1UpgradePair) {
+	if pair.webSocketReported {
+		retired.webSocket.add(pair.webSocket)
+		retired.webSocketReported = true
+	}
+	if pair.h1PlusReported {
+		retired.h1Plus.add(pair.h1Plus)
+		retired.h1PlusReported = true
+	}
+}
+
+// rememberLiveProviderH1Upgrades keeps the highest upgrade reading seen from
+// each device, so its retirement still has the totals when the device stops
+// reporting before it closes.
+func rememberLiveProviderH1Upgrades(sources []*liveProviderSource, reads []liveH1UpgradePair) {
+	liveProviderStats.mu.Lock()
+	defer liveProviderStats.mu.Unlock()
+	for i, entry := range sources {
+		if !reads[i].webSocketReported && !reads[i].h1PlusReported {
 			continue
 		}
-		return carrier.H1WebSocketConnectionCount, carrier.H1PlusConnectionCount
+		entry.last = mergeLiveH1UpgradePair(entry.last, reads[i])
 	}
-	return 0, 0
 }
 
 // liveTransportsSample copies the mode counters and the live H1 gauge into the
@@ -181,75 +296,119 @@ func observedLiveTransportsFrom(
 
 // liveDeviceDiagnostics reads all slot devices without holding the registry lock.
 func liveDeviceDiagnostics() []*sdk.ProviderTransportDiagnostics {
-	liveProviderStats.mu.Lock()
-	sources := make([]liveProviderStatsSource, 0, len(liveProviderStats.sources))
-	for src := range liveProviderStats.sources {
-		sources = append(sources, src)
-	}
-	liveProviderStats.mu.Unlock()
+	sources, _ := snapshotLiveProviderStats()
 	out := make([]*sdk.ProviderTransportDiagnostics, 0, len(sources))
-	for _, src := range sources {
-		if d := src.GetProviderTransportDiagnostics(); d != nil {
+	for _, entry := range sources {
+		if d := entry.src.GetProviderTransportDiagnostics(); d != nil {
 			out = append(out, d)
 		}
 	}
 	return out
 }
 
+// liveH1Observations is the H1 carrier readings gathered from every registered
+// device plus the retired upgrade totals. The connection gauges and the two
+// upgrade observations carry their own flags, so a snapshot that reports one
+// and not the other leaves the missing fields out instead of sending zeros.
+type liveH1Observations struct {
+	connections      bool
+	webSocketUpgrade bool
+	h1PlusUpgrade    bool
+	conns            connect.H1ConnectionStatsSnapshot
+	webSocketOldest  time.Time
+	h1PlusOldest     time.Time
+	nextRetry        time.Time
+	webSocket        liveH1UpgradeCounts
+	h1Plus           liveH1UpgradeCounts
+}
+
+// applyLiveH1Observations layers the connection ages, the shared retry time and
+// the upgrade counters onto the two H1 carriers of the block.
+func applyLiveH1Observations(out *liveTransports, now time.Time, obs liveH1Observations) {
+	if out == nil || out.H1WebSocket == nil || out.H1Plus == nil {
+		return
+	}
+	if obs.connections {
+		// H1 and H1+ share one dial retry loop, so the retry time is reported
+		// on the websocket carrier only, as the 3.23-fix provider does.
+		out.H1WebSocket.observe(now, obs.webSocketOldest, obs.nextRetry, "")
+		out.H1Plus.observe(now, obs.h1PlusOldest, time.Time{}, "")
+	}
+	if obs.webSocketUpgrade {
+		out.H1WebSocket.Attempts = new(obs.webSocket.attempts)
+		out.H1WebSocket.Failures = new(obs.webSocket.failures)
+		out.H1WebSocket.LastErrorClass = obs.webSocket.lastErrorClass
+	}
+	if obs.h1PlusUpgrade {
+		out.H1Plus.Attempts = new(obs.h1Plus.attempts)
+		out.H1Plus.Failures = new(obs.h1Plus.failures)
+		out.H1Plus.LastErrorClass = obs.h1Plus.lastErrorClass
+	}
+}
+
+// unixMilliTime converts a millisecond timestamp, with zero unset.
+func unixMilliTime(ms int64) time.Time {
+	if ms == 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(ms)
+}
+
 func observedLiveTransports(now time.Time) *liveTransports {
-	var c connect.H1ConnectionStatsSnapshot
-	var wsAttempts, wsFailures, plusAttempts, plusFailures uint64
-	var wsError, plusError string
+	sources, retired := snapshotLiveProviderStats()
+	obs := liveH1Observations{
+		webSocketUpgrade: retired.webSocketReported,
+		h1PlusUpgrade:    retired.h1PlusReported,
+		webSocket:        retired.webSocket,
+		h1Plus:           retired.h1Plus,
+	}
+	reads := make([]liveH1UpgradePair, len(sources))
+	nowMilli := now.UnixMilli()
 	var wsOld, plusOld, retry int64
-	var available bool
 	earliest := func(a, b int64) int64 {
 		if b != 0 && (a == 0 || b < a) {
 			return b
 		}
 		return a
 	}
-	for _, d := range liveDeviceDiagnostics() {
+	for i, entry := range sources {
+		d := entry.src.GetProviderTransportDiagnostics()
+		if d == nil {
+			continue
+		}
 		if h := d.H1Connections; h != nil {
-			available = true
-			c.WebSocketConnectionCount += h.WebSocketConnectionCount
-			c.H1PlusConnectionCount += h.H1PlusConnectionCount
+			obs.connections = true
+			obs.conns.WebSocketConnectionCount += h.WebSocketConnectionCount
+			obs.conns.H1PlusConnectionCount += h.H1PlusConnectionCount
 			if h.WebSocketConnectionCount > 0 {
 				wsOld = earliest(wsOld, h.WebSocketOldestUnixMilli)
 			}
 			if h.H1PlusConnectionCount > 0 {
 				plusOld = earliest(plusOld, h.H1PlusOldestUnixMilli)
 			}
-			retry = earliest(retry, h.NextRetryUnixMilli)
-		}
-		if h := d.H1WebSocketUpgrade; h != nil {
-			wsAttempts += uint64(max(h.Attempts, 0))
-			wsFailures += uint64(max(h.Failures, 0))
-			if h.LastErrorClass != "" && (wsError == "" || h.LastErrorClass < wsError) {
-				wsError = h.LastErrorClass
+			// A retry whose time has passed is not reported: another slot's
+			// future retry is the next one the provider will dial.
+			if h.NextRetryUnixMilli > nowMilli {
+				retry = earliest(retry, h.NextRetryUnixMilli)
 			}
 		}
-		if h := d.H1PlusUpgrade; h != nil {
-			plusAttempts += uint64(max(h.Attempts, 0))
-			plusFailures += uint64(max(h.Failures, 0))
-			if h.LastErrorClass != "" && (plusError == "" || h.LastErrorClass < plusError) {
-				plusError = h.LastErrorClass
-			}
+		reads[i] = liveH1UpgradesFromDiagnostics(d)
+		if reads[i].webSocketReported {
+			obs.webSocketUpgrade = true
+			obs.webSocket.add(reads[i].webSocket)
+		}
+		if reads[i].h1PlusReported {
+			obs.h1PlusUpgrade = true
+			obs.h1Plus.add(reads[i].h1Plus)
 		}
 	}
+	rememberLiveProviderH1Upgrades(sources, reads)
+	obs.webSocketOldest = unixMilliTime(wsOld)
+	obs.h1PlusOldest = unixMilliTime(plusOld)
+	obs.nextRetry = unixMilliTime(retry)
 	h3, dns, pump := connect.H3TransportObservations()
-	out := observedLiveTransportsFrom(now, connect.TransportModeStats(), c, h3, dns, pump, connect.H3DatagramCounters())
-	if available {
-		out.H1WebSocket.Attempts, out.H1WebSocket.Failures = &wsAttempts, &wsFailures
-		out.H1Plus.Attempts, out.H1Plus.Failures = &plusAttempts, &plusFailures
-		asTime := func(ms int64) time.Time {
-			if ms == 0 {
-				return time.Time{}
-			}
-			return time.UnixMilli(ms)
-		}
-		out.H1WebSocket.observe(now, asTime(wsOld), asTime(retry), wsError)
-		out.H1Plus.observe(now, asTime(plusOld), asTime(retry), plusError)
-	}
+	out := observedLiveTransportsFrom(now, connect.TransportModeStats(), obs.conns, h3, dns, pump, connect.H3DatagramCounters())
+	applyLiveH1Observations(out, now, obs)
 	return out
 }
 
