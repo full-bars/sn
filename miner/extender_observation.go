@@ -1,6 +1,7 @@
 package miner
 
 import (
+	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -38,6 +39,55 @@ func setProviderExtenderObservation(listener *providerExtenderStatusListener, ob
 	extenderObservationState = observation
 	extenderDetailState = detail
 	extenderObservationKnown = true
+	noteExtenderListenLocked(observation, time.Now())
+}
+
+// extenderBlockedAfter is how long the extender must stay unable to bind
+// before the main health verdict says so. A shorter block is usually a restart
+// race.
+const extenderBlockedAfter = 15 * time.Minute
+
+// extenderListenFailedSince is when the enabled extender first failed to bind
+// and has not bound since. Zero while it listens or is off. Guarded by
+// extenderObservationLock.
+var extenderListenFailedSince time.Time
+
+// noteExtenderListenLocked keeps extenderListenFailedSince in step with the
+// published reading: it starts on the first failed reading of an enabled
+// extender and ends on any reading that listens or is off.
+func noteExtenderListenLocked(observation providerExtenderObservation, now time.Time) {
+	if observation.Known && observation.Enabled && observation.ListenFailed && !observation.Listening {
+		if extenderListenFailedSince.IsZero() {
+			extenderListenFailedSince = now
+		}
+		return
+	}
+	extenderListenFailedSince = time.Time{}
+}
+
+// providerExtenderBlockedClause is the clause the main health verdict gets when
+// the extender is on and its port (tcp 443) has stayed unbound for more than 15
+// minutes, for example "Extender not listed: tcp 443 could not be bound for
+// 1h20m." It is empty otherwise, and always empty while the extender is off.
+func providerExtenderBlockedClause(now time.Time) string {
+	extenderObservationLock.Lock()
+	since := extenderListenFailedSince
+	known := extenderObservationKnown
+	state := extenderObservationState
+	extenderObservationLock.Unlock()
+	if !known || !state.Enabled || since.IsZero() || state.Listening {
+		return ""
+	}
+	blocked := now.Sub(since)
+	if blocked <= extenderBlockedAfter {
+		return ""
+	}
+	minutes := int(blocked.Round(time.Minute) / time.Minute)
+	span := fmt.Sprintf("%dm", minutes)
+	if minutes >= 60 {
+		span = fmt.Sprintf("%dh%02dm", minutes/60, minutes%60)
+	}
+	return fmt.Sprintf("Extender not listed: tcp 443 could not be bound for %s.", span)
 }
 
 // retireProviderExtenderObservation stops this listener from publishing and
@@ -51,6 +101,7 @@ func retireProviderExtenderObservation(listener *providerExtenderStatusListener)
 	}
 	if extenderObservationKnown && extenderObservationListener == listener {
 		extenderObservationKnown = false
+		extenderListenFailedSince = time.Time{}
 		extenderObservationListener = nil
 		extenderObservationState = providerExtenderObservation{}
 		extenderDetailState = providerExtenderDetail{}
@@ -72,6 +123,7 @@ func clearProviderExtenderObservation(listener *providerExtenderStatusListener) 
 		return
 	}
 	extenderObservationKnown = false
+	extenderListenFailedSince = time.Time{}
 	extenderObservationListener = nil
 	extenderObservationState = providerExtenderObservation{}
 	extenderDetailState = providerExtenderDetail{}
@@ -96,6 +148,7 @@ func resetProviderExtenderObservation() {
 	extenderObservationLock.Lock()
 	defer extenderObservationLock.Unlock()
 	extenderObservationKnown = false
+	extenderListenFailedSince = time.Time{}
 	extenderObservationListener = nil
 	extenderObservationState = providerExtenderObservation{}
 	extenderDetailState = providerExtenderDetail{}

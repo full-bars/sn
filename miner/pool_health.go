@@ -727,7 +727,13 @@ func (r proxyPoolHealthReading) scopeSentence() string {
 // log carries the pool verdict beside the per-member report.
 func logProxyPoolHealth(r proxyPoolHealthReading) {
 	tlog("%s\n", proxyPoolHealthLine(r))
-	tlog("%s\n", proxyPoolVerdictSentence(r))
+	sentence := proxyPoolVerdictSentence(r)
+	// A tcp 443 that stays unbound keeps this host out of the extender list,
+	// which the proxy counts above never show.
+	if clause := providerExtenderBlockedClause(time.Now()); clause != "" {
+		sentence += " " + clause
+	}
+	tlog("%s\n", sentence)
 }
 
 // writeProxyPoolHealthMetrics emits the two facts the urnet_proxy_pool_size

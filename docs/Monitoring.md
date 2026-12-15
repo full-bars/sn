@@ -285,6 +285,8 @@ A pool where every admitted member is on such a hold reads `held` and not
 `starting up` or `down`. The `[profit]` line gives `reason=held` when no proxy is
 up and members are held, where it gave `no_proxies`.
 
+With the extender on and tcp 443 unbound for more than 15 minutes, the `Verdict` line ends with a clause such as `Extender not listed: tcp 443 could not be bound for 1h20m.` It leaves when the extender listens again and never appears while the extender is off.
+
 ## Proxy capability scan
 
 `urnet-tools proxy scan` starts a bounded UDP and IPv6 refresh on one provider. The miner logs `🔍 [proxy][scan] started:` with the candidate and worker counts, then a completion line with the reason, checked count, total and duration. Reasons are complete, deadline, deferred, partial, cancelled and panic. Two reasons end the request before a scan runs, so they write no completion line: `error`, when the proxy state or the proxy URL source cannot be read, and `disabled`, when both probe switches are off. The command reports both, and both appear in `proxies.scan.reason`.
