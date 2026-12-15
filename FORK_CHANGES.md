@@ -10,7 +10,67 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 **Fork Based On**: urfoundation/sn (connect v2026: H3/QUIC transport + IPv6 dual-stack)
 **Repository**: github.com/full-bars/sn
 **Binary Versioning**: `v<YYYY.M.D>-<build>-sn` for current fork releases; earlier releases used `-meso`.
-**Latest published release**: v2026.12.2-1114265350-sn (see [releases/v2026.12.2-1114265350-sn.md](releases/v2026.12.2-1114265350-sn.md))
+**Latest published release**: v2026.12.11-1122121040-sn (see [releases/v2026.12.11-1122121040-sn.md](releases/v2026.12.11-1122121040-sn.md))
+
+---
+
+## Top pages, transport diagnostics and readable graphs
+
+**Purpose**: An operator could not see which carrier carried the traffic or why it failed, and burst traffic flattened the overview graphs. `urnet-tools top` gains pages and a per-kind transport block from the miner, and the graphs draw a mirrored cube-root trace.
+
+**Files changed**: `miner/live_transports.go`, `miner/control_report.go`, `miner/control_report_miner.go`, `internal/urnettools/top_pages.go`, `internal/urnettools/top_page_transports.go`, `internal/urnettools/top_transport_details.go`, `internal/urnettools/top_transport_history.go`, `internal/urnettools/transport_shares.go`, `internal/urnettools/top_page_bytes.go`, `internal/urnettools/top_page_remote.go`, `internal/urnettools/top_page_direction.go`, `internal/urnettools/top_page_family.go`, `internal/urnettools/top_remote_graph.go`, `internal/tui/graph_trace.go`, `internal/urnettools/logo.go`, `internal/urnettools/top_logo.go`, `internal/urnettools/top_clipboard.go`.
+
+**Behavior**:
+- **Pages.** The strip lists `[1 Overview] [2 Remote] [3 Billable] [4 Total] [5 Transports] [6 IPv4 / IPv6] [7 Bytes]`. `]` and `[`, `PageDown` and `PageUp`, a number key, or a strip click switches pages. `p` hides the strip, `b` opens Bytes, `r` folds the Remote chart into page 1 when the graph band has thirteen rows to spare, and `s` splits the family page. A page stays out of the strip until the provider reports its block.
+- **Transport diagnostics.** The control `traffic` reply carries a per-kind block from `live_transports.go`: H1, H1+, H3, DNS and DNS pump byte and frame counters, live connection counts, upgrade attempts and failures, last error, oldest session, next retry, and H3 datagram drops, each as reported. H1 splits into `h1_websocket` and `h1_plus` and is always present. H1+ carries no `next_retry_ms`, because both H1 carriers share one dial retry loop. H1 connection counts and upgrade outcomes sum across slots, upgrade totals keep their value when a slot stops, oldest session and next retry take the earliest time across slots, and a retry already due is left out. A reply with no `transports` block clears the stored readings, so the page shows `no transport data yet` again.
+- **Handshake block.** The snapshot `sessions.handshake` block carries process-wide handshake stages and TLS curves while a provider device runs. The sdk pin exposes the diagnostics accessor the miner reads, retires the post-quantum session manager after its client stops so late outcomes fold in once, and keeps first counts on re-registration.
+- **Graphs.** Throughput graphs draw as a mirrored cube-root trace with a peak marker, and the axis holds while the peak stays high. `w` and `W` step fixed scales of 10s, 1m, 5m and 15m, saved as `graph.window`. A young window grows from the right with a collecting caption. The live zoom is `z` and `Z`.
+- **Effective H3 mode.** The snapshot carries `h3_mode` with the setting in force, persisted key and environment defaults included. The Now title names it when it is not `direct`, and the Transports caption names it when reported.
+- **Logo, copy, lingering, resets.** A splash, a watermark on empty pages, and an About window on `A` draw the logo. `--no-logo`, `URNET_NO_LOGO=1`, and `ui.logo = off` turn it off. `c` copies through a local tool, OSC 52, or the state-dir copy file. The lingering banner and its `L` fix are in the top guide. Menu reset rows send `reset_lifetime_traffic` and `reset_unique_clients` after an uppercase `R`.
+
+---
+
+## Memory shed, per-proxy series limit and scrape cache
+
+**Purpose**: A host under memory pressure had no automatic cap source of its own, and a large proxy pool exported tens of thousands of per-proxy metric lines at every scrape.
+
+**Files changed**: `miner/mem_shed.go`, `miner/metrics_proxy_series.go`, `miner/metrics_cache.go`, `miner/metrics_provider.go`, `miner/metrics_traffic.go`, `miner/control_live_value.go`, `miner/control_socket.go`, `miner/control_state.go`, `miner/pressure_monitor.go`, `internal/urnettools/control_client.go`, `internal/urnettools/restore_delegate.go`, `docs/Configuration.md`, `docs/Monitoring.md`.
+
+**Behavior**:
+- **Memory shed.** `mem_shed` watches live heap and host memory pressure and lowers a running-proxy cap in steps, never below 50 proxies and never more than 30 percent of the starting pool in a day. `shadow` is the default and only logs `[proxy][memshed]` lines. `on` binds through the same cap path as the OOM and thrash caps. `off` disables the shed as a stored value. Setting or clearing the key triggers a proxy reload. Entering `on` discards the shadow virtual cap. The shed pauses only during a recent thrash escalation, not for the whole thrash cap hold.
+- **Series limit.** Only the top 200 proxies by decayed billable bytes get per-proxy series by default. Membership is sticky, totals count every proxy, and zero client and session-age gauges are left out. `urnet-tools set metrics-proxy-series <count|all>` changes the limit, and 0 clears the members at once. The zero-earner gauge counts proxies with no billable bytes in the last 24 hours.
+- **Scrape cache.** One rendered scrape is reused for 15 seconds and concurrent scrapes wait for it. `urnet-tools set metrics-cache-seconds <0-3600>` changes the time, and 0 turns the cache off and clears the stored body, so re-enabling does not serve the older render again.
+- **Keys persist.** The three keys are accepted by the control socket, read the loaded control state before the in-process overrides, and appear in `set` help.
+
+---
+
+## Operator actions feed in top Events
+
+**Purpose**: Events in `urnet-tools top` came from snapshot diffs, so a trim, a setting change, or a shutdown request the node logged never appeared in the panel.
+
+**Files changed**: `miner/operator_feed.go`, `miner/control_socket.go`, `miner/control_state.go`, `miner/control_report.go`, `miner/control_report_miner.go`, `internal/urnettools/snapshot.go`, `internal/urnettools/top_model.go`.
+
+**Behavior**:
+- **Feed.** The miner keeps the newest 64 operator actions in memory, and a snapshot carries the newest 20. Top shows each entry once. A restarted provider starts its numbering again.
+- **Secrets stay out.** A setting value appears only when it is a short plain token. A refused change whose value is not a short token stores the fixed reason `the value was refused` in the feed, while the caller still gets the full error.
+- **Save before publish.** A control `set` saves a candidate envelope first and publishes the value to live readers only after the write succeeds, so a failed save never acts as live.
+- **Provider switch.** Switching providers in top resets the action watermark, so switching back does not skip recent actions.
+
+---
+
+## Pins, toolchain and small fixes since the Dec 11 tag
+
+**Purpose**: Track the final connect and sdk pins and the Go move for the next tag, plus the small fixes that landed with them.
+
+**Files changed**: `go.mod`, `go.sum`, `scripts/mainnet-release-build/sources.go`, `evmrpc/runtime_read.go`, `evmrpc/runtime_transport.go`, `miner/run.go`, `miner/cli_front.go`, `miner/cli_owner_unix.go`, `miner/cli_owner_windows.go`, `miner/cli_owner_other.go`, `miner/proxy_udp_check.go`, `miner/proxy_manager_trim.go`, `miner/metrics_persist.go`.
+
+**Behavior**:
+- **Pins.** Connect moves from `81e5cf8b596c` at the Dec 11 tag to `deaf708a12a7`, and sdk from `ff97b1a1bd57` to `e55ae743a9bb`. Both pins sit on the fork mains. The connect pin drops a UDP or ICMP packet at once when the flow the send opened itself closes before handoff, retires a flow whose open fails, stops a send window at its floor where the other queues' floors take the whole pool, and returns a nil-pointer error and a not-sent marker from a keyed API call unchanged with the idempotency key kept.
+- **Toolchain.** The build is Go 1.27.5 in `go.mod`, the Dockerfile builder, and the workflows.
+- **State folder hint.** A startup refusal for a state folder another user owns, or other users can change, names the folder and prints the fix command on stderr. The command is a mode change for a folder the provider user owns and an ownership change for one another user owns. The miner command line prints the same ownership command in that case.
+- **Runtime reads.** A chain websocket close under a runtime read now wakes the orphaned waiter, so the read ends with the close error and retries instead of waiting out the attempt time.
+- **Trim capability score.** The UDP point needs a completed check fresh within the UDP TTL. The IPv6 point reads the v6 pin ledger verdict for the identity, not the display-only entry field.
+- **Saved counters.** Unsaved bytes of a retired proxy stay in the exported totals until the next save, consumed pending entries are dropped, an older build does not overwrite a store a newer build wrote, a catch-up with no state directory returns without an error, and the final lock wait is bounded by elapsed time against the 250 ms wait.
 
 ---
 
@@ -25,7 +85,7 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 **Behavior**:
 - **Breathing pulse.** In `pulse` mode (default), busy up cells breathe in brightness. Higher buckets pulse faster and deeper, while each proxy keeps its own phase. Idle and non-up cells stay still. Grouped or packed cells use the group's highest bucket and its first member's phase.
 - **Onset flash and strobe guard.** An up proxy flashes white for 350 ms when it goes from idle to active or jumps by at least three buckets, subject to a two-second per-proxy cooldown. If more than a quarter of visible up cells would flash in one frame, all flashes are skipped for that frame.
-- **Settings and themes.** The `m` menu adds `Dot motion` (`proxy.motion` in `top.conf`: `off`, `flash`, `pulse`, default `pulse`). `off` produces byte-identical rendering. `mono` and `ASCII` use bold and dim for breathing and reverse video for flashes. `Sonar` keeps its radar sweep.
+- **Settings and themes.** The `m` menu adds `Dot motion` (`proxy.motion` in `top.conf`: `off`, `flash`, `pulse`, default `pulse`). `off` produces byte-identical rendering. `mono` and `ASCII` use bold and dim for breathing and reverse video for flashes. `Sonar` draws a rotating radar sweep with afterglow. While a capability scan runs, the panel draws the Sonar scan view with `scanning <done>/<total>` progress in place of the chosen style, and the chosen style returns when the scan ends.
 - **Shared redraw ticker.** One 150 ms ticker in `top_run.go` serves both Sonar and heatmap motion. It stops when neither Sonar nor active motion needs a redraw.
 
 **How to Identify in New Upstream**: Search for `proxyMotionLevel`, `applyProxyMotionStyle`, `wantMotionTick` and `proxy.motion`.
@@ -78,6 +138,7 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 - **Running, socket silent.** The message is "provider is running, but its control socket <path> does not answer. Restart the provider to rebind it". A same-user provider counts as running when its state directory is the socket's directory, or when it reports no state directory. The provider also binds the socket again within about 30 seconds, so a wait can be enough.
 - **Not running.** The message is "provider is not running (control socket <path> unavailable)".
 - **Where it shows.** `urnet-tools status` prints the running-case message under its normal output. Other commands return it as their error.
+- **Windows network-down counts as unavailable.** A dial that answers Winsock 10050 (`WSAENETDOWN`) takes the same unavailable path as a missing socket, in the settings queue fallback and in `diag`, and a classified hint error stays unavailable on the second check.
 - **Other errors keep their text.** A permission error or a timeout is returned unchanged.
 
 ---
