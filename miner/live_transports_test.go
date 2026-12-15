@@ -432,6 +432,11 @@ func TestLiveProviderH1ZeroDevicesOmitsObservations(t *testing.T) {
 func TestLiveTrafficTransportsJSONIsAdditive(t *testing.T) {
 	resetLiveProviderStatsForTest()
 	t.Cleanup(resetLiveProviderStatsForTest)
+	// The reply's totals include every proxy this process has retired, so the
+	// process-wide counter store carries whatever an earlier test left there.
+	// Read from an empty one, or the exact figures below are only right when
+	// this test happens to run first.
+	swapMetricsCounterStore(t, t.TempDir()+"/counters.json")
 	stop := registerLiveProviderStatsSource(&fakeProviderPacketStats{webSocket: 2, h1Plus: 3})
 	t.Cleanup(stop)
 
