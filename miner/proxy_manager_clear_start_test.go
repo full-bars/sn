@@ -2,6 +2,7 @@ package miner
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -102,7 +103,18 @@ func TestClearAndStartupNeverLeaveAMixedState(t *testing.T) {
 		var startErr, clearErr error
 		wg.Add(2)
 		go func() { defer wg.Done(); _, _, startErr = m.start(context.Background()) }()
-		go func() { defer wg.Done(); clearErr = clearProxyStores() }()
+		// clear gives up after about half a second while start holds the lock and
+		// asks the operator to try again. A slow race run can take longer, so
+		// do what the operator does. Any other error still fails the test.
+		go func() {
+			defer wg.Done()
+			for {
+				if clearErr = clearProxyStores(); !errors.Is(clearErr, errProxyLockHeld) {
+					return
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+		}()
 		wg.Wait()
 		if startErr != nil || clearErr != nil {
 			t.Fatalf("start=%v clear=%v", startErr, clearErr)
