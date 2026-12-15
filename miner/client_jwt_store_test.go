@@ -90,6 +90,7 @@ func TestClientJWTStorePruneStaleEntries(t *testing.T) {
 	}
 
 	reloaded := newClientJWTStore(path)
+	reloaded.configured = map[string]struct{}{}
 	if _, ok := reloaded.Get("stale-proxy"); ok {
 		t.Error("expected stale entry to be pruned on load")
 	}
@@ -120,6 +121,7 @@ func TestClientJWTStorePruneSurvivesLaterFlush(t *testing.T) {
 	// Reload: loadLocked prunes stale-proxy from this instance's in-memory
 	// map, but the on-disk file still has it (loadLocked never writes).
 	reloaded := newClientJWTStore(path)
+	reloaded.configured = map[string]struct{}{}
 	if _, ok := reloaded.Get("stale-proxy"); ok {
 		t.Fatal("expected stale entry to be pruned on load")
 	}

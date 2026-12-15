@@ -484,6 +484,16 @@ func (m *proxyManager) desiredWith(importLegacy, liveApply, strictURL bool) (lau
 	}
 	sortProxySettingsByKey(all)
 
+	// Tell the saved-login store which identities are still configured, so an
+	// old login of a configured proxy is never pruned and can be renewed with
+	// its client_id. This is the full set, before the trim cap and the give-up
+	// backoff take proxies out of the launch, because a parked, held or trimmed
+	// proxy is still configured. With proxy_url.json unreadable the set lacks
+	// every URL-sourced proxy, so it is not recorded and nothing new is pruned.
+	if urlErr == nil {
+		loadGlobalClientJWTStore().SetConfigured(proxySettingsStoreKeys(all))
+	}
+
 	// Record the trim decision the snapshot reports, from the full desired set:
 	// every configured proxy counts, including one a launch-time hold keeps
 	// back this cycle. Only the start path records it (importLegacy): that is

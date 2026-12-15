@@ -503,6 +503,9 @@ func provideClientJWT(ctx context.Context, cfg clientJWTProvideConfig) (byClient
 						tlog("⚠️ [jwt-store] failed to self-heal network_id for %s: %v\n", identityDisplay, putErr)
 					}
 				}
+				// Stamp the reuse (in memory, throttled to once a day) so an entry
+				// that is in use never looks idle to the prune.
+				loadGlobalClientJWTStore().Touch(identityKey)
 				bindReusedClientJWT(cfg, entry.ByClientJWT)
 				return entry.ByClientJWT, parsedId, true, nil
 			}
