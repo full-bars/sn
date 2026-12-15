@@ -32,7 +32,8 @@ func TestDocumentedCliCommandsExist(t *testing.T) {
 	// example ("`provider proxy summary`, not `provider summary`"), and
 	// `provider consent for client <id>` is a line that `provider wallet status`
 	// prints, quoted in the Bittensor Quick Start's table of what the answer means.
-	for _, documented := range []string{"help", "summary", "consent"} {
+	// `provider startup refused` is a log message, not a command.
+	for _, documented := range []string{"help", "summary", "consent", "startup"} {
 		commands["provider"][documented] = true
 	}
 	for binary, set := range commands {
