@@ -194,9 +194,10 @@ func TestLiveProviderH1ConnectionsSumDevices(t *testing.T) {
 }
 
 type fakeProviderPacketStats struct {
-	noProvider bool
-	webSocket  int64
-	h1Plus     int64
+	diagnostics *sdk.ProviderTransportDiagnostics
+	noProvider  bool
+	webSocket   int64
+	h1Plus      int64
 }
 
 func (f *fakeProviderPacketStats) GetProviderPacketStats() *sdk.PacketStats {
@@ -351,4 +352,35 @@ func TestSnapshotHandshakeReportsZerosAndBoundsCurves(t *testing.T) {
 	if len(h.Curves) != 8 || h.Curves[0].Count == nil || *h.Curves[0].Count != 12 || h.Curves[7].Count == nil || *h.Curves[7].Count != 5 {
 		t.Fatalf("bounded histogram = %+v", h.Curves)
 	}
+}
+
+func TestProviderDiagnosticsH1AndPQE(t *testing.T) {
+	resetLiveProviderStatsForTest()
+	t.Cleanup(resetLiveProviderStatsForTest)
+	now := time.UnixMilli(100000)
+	curves := sdk.NewProviderPQECurveList()
+	curves.Add(&sdk.ProviderPQECurve{Curve: "X25519", Count: 9})
+	pq := &sdk.ProviderPQECounts{ActivePQE: 3, Attempts: 8, Established: 7, Curves: curves}
+	a := &fakeProviderPacketStats{diagnostics: &sdk.ProviderTransportDiagnostics{H1Connections: &sdk.ProviderH1ConnectionSnapshot{WebSocketConnectionCount: 2, WebSocketOldestUnixMilli: 90000, NextRetryUnixMilli: 105000}, H1WebSocketUpgrade: &sdk.ProviderH1UpgradeObservation{Attempts: 4, Failures: 1, LastErrorClass: "timeout"}, PQE: pq}}
+	b := &fakeProviderPacketStats{diagnostics: &sdk.ProviderTransportDiagnostics{H1Connections: &sdk.ProviderH1ConnectionSnapshot{WebSocketConnectionCount: 3, H1PlusConnectionCount: 1, WebSocketOldestUnixMilli: 80000, H1PlusOldestUnixMilli: 95000, NextRetryUnixMilli: 103000}, H1WebSocketUpgrade: &sdk.ProviderH1UpgradeObservation{Attempts: 6, Failures: 2}, H1PlusUpgrade: &sdk.ProviderH1UpgradeObservation{Attempts: 2, Failures: 1, LastErrorClass: "io"}, PQE: pq}}
+	defer registerLiveProviderStatsSource(a)()
+	defer registerLiveProviderStatsSource(b)()
+	tr := observedLiveTransports(now)
+	if tr.H1WebSocket.Up != 5 || tr.H1Plus.Up != 1 || tr.H1WebSocket.Attempts == nil || *tr.H1WebSocket.Attempts != 10 || *tr.H1WebSocket.Failures != 3 || tr.H1WebSocket.LastErrorClass != "timeout" || tr.H1WebSocket.OldestSessionMS == nil || *tr.H1WebSocket.OldestSessionMS != 20000 || tr.H1WebSocket.NextRetryMS == nil || *tr.H1WebSocket.NextRetryMS != 3000 || tr.H1Plus.OldestSessionMS == nil || *tr.H1Plus.OldestSessionMS != 5000 || tr.H1Plus.LastErrorClass != "io" {
+		t.Fatalf("unexpected H1: %+v %+v", tr.H1WebSocket, tr.H1Plus)
+	}
+	counts, ok := minerSnapshotPQECounts()
+	if !ok || counts.ActivePQE != 3 || counts.Attempts != 8 || counts.Established != 7 || len(counts.Curves) != 1 || counts.Curves[0].Count != 9 {
+		t.Fatalf("unexpected PQE: %+v %v", counts, ok)
+	}
+}
+
+func (f *fakeProviderPacketStats) GetProviderTransportDiagnostics() *sdk.ProviderTransportDiagnostics {
+	if f.diagnostics != nil {
+		return f.diagnostics
+	}
+	if f.noProvider {
+		return nil
+	}
+	return &sdk.ProviderTransportDiagnostics{H1Connections: &sdk.ProviderH1ConnectionSnapshot{WebSocketConnectionCount: f.webSocket, H1PlusConnectionCount: f.h1Plus}}
 }

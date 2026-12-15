@@ -12,22 +12,11 @@ import (
 // (provider/node_snapshot.go, liveTransportsSample and observedLiveTransports)
 // onto the miner's control socket replies.
 //
-// What the pinned connect exposes process-wide works directly: the H1 split and
-// all mode counters come from connect.TransportModeStats, the H3/DNS/DNS-pump
-// observations from connect.H3TransportObservations, and the H3 DATAGRAM drop
-// count from connect.H3DatagramCounters. The provider's H1 live connection
-// gauges are per-device in the pinned sdk, which keeps its H1ConnectionStats
-// internal; the counts are exported on each device's provider packet stats
-// (sdk.PacketStats.TransportStats, TransportTypeH1), so the miner sums them
-// across the provider devices it runs. The sdk wires no H1PlusStats to the
-// provider carrier and exposes no EncryptionSessionManager, so H1 upgrade
-// attempts/failures, H1 connection ages and the handshake block have no source
-// here and are left absent rather than reported as zeros.
+// H1 diagnostics are per device. PQE counts are process-wide in the SDK.
 
-// liveProviderStatsSource is the slice of *sdk.DeviceLocal the live H1 gauge
-// reads. An interface so tests can drive it without a live provider.
 type liveProviderStatsSource interface {
 	GetProviderPacketStats() *sdk.PacketStats
+	GetProviderTransportDiagnostics() *sdk.ProviderTransportDiagnostics
 }
 
 var liveProviderStats = struct {
@@ -190,25 +179,93 @@ func observedLiveTransportsFrom(
 	return out
 }
 
-// observedLiveTransports reads the process-wide connect transport state and the
-// miner's live H1 gauges.
-func observedLiveTransports(now time.Time) *liveTransports {
-	ws, plus := liveProviderH1Connections()
-	conns := connect.H1ConnectionStatsSnapshot{
-		WebSocketConnectionCount: ws,
-		H1PlusConnectionCount:    plus,
+// liveDeviceDiagnostics reads all slot devices without holding the registry lock.
+func liveDeviceDiagnostics() []*sdk.ProviderTransportDiagnostics {
+	liveProviderStats.mu.Lock()
+	sources := make([]liveProviderStatsSource, 0, len(liveProviderStats.sources))
+	for src := range liveProviderStats.sources {
+		sources = append(sources, src)
 	}
-	h3, dns, pump := connect.H3TransportObservations()
-	return observedLiveTransportsFrom(now, connect.TransportModeStats(), conns, h3, dns, pump, connect.H3DatagramCounters())
+	liveProviderStats.mu.Unlock()
+	out := make([]*sdk.ProviderTransportDiagnostics, 0, len(sources))
+	for _, src := range sources {
+		if d := src.GetProviderTransportDiagnostics(); d != nil {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
-// minerSnapshotPQECounts returns the summed PQE and handshake counts across the
-// provider's live encryption session managers. The pinned sdk keeps each
-// provider's EncryptionSessionManager private, so no source is wired and the
-// snapshot omits the handshake block rather than reporting zeros. Wire it when
-// the sdk exposes connect.EncryptionSessionManager.PQECounts for the devices it
-// builds.
+func observedLiveTransports(now time.Time) *liveTransports {
+	var c connect.H1ConnectionStatsSnapshot
+	var wsAttempts, wsFailures, plusAttempts, plusFailures uint64
+	var wsError, plusError string
+	var wsOld, plusOld, retry int64
+	var available bool
+	earliest := func(a, b int64) int64 {
+		if b != 0 && (a == 0 || b < a) {
+			return b
+		}
+		return a
+	}
+	for _, d := range liveDeviceDiagnostics() {
+		if h := d.H1Connections; h != nil {
+			available = true
+			c.WebSocketConnectionCount += h.WebSocketConnectionCount
+			c.H1PlusConnectionCount += h.H1PlusConnectionCount
+			if h.WebSocketConnectionCount > 0 {
+				wsOld = earliest(wsOld, h.WebSocketOldestUnixMilli)
+			}
+			if h.H1PlusConnectionCount > 0 {
+				plusOld = earliest(plusOld, h.H1PlusOldestUnixMilli)
+			}
+			retry = earliest(retry, h.NextRetryUnixMilli)
+		}
+		if h := d.H1WebSocketUpgrade; h != nil {
+			wsAttempts += uint64(max(h.Attempts, 0))
+			wsFailures += uint64(max(h.Failures, 0))
+			if h.LastErrorClass != "" && (wsError == "" || h.LastErrorClass < wsError) {
+				wsError = h.LastErrorClass
+			}
+		}
+		if h := d.H1PlusUpgrade; h != nil {
+			plusAttempts += uint64(max(h.Attempts, 0))
+			plusFailures += uint64(max(h.Failures, 0))
+			if h.LastErrorClass != "" && (plusError == "" || h.LastErrorClass < plusError) {
+				plusError = h.LastErrorClass
+			}
+		}
+	}
+	h3, dns, pump := connect.H3TransportObservations()
+	out := observedLiveTransportsFrom(now, connect.TransportModeStats(), c, h3, dns, pump, connect.H3DatagramCounters())
+	if available {
+		out.H1WebSocket.Attempts, out.H1WebSocket.Failures = &wsAttempts, &wsFailures
+		out.H1Plus.Attempts, out.H1Plus.Failures = &plusAttempts, &plusFailures
+		asTime := func(ms int64) time.Time {
+			if ms == 0 {
+				return time.Time{}
+			}
+			return time.UnixMilli(ms)
+		}
+		out.H1WebSocket.observe(now, asTime(wsOld), asTime(retry), wsError)
+		out.H1Plus.observe(now, asTime(plusOld), asTime(retry), plusError)
+	}
+	return out
+}
+
+// The SDK returns the same process-wide PQE snapshot from every running device.
 var minerSnapshotPQECounts = func() (connect.PQECounts, bool) {
+	for _, d := range liveDeviceDiagnostics() {
+		if p := d.PQE; p != nil {
+			out := connect.PQECounts{ActivePQE: p.ActivePQE, ActiveClas: p.ActiveClas, PQELifetime: p.PQELifetime, ClasLifetime: p.ClasLifetime, Attempts: p.Attempts, Established: p.Established, TLSFailed: p.TLSFailed, Verified: p.Verified, IdentityFailed: p.IdentityFailed}
+			for i := 0; i < p.Curves.Len(); i++ {
+				if c := p.Curves.Get(i); c != nil {
+					out.Curves = append(out.Curves, connect.CurveCount{Curve: c.Curve, Count: c.Count})
+				}
+			}
+			return out, true
+		}
+	}
 	return connect.PQECounts{}, false
 }
 

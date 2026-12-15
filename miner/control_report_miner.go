@@ -209,10 +209,7 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 		snap.PreviousVersion = ""
 	}
 
-	// Per-slot sessions: the progress owner knows how many slots are connected
-	// and ready. The SDK does not expose the PQE/classical session split or the
-	// handshake tracker, so sessions stays zero and the note says so unless a
-	// source reports the counts.
+	// The SDK supplies process-wide sessions while a provider device is running.
 	sessionsKnown := false
 	if pq, ok := minerSnapshotPQECounts(); ok {
 		snap.Sessions = snapshotSessionsFromPQE(pq)
@@ -229,7 +226,7 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 		notes = append(notes, "traffic counters cover TCP through the connect engine; billable bytes come from the relay observers")
 	}
 	if !sessionsKnown {
-		notes = append(notes, "sessions.pqe/classical and handshake stages are not exposed by the miner SDK (reported as 0, handshake omitted)")
+		notes = append(notes, "sessions.pqe/classical and handshake stages are unavailable while no provider device is running (reported as 0, handshake omitted)")
 	}
 	notes = append(notes, smartDialerNote())
 	if proxyNote != "" {
