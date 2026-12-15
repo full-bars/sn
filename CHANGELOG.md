@@ -4,6 +4,8 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ## [Unreleased]
 
+## [v2026.12.15-1125678320-sn] - 2026-12-15
+
 - The control socket retries binding after a restart and restores a missing socket while the miner runs.
 
 - **Sonar shows a rotating radar with afterglow.** A capability scan shows its progress in a scan view and restores the chosen heatmap when it ends.
