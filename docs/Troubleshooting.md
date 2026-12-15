@@ -18,6 +18,7 @@ The platform has reached its limit on concurrent clients, and these identities r
 | :--- | :--- |
 | The miner stops when you log out | [The miner stops when you log out](#the-miner-stops-when-you-log-out) |
 | `code=killed, signal=PIPE` and the unit stays inactive | [The miner stopped after SIGPIPE](#the-miner-stopped-after-sigpipe) |
+| The startup log says the state folder belongs to another user, or other users can change it | [The miner will not start](#the-miner-will-not-start) |
 | A `FATAL [exit <code>]: ...` line, or a non-zero exit code | [Exit codes](#exit-codes) |
 | The container keeps exiting | [A container exits](#a-container-exits) |
 | Exit `3`, `12`, `15`, `78` or `79`, or the auth code fails | [Login and auth](#login-and-auth) |
@@ -85,7 +86,8 @@ sudo loginctl enable-linger USER   # where the first one is refused
 
 1. Run `urnet-tools status` and read any error it prints.
 2. Look for a `FATAL [exit <code>]` line in the log and find the code in [Exit codes](#exit-codes).
-3. On Linux, the installer can be run again. It is the same command as the first install:
+3. If the log or journal says the state folder belongs to another user, or can be changed by other users, the startup line names the folder and prints the command that makes it private to the provider user. Run that command, then start the miner again.
+4. On Linux, the installer can be run again. It is the same command as the first install:
 
 ```sh
 curl -fSsL https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/scripts/Provider_Install_Linux.sh | sh
