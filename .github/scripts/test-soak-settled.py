@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Exercise the pure logic of soak_settled.py."""
+import contextlib
 import importlib.util
+import io
 import pathlib
 import unittest
 
@@ -188,6 +190,79 @@ class Environment(unittest.TestCase):
 
     def test_falls_back_to_raw_without_owned(self):
         self.assertEqual(ss.compare(slotted(261, 3), slotted(282, 3)), ['goroutines grew more than 5%'])
+
+
+class FakeClock:
+    def __init__(self):
+        self.t = 0.0
+        self.sleeps = []
+
+    def now(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.t += seconds
+
+
+def make_sampler(series):
+    it = iter(series)
+
+    def sampler():
+        rss, slots = next(it)
+        return {'rss_kib': rss, 'slots': slots}
+
+    return sampler
+
+
+class Plateau(unittest.TestCase):
+    def test_climbing_then_flat_takes_baseline_after_the_flat_window(self):
+        # The climb stays more than 2 percent below the flat value until the
+        # flat window is full, so the wait ends at the sixth flat reading.
+        series = ([(r, 3) for r in (80000, 84000, 88000, 91000, 95000)]
+                  + [(102000, 3)] * 10)
+        clock = FakeClock()
+        rows, reached = ss.wait_for_plateau(make_sampler(series), clock.now, clock.sleep)
+        self.assertTrue(reached)
+        self.assertEqual(len(rows), 11)
+        self.assertEqual([r['rss_kib'] for r in rows[-6:]], [102000] * 6)
+        self.assertEqual(clock.t, 100)
+        self.assertEqual(clock.sleeps, [10] * 10)
+
+    def test_never_flattens_hits_the_cap_with_a_warning(self):
+        clock = FakeClock()
+        calls = [0]
+
+        def sampler():
+            calls[0] += 1
+            return {'rss_kib': 80000 + 1000 * calls[0], 'slots': 3}
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rows, reached = ss.wait_for_plateau(sampler, clock.now, clock.sleep)
+        self.assertFalse(reached)
+        self.assertEqual(clock.t, 300)
+        self.assertEqual(len(rows), 31)
+        self.assertIn('WARNING', err.getvalue())
+        self.assertIn('plateau was not reached', err.getvalue())
+
+    def test_a_slot_change_resets_the_window(self):
+        # Flat RSS on two slots does not carry over when a third slot starts.
+        series = [(102000, 2)] * 5 + [(102000, 3)] * 10
+        clock = FakeClock()
+        rows, reached = ss.wait_for_plateau(make_sampler(series), clock.now, clock.sleep)
+        self.assertTrue(reached)
+        self.assertEqual(len(rows), 11)
+        self.assertEqual([r['slots'] for r in rows[-6:]], [3] * 6)
+
+    def test_a_span_of_exactly_the_percent_does_not_pass(self):
+        # Less than 2 percent is the rule: 100000 to 102000 spans exactly 2.
+        series = [(100000, 3), (102000, 3)] + [(102000, 3)] * 10
+        clock = FakeClock()
+        rows, reached = ss.wait_for_plateau(make_sampler(series), clock.now, clock.sleep)
+        self.assertTrue(reached)
+        self.assertEqual(len(rows), 7)
+        self.assertEqual([r['rss_kib'] for r in rows[-6:]], [102000] * 6)
 
 
 class PartialProfiles(unittest.TestCase):
