@@ -37,6 +37,7 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/holiman/uint256"
 
+	"github.com/urfoundation/sn/demand/pricesheet"
 	"github.com/urfoundation/sn/ledger"
 	"github.com/urfoundation/sn/merkle"
 	"github.com/urfoundation/sn/miner/onchain"
@@ -45,11 +46,47 @@ import (
 	"github.com/urfoundation/sn/stabi"
 )
 
-// The test executable enters the real snclaim command under its name.
+// The test executable enters the real snclaim command under its name. A
+// fixture may sign its settlement amendments with its own key, which
+// e2eAmendmentSignerEnv names in place of the price sheet's pinned key.
 func init() {
 	if len(os.Args) > 0 && os.Args[0] == "snclaim" {
+		signer, signerSet := os.LookupEnv(e2eAmendmentSignerEnv)
+		if signer != "" {
+			pricesheet.MainnetSigner = common.HexToAddress(signer)
+		}
+		if len(os.Args) == 3 && os.Args[1] == e2eAmendmentSignerProbe {
+			want := os.Args[2]
+			if signerSet != (want != "") || signer != want ||
+				(signerSet && pricesheet.MainnetSigner != common.HexToAddress(want)) {
+				fmt.Fprintln(os.Stderr, "unexpected amendment signer in the snclaim fixture")
+				os.Exit(1)
+			}
+			os.Exit(0)
+		}
 		onchain.Run(os.Args[1:])
 		os.Exit(0)
+	}
+}
+
+// e2eAmendmentSignerEnv names the amendment signer of an snclaim run.
+const e2eAmendmentSignerEnv = "URNETWORK_E2E_AMENDMENT_SIGNER"
+
+// The test executable can inspect its own signer before onchain I/O starts.
+const e2eAmendmentSignerProbe = "--e2e-check-amendment-signer"
+
+// A real snclaim child sees only the signer supplied by the owning fixture.
+func TestSettlementV2E2ESnclaimOwnsAmendmentSignerEnvironment(t *testing.T) {
+	staleSigner := common.BytesToAddress([]byte("ambient fixture signer")).Hex()
+	ownedSigner := common.BytesToAddress([]byte("owned fixture signer")).Hex()
+	t.Setenv(e2eAmendmentSignerEnv, staleSigner)
+	fixture := &e2eFixture{t: t}
+	if _, stderr, exit := fixture.snclaim(e2eAmendmentSignerProbe, ""); exit != 0 {
+		t.Fatalf("snclaim inherited an ambient signer: exit=%d stderr=%q", exit, stderr)
+	}
+	fixture.snclaimEnv = []string{e2eAmendmentSignerEnv + "=" + ownedSigner}
+	if _, stderr, exit := fixture.snclaim(e2eAmendmentSignerProbe, ownedSigner); exit != 0 {
+		t.Fatalf("snclaim did not use its fixture's signer: exit=%d stderr=%q", exit, stderr)
 	}
 }
 
@@ -237,6 +274,8 @@ type e2eFixture struct {
 	// first built with (§6.4 fixed inputs).
 	rows   map[uint64][]protocol.LedgerUsageRow
 	chunks map[uint64][]ledger.Ref
+	// snclaimEnv is added to the environment of every snclaim run.
+	snclaimEnv []string
 }
 
 // newE2EFixture deploys v1 and v2 and registers pool 1 for v2 from
@@ -875,7 +914,7 @@ func (f *e2eFixture) snclaim(args ...string) (string, string, int) {
 		f.t.Fatal(err)
 	}
 	home := f.t.TempDir()
-	command := &exec.Cmd{Path: executable, Args: append([]string{"snclaim"}, args...), Env: []string{"HOME=" + home, "TMPDIR=" + home, "PATH=" + os.Getenv("PATH")}}
+	command := &exec.Cmd{Path: executable, Args: append([]string{"snclaim"}, args...), Env: append([]string{"HOME=" + home, "TMPDIR=" + home, "PATH=" + os.Getenv("PATH")}, f.snclaimEnv...)}
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	err = command.Run()
