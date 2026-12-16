@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/urfoundation/sn/internal/releasesignature"
 )
 
 // Test seams for the verification loop — package-level vars so tests can
@@ -772,6 +774,13 @@ func updateProvider(p Provider, cfg updateConfig) error {
 	}
 	if err := verifySHA256(tarball, cfg.Digest); err != nil {
 		return err
+	}
+	assetURL, err := urlpkgParseReleaseAsset(url)
+	if err != nil {
+		return err
+	}
+	if err := releasesignature.VerifyDownload(url, assetURL, cfg.Digest); err != nil {
+		return fmt.Errorf("release signature: %w", err)
 	}
 	fmt.Println("sha256 verified")
 
@@ -1873,6 +1882,9 @@ func selfUpdateToolTo(exePath string, cfg updateConfig) error {
 		}
 		fmt.Println("tool sha256 verified")
 	}
+	if err := releasesignature.VerifyDownload(url, cfg.ToolAsset, cfg.ToolDigest); err != nil {
+		return fmt.Errorf("release signature: %w", err)
+	}
 	if !isRecognizedExecutable(staged) {
 		return fmt.Errorf("staged tool %s is not a %s executable (corrupted or wrong asset) — refusing to install", staged, runtime.GOOS)
 	}
@@ -2307,4 +2319,12 @@ func rewriteUnitContentToSimple(content string) (string, bool) {
 		}
 	}
 	return strings.Join(lines, "\n"), changed
+}
+
+func urlpkgParseReleaseAsset(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	return path.Base(u.Path), nil
 }

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/docopt/docopt-go"
+	"github.com/urfoundation/sn/internal/releasesignature"
 )
 
 // provider update replaces this binary with the newest release of
@@ -36,9 +37,8 @@ import (
 // every miner restarting at once. A new version that doesn't come back
 // connected is rolled back and skipped.
 //
-// A download is checked against the sha256 digest the release lists for it.
-// The fork's releases are not signed through this path; each lists a sha256
-// digest per asset, which is what is checked.
+// Downloads are checked against the release digest and, when configured,
+// the offline release signature.
 
 const minerUpdateFileName = "miner-update.json"
 const minerUpdateDefaultSource = "https://api.github.com/repos/full-bars/sn/releases/latest"
@@ -412,6 +412,9 @@ func installMinerRelease(ctx context.Context, release *minerRelease, executable 
 	}
 	if got := hex.EncodeToString(hash.Sum(nil)); got != strings.ToLower(want) {
 		return fmt.Errorf("the download of %s doesn't match its sha256 digest; nothing was changed", asset.Name)
+	}
+	if err := releasesignature.VerifyDownload(asset.Url, asset.Name, want); err != nil {
+		return fmt.Errorf("release signature: %w", err)
 	}
 	if !found {
 		return fmt.Errorf("%s has no provider for %s/%s", asset.Name, runtime.GOOS, runtime.GOARCH)
