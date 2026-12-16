@@ -190,6 +190,7 @@ type providerExtenderStatusListener struct {
 	// a heal mints a new client for the same account.
 	account       string
 	accountPinned bool
+	portMapping   *minerPortMappingHolder
 }
 
 // The provider borrows its enclosing run's explicitly supplied output budget.
@@ -248,8 +249,10 @@ func (self *providerExtenderStatusListener) ExtenderProvideStatusChanged(status 
 			ActivationTime:    status.LastActivationTime,
 			ActivationRefused: status.LastActivationRefused,
 			Revoked:           status.RevokedTime != 0,
+			PortMapping:       status.PortMapping,
 		}
 	}
+	self.portMapping.observe(status)
 	var detail uint64
 	if status != nil {
 		detail = activationDetailDigest(status.LastActivationError)

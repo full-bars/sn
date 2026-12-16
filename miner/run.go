@@ -163,6 +163,7 @@ Usage:
     provider provide --all-operators [--operators-url=<url>] [--operators-refresh=<duration>]
         [--auto-register --hotkey_seed_file=<path> | --hotkey_seed_file=<path>]
         [--port=<port>] [--max-memory=<mem>] [--allow-client-registration]
+        [--no-port-mapping]
         [-v...]
     provider operators [--operators-url=<url>] [-v...]
     provider provide [--port=<port>]
@@ -175,7 +176,7 @@ Usage:
 		[--no-legacy-import]
 		[--legacy-import-budget=<dur>]
 		[--quarantine-rejected-sign-in]
-        [--proxy_file=<proxy_file>] [--file=<file>]
+        [--no-port-mapping] [--proxy_file=<proxy_file>] [--file=<file>]
         [--api_url=<api_url>]
         [--connect_url=<connect_url>]
         [--proxy_url=<proxy_url>]... [--url=<url>]... [--URL=<URL>]...
@@ -195,7 +196,7 @@ Usage:
 		[--no-legacy-import]
 		[--legacy-import-budget=<dur>]
     	[--port=<port>]
-        [--proxy_file=<proxy_file>] [--file=<file>]
+        [--no-port-mapping] [--proxy_file=<proxy_file>] [--file=<file>]
         [--api_url=<api_url>]
         [--connect_url=<connect_url>]
         [--proxy_url=<proxy_url>]... [--url=<url>]... [--URL=<URL>]...
@@ -403,6 +404,9 @@ Options:
                                      run that reads the live burn economics and quotes the signed extrinsic.
 	--quarantine-rejected-sign-in        When the network rejects the saved sign-in, set it aside and exit 75 so
 	                                     the --all-operators supervisor signs in again and restarts this provider.
+	--no-port-mapping                    Don't ask the router (UPnP, NAT-PMP or PCP) to forward the extender's
+	                                     TCP 443, UDP 443 and UDP 4053 to this device, which the miner does by
+	                                     default behind a router. The same as URNETWORK_PORT_MAPPING=0.
 	--test-egress-source-ip=<source_ip>  Integration-harness-only IPv4 loopback source bound to both
 	                                     platform control and provider exit sockets.
     <coldkey_ss58>                   Subnet claim wallet: an ss58 coldkey address (prefix 42).
@@ -1049,6 +1053,9 @@ func provideWith(opts docopt.Opts, start bool) {
 	// applyPoolAutoSize for the pinned-connect adaptation.
 	applyPoolAutoSize(maxMemory)
 
+	if noPortMapping, _ := opts.Bool("--no-port-mapping"); noPortMapping {
+		os.Setenv(minerPortMappingEnv, "0")
+	}
 	explicitClientRegistration := providerClientRegistrationAllowed(opts)
 	allowClientRegistration := explicitClientRegistration
 	adoptLegacyProviderKey, _ := opts.Bool("--adopt-legacy-provider-key")
@@ -1287,7 +1294,9 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// Findings the running miner reports in its status file (miner_findings.go).
 	findings := newMinerFindings()
 	// provider status reads this; it stops before progress closes
-	defer startMinerStatusFile(ctx, progress, findings)()
+	// what the extender slot's router port mapping comes to (S10)
+	portMapping := newMinerPortMappingHolder(minerPortMappingEnabled())
+	defer startMinerStatusFile(ctx, progress, findings, portMapping)()
 	// Exit DNS check (exit_dns.go): with a direct slot, check that the DNS
 	// over HTTPS servers clients use answer from this host. A proxy-only run
 	// checks nothing: its exits leave through proxies the host cannot check.
@@ -2145,6 +2154,9 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		// one line per change, so the activation prints once it settles and
 		// nothing repeats while it holds (connect/EXTENDER.md F3, G3)
 		extenderStatusListener := newProviderExtenderStatusListener(output, index, extenderActivationUserId())
+		if proxySettings == nil {
+			extenderStatusListener.portMapping = portMapping
+		}
 		extenderStatusSub := device.AddExtenderProvideStatusChangeListener(extenderStatusListener)
 		defer extenderStatusSub.Close()
 		// The device's status watch ends here, and nothing would replace the

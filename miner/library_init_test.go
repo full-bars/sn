@@ -14,6 +14,7 @@ var minerLibraryStreamsIndependent bool
 // initializer would run too early to observe side effects of miner init.
 func TestMain(m *testing.M) {
 	minerLibraryStreamsIndependent = os.Stdout != os.Stderr && os.Stdout.Fd() != os.Stderr.Fd()
+	os.Setenv(minerPortMappingEnv, "0")
 
 	// Keep the package's tests off the machine's real client JWT store.
 	// Hot restart is default-on, so a warm <state>/.client_jwts.json would

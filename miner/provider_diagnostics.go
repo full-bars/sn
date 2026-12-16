@@ -76,16 +76,17 @@ const providerNetworkSignInGuidance = "Run `provider auth` to sign in again (for
 // the same booleans after a new attempt is still a new refusal, while a
 // standing error re-read beside another changed fact is the same attempt.
 type providerExtenderObservation struct {
-	Known             bool  `json:"known"`
-	Enabled           bool  `json:"enabled"`
-	Listening         bool  `json:"listening"`
-	ListenFailed      bool  `json:"listen_failed"`
-	ActivatedV4       bool  `json:"activated_v4"`
-	ActivatedV6       bool  `json:"activated_v6"`
-	ActivationFailed  bool  `json:"activation_failed"`
-	ActivationTime    int64 `json:"activation_time"`
-	ActivationRefused bool  `json:"activation_refused"`
-	Revoked           bool  `json:"revoked"`
+	Known             bool   `json:"known"`
+	Enabled           bool   `json:"enabled"`
+	Listening         bool   `json:"listening"`
+	ListenFailed      bool   `json:"listen_failed"`
+	ActivatedV4       bool   `json:"activated_v4"`
+	ActivatedV6       bool   `json:"activated_v6"`
+	ActivationFailed  bool   `json:"activation_failed"`
+	ActivationTime    int64  `json:"activation_time"`
+	ActivationRefused bool   `json:"activation_refused"`
+	Revoked           bool   `json:"revoked"`
+	PortMapping       string `json:"port_mapping,omitempty"`
 }
 
 // Optional operational delivery evidence is independent of status=ok, which

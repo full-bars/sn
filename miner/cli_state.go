@@ -42,6 +42,9 @@ type minerLocalStatus struct {
 	// what the running miner found wrong with how it runs here, each with its
 	// fix (miner_findings.go), absent while nothing is
 	Findings []minerFinding `json:"findings,omitempty"`
+	// the extender's router port mapping (connect/EXTENDER.md S10), absent
+	// from a miner that predates it
+	PortMapping *minerPortMappingStatus `json:"port_mapping,omitempty"`
 }
 
 type minerMemberStatus struct {
@@ -118,10 +121,11 @@ func writeMinerLocalStatus(status *minerLocalStatus) error {
 }
 
 // startMinerStatusFile keeps the status file current from the run's
-// progress until the returned stop is called, which records the stop time.
-// A status file that can't be written never stops the miner. findings, when
-// non-nil, supplies the current findings for each update.
-func startMinerStatusFile(ctx context.Context, progress *providerProgressOwner, findings *minerFindings) (stop func()) {
+// progress and its extender's router port mapping (nil for none) until the
+// returned stop is called, which records the stop time. A status file that
+// can't be written never stops the miner. findings, when non-nil, supplies the
+// current findings for each update.
+func startMinerStatusFile(ctx context.Context, progress *providerProgressOwner, findings *minerFindings, portMapping *minerPortMappingHolder) (stop func()) {
 	if progress == nil {
 		return func() {}
 	}
@@ -142,6 +146,7 @@ func startMinerStatusFile(ctx context.Context, progress *providerProgressOwner, 
 			status.Findings = findings.current()
 		}
 		status.UpdatedAt = time.Now().UTC()
+		status.PortMapping = portMapping.snapshot()
 		if status.connected() {
 			if status.ConnectedSince == nil {
 				since := status.UpdatedAt

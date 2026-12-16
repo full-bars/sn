@@ -46,8 +46,11 @@ type minerStatusReport struct {
 	Service    minerServiceState `json:"service"`
 	// Unreported: a service runs the miner, but it doesn't report its
 	// connection (an older version, or one just starting).
-	Unreported bool              `json:"connection_unreported,omitempty"`
-	Update     minerUpdateReport `json:"update"`
+	Unreported bool `json:"connection_unreported,omitempty"`
+	// the extender's router port mapping, while a miner that reports it runs
+	// (connect/EXTENDER.md S10)
+	PortMapping *minerPortMappingStatus `json:"port_mapping,omitempty"`
+	Update      minerUpdateReport       `json:"update"`
 	// Findings the running miner recorded in its status file
 	// (miner_findings.go): what it found wrong here, each with its fix
 	Findings []minerFinding `json:"findings,omitempty"`
@@ -96,6 +99,7 @@ func buildMinerStatusReport(now time.Time) (minerStatusReport, int) {
 		for _, finding := range local.Findings {
 			report.Problems = append(report.Problems, finding.Title)
 		}
+		report.PortMapping = local.PortMapping
 		for _, member := range local.Members {
 			if report.ClientId == "" && member.ClientId != "" {
 				report.ClientId = member.ClientId
@@ -247,6 +251,7 @@ func statusCmd(opts docopt.Opts, stdout io.Writer) int {
 		w.warn("Finding", finding.Title)
 		w.explain(finding.Summary, finding.Fix)
 	}
+	w.portMapping(report.PortMapping)
 	_, release := parseMinerReleaseVersion(report.Version)
 	_, testFeed := minerUpdateSource()
 	if command := report.Update.PackageManager; command != "" {
@@ -336,6 +341,21 @@ func (self statusWriter) explain(summary string, fix string) {
 	}
 }
 
+// The extender's router port mapping line, while a running miner reports it
+// (connect/EXTENDER.md S10). A router that did not open the ports is a warning:
+// the miner provides without it.
+func (self statusWriter) portMapping(status *minerPortMappingStatus) {
+	if status == nil {
+		return
+	}
+	ok, warn, detail := minerPortMappingRow(status)
+	if warn {
+		self.warn("Port mapping", detail)
+	} else {
+		self.row(ok, "Port mapping", detail)
+	}
+}
+
 // doctor
 
 func doctorCmd(opts docopt.Opts, stdout io.Writer) int {
@@ -407,6 +427,9 @@ func doctorCmd(opts docopt.Opts, stdout io.Writer) int {
 	default:
 		w.row(nil, "Miner", "not running ("+minerStartHint()+")")
 	}
+	// the extender's router port mapping, and why the router did not open the
+	// ports when it did not (connect/EXTENDER.md S10)
+	w.portMapping(report.PortMapping)
 
 	// updates: can this binary replace itself?
 	if command := report.Update.PackageManager; command != "" {
