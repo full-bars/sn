@@ -109,11 +109,24 @@ func minerExitDnsWireOk(answer []byte, name string) bool {
 	if parser.SkipAllQuestions() != nil {
 		return false
 	}
-	// The names an address counts for: the asked name, plus each CNAME
-	// target the answer chains from a name already counted.
-	names := map[string]bool{strings.ToLower(question.String()): true}
+	// Collect every answer first: a valid response may list the target's
+	// A record before the CNAME that points to it, so resolving in one
+	// pass would reject it.
+	type cnameLink struct {
+		owner  string
+		target string
+	}
+	type addressRecord struct {
+		owner string
+		addr  [4]byte
+	}
+	var cnames []cnameLink
+	var addresses []addressRecord
 	for {
 		record, err := parser.AnswerHeader()
+		if err == dnsmessage.ErrSectionDone {
+			break
+		}
 		if err != nil {
 			return false
 		}
@@ -123,23 +136,49 @@ func minerExitDnsWireOk(answer []byte, name string) bool {
 			if err != nil {
 				return false
 			}
-			if names[strings.ToLower(record.Name.String())] {
-				names[strings.ToLower(body.CNAME.String())] = true
-			}
+			cnames = append(cnames, cnameLink{
+				owner:  strings.ToLower(record.Name.String()),
+				target: strings.ToLower(body.CNAME.String()),
+			})
 		case dnsmessage.TypeA:
 			body, err := parser.AResource()
 			if err != nil {
 				return false
 			}
-			if names[strings.ToLower(record.Name.String())] && minerExitDnsUsableAddress(body.A) {
-				return true
-			}
+			addresses = append(addresses, addressRecord{
+				owner: strings.ToLower(record.Name.String()),
+				addr:  body.A,
+			})
 		default:
 			if parser.SkipAnswer() != nil {
 				return false
 			}
 		}
 	}
+	// The names an address counts for: the asked name, plus each CNAME
+	// target reachable from a name already counted. Bounded by the
+	// number of CNAME records: each pass that adds a name adds at least
+	// one, so a reversed chain resolves within that many passes and a
+	// CNAME loop stops adding names instead of spinning.
+	names := map[string]bool{strings.ToLower(question.String()): true}
+	for range len(cnames) + 1 {
+		added := false
+		for _, link := range cnames {
+			if names[link.owner] && !names[link.target] {
+				names[link.target] = true
+				added = true
+			}
+		}
+		if !added {
+			break
+		}
+	}
+	for _, address := range addresses {
+		if names[address.owner] && minerExitDnsUsableAddress(address.addr) {
+			return true
+		}
+	}
+	return false
 }
 
 func minerExitDnsSameName(a dnsmessage.Name, b dnsmessage.Name) bool {

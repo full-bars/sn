@@ -287,6 +287,10 @@ func TestMinerExitDnsWireOkNeedsUsableAddress(t *testing.T) {
 	}{
 		{"usable A", minerTestDnsSuccessHeader, minerTestDnsA(t, question, "93.184.216.34"), true},
 		{"CNAME then A", minerTestDnsSuccessHeader, minerTestDnsAnswers(t, minerTestDnsCname(t, question, target), minerTestDnsA(t, target, "93.184.216.34")), true},
+		{"A before CNAME", minerTestDnsSuccessHeader, minerTestDnsAnswers(t, minerTestDnsA(t, target, "93.184.216.34"), minerTestDnsCname(t, question, target)), true},
+		{"two-step chain reverse order", minerTestDnsSuccessHeader, minerTestDnsAnswers(t, minerTestDnsA(t, target, "93.184.216.34"), minerTestDnsCname(t, "mid.example.net.", target), minerTestDnsCname(t, question, "mid.example.net.")), true},
+		{"CNAME loop without A", minerTestDnsSuccessHeader, minerTestDnsAnswers(t, minerTestDnsCname(t, question, "loop1.example.net."), minerTestDnsCname(t, "loop1.example.net.", "loop2.example.net."), minerTestDnsCname(t, "loop2.example.net.", "loop1.example.net.")), false},
+		{"unrelated A with CNAME chain", minerTestDnsSuccessHeader, minerTestDnsAnswers(t, minerTestDnsCname(t, question, target), minerTestDnsA(t, "other.example.net.", "93.184.216.34")), false},
 		{"CNAME only", minerTestDnsSuccessHeader, minerTestDnsCname(t, question, target), false},
 		{"AAAA only", minerTestDnsSuccessHeader, minerTestDnsAAAA(t, question, "2606:2800:220:1:248:1893:25c8:1946"), false},
 		{"unspecified A", minerTestDnsSuccessHeader, minerTestDnsA(t, question, "0.0.0.0"), false},
