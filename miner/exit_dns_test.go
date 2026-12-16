@@ -2,10 +2,15 @@ package miner
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 // Synthetic DNS over HTTPS servers, at documentation addresses.
@@ -178,5 +183,138 @@ func TestMinerExitDnsCheckStopDoesNotWaitForBlockedReport(t *testing.T) {
 		unblock()
 		<-stopped
 		t.Fatal("stop waited on a blocked report write")
+	}
+}
+
+// minerTestDnsWire builds a real DNS wire response to an A query for
+// minerExitDnsName with the given header and answer records.
+func minerTestDnsWire(t *testing.T, header dnsmessage.Header, add func(*dnsmessage.Builder)) []byte {
+	t.Helper()
+	name := dnsmessage.MustNewName(minerExitDnsName + ".")
+	builder := dnsmessage.NewBuilder(nil, header)
+	if err := builder.StartQuestions(); err != nil {
+		t.Fatal(err)
+	}
+	if err := builder.Question(dnsmessage.Question{Name: name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}); err != nil {
+		t.Fatal(err)
+	}
+	if err := builder.StartAnswers(); err != nil {
+		t.Fatal(err)
+	}
+	add(&builder)
+	wire, err := builder.Finish()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wire
+}
+
+func minerTestDnsHeader(name string, recordType dnsmessage.Type) dnsmessage.ResourceHeader {
+	return dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName(name), Type: recordType, Class: dnsmessage.ClassINET, TTL: 300}
+}
+
+func minerTestDnsA(t *testing.T, name string, addr string) func(*dnsmessage.Builder) {
+	t.Helper()
+	return func(builder *dnsmessage.Builder) {
+		if err := builder.AResource(minerTestDnsHeader(name, dnsmessage.TypeA), dnsmessage.AResource{A: netip.MustParseAddr(addr).As4()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func minerTestDnsCname(t *testing.T, name string, target string) func(*dnsmessage.Builder) {
+	t.Helper()
+	return func(builder *dnsmessage.Builder) {
+		if err := builder.CNAMEResource(minerTestDnsHeader(name, dnsmessage.TypeCNAME), dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName(target)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func minerTestDnsAAAA(t *testing.T, name string, addr string) func(*dnsmessage.Builder) {
+	t.Helper()
+	return func(builder *dnsmessage.Builder) {
+		if err := builder.AAAAResource(minerTestDnsHeader(name, dnsmessage.TypeAAAA), dnsmessage.AAAAResource{AAAA: netip.MustParseAddr(addr).As16()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func minerTestDnsAnswers(t *testing.T, add ...func(*dnsmessage.Builder)) func(*dnsmessage.Builder) {
+	t.Helper()
+	return func(builder *dnsmessage.Builder) {
+		for _, one := range add {
+			one(builder)
+		}
+	}
+}
+
+var minerTestDnsSuccessHeader = dnsmessage.Header{Response: true, RecursionDesired: true, RecursionAvailable: true, RCode: dnsmessage.RCodeSuccess}
+
+// A pass needs a usable address record for the asked name: an A record with
+// a real address, directly or through the answer's CNAME chain. A CNAME
+// alone, an AAAA answer to an A query, an unspecified address, an address
+// for another name, a truncated response and an error code all fail, even
+// though each carries an answer header a looser check would accept.
+func TestMinerExitDnsWireOkNeedsUsableAddress(t *testing.T) {
+	question := minerExitDnsName + "."
+	target := "target.example.net."
+	cases := []struct {
+		name   string
+		header dnsmessage.Header
+		add    func(*dnsmessage.Builder)
+		want   bool
+	}{
+		{"usable A", minerTestDnsSuccessHeader, minerTestDnsA(t, question, "93.184.216.34"), true},
+		{"CNAME then A", minerTestDnsSuccessHeader, minerTestDnsAnswers(t, minerTestDnsCname(t, question, target), minerTestDnsA(t, target, "93.184.216.34")), true},
+		{"CNAME only", minerTestDnsSuccessHeader, minerTestDnsCname(t, question, target), false},
+		{"AAAA only", minerTestDnsSuccessHeader, minerTestDnsAAAA(t, question, "2606:2800:220:1:248:1893:25c8:1946"), false},
+		{"unspecified A", minerTestDnsSuccessHeader, minerTestDnsA(t, question, "0.0.0.0"), false},
+		{"A for another name", minerTestDnsSuccessHeader, minerTestDnsA(t, "other.example.net.", "93.184.216.34"), false},
+		{"no answers", minerTestDnsSuccessHeader, func(*dnsmessage.Builder) {}, false},
+		{"truncated with A", dnsmessage.Header{Response: true, Truncated: true, RecursionAvailable: true, RCode: dnsmessage.RCodeSuccess}, minerTestDnsA(t, question, "93.184.216.34"), false},
+		{"NXDomain with A", dnsmessage.Header{Response: true, RecursionAvailable: true, RCode: dnsmessage.RCodeNameError}, minerTestDnsA(t, question, "93.184.216.34"), false},
+	}
+	// A wire-level truncated answer (the message ends inside the record)
+	// is covered by the query test's CNAME case only insofar as parsing
+	// must not accept a partial record; the table's truncated header
+	// covers the TC flag.
+	for _, c := range cases {
+		wire := minerTestDnsWire(t, c.header, c.add)
+		if got := minerExitDnsWireOk(wire, minerExitDnsName); got != c.want {
+			t.Errorf("%s: wire ok = %v, want %v", c.name, got, c.want)
+		}
+	}
+	if minerExitDnsWireOk([]byte{0, 1, 2}, minerExitDnsName) {
+		t.Error("a three-byte message counted as an answer")
+	}
+}
+
+// The real query path over a loopback server: the wire responses above,
+// served as DNS over HTTPS, pass and fail the same way.
+func TestMinerExitDnsQueryWireResponses(t *testing.T) {
+	question := minerExitDnsName + "."
+	target := "target.example.net."
+	cases := []struct {
+		name string
+		wire []byte
+		want bool
+	}{
+		{"usable A", minerTestDnsWire(t, minerTestDnsSuccessHeader, minerTestDnsA(t, question, "93.184.216.34")), true},
+		{"CNAME only", minerTestDnsWire(t, minerTestDnsSuccessHeader, minerTestDnsCname(t, question, target)), false},
+		{"unusable address", minerTestDnsWire(t, minerTestDnsSuccessHeader, minerTestDnsA(t, question, "0.0.0.0")), false},
+	}
+	for _, c := range cases {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/dns-message")
+			_, _ = w.Write(c.wire)
+		}))
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		got := minerExitDnsQuery(ctx, server.URL+"/dns-query", minerExitDnsName)
+		cancel()
+		server.Close()
+		if got != c.want {
+			t.Errorf("%s: query = %v, want %v", c.name, got, c.want)
+		}
 	}
 }

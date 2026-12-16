@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -80,13 +81,75 @@ var minerExitDnsQuery = func(ctx context.Context, dohUrl string, name string) bo
 	if err != nil {
 		return false
 	}
-	var parser dnsmessage.Parser
-	header, err := parser.Start(answer)
-	if err != nil || header.RCode != dnsmessage.RCodeSuccess || parser.SkipAllQuestions() != nil {
+	return minerExitDnsWireOk(answer, name)
+}
+
+// minerExitDnsWireOk reports whether a DNS wire response answers the query
+// for name with a usable address: a successful, untruncated response whose
+// answers carry an A record for the name — or for a name the answer's
+// CNAMEs resolve it to — with a non-unspecified address. Any successful
+// message with an answer header is not enough: a CNAME alone or a truncated
+// response never gave the client an address to dial. It is the parse half
+// of minerExitDnsQuery, split out so tests can feed it real wire responses
+// without a network.
+func minerExitDnsWireOk(answer []byte, name string) bool {
+	question, err := dnsmessage.NewName(strings.TrimSuffix(name, ".") + ".")
+	if err != nil {
 		return false
 	}
-	_, err = parser.AnswerHeader()
-	return err == nil
+	var parser dnsmessage.Parser
+	header, err := parser.Start(answer)
+	if err != nil || !header.Response || header.RCode != dnsmessage.RCodeSuccess || header.Truncated {
+		return false
+	}
+	asked, err := parser.Question()
+	if err != nil || asked.Type != dnsmessage.TypeA || !minerExitDnsSameName(asked.Name, question) {
+		return false
+	}
+	if parser.SkipAllQuestions() != nil {
+		return false
+	}
+	// The names an address counts for: the asked name, plus each CNAME
+	// target the answer chains from a name already counted.
+	names := map[string]bool{strings.ToLower(question.String()): true}
+	for {
+		record, err := parser.AnswerHeader()
+		if err != nil {
+			return false
+		}
+		switch record.Type {
+		case dnsmessage.TypeCNAME:
+			body, err := parser.CNAMEResource()
+			if err != nil {
+				return false
+			}
+			if names[strings.ToLower(record.Name.String())] {
+				names[strings.ToLower(body.CNAME.String())] = true
+			}
+		case dnsmessage.TypeA:
+			body, err := parser.AResource()
+			if err != nil {
+				return false
+			}
+			if names[strings.ToLower(record.Name.String())] && minerExitDnsUsableAddress(body.A) {
+				return true
+			}
+		default:
+			if parser.SkipAnswer() != nil {
+				return false
+			}
+		}
+	}
+}
+
+func minerExitDnsSameName(a dnsmessage.Name, b dnsmessage.Name) bool {
+	return strings.EqualFold(a.String(), b.String())
+}
+
+// minerExitDnsUsableAddress reports whether an A record's address is one a
+// client could dial: the unspecified address is not usable.
+func minerExitDnsUsableAddress(addr [4]byte) bool {
+	return netip.AddrFrom4(addr).IsValid() && !netip.AddrFrom4(addr).IsUnspecified()
 }
 
 // What the servers answered.
