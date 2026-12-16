@@ -786,3 +786,19 @@ func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
 }
+
+func TestSameMinerVersionReleaseStamp(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		same bool
+	}{
+		{"v2026.12.15-123-sn", "2026.12.15+123", true},
+		{"2026.12.15+123", "2026.12.15-124", false},
+		{"development", "development", true},
+		{"development", "other", false},
+	} {
+		if got := sameMinerVersion(tc.a, tc.b); got != tc.same {
+			t.Errorf("sameMinerVersion(%q, %q) = %v", tc.a, tc.b, got)
+		}
+	}
+}
