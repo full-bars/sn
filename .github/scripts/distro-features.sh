@@ -1359,12 +1359,18 @@ gogc_runtime_scrape() {
 }
 
 b1_gogc_runtime() {
+    # Both scrapes must see fresh runtime values, not the 15-second metrics cache.
+    if ! TS set metrics_cache_seconds 0 -f >/dev/null 2>&1; then
+        record FAIL control-key-live-runtime "could not disable the metrics cache for the runtime check"
+        return
+    fi
     TS set gogc 250 -f >/dev/null 2>&1
     g_rt="$(gogc_runtime_scrape)"
     g_clear_rc=0
     TS set gogc off -f >/dev/null 2>&1 || g_clear_rc=$?
     g_back="$(gogc_runtime_scrape)"
     TS metrics off -f >/dev/null 2>&1 || true
+    TS set metrics_cache_seconds off -f >/dev/null 2>&1 || true
     if [ -z "$g_rt" ]; then
         record SKIP-UNSUPPORTED control-key-live-runtime "urnet_gc_gogc not scrapable (no exporter or no HTTP fetch tool); the gogc check above is control-plane evidence only"
     elif [ "$g_rt" = "250" ] && [ "$g_clear_rc" = "0" ] && [ -n "$g_back" ] && [ "$g_back" != "250" ]; then
