@@ -7,7 +7,7 @@ package miner
 // resolve in the tunnel, within a 5-second DNS budget, and a provider whose
 // exit doesn't answer fails them at dial_dns and ranks low. A network that
 // blocks or slows those servers, as some countries' and ISPs' do, makes every
-// lookup through the provider fail, and nothing in the provider's own logs
+// lookup through the direct slot fail, and nothing in the provider's own logs
 // said so. The check asks each server for one name straight from this host,
 // the way a client's lookup leaves this device's exit, with the same budget,
 // and fails only when none answers: clients race the servers, so one that
@@ -196,13 +196,15 @@ func (self minerExitDnsResult) ok() bool {
 	return 0 < len(self.answered) || len(self.hosts) == 0
 }
 
-// The row's detail.
+// The row's detail. The check ran straight from this host, on the direct
+// path, so it says so: a run with proxy slots sees healthy exits there
+// while this host's own network blocks DNS over HTTPS.
 func (self minerExitDnsResult) detail() string {
 	switch {
 	case len(self.hosts) == 0:
 		return "no encrypted DNS servers to check"
 	case len(self.answered) == len(self.hosts):
-		return fmt.Sprintf("all %d encrypted DNS servers clients resolve names with through this device answer from here", len(self.hosts))
+		return fmt.Sprintf("all %d encrypted DNS servers clients resolve names with through the direct slot answer from here", len(self.hosts))
 	case self.ok():
 		silent := []string{}
 		for _, host := range self.hosts {
@@ -210,14 +212,14 @@ func (self minerExitDnsResult) detail() string {
 				silent = append(silent, host)
 			}
 		}
-		return fmt.Sprintf("%d of the %d encrypted DNS servers clients resolve names with answer from here; clients use those (no answer from %s)", len(self.answered), len(self.hosts), strings.Join(silent, ", "))
+		return fmt.Sprintf("%d of the %d encrypted DNS servers clients resolve names with through the direct slot answer from here; clients use those (no answer from %s)", len(self.answered), len(self.hosts), strings.Join(silent, ", "))
 	}
-	return fmt.Sprintf("none of the %d encrypted DNS servers clients resolve names with through this device answers from here within %s", len(self.hosts), cliDuration(self.timeout))
+	return fmt.Sprintf("none of the %d encrypted DNS servers clients resolve names with through the direct slot answers from here within %s", len(self.hosts), cliDuration(self.timeout))
 }
 
-// Why a failed check matters.
+// Why a failed check matters, scoped to the direct slot it checked.
 func (self minerExitDnsResult) summary() string {
-	return "Every name a client looks up through this device fails, and so do the network quality check's test sites, at DNS, so the network ranks this device low and offers it less. This network blocks or slows DNS over HTTPS (TCP 443 to " + strings.Join(self.hosts, ", ") + ")."
+	return "Every name a client looks up through the direct slot fails at DNS, and so do the network quality check's test sites through that slot, so the network offers this device less on the direct slot. This network blocks or slows DNS over HTTPS (TCP 443 to " + strings.Join(self.hosts, ", ") + ")."
 }
 
 // The fix of a failed check; proxied says this miner has proxy slots, whose
@@ -231,16 +233,17 @@ func (self minerExitDnsResult) fix(proxied bool) string {
 	return fix
 }
 
-// The finding of a failed check, nil for one that passed.
-func (self minerExitDnsResult) finding(now time.Time) *minerFinding {
+// The finding of a failed check, nil for one that passed. proxied says the
+// run has proxy slots beside the direct slot this check ran on.
+func (self minerExitDnsResult) finding(now time.Time, proxied bool) *minerFinding {
 	if self.ok() {
 		return nil
 	}
 	return &minerFinding{
 		Code:    minerFindingExitDnsBlocked,
-		Title:   "Clients' DNS lookups through this device fail",
+		Title:   "Clients' DNS lookups through the direct slot fail",
 		Summary: strings.ToUpper(self.detail()[:1]) + self.detail()[1:] + ". " + self.summary(),
-		Fix:     self.fix(false),
+		Fix:     self.fix(proxied),
 		FoundAt: now.UTC(),
 	}
 }
@@ -273,6 +276,10 @@ func defaultMinerExitDnsCheckSettings() *minerExitDnsCheckSettings {
 type minerExitDnsCheck struct {
 	settings *minerExitDnsCheckSettings
 	dohUrls  []string
+	// proxied: the run also has proxy slots, whose exits leave through
+	// their proxies; the finding then says so instead of claiming every
+	// lookup through this device fails
+	proxied bool
 	// set while no server answers, cleared once one does
 	findings *minerFindings
 	// tells the operator of a finding
@@ -287,7 +294,7 @@ func (self *minerExitDnsCheck) check(ctx context.Context) {
 		// a stopped run's unanswered queries say nothing of the network
 		return
 	}
-	finding := result.finding(time.Now())
+	finding := result.finding(time.Now(), self.proxied)
 	if finding == nil {
 		self.findings.clear(minerFindingExitDnsBlocked)
 		return

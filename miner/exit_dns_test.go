@@ -76,14 +76,25 @@ func TestDoctorExitDnsFailsOnlyWhenNoServerAnswers(t *testing.T) {
 		t.Fatalf("fix with proxy slots %q", fix)
 	}
 
-	finding := result.finding(time.Now())
+	finding := result.finding(time.Now(), false)
 	if finding == nil || finding.Code != minerFindingExitDnsBlocked || !strings.HasPrefix(finding.Summary, "None of the 3") || !strings.Contains(finding.Fix, "provider proxy add") {
 		t.Fatalf("finding %+v", finding)
+	}
+	// The finding names the direct slot it checked and limits its
+	// conclusion to that path; with proxy slots it also says their exits
+	// leave through their proxies, instead of claiming every lookup
+	// through this device fails.
+	if !strings.Contains(finding.Title, "through the direct slot") || !strings.Contains(finding.Summary, "through the direct slot") || strings.Contains(finding.Summary, "through this device") || strings.Contains(finding.Fix, "proxy slots' exits") {
+		t.Fatalf("direct-slot finding %+v", finding)
+	}
+	proxiedFinding := result.finding(time.Now(), true)
+	if proxiedFinding == nil || !strings.Contains(proxiedFinding.Title, "through the direct slot") || !strings.Contains(proxiedFinding.Summary, "through the direct slot") || strings.Contains(proxiedFinding.Summary, "through this device") || !strings.Contains(proxiedFinding.Fix, "proxy slots' exits leave through their proxies") {
+		t.Fatalf("proxied finding %+v", proxiedFinding)
 	}
 
 	minerTestExitDns(t, map[string]bool{"198.51.100.2": true})
 	result = checkMinerExitDns(t.Context(), timeout, minerTestDohUrls)
-	if !result.ok() || !strings.Contains(result.detail(), "1 of the 3") || !strings.Contains(result.detail(), "no answer from 192.0.2.1, 203.0.113.3") || result.finding(time.Now()) != nil {
+	if !result.ok() || !strings.Contains(result.detail(), "1 of the 3") || !strings.Contains(result.detail(), "no answer from 192.0.2.1, 203.0.113.3") || result.finding(time.Now(), false) != nil {
 		t.Fatalf("one server answered: %q", result.detail())
 	}
 	minerTestExitDns(t, map[string]bool{"192.0.2.1": true, "198.51.100.2": true, "203.0.113.3": true})
@@ -104,9 +115,18 @@ func TestMinerExitDnsCheckSetsAndClearsItsFinding(t *testing.T) {
 	}
 	minerTestExitDns(t, map[string]bool{})
 	check.check(t.Context())
-	if current := check.findings.current(); len(current) != 1 || current[0].Code != minerFindingExitDnsBlocked || len(reports) != 1 || !strings.Contains(reports[0].Title, "DNS lookups through this device fail") {
+	if current := check.findings.current(); len(current) != 1 || current[0].Code != minerFindingExitDnsBlocked || len(reports) != 1 || !strings.Contains(reports[0].Title, "DNS lookups through the direct slot fail") {
 		t.Fatalf("no server answered: findings %+v, reports %+v", current, reports)
 	}
+	// With proxy slots the reported finding carries the clarification
+	// that their exits leave through their proxies.
+	check.proxied = true
+	reports = nil
+	check.check(t.Context())
+	if len(reports) != 1 || !strings.Contains(reports[0].Fix, "proxy slots' exits leave through their proxies") || strings.Contains(reports[0].Summary, "through this device") {
+		t.Fatalf("proxied run: reports %+v", reports)
+	}
+	check.proxied = false
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 	minerTestExitDns(t, map[string]bool{"203.0.113.3": true})

@@ -20,7 +20,7 @@ import (
 // The closed codes of a finding.
 const (
 	// none of the DNS over HTTPS servers clients resolve names with through
-	// this device answers from its network (exit_dns.go)
+	// the direct slot answers from its network (exit_dns.go)
 	minerFindingExitDnsBlocked = "exit_dns_blocked"
 )
 

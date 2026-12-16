@@ -1294,7 +1294,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// checks nothing: its exits leave through proxies the host cannot check.
 	if self.exitDnsCheck != nil {
 		if _, hasDirect := directSlotIndex(providers); hasDirect {
-			exitDns := &minerExitDnsCheck{settings: self.exitDnsCheck, dohUrls: connect.DefaultDnsResolverSettings().RemoteDohUrlsIpv4, findings: findings, report: func(finding minerFinding) {
+			exitDns := &minerExitDnsCheck{settings: self.exitDnsCheck, dohUrls: connect.DefaultDnsResolverSettings().RemoteDohUrlsIpv4, proxied: 1 < len(providers), findings: findings, report: func(finding minerFinding) {
 				output.observeGuided(providerExitDnsBlocked, 0, false, nil, 0, nil, "", finding.guidance())
 				writeMinerFindingBlock(self.findingLog, finding)
 			}}
