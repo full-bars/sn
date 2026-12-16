@@ -817,7 +817,7 @@ else
     start_run surface
 fi
 
-# v33 snapshot shape: top-level "direct" entry with exactly the v33 fields and
+# Snapshot shape: top-level "direct" entry with the identity fields and
 # well-formed values, plus the timestamped .bak snapshot the restart path
 # writes before touching the store.
 if [ -f "$STORE" ]; then
@@ -829,7 +829,16 @@ if [ -f "$STORE" ]; then
     _top="$(grep -c '^  "' "$STORE" 2>/dev/null)"
     _fields="$(grep -c '^    "' "$STORE" 2>/dev/null)"
     [ "$_top" = "1" ] || PROBLEM="$PROBLEM; expected exactly one top-level entry, found $_top"
-    [ "$_fields" = "4" ] || PROBLEM="$PROBLEM; expected exactly 4 entry fields, found $_fields"
+    if grep -q '"last_used_at": *"' "$STORE" 2>/dev/null; then
+        [ "$_fields" = "5" ] || PROBLEM="$PROBLEM; expected 5 entry fields with last_used_at, found $_fields"
+        _last_used="$(sed -n 's/.*"last_used_at": *"\([^"]*\)".*/\1/p' "$STORE" | head -n 1)"
+        case "$_last_used" in
+            [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*) : ;;
+            *) PROBLEM="$PROBLEM; last_used_at is not RFC3339-shaped ($_last_used)" ;;
+        esac
+    else
+        [ "$_fields" = "4" ] || PROBLEM="$PROBLEM; expected 4 entry fields, found $_fields"
+    fi
     _sid="$(store_id "$STORE")"
     case "$_sid" in
         [0-9a-f]*-*-*) : ;;
