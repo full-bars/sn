@@ -413,7 +413,15 @@ func installMinerRelease(ctx context.Context, release *minerRelease, executable 
 	if got := hex.EncodeToString(hash.Sum(nil)); got != strings.ToLower(want) {
 		return fmt.Errorf("the download of %s doesn't match its sha256 digest; nothing was changed", asset.Name)
 	}
-	if err := releasesignature.VerifyDownload(asset.Url, asset.Name, want); err != nil {
+	// a feed on disk names its assets relative to its own folder, as minerOpen reads them
+	location := asset.Url
+	if !strings.Contains(location, "://") && !filepath.IsAbs(location) {
+		location = filepath.Join(release.base, location)
+		if absolute, err := filepath.Abs(location); err == nil {
+			location = absolute
+		}
+	}
+	if err := releasesignature.VerifyDownload(location, asset.Name, want); err != nil {
 		return fmt.Errorf("release signature: %w", err)
 	}
 	if !found {
