@@ -136,3 +136,47 @@ func TestMinerExitDnsCheckLoopChecksAndJoins(t *testing.T) {
 	}
 	stop()
 }
+
+// Shutdown never waits on a blocked report write: the loop's stop returns
+// while a check's report (a framed block to a full log pipe) is stuck.
+func TestMinerExitDnsCheckStopDoesNotWaitForBlockedReport(t *testing.T) {
+	minerTestExitDns(t, map[string]bool{})
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	released := false
+	unblock := func() {
+		if !released {
+			released = true
+			close(release)
+		}
+	}
+	defer unblock()
+	check := &minerExitDnsCheck{
+		settings: &minerExitDnsCheckSettings{FirstCheckDelay: 0, CheckInterval: time.Hour, QueryTimeout: 5 * time.Second},
+		dohUrls:  minerTestDohUrls,
+		findings: newMinerFindings(),
+		report: func(minerFinding) {
+			once.Do(func() { close(entered) })
+			<-release
+		},
+	}
+	stop := check.start(t.Context())
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the exit DNS check never reported")
+	}
+	stopped := make(chan struct{})
+	go func() {
+		stop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		unblock()
+		<-stopped
+		t.Fatal("stop waited on a blocked report write")
+	}
+}

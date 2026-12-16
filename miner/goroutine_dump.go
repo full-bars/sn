@@ -75,13 +75,12 @@ func (self *goroutineDumpLimiter) Write(p []byte) (int, error) {
 }
 
 // goroutineDumps writes a goroutine dump to w for each value received on
-// signals, until the returned stop runs. stop returns once no dump is being
-// written.
+// signals, until the returned stop runs. stop returns at once, even while
+// a dump is being written: a dump blocked on a full pipe must never hold
+// up shutdown, and the process exit ends any write still in flight.
 func goroutineDumps(signals <-chan os.Signal, reason string, w io.Writer) (stop func()) {
 	done := make(chan struct{})
-	stopped := make(chan struct{})
 	go func() {
-		defer close(stopped)
 		for {
 			select {
 			case <-done:
@@ -93,6 +92,5 @@ func goroutineDumps(signals <-chan os.Signal, reason string, w io.Writer) (stop 
 	}()
 	return func() {
 		close(done)
-		<-stopped
 	}
 }

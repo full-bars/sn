@@ -5,7 +5,9 @@ import (
 	"math"
 	"os"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // Each signal value yields one dump, between marker lines, written once.
@@ -129,5 +131,53 @@ func TestGoroutineDumpLimiterBoundsStorage(t *testing.T) {
 	}
 	if !limited.truncated {
 		t.Fatal("limiter did not mark truncation")
+	}
+}
+
+// blockingDumpWriter blocks in Write until release closes; entered closes
+// when the first Write starts.
+type blockingDumpWriter struct {
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (self *blockingDumpWriter) Write(b []byte) (int, error) {
+	self.once.Do(func() { close(self.entered) })
+	<-self.release
+	return len(b), nil
+}
+
+// Shutdown never waits on a blocked stderr write: stop returns while a dump
+// is stuck writing to a full pipe.
+func TestGoroutineDumpsStopDoesNotWaitForBlockedWrite(t *testing.T) {
+	writer := &blockingDumpWriter{entered: make(chan struct{}), release: make(chan struct{})}
+	signals := make(chan os.Signal)
+	stop := goroutineDumps(signals, "test", writer)
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			close(writer.release)
+		}
+	}
+	defer release()
+	go func() { signals <- os.Interrupt }()
+	select {
+	case <-writer.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the dump never started writing")
+	}
+	stopped := make(chan struct{})
+	go func() {
+		stop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		release()
+		<-stopped
+		t.Fatal("stop waited on a blocked dump write")
 	}
 }

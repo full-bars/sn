@@ -236,7 +236,10 @@ func (self *minerExitDnsCheck) check(ctx context.Context) {
 }
 
 // start checks FirstCheckDelay after it is called and then every
-// CheckInterval, until ctx ends or stop is called. stop joins the loop.
+// CheckInterval, until ctx ends or stop is called. stop joins the loop,
+// and the loop abandons a check still running when ctx ends: a report
+// blocked writing to a full log pipe must never hold up shutdown. The
+// abandoned check sees the canceled ctx and changes no finding.
 func (self *minerExitDnsCheck) start(ctx context.Context) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -249,7 +252,16 @@ func (self *minerExitDnsCheck) start(ctx context.Context) (stop func()) {
 				return
 			case <-time.After(wait):
 			}
-			self.check(ctx)
+			checked := make(chan struct{})
+			go func() {
+				defer close(checked)
+				self.check(ctx)
+			}()
+			select {
+			case <-ctx.Done():
+				return
+			case <-checked:
+			}
 			if self.settings.CheckInterval <= 0 {
 				return
 			}
