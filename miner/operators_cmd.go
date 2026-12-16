@@ -202,6 +202,9 @@ func provideAllOperatorsCmd(opts docopt.Opts) {
 	// children through the supervisor
 	signals := make(chan os.Signal, 4)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT)
+	// SIGUSR1 dumps the supervisor's own goroutines; each operator child is a
+	// provide process that answers it too (goroutine_dump.go)
+	defer startGoroutineDumpSignal(os.Stderr)()
 	ctx := context.Background()
 	refresher, err := operatorlist.NewRefresher(ctx, listSettings)
 	if err != nil {

@@ -925,6 +925,9 @@ func provideWith(opts docopt.Opts, start bool) {
 	if !providePreflight(opts, start, os.Stdin, os.Stdout, os.Stderr) {
 		os.Exit(minerExitNeedsSetup)
 	}
+	// SIGUSR1 goroutine dump (goroutine_dump.go): a stuck provider can be
+	// diagnosed even when the control socket and pprof are unavailable.
+	defer startGoroutineDumpSignal(os.Stderr)()
 	var ui *startTerminalUi
 	if start && cliIsTerminal(os.Stdout) && cliIsTerminal(os.Stderr) && cliVerbosity(os.Args[1:]) == 0 && os.Getenv("PROVIDER_DEBUG") == "" {
 		ui = newStartTerminalUi(os.Stdout)
