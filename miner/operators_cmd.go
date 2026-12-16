@@ -206,6 +206,16 @@ func provideAllOperatorsCmd(opts docopt.Opts) {
 	// provide process that answers it too (goroutine_dump.go)
 	defer startGoroutineDumpSignal(os.Stderr)()
 	ctx := context.Background()
+	// Exit DNS check for the supervisor (exit_dns.go): while no proxy file
+	// sends the children's exits through proxies, check the host's DNS.
+	stopExitDns := func() {}
+	if len(readProxySettings()) == 0 {
+		exitDns := &minerExitDnsCheck{settings: defaultMinerExitDnsCheckSettings(), dohUrls: connect.DefaultDnsResolverSettings().RemoteDohUrlsIpv4, findings: newMinerFindings(), report: func(finding minerFinding) {
+			writeMinerFindingBlock(os.Stderr, finding)
+		}}
+		stopExitDns = exitDns.start(ctx)
+	}
+	defer stopExitDns()
 	refresher, err := operatorlist.NewRefresher(ctx, listSettings)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "provide --all-operators: %v\n", err)

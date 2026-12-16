@@ -1060,6 +1060,9 @@ func provideWith(opts docopt.Opts, start bool) {
 		fmt.Fprintf(os.Stderr, "signed close evidence unavailable: %v\n", domainErr)
 	}
 	settings := providerRunSettings{apiUrl: apiUrl, connectUrl: connectUrl, port: port, proxySettings: allProxySettings, proxySourceOf: proxyManager.proxySourceOf(), memoryPlan: memoryPlan, maxMemory: maxMemory, testEgressDialer: testEgressDialer, allowClientRegistration: allowClientRegistration, explicitClientRegistration: explicitClientRegistration, adoptLegacyProviderKey: adoptLegacyProviderKey, noLegacyImport: noLegacyImport, legacyImportBudget: legacyImportBudget, quarantineRejectedSignIn: quarantineRejectedSignIn, hotSwapIPC: hotSwapIPC, hotSwapCandidate: isHotSwapCandidate, opts: opts}
+	// Exit DNS check (exit_dns.go) and finding log for the running miner.
+	settings.exitDnsCheck = defaultMinerExitDnsCheckSettings()
+	settings.findingLog = os.Stderr
 	settings.wallet, _ = opts.String("--wallet")
 	if settings.wallet != "" {
 		settings.walletProof, err = snWalletProofFromOpts(opts)
@@ -1282,8 +1285,22 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// Per-slot sessions: the control snapshot counts connected/ready slots
 	// through this owner.
 	controlRuntime.setProviderProgress(progress)
+	// Findings the running miner reports in its status file (miner_findings.go).
+	findings := newMinerFindings()
 	// provider status reads this; it stops before progress closes
-	defer startMinerStatusFile(ctx, progress)()
+	defer startMinerStatusFile(ctx, progress, findings)()
+	// Exit DNS check (exit_dns.go): with a direct slot, check that the DNS
+	// over HTTPS servers clients use answer from this host. A proxy-only run
+	// checks nothing: its exits leave through proxies the host cannot check.
+	if self.exitDnsCheck != nil {
+		if _, hasDirect := directSlotIndex(providers); hasDirect {
+			exitDns := &minerExitDnsCheck{settings: self.exitDnsCheck, dohUrls: connect.DefaultDnsResolverSettings().RemoteDohUrlsIpv4, findings: findings, report: func(finding minerFinding) {
+				output.observeGuided(providerExitDnsBlocked, 0, false, nil, 0, nil, "", finding.guidance())
+				writeMinerFindingBlock(self.findingLog, finding)
+			}}
+			defer exitDns.start(ctx)()
+		}
+	}
 	status, err := newProviderStatusServer(self.port, output, cancel, progress)
 	if err != nil {
 		output.observe(providerStatusFailed, 0, false, err, 0, nil)

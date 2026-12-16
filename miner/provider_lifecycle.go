@@ -80,6 +80,13 @@ type providerRunSettings struct {
 	// opts is the parsed CLI options, threaded to the handoff trigger for the
 	// v33 signature (the handoff re-execs the same argv, not these options).
 	opts docopt.Opts
+	// the exit DNS check's timing; nil makes no check, as in an operator
+	// child, whose supervisor checks; a run of proxy slots makes none either
+	// (exit_dns.go)
+	exitDnsCheck *minerExitDnsCheckSettings
+	// where a finding is written for a person, as a framed block; nil writes
+	// none (miner_findings.go)
+	findingLog io.Writer
 }
 
 // This owner starts exactly one Serve goroutine after listener admission. Its

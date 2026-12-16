@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/docopt/docopt-go"
@@ -308,9 +309,24 @@ func (self statusWriter) warn(label string, detail string) {
 	fmt.Fprintf(self.out, "  %s %-12s %s\n", cliYellow(self.out, "!"), label, detail)
 }
 
+func (self statusWriter) explain(summary string, fix string) {
+	indent := strings.Repeat(" ", 17)
+	if summary != "" {
+		fmt.Fprintf(self.out, "%s%s\n", indent, summary)
+	}
+	if fix == "" {
+		return
+	}
+	fmt.Fprintf(self.out, "%s%s\n", indent, cliBold(self.out, "Fix:"))
+	for _, line := range strings.Split(fix, "\n") {
+		fmt.Fprintf(self.out, "%s  %s\n", indent, line)
+	}
+}
+
 // doctor
 
 func doctorCmd(opts docopt.Opts, stdout io.Writer) int {
+	settings := defaultDoctorSettings()
 	w := statusWriter{out: stdout}
 	problems := 0
 	fail := func(label string, detail string) {
@@ -352,6 +368,17 @@ func doctorCmd(opts docopt.Opts, stdout io.Writer) int {
 				fail(check.label, check.detail)
 			}
 		}
+	}
+
+	// the exit's DNS: do the encrypted DNS servers that clients, and the
+	// network's quality check, resolve names with through this device answer
+	// from here (exit_dns.go)
+	exitDns := checkMinerExitDns(context.Background(), settings.ExitDnsTimeout, connect.DefaultDnsResolverSettings().RemoteDohUrlsIpv4)
+	if exitDns.ok() {
+		w.row(true, "Exit DNS", exitDns.detail())
+	} else {
+		fail("Exit DNS", exitDns.detail())
+		w.explain(exitDns.summary(), exitDns.fix(0 < len(readProxySettings())))
 	}
 
 	// the miner itself
@@ -509,4 +536,16 @@ func doctorClockSkew(ctx context.Context, apiUrl string) (time.Duration, bool) {
 		return 0, false
 	}
 	return time.Since(date), true
+}
+
+type doctorSettings struct {
+	// ExitDnsTimeout bounds each encrypted DNS server's answer: 5 seconds,
+	// the network quality check's DNS budget through a provider (dial_dns).
+	ExitDnsTimeout time.Duration
+}
+
+func defaultDoctorSettings() *doctorSettings {
+	return &doctorSettings{
+		ExitDnsTimeout: 5 * time.Second,
+	}
 }
