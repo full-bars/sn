@@ -1776,9 +1776,10 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		slot := providerRegistrationSlot(slotIdentities, proxySettings)
 		retained := captureLaunchRetainedIdentity(workProfile, contractProfile, slot)
 		captureRefusal := captureLaunchIdentityRefusal(workProfile, contractProfile, slot)
-		// Automatic first registration is admitted only after the key owner's
-		// custody census. Legacy import has its own per-slot fallback decision.
-		allowCreate := providerSlotCreatePermitted(self.allowClientRegistration || keyOwner.SelfRegistering(), legacyImport.mintAllowed(legacyImportStoreKey(proxySettings)), captureRefusal)
+		// A legacy import fallback can describe a previously owned identity.
+		// It must not authorize an automatic replacement. The custody census
+		// permits first registration only when no provider history exists.
+		allowCreate := providerSlotCreatePermitted(self.allowClientRegistration || keyOwner.SelfRegistering(), false, captureRefusal)
 		// Fork hook: the ported v33 hot-restart reuse (client_jwt_hotrestart.go)
 		// sits in front of the durable-registration mint. With hot restart on
 		// (the v33 default), a stored client JWT for this proxy identity is
