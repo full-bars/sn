@@ -19,6 +19,12 @@ import (
 	"github.com/urnetwork/sdk"
 )
 
+// The role of a provider's registration scope. A new provider registration
+// declares provide intent, so the server judges the client as a provider:
+// exempt from the device limits at creation, counted once it fails
+// qualification at connection.
+const providerClientRole = "provider-v1"
+
 // The caller owns Close after every device and authentication worker has joined.
 // Seed returns a copy; the retained key is never rewritten by a device callback.
 type ProviderClientKeyOwner struct {
@@ -297,7 +303,7 @@ func (self *ProviderClientKeyOwner) RegisterFreshClientJwt(ctx context.Context, 
 		return "", connect.Id{}, err
 	}
 	public := ed25519.NewKeyFromSeed(self.seed).Public().(ed25519.PublicKey)
-	scope := RegistrationScope{Endpoint: endpoint, ClientKey: "0x" + hex.EncodeToString(public), ClientRole: "provider-v1", ClientSlot: slot}
+	scope := RegistrationScope{Endpoint: endpoint, ClientKey: "0x" + hex.EncodeToString(public), ClientRole: providerClientRole, ClientSlot: slot}
 	return registerFreshClientJwtWithCustody(ctx, api, networkPath, clientPath, "provider", scope, allowCreate, self.store, registrationHooks{}, false)
 }
 

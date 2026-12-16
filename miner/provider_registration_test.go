@@ -65,6 +65,16 @@ type providerRegistrationFixture struct {
 	onCommit   func()
 	// the server rejects every network token renewal (401)
 	networkRefreshes int
+	// the api url the runner names this server by, when not its own url: a
+	// test that needs a dotted host maps it to the listener with its own
+	// dialer
+	apiUrl string
+	// the api runs a server from before provide intent (c5aff331d): it refuses
+	// a versioned request with any other field name at decoding, with the
+	// router's 400, before it binds or takes a status
+	olderApi bool
+	// every versioned request, in order, refused or not
+	bodies [][]byte
 }
 
 // Explicit private parents keep both positive and negative custody fixtures
@@ -267,6 +277,12 @@ func (self *providerRegistrationFixture) serveHttp(w http.ResponseWriter, r *htt
 	var client string
 	if versioned {
 		self.posts++
+		self.bodies = append(self.bodies, bytes.Clone(body))
+		if self.olderApi && olderApiRefusesRegistrationBody(body) {
+			self.stateLock.Unlock()
+			http.Error(w, "Invalid request body.", http.StatusBadRequest)
+			return
+		}
 		key := request.ScopeSha256
 		original, exists := self.requests[key]
 		if exists && !bytes.Equal(original, body) {
