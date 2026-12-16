@@ -36,7 +36,7 @@ Operators with **many distinct, stable public IP ranges** that are not shared wi
 The live figures below are read from the chains by CI, so this page does not carry hand-maintained numbers. The bullets after the table explain what each figure means.
 
 <!-- BEGIN SN25 LIVE NUMBERS (generated) -->
-_Live values · last changed 2026-12-14 22:16 UTC · checked hourly_
+_Live values · last changed 2026-12-16 18:50 UTC · checked hourly_
 
 | | Value |
 |---|---|
