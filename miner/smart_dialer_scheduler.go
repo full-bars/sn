@@ -68,7 +68,7 @@ import (
 	"container/heap"
 	"context"
 	"fmt"
-	"math/rand"
+	"math/rand/v2"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -538,7 +538,7 @@ func (self *smartDialerScheduler) firstDue(now time.Time) time.Time {
 	if spread <= 0 {
 		return at
 	}
-	return at.Add(time.Duration(rand.Int63n(int64(spread))))
+	return at.Add(time.Duration(rand.Int64N(int64(spread))))
 }
 
 // poke wakes the loop so a new or rescheduled target is picked up now rather
@@ -947,7 +947,7 @@ func (self *smartDialerScheduler) hourEnd(now time.Time) time.Time {
 }
 
 func (self *smartDialerScheduler) recheck() time.Duration {
-	return self.config.recheckMin + time.Duration(rand.Int63n(int64(self.config.recheckJitter)))
+	return self.config.recheckMin + time.Duration(rand.Int64N(int64(self.config.recheckJitter)))
 }
 
 // busyBackoff is how long a path that is carrying clients waits before its next
@@ -983,7 +983,7 @@ func (self *smartDialerScheduler) busyBackoff(target *smartDialerTarget) time.Du
 	}
 	jitter := time.Duration(0)
 	if 0 < self.config.recheckJitter {
-		jitter = time.Duration(rand.Int63n(int64(self.config.recheckJitter)))
+		jitter = time.Duration(rand.Int64N(int64(self.config.recheckJitter)))
 	}
 	return wait + jitter
 }

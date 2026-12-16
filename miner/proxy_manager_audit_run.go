@@ -32,7 +32,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"math/rand"
+	"math/rand/v2"
 	"os"
 	"sort"
 	"strconv"

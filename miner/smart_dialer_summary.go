@@ -17,7 +17,7 @@ package miner
 
 import (
 	"fmt"
-	"math/rand"
+	"math/rand/v2"
 	"os"
 	"slices"
 	"sort"
@@ -52,7 +52,7 @@ func (self *transportAggregate) add(latency time.Duration) {
 	if len(self.samples) < smartDialerSampleCap {
 		self.samples = append(self.samples, latency)
 	} else {
-		self.samples[rand.Intn(len(self.samples))] = latency
+		self.samples[rand.IntN(len(self.samples))] = latency
 	}
 }
 

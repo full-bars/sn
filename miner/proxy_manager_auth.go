@@ -3,7 +3,7 @@ package miner
 import (
 	"context"
 	"errors"
-	"math/rand"
+	"math/rand/v2"
 	"time"
 
 	"github.com/urnetwork/connect"
@@ -77,7 +77,7 @@ func proxyURLGiveUpRetryDelay(giveUpCount int) time.Duration {
 			break
 		}
 	}
-	jitter := time.Duration(rand.Int63n(int64(delay)/5 + 1)) // up to 20%
+	jitter := time.Duration(rand.Int64N(int64(delay)/5 + 1)) // up to 20%
 	return delay + jitter
 }
 
