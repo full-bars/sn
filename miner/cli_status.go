@@ -48,9 +48,12 @@ type minerStatusReport struct {
 	// connection (an older version, or one just starting).
 	Unreported bool              `json:"connection_unreported,omitempty"`
 	Update     minerUpdateReport `json:"update"`
-	StateDir   string            `json:"state_dir"`
-	Problems   []string          `json:"problems"`
-	Next       string            `json:"next,omitempty"`
+	// Findings the running miner recorded in its status file
+	// (miner_findings.go): what it found wrong here, each with its fix
+	Findings []minerFinding `json:"findings,omitempty"`
+	StateDir string         `json:"state_dir"`
+	Problems []string       `json:"problems"`
+	Next     string         `json:"next,omitempty"`
 }
 
 const minerInstallerUpdateUnknown = "can't tell whether it checks for updates here"
@@ -89,6 +92,10 @@ func buildMinerStatusReport(now time.Time) (minerStatusReport, int) {
 		report.Connected = local.connected()
 		report.Members = len(local.Members)
 		report.MembersUp = local.connectedCount()
+		report.Findings = local.Findings
+		for _, finding := range local.Findings {
+			report.Problems = append(report.Problems, finding.Title)
+		}
 		for _, member := range local.Members {
 			if report.ClientId == "" && member.ClientId != "" {
 				report.ClientId = member.ClientId
@@ -233,6 +240,12 @@ func statusCmd(opts docopt.Opts, stdout io.Writer) int {
 		w.row(false, "Connected", "not yet, still trying")
 	default:
 		w.row(nil, "Connected", cliDim(stdout, "not running"))
+	}
+	// What the running miner found wrong here (miner_findings.go), from
+	// its status file: still shown long after the log line scrolled away.
+	for _, finding := range report.Findings {
+		w.warn("Finding", finding.Title)
+		w.explain(finding.Summary, finding.Fix)
 	}
 	_, release := parseMinerReleaseVersion(report.Version)
 	_, testFeed := minerUpdateSource()

@@ -217,6 +217,67 @@ func TestStatusReportAndExitCodes(t *testing.T) {
 
 var defaultCliRun = cliRun
 
+// A running miner's active findings, recorded in its status file, show in
+// provider status — as rows with their fix in text, and in the report in
+// JSON — instead of scrolling away with the log line that announced them.
+func TestStatusShowsActiveFindings(t *testing.T) {
+	dir := phase2State(t)
+	writeState(t, dir, "jwt", fakeJwt(map[string]any{"network_name": "kitchen-pi"}))
+	cliRun = func(string, ...string) (string, error) { return "", fmt.Errorf("no service manager in tests") }
+	defer func() { cliRun = defaultCliRun }()
+	now := time.Now().UTC()
+	finding := minerFinding{
+		Code:    minerFindingExitDnsBlocked,
+		Title:   "Clients' DNS lookups through the direct slot fail",
+		Summary: "None of the 3 encrypted DNS servers clients resolve names with through the direct slot answers from here within 5s. Every name a client looks up through the direct slot fails at DNS.",
+		Fix:     "Run the miner on a network that allows it,\nor give it a proxy slot through a network that does: provider proxy add <host:port>",
+		FoundAt: now,
+	}
+	status := &minerLocalStatus{Schema: minerStatusSchema, Pid: os.Getpid(), Version: "2026.10.21-7", StartedAt: now.Add(-time.Minute), UpdatedAt: now,
+		Members:  []minerMemberStatus{{Slot: "direct", ClientId: "01a15cc0-0000-0000-0000-00000000c21f", Lifecycle: "running", Connected: true}},
+		Findings: []minerFinding{finding}}
+	if err := writeMinerLocalStatus(status); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if code := statusCmd(docopt.Opts{}, &out); code != 0 {
+		t.Fatalf("status exit %d, want 0 while running:\n%s", code, out.String())
+	}
+	for _, want := range []string{finding.Title, finding.Summary, "Fix:", "provider proxy add <host:port>"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("status missing %q:\n%s", want, out.String())
+		}
+	}
+	out.Reset()
+	statusCmd(docopt.Opts{"--json": true}, &out)
+	decoded := minerStatusReport{}
+	if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"code": "`+minerFindingExitDnsBlocked+`"`) {
+		t.Fatalf("json carries no findings:\n%s", out.String())
+	}
+	found := false
+	for _, problem := range decoded.Problems {
+		if problem == finding.Title {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("json problems %v do not name the finding %q", decoded.Problems, finding.Title)
+	}
+	// With no active finding the rows are gone.
+	status.Findings = nil
+	if err := writeMinerLocalStatus(status); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	statusCmd(docopt.Opts{}, &out)
+	if strings.Contains(out.String(), finding.Title) {
+		t.Fatalf("finding shown with none active:\n%s", out.String())
+	}
+}
+
 func TestReleaseVersions(t *testing.T) {
 	a, ok := parseMinerReleaseVersion("v2026.10.20-1077406510")
 	if !ok {
