@@ -358,14 +358,17 @@ func reportServiceStart(stdout io.Writer, wait time.Duration) {
 
 // systemd
 
+var systemdSystemUnitDir = "/etc/systemd/system"
+
 type systemdService struct {
-	system bool
-	name   string
-	dir    string
+	currentUser func() (*user.User, error)
+	system      bool
+	name        string
+	dir         string
 }
 
 func newSystemdService(system bool) *systemdService {
-	dir := "/etc/systemd/system"
+	dir := systemdSystemUnitDir
 	if !system {
 		configDir, err := os.UserConfigDir()
 		if err != nil {
@@ -374,7 +377,7 @@ func newSystemdService(system bool) *systemdService {
 		}
 		dir = filepath.Join(configDir, "systemd", "user")
 	}
-	return &systemdService{system: system, name: minerServiceName(), dir: dir}
+	return &systemdService{system: system, name: minerServiceName(), dir: dir, currentUser: user.Current}
 }
 
 func (self *systemdService) kind() string {
@@ -598,7 +601,7 @@ func (self *systemdService) install(executable string, stateDir string, out io.W
 	}
 	if !self.system {
 		// without lingering, a user service stops at logout and waits for a login after boot
-		if current, err := user.Current(); err == nil {
+		if current, err := self.currentUser(); err == nil {
 			if _, err := cliRun("loginctl", "enable-linger", current.Username); err != nil {
 				fmt.Fprintf(out, "  %s Couldn't keep the service running after you log out (loginctl enable-linger failed).\n    Run: sudo loginctl enable-linger %s\n", cliYellow(out, "!"), current.Username)
 			}
