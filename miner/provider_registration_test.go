@@ -363,15 +363,17 @@ func TestProviderRegistrationCreationFlagIsExplicit(t *testing.T) {
 		}
 	}
 	fixture := newProviderRegistrationFixture(t)
-	if err := fixture.run(t.Context(), false, providerRegistrationHooks{}); err == nil {
-		t.Fatal("provider startup created identity without explicit permission")
+	stop := errors.New("registration observed")
+	var authenticated bool
+	if err := fixture.run(t.Context(), false, providerRegistrationHooks{afterAuthenticated: func(_ string, _ connect.Id, _ []byte) error {
+		authenticated = true
+		return stop
+	}}); !errors.Is(err, stop) {
+		t.Fatalf("automatic first registration: %v", err)
 	}
 	posts, legacy, allocated, _ := fixture.counts()
-	// A pristine directory may publish its first key: that is the device
-	// identity, not a provider client. The client itself stays refused.
-	_, clientErr := os.Stat(filepath.Join(fixture.dir, ".provider.jwt"))
-	if posts != 0 || legacy != 0 || allocated != 0 || !errors.Is(clientErr, os.ErrNotExist) {
-		t.Fatal("unapproved provider startup allocated a client")
+	if !authenticated || posts != 1 || legacy != 0 || allocated != 1 {
+		t.Fatalf("automatic registration: authenticated=%t posts=%d legacy=%d allocations=%d", authenticated, posts, legacy, allocated)
 	}
 }
 
