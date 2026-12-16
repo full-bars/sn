@@ -84,15 +84,16 @@ cleanup_dsk() {
 }
 prune_images() { docker image prune -f >/dev/null 2>&1; return 0; }
 
-# wait_cid_docker: poll `docker logs <c>` for the client_id success line.
-# Same signal shakedown.sh uses on the journal; here it's stdout/stderr
-# captured by the docker log driver instead of journald.
+# wait_cid_docker: also check RAM logs used by eco and lowmem profiles.
 wait_cid_docker() {
   local c="$1" max="${2:-90}"
   local end=$(( $(date +%s) + max ))
   while [ "$(date +%s)" -lt "$end" ]; do
     local cid
     cid=$(docker logs "$c" 2>&1 | grep -oE "client_id: [0-9a-f-]+ \((new|reused)\)" | tail -1 | awk '{print $2}')
+    if [ -z "$cid" ]; then
+      cid=$(docker exec "$c" cat /dev/shm/urnetwork.log 2>/dev/null | grep -oE "client_id: [0-9a-f-]+ \((new|reused)\)" | tail -1 | awk '{print $2}')
+    fi
     if [ -n "$cid" ]; then echo "$cid"; return 0; fi
     if ! docker ps --format '{{.Names}}' | grep -qx "$c"; then break; fi
     sleep 5
