@@ -160,12 +160,13 @@ func TestProviderClientKeySelfRegistrationKeepsTheRetainedKey(t *testing.T) {
 func TestProviderClientKeySelfRegistrationRefusesEveryOtherState(t *testing.T) {
 	signIn := selfRegistrationSignIn(t, "")
 	cases := map[string]map[string][]byte{
-		"empty directory":   {},
-		"lock only":         {".provider.key.registration.lock": nil},
-		"empty sign-in":     {"jwt": []byte(" \n")},
-		"malformed sign-in": {"jwt": []byte("not a token")},
-		"client sign-in":    {"jwt": selfRegistrationSignIn(t, "00000000-0000-0000-0000-000000000901")},
-		"marker only":       {"jwt": signIn, ".provider.key.identity": selfRegistrationMarker(bytes.Repeat([]byte{43}, ed25519.SeedSize))},
+		"empty directory":       {},
+		"lock only":             {".provider.key.registration.lock": nil},
+		"empty sign-in":         {"jwt": []byte(" \n")},
+		"malformed sign-in":     {"jwt": []byte("not a token")},
+		"client sign-in":        {"jwt": selfRegistrationSignIn(t, "00000000-0000-0000-0000-000000000901")},
+		"marker only":           {"jwt": signIn, ".provider.key.identity": selfRegistrationMarker(bytes.Repeat([]byte{43}, ed25519.SeedSize))},
+		"legacy identity store": {"jwt": signIn, ".client_jwts.json": []byte(`{"synthetic":{}}`)},
 	}
 	for _, name := range []string{".provider.jwt", ".provider-0123456789abcdef.jwt", ".provider.jwt.registration", ".provider.jwt.registration.started", ".provider.jwt.registration.existing", ".provider.jwt.registration.lock", ".provider.jwt.rejected", ".provider.cert", ".provider.extender.key", ".provider.unknown"} {
 		cases["history "+name] = map[string][]byte{"jwt": signIn, name: []byte("synthetic retained history")}

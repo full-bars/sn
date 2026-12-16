@@ -35,9 +35,9 @@ comes from the configured server and its network principal.
   assertion. The operator must have recovered and identified the original seed.
   JWT claims cannot establish its historical link to that key. This option is
   mutually exclusive with new-client permission, allocates no client itself,
-  and does not prevent one being minted: first-upgrade adoption permits only
-  existing-client refresh, while a slot whose saved credential cannot be used
-  mints a replacement exactly as it would without the flag. Publishing a
+  and does not authorize a replacement client: first-upgrade adoption permits
+  only existing-client refresh. Automatic legacy-import fallback also does not
+  authorize a replacement when a saved identity cannot be used. Publishing a
   missing marker accepts only legacy JWT names and legacy certificate/extender
   side files. In that missing-marker case, any retained versioned operation,
   lock, first-send/existing marker, rejection or unknown provider history makes

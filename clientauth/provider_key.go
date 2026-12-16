@@ -209,7 +209,7 @@ func openProviderClientKey(ctx context.Context, keyPath string, options Provider
 // Census under the custody lock; unknown provider files count as history.
 func providerUnregistered(store *registrationStore) (bool, error) {
 	history := false
-	err := store.scanNames([]string{".provider"}, func(name string) error {
+	err := store.scanNames([]string{".provider", ".client_jwts.json"}, func(name string) error {
 		switch name {
 		case ".provider.key", ".provider.key.identity", ".provider.key.registration.lock", ".provider_version":
 			return nil
