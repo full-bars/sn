@@ -13,11 +13,12 @@ comes from the configured server and its network principal.
 
 ## Operator decisions
 
-- A known new installation or new proxy member registers without a flag:
-  creation is always permitted, so a slot that has no usable identity mints one
-  and saves it instead of stopping. There is no off switch, because a provider
-  that cannot mint cannot serve. `--allow-client-registration` is still
-  accepted, and for client identities it does nothing. It keeps one job the
+- A signed-in device with no provider registration history registers without a
+  flag on bare `provide` or noninteractive `start`. A request already recorded
+  on disk is recovered using the same operation; it does not authorize another
+  automatic identity. Complete loss of local history cannot be distinguished
+  from a new device. `--allow-client-registration` also permits explicit new
+  client creation. It keeps one job the
   name does not describe: replacing a `.provider.key` that exists but cannot be
   used (the all-zero seed older installs carry, or a wrong-length key) with a
   fresh seed, keeping the old file as a timestamped backup. A missing key over

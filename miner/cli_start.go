@@ -91,10 +91,7 @@ func providePreflight(opts docopt.Opts, start bool, in *os.File, out io.Writer, 
 		fmt.Fprintln(out, "Not registered. Run provider start again when you're ready.")
 		return false
 	}
-	writeCliError(stderr, "This is the first start on this device, so it needs its own miner identity.\n"+
-		"  Register it as a new device with:\n"+
-		"  provider start --allow-client-registration")
-	return false
+	return true
 }
 
 // startTerminalUi reports a terminal start in a few plain lines. The raw

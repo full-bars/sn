@@ -1132,12 +1132,9 @@ func provideWith(opts docopt.Opts, start bool) {
 	}
 }
 
-// Creating a provider identity (its key and its client) is allowed only on an
-// explicit operator signal: --allow-client-registration, or the
-// ALLOW_CLIENT_REGISTRATION environment setting. A bare provide on a fresh
-// state dir with neither refuses instead of allocating; an identity already on
-// disk starts without either because nothing is created. Contract:
-// docs/Feature-Matrix-CI.md, identity-gate-fresh.
+// Explicit registration also permits deliberate retained-key rotation. A
+// separate custody check permits self-registration for a signed-in directory
+// without provider history; it does not grant rotation authority.
 func providerClientRegistrationAllowed(opts docopt.Opts) bool {
 	if allow, _ := opts.Bool("--allow-client-registration"); allow {
 		return true
@@ -1515,7 +1512,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			return newSdkLegacyImportProver(ctx, self.apiUrl, wait)
 		},
 	})
-	keyOwner, err := clientauth.OpenProviderClientKey(ctx, keyPath, clientauth.ProviderClientKeyOptions{AllowCreate: self.explicitClientRegistration && !captureLaunch, AdoptLegacyKey: self.adoptLegacyProviderKey})
+	keyOwner, err := clientauth.OpenProviderClientKey(ctx, keyPath, clientauth.ProviderClientKeyOptions{AllowCreate: self.explicitClientRegistration && !captureLaunch, AdoptLegacyKey: self.adoptLegacyProviderKey, SelfRegister: !captureLaunch && !self.adoptLegacyProviderKey && !self.explicitClientRegistration})
 	if err != nil {
 		if ctx.Err() == nil {
 			output.observe(providerStartupRecoveryRequired, 0, false, err, 0, nil)
@@ -1799,9 +1796,9 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		slot := providerRegistrationSlot(slotIdentities, proxySettings)
 		retained := captureLaunchRetainedIdentity(workProfile, contractProfile, slot)
 		captureRefusal := captureLaunchIdentityRefusal(workProfile, contractProfile, slot)
-		// The explicit flag always allocates; the automatic import enables a
-		// new registration only for this slot's recorded fallback.
-		allowCreate := providerSlotCreatePermitted(self.allowClientRegistration, legacyImport.mintAllowed(legacyImportStoreKey(proxySettings)), captureRefusal)
+		// Automatic first registration is admitted only after the key owner's
+		// custody census. Legacy import has its own per-slot fallback decision.
+		allowCreate := providerSlotCreatePermitted(self.allowClientRegistration || keyOwner.SelfRegistering(), legacyImport.mintAllowed(legacyImportStoreKey(proxySettings)), captureRefusal)
 		// Fork hook: the ported v33 hot-restart reuse (client_jwt_hotrestart.go)
 		// sits in front of the durable-registration mint. With hot restart on
 		// (the v33 default), a stored client JWT for this proxy identity is

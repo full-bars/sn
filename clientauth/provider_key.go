@@ -28,8 +28,10 @@ const providerClientRole = "provider-v1"
 // The caller owns Close after every device and authentication worker has joined.
 // Seed returns a copy; the retained key is never rewritten by a device callback.
 type ProviderClientKeyOwner struct {
-	store *registrationStore
-	seed  []byte
+	store           *registrationStore
+	seed            []byte
+	created         bool
+	selfRegistering bool
 	// rotationBackup names the timestamped file that preserves the key this
 	// open replaced, when explicit creation rotated an unusable retained key.
 	rotationBackup string
@@ -41,6 +43,7 @@ type ProviderClientKeyOwner struct {
 type ProviderClientKeyOptions struct {
 	AllowCreate    bool
 	AdoptLegacyKey bool
+	SelfRegister   bool
 }
 
 // This observer can stop only after actual seed publication and directory sync.
@@ -57,7 +60,7 @@ func openProviderClientKey(ctx context.Context, keyPath string, options Provider
 	if ctx == nil || filepath.Base(keyPath) != ".provider.key" {
 		return nil, errors.New("provider key requires its context and canonical key name")
 	}
-	if options.AllowCreate && options.AdoptLegacyKey {
+	if (options.AllowCreate || options.SelfRegister) && options.AdoptLegacyKey {
 		return nil, errors.New("provider legacy key adoption cannot authorize new creation")
 	}
 	if err := ctx.Err(); err != nil {
@@ -75,7 +78,15 @@ func openProviderClientKey(ctx context.Context, keyPath string, options Provider
 	}()
 	seed, err := store.read(".provider.key")
 	if errors.Is(err, os.ErrNotExist) {
-		if !options.AllowCreate {
+		allowCreate := options.AllowCreate
+		if !allowCreate && options.SelfRegister {
+			allowCreate, err = providerUnregistered(store)
+			if err != nil {
+				return nil, err
+			}
+			self.selfRegistering = allowCreate
+		}
+		if !allowCreate {
 			return nil, &RegistrationRefusedError{Code: "provider_key_requires_explicit_recovery"}
 		}
 		retainedHistory := false
@@ -102,6 +113,7 @@ func openProviderClientKey(ctx context.Context, keyPath string, options Provider
 		if err := store.write(".provider.key", seed); err != nil {
 			return nil, err
 		}
+		self.created = true
 		if hooks.afterSeed != nil {
 			if err := hooks.afterSeed(); err != nil {
 				return nil, err
@@ -183,6 +195,9 @@ func openProviderClientKey(ctx context.Context, keyPath string, options Provider
 			return nil, err
 		}
 	}
+	if options.SelfRegister && !options.AllowCreate && !self.created {
+		self.selfRegistering, _ = providerUnregistered(store)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -190,6 +205,40 @@ func openProviderClientKey(ctx context.Context, keyPath string, options Provider
 	self.rotationBackup = rotationBackup
 	return self, nil
 }
+
+// Census under the custody lock; unknown provider files count as history.
+func providerUnregistered(store *registrationStore) (bool, error) {
+	history := false
+	err := store.scanNames([]string{".provider"}, func(name string) error {
+		switch name {
+		case ".provider.key", ".provider.key.identity", ".provider.key.registration.lock", ".provider_version":
+			return nil
+		}
+		history = true
+		return errScanStopped
+	})
+	if err != nil && !errors.Is(err, errScanStopped) {
+		return false, err
+	}
+	if history {
+		return false, nil
+	}
+	raw, err := store.read("jwt")
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	identity, err := registrationIdentity(strings.TrimSpace(string(raw)))
+	if err != nil {
+		return false, nil
+	}
+	return validRegistrationIdentityId(identity.NetworkId) && validRegistrationIdentityId(identity.UserId) && identity.clientId == "" && identity.deviceId == "", nil
+}
+
+func (self *ProviderClientKeyOwner) Created() bool         { return self.created }
+func (self *ProviderClientKeyOwner) SelfRegistering() bool { return self.selfRegistering }
 
 // ProviderKeyIdentityMarker returns the .provider.key.identity marker bytes
 // for a raw 32-byte Ed25519 seed, or an error when the seed is not one. The
