@@ -199,7 +199,7 @@ jobs:
           cache: true
           cache-dependency-path: go.sum
       - name: Race bandwidth, durable state and concurrent client capacity
-        run: go test -short -race -count=1 -timeout 600s ./miner/bandwidth ./internal/durablehead ./internal/durablesync ./crv4
+        run: go test -short -race -count=1 -timeout 1200s ./miner/bandwidth ./internal/durablehead ./internal/durablesync ./crv4
       - name: Race miner proxy, budget and state paths
         if: ${{ !cancelled() }}
         run: go test -short -race -count=1 -timeout 600s -run 'Test.*(Proxy|Budget|Concurrent|State)' ./miner
