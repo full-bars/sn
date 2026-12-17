@@ -50,7 +50,7 @@ func (m *topModel) directionData(billable bool) (up, down []float64, newest time
 	} else {
 		up, down = d.TotalTx.HistoryBps, d.TotalRx.HistoryBps
 	}
-	return up, down, m.now().Truncate(interval), interval, true
+	return up, down, m.historyNewest(interval), interval, true
 }
 
 // billablePageAvailable offers the billable direction page when the provider
