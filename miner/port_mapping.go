@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/docopt/docopt-go"
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 )
@@ -126,5 +127,14 @@ func minerPortMappingRow(status *minerPortMappingStatus) (ok any, warn bool, det
 		return nil, true, "the router didn't open the extender's ports: " + reason
 	default:
 		return nil, false, "off"
+	}
+}
+
+// applyNoPortMappingFlag turns the extender's router port mapping off for this
+// process, and the provide children that inherit its environment, when the
+// operator passed --no-port-mapping.
+func applyNoPortMappingFlag(opts docopt.Opts) {
+	if noPortMapping, _ := opts.Bool("--no-port-mapping"); noPortMapping {
+		os.Setenv(minerPortMappingEnv, "0")
 	}
 }
