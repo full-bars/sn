@@ -62,6 +62,16 @@ type extenderCarrierBytesReading struct {
 	LiveConnsV6    uint64 `json:"live_conns_v6,omitempty"`
 	ConnsTotalV4   uint64 `json:"conns_total_v4,omitempty"`
 	ConnsTotalV6   uint64 `json:"conns_total_v6,omitempty"`
+
+	// What this carrier has relayed over the provider's lifetime, kept across
+	// restarts (extender_bytes_tally.go). The detail's CarrierBytesSinceUnixMs
+	// says when the count began.
+	LifetimeIngressBytes   uint64 `json:"lifetime_ingress_bytes,omitempty"`
+	LifetimeEgressBytes    uint64 `json:"lifetime_egress_bytes,omitempty"`
+	LifetimeIngressBytesV4 uint64 `json:"lifetime_ingress_bytes_v4,omitempty"`
+	LifetimeIngressBytesV6 uint64 `json:"lifetime_ingress_bytes_v6,omitempty"`
+	LifetimeEgressBytesV4  uint64 `json:"lifetime_egress_bytes_v4,omitempty"`
+	LifetimeEgressBytesV6  uint64 `json:"lifetime_egress_bytes_v6,omitempty"`
 }
 
 type providerExtenderDetail struct {
@@ -81,8 +91,10 @@ type providerExtenderDetail struct {
 	Carriers              []extenderCarrierReading `json:"carriers,omitempty"`
 	// CarrierBytes is the traffic this extender relayed, per carrier.
 	CarrierBytes []extenderCarrierBytesReading `json:"carrier_bytes,omitempty"`
-	Ports        []extenderPortReading         `json:"ports,omitempty"`
-	Dns53State   string                        `json:"dns53_state,omitempty"`
+	// CarrierBytesSinceUnixMs is when the saved lifetime byte totals began.
+	CarrierBytesSinceUnixMs int64                 `json:"carrier_bytes_since_unix_ms,omitempty"`
+	Ports                   []extenderPortReading `json:"ports,omitempty"`
+	Dns53State              string                `json:"dns53_state,omitempty"`
 }
 
 // extenderPortReading reports status for one extender carrier port.
@@ -280,7 +292,16 @@ func extenderCarrierBytesReadings(now time.Time) []extenderCarrierBytesReading {
 		extenderBytesSample.last = now
 	}
 	extenderBytesSample.Unlock()
-	return extenderCarrierBytesReadingsFrom(extender.ProcessCarrierByteStats(now))
+	stats := extender.ProcessCarrierByteStats(now)
+	out := extenderCarrierBytesReadingsFrom(stats)
+	_, lifetime := extenderBytesLifetimeUpdate(stats, now)
+	for i := range out {
+		l := lifetime[out[i].Carrier]
+		out[i].LifetimeIngressBytes, out[i].LifetimeEgressBytes = l.IngressBytes, l.EgressBytes
+		out[i].LifetimeIngressBytesV4, out[i].LifetimeIngressBytesV6 = l.IngressBytesV4, l.IngressBytesV6
+		out[i].LifetimeEgressBytesV4, out[i].LifetimeEgressBytesV6 = l.EgressBytesV4, l.EgressBytesV6
+	}
+	return out
 }
 
 // extenderCarrierBytesReadingsFrom lays one process-wide stats reading out in
