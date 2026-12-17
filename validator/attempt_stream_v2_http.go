@@ -1,8 +1,14 @@
 package validator
 
-// Public typed transport preserves the signed stream's exact byte identity.
-// It does not authenticate records, activate v2, publish objects or establish
+// Typed transport preserves the signed stream's exact byte identity. It does
+// not authenticate records, activate v2, publish objects or establish
 // replication; callers still run the complete policy-aware cut replay.
+//
+// The api answers the attempt objects only to its monitor and admitted
+// validators once its reads close (owner decision 51, 2026-12-12), so a read
+// of an api whose activation this validator holds always carries the
+// validator's bearer and class token, or is not sent
+// (withValidatorAPICredentialRequired).
 
 import (
 	"context"
@@ -82,7 +88,7 @@ func newHttpAttemptStreamV2Reader(origin string, bounds AttemptCutV2Bounds, meta
 	return &HTTPAttemptStreamV2Reader{
 		endpoint: *endpoint, metadataBytes: metadataBytes,
 		recordBytes: bounds.Records.MaxChunkBytes, proofBytes: bounds.Proofs.MaxChunkBytes,
-		client: &http.Client{Transport: releaseAPIHTTPTransport, CheckRedirect: func(*http.Request, []*http.Request) error {
+		client: &http.Client{Transport: validatorAPITransport(releaseAPIHTTPTransport), CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}},
 	}, nil
@@ -144,7 +150,7 @@ func (self *HTTPAttemptStreamV2Reader) open(ctx context.Context, kind, contentHa
 			cancel(nil)
 		}
 	}()
-	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, endpoint.String(), nil)
+	request, err := http.NewRequestWithContext(withValidatorAPICredentialRequired(requestCtx), http.MethodGet, endpoint.String(), nil)
 	if err != nil {
 		return nil, err
 	}

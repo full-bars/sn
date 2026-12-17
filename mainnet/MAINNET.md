@@ -40,6 +40,20 @@ steps that the launch replaced.
   `e2de5acf…`, 30 gwei fee cap) and the launch readiness digest `10541276…1924`. `config/main/sn.yml` activation is
   `reviewed`. The operator's enablement and the reserved validator-upload block follow the validator's epoch-1 start.
 
+## STSettlement2 behind a 72 h timelock — November 6
+
+The governance Safe no longer owns the settlement v2 coordinator directly.
+- **Timelock.** OpenZeppelin 5.6.1 `TimelockController` `0x5529dfe070f73A96C14b5aFCf4fb3DdeA6122fAc`, created by the
+  Ledger deployer at block 9,448,589. Its minimum delay is 72 h. The Safe alone proposes and cancels, the zero address
+  executes, so anyone runs a ready call, and only the timelock administers itself.
+- **Transfer.** The Safe's `execTransaction` of `transferOwnership(timelock)` on STSettlement2
+  `0xB5e3e23CD1A733410d769b0C95e1c4CA25e821b0` landed at block 9,448,608 (Safe nonce 6).
+- **Owner calls.** `setAuditors`, upgrades, `assignSurplus`, `recordV1Sweep` and `registerOperatorPool` now take the
+  Safe's `schedule`, then, at least 72 h later, an `execute`. `upgrade-settlement2 review` and
+  `owner-call-settlement2 review` build both with `--timelock`
+  ([BOOTSTRAP-CONTRACTS.md](BOOTSTRAP-CONTRACTS.md#stsettlement2s-timelock)). The Safe still owns the v1 coordinator
+  directly.
+
 ## Fleet commitments get their own format — October 15
 
 The validator exclusion below was a heuristic: the permit is read at the head and can lapse (the owner UID 1 steers
@@ -95,6 +109,10 @@ forms with unchanged behavior and bytes; the launch uses the new one-operator, o
   submits a row that gives each approved reserve recipient 1/n (1/2 each with two) and providers nothing, marked
   `reserve_only_empty_provider_allocation`. Every verifier rederives it, and mainnet conformance accounts for those
   tranches. The owner-recycle preview planner still refuses an empty allocation.
+- **Head fleet below one wire unit.** On the same path, a selected head fleet whose share rounds to zero in `u16` is
+  left out of that tempo's row and named in `excluded_head_uids`, and the other fleets take its share. Every verifier
+  rederives it. The rule holds from capture the flag's `E_c` too, at its head share. A lost pool, or a lost CTF
+  pool, still refuses the row.
 - **Bootstrap.** A fresh preparation uses `urnetwork-mainnet-bootstrap-chain-config-v5` with one UR role, `sole`
   ([BOOTSTRAP-CHAIN.md](BOOTSTRAP-CHAIN.md)). The passive root seat may share the sole hotkey only under the same
   coldkey. The two-unit `activate-validators` tooling refuses v5 and is not the launch path: the validator runs as

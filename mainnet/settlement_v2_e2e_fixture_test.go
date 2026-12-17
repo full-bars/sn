@@ -46,9 +46,10 @@ import (
 	"github.com/urfoundation/sn/stabi"
 )
 
-// The test executable enters the real snclaim command under its name. A
-// fixture may sign its settlement amendments with its own key, which
-// e2eAmendmentSignerEnv names in place of the price sheet's pinned key.
+// The test executable enters the real snclaim command under its name. The
+// capture the flag test signs its settlement amendments with its own key,
+// which e2eAmendmentSignerEnv names in place of the price sheet's pinned key
+// (settlement_v2_e2e_ctf_test.go).
 func init() {
 	if len(os.Args) > 0 && os.Args[0] == "snclaim" {
 		signer, signerSet := os.LookupEnv(e2eAmendmentSignerEnv)
@@ -111,10 +112,12 @@ var (
 	e2eSinkBinding        = stabi.NewSTReserveSink()
 )
 
-// e2eArtifact is a contract's ABI and exact creation bytecode.
+// e2eArtifact is a contract's ABI and exact creation bytecode, and for a forge
+// build its whole artifact.
 type e2eArtifact struct {
 	abi      abi.ABI
 	creation []byte
+	raw      []byte
 }
 
 var e2eArtifacts sync.Map
@@ -144,10 +147,17 @@ func e2eCatalogArtifact(t testing.TB, name string) *e2eArtifact {
 	return nil
 }
 
-// e2eForgeSources are the test contracts the suite reads from a Foundry build
-// of sn/evm: the test coordinator upgrade.
+// e2eForgeSources are the contracts the suite reads from a Foundry build of
+// sn/evm: the phase C coordinator upgrade, the operator top-up and capture the
+// flag upgrades built on it and the latter's carry contract, and the pinned
+// OpenZeppelin TimelockController that owns STSettlement2 on mainnet since
+// 2026-11-06.
 var e2eForgeSources = []struct{ source, name string }{
-	{"test/utils/V2LifecycleHandler.sol", "STSettlement2Surplus"},
+	{"src/STSettlement2PhaseC.sol", "STSettlement2PhaseC"},
+	{"src/STSettlement2TopUp.sol", "STSettlement2TopUp"},
+	{"src/STSettlement2Ctf.sol", "STSettlement2Ctf"},
+	{"src/STCtfCarry.sol", "STCtfCarry"},
+	{"lib/openzeppelin-contracts/contracts/governance/TimelockController.sol", "TimelockController"},
 }
 
 // e2eForgeBuild builds those sources once per test binary in a private
@@ -187,7 +197,7 @@ var e2eForgeBuild = sync.OnceValue(func() error {
 		if err != nil {
 			return err
 		}
-		loaded := &e2eArtifact{abi: parsed, creation: common.FromHex(artifact.Bytecode.Object)}
+		loaded := &e2eArtifact{abi: parsed, creation: common.FromHex(artifact.Bytecode.Object), raw: raw}
 		if len(loaded.creation) == 0 {
 			return fmt.Errorf("forge artifact %s has no creation bytecode", contract.name)
 		}
@@ -743,10 +753,14 @@ type e2ePublisher struct {
 	objects map[ledger.Ref][]byte
 	views   map[[32]byte]*e2eTreeView
 	server  *httptest.Server
+	// pools are the vault2 pools whose accounts GET /sn/ledger/account
+	// serves, in order: pool 1, and the capture the flag pool once a test
+	// adds it.
+	pools []uint64
 }
 
 func newE2EPublisher(t testing.TB, f *e2eFixture) *e2ePublisher {
-	publisher := &e2ePublisher{t: t, f: f, objects: map[ledger.Ref][]byte{}, views: map[[32]byte]*e2eTreeView{}}
+	publisher := &e2ePublisher{t: t, f: f, objects: map[ledger.Ref][]byte{}, views: map[[32]byte]*e2eTreeView{}, pools: []uint64{e2eNoID}}
 	publisher.server = httptest.NewServer(publisher)
 	t.Cleanup(publisher.server.Close)
 	return publisher
@@ -864,24 +878,30 @@ func (self *e2ePublisher) serveAccount(writer http.ResponseWriter, request *http
 		}
 		return out
 	}
-	var finalized, pending *e2eTreeView
-	var rootIndex uint64
-	if count := new(big.Int).SetBytes(read(e2eVault2Binding.PackRootCount(e2eRao(e2eNoID)))).Uint64(); count > 0 {
-		root, err := e2eVault2Binding.UnpackRoots(read(e2eVault2Binding.PackRoots(e2eRao(e2eNoID), e2eRao(count-1))))
-		if err != nil {
-			self.t.Error(err)
+	self.lock.Lock()
+	pools := slices.Clone(self.pools)
+	self.lock.Unlock()
+	for _, noID := range pools {
+		var finalized, pending *e2eTreeView
+		var rootIndex uint64
+		if count := new(big.Int).SetBytes(read(e2eVault2Binding.PackRootCount(e2eRao(noID)))).Uint64(); count > 0 {
+			root, err := e2eVault2Binding.UnpackRoots(read(e2eVault2Binding.PackRoots(e2eRao(noID), e2eRao(count-1))))
+			if err != nil {
+				self.t.Error(err)
+			}
+			rootIndex, finalized = count-1, self.view(root.Root)
 		}
-		rootIndex, finalized = count-1, self.view(root.Root)
-	}
-	if next, err := e2eVault2Binding.UnpackPending(read(e2eVault2Binding.PackPending(e2eRao(e2eNoID)))); err != nil {
-		self.t.Error(err)
-	} else if next.Seq != 0 {
-		pending = self.view(next.Root)
-	}
-	finalizedIndex, inFinalized := find(finalized)
-	pendingIndex, inPending := find(pending)
-	if inFinalized || inPending {
-		entry := e2eAccountEntry{Vault: strings.ToLower(f.vault2.Hex()), NoID: e2eNoID, Cumulative: "0"}
+		if next, err := e2eVault2Binding.UnpackPending(read(e2eVault2Binding.PackPending(e2eRao(noID)))); err != nil {
+			self.t.Error(err)
+		} else if next.Seq != 0 {
+			pending = self.view(next.Root)
+		}
+		finalizedIndex, inFinalized := find(finalized)
+		pendingIndex, inPending := find(pending)
+		if !inFinalized && !inPending {
+			continue
+		}
+		entry := e2eAccountEntry{Vault: strings.ToLower(f.vault2.Hex()), NoID: noID, Cumulative: "0"}
 		if inFinalized {
 			proof, err := finalized.tree.Proof(finalizedIndex)
 			if err != nil {
@@ -898,7 +918,7 @@ func (self *e2ePublisher) serveAccount(writer http.ResponseWriter, request *http
 			value := pending.accounts[pendingIndex].Cumulative.Dec()
 			entry.PendingCumulative = &value
 		}
-		entry.Claimed = new(big.Int).SetBytes(read(e2eVault2Binding.PackClaimed(e2eRao(e2eNoID), e2eRao(entry.Index)))).String()
+		entry.Claimed = new(big.Int).SetBytes(read(e2eVault2Binding.PackClaimed(e2eRao(noID), e2eRao(entry.Index)))).String()
 		accounts = append(accounts, entry)
 	}
 	writer.Header().Set("Content-Type", "application/json")

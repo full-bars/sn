@@ -100,8 +100,8 @@ func TestTheDesignLinesParse(t *testing.T) {
 	}
 	// And they are the lines the design documents give, the carry contract aside.
 	for document, line := range map[string]string{
-		"testdata/extender-amendment-excerpt.md": extenderLine,
-		"../CAPTURETHEFLAG.md":                   strings.Replace(ctfLine, testCarry, "0x<carry contract>", 1),
+		"../WHITEPAPER.md":     extenderLine,
+		"../CAPTURETHEFLAG.md": strings.Replace(ctfLine, testCarry, "0x<carry contract>", 1),
 	} {
 		raw, err := os.ReadFile(document)
 		if err != nil {

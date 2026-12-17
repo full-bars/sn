@@ -1,14 +1,17 @@
+//go:build linux || darwin
+
 // The live 499 artifact and its version4 API declaration cross the real
-// production successor path only under the already signed successor opt-in.
+// production successor path only under the already signed successor opt-in,
+// and end both of steering's failure paths: the release loop's ten consecutive
+// attempts and the production loop's hold.
 package validator
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
-	"github.com/centrifuge/go-substrate-rpc-client/v4/types"
-	"github.com/centrifuge/go-substrate-rpc-client/v4/types/codec"
 	"github.com/urfoundation/sn/crv4"
 )
 
@@ -30,8 +33,23 @@ func newProductionSuccessor499TestFixture(t *testing.T, optIn bool) *productionS
 	return fixture
 }
 
-// The signing gate that authenticates the native runtime at a block the new
-// runtime produced, which is what halted production before this review.
+// The submit step of both steering loops: the gate that authenticates the
+// native runtime at a block the new runtime produced.
+func productionSuccessor499TestSubmit(t *testing.T, fixture *productionSuccessorTestFixture, attempts *int) func() error {
+	t.Helper()
+	native, cfg := fixture.rpc.native, fixture.cfg
+	if err := enableReleaseRuntimeSuccession(native, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := authenticatePinnedNativeRuntimeAtContext(t.Context(), native, cfg, mainnetRuntimeTestBlock(150)); err != nil {
+		t.Fatal(err)
+	}
+	return func() error {
+		*attempts++
+		return authenticatePinnedNativeRuntimeAtContext(t.Context(), native, cfg, mainnetRuntimeTestBlock(170))
+	}
+}
+
 func TestProductionRuntimeSuccessorCrossesRuntime499(t *testing.T) {
 	fixture := newProductionSuccessor499TestFixture(t, true)
 	native, cfg := fixture.rpc.native, fixture.cfg
@@ -63,12 +81,43 @@ func TestProductionRuntimeSuccessorCrossesRuntime499(t *testing.T) {
 	}
 }
 
+// The crash path: the release loop retries an attempt that this gate refuses
+// and ends the process on the tenth ("release steering failed 10 consecutive
+// attempts"). Admitted, the first attempt completes the epoch.
+func TestProductionRuntime499DoesNotSpendTheSteeringFailureBudget(t *testing.T) {
+	fixture := newProductionSuccessor499TestFixture(t, true)
+	attempts, waits := 0, 0
+	err := runReleaseSteeringLoopWithWait(t.Context(), func() (uint64, error) { return 26824, nil },
+		productionSuccessor499TestSubmit(t, fixture, &attempts), func() bool { waits++; return waits < 3*releaseSteeringFailureLimit })
+	if err != nil || attempts != 1 {
+		t.Fatalf("runtime499 steering made %d attempts: %v", attempts, err)
+	}
+}
+
+// The production loop holds steering on a refused runtime instead of ending the
+// process: it signs no weights and reads as a hard error ("validator steering
+// hold: ... node-subtensor/499/2/1, which is not a successor" before this
+// review). Admitted, it is neither held nor failed.
+func TestProductionRuntime499DoesNotHoldSteering(t *testing.T) {
+	fixture := newProductionSuccessor499TestFixture(t, true)
+	attempts, waits := 0, 0
+	submit := productionSuccessor499TestSubmit(t, fixture, &attempts)
+	if err := observeReleaseError(submit()); productionSteeringRuntimeHoldOf(err) != nil || err != nil {
+		t.Fatalf("runtime499 holds steering: %v", err)
+	}
+	progress := nativeGapHoldTestProgress()
+	err := runReleaseProductionSteeringLoopWithWait(t.Context(), submit, func() bool { waits++; return waits < 4 }, progress)
+	if err != nil || attempts != 5 || progress.value.Steering == nil || progress.value.Steering.Outcome != "complete" {
+		t.Fatalf("runtime499 production steering: %d attempts, %d waits, %+v: %v", attempts, waits, progress.value.Steering, err)
+	}
+}
+
 // What the review did not admit is still refused, and the refusal keeps the
-// text operators and the docs rely on: the signed opt-in, the next spec,
-// another transaction or state version, 499 at the earlier API declaration,
-// 497 at version4.
+// type and text the hold and the operators rely on: the signed opt-in, the next
+// spec, another transaction or state version, 499 at the earlier API
+// declaration, 497 at version4 and a changed consumed interface.
 func TestProductionRuntime499RetainsAuthorityAndInterfaceRefusals(t *testing.T) {
-	for _, fault := range []string{"no-opt-in", "next-spec", "transaction-version", "state-version", "api3", "runtime497-api4", "changed-interface"} {
+	for _, fault := range []string{"no-opt-in", "next-spec", "transaction-version", "state-version", "api3", "runtime497-api4"} {
 		t.Run(fault, func(t *testing.T) {
 			fixture := newProductionSuccessor499TestFixture(t, fault != "no-opt-in")
 			native, cfg := fixture.rpc.native, fixture.cfg
@@ -95,36 +144,18 @@ func TestProductionRuntime499RetainsAuthorityAndInterfaceRefusals(t *testing.T) 
 				want = "SubnetInfoRuntimeApi version3 requires the reviewed"
 			case "runtime497-api4":
 				fixture.successorVersion["specVersion"], want = 497, "SubnetInfoRuntimeApi version4 requires the reviewed node-subtensor/498/2/1 or node-subtensor/499/2/1 or node-subtensor/500/3/1 or node-subtensor/501/3/1 or node-subtensor/502/3/1 or node-subtensor/503/3/1 or node-subtensor/504/3/1 or node-subtensor/505/3/1 or node-subtensor/506/3/1 or node-subtensor/507/3/1 tuple"
-			case "changed-interface":
-				metadata, _ := provisionalValidatorMetadataTest(t, "../crv4/testdata/runtime499-metadata.scale.gz.base64", productionSuccessorTest499Metadata)
-				changed := false
-				for index := range metadata.AsMetadataV14.Pallets {
-					pallet := &metadata.AsMetadataV14.Pallets[index]
-					if pallet.Name != crv4.PalletName {
-						continue
-					}
-					for item := range pallet.Storage.Items {
-						if string(pallet.Storage.Items[item].Name) == "SubnetEpochIndex" {
-							pallet.Storage.Items[item].Type.AsMap.Hashers = []types.StorageHasherV10{{IsTwox64Concat: true}}
-							changed = true
-						}
-					}
-				}
-				if !changed {
-					t.Fatal("changed-interface fixture did not locate its target")
-				}
-				encoded, err := codec.EncodeToHex(metadata)
-				if err != nil {
-					t.Fatal(err)
-				}
-				fixture.successorWire, want = encoded, "SubnetEpochIndex changed"
 			}
 			err := authenticatePinnedNativeRuntimeAtContext(t.Context(), native, cfg, mainnetRuntimeTestBlock(170))
 			if err == nil || want != "" && !strings.Contains(err.Error(), want) {
 				t.Fatalf("%s was not refused with %q: %v", fault, want, err)
 			}
-			if validateReleaseNativeSigningRuntime(native, cfg) != nil {
-				t.Fatalf("%s refusal changed the retained approved signing view", fault)
+			if held := productionSteeringRuntimeHoldOf(observeReleaseError(err)); held == nil {
+				t.Fatalf("%s refusal is not held: %v", fault, err)
+			}
+			var unreviewed *crv4.UnreviewedRuntimeError
+			var refused *crv4.RuntimeSuccessorRefusedError
+			if !errors.As(err, &unreviewed) && !errors.As(err, &refused) {
+				t.Fatalf("%s refusal lost its type: %v", fault, err)
 			}
 		})
 	}

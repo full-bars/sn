@@ -36,6 +36,10 @@ type ReleaseEvidenceV2CaptureOptions struct {
 	// Diagnostic callers may reuse complete immutable chunks already retained
 	// from this exact origin in this invocation. Strict capture defaults off.
 	ReuseCapturedStreams bool
+	// The operator secret, for the operator's own tools: it goes with every
+	// attempt read to Origins and nowhere else (owner decisions 51 and 58).
+	// Empty reads without it.
+	OperatorSecret string
 }
 
 // Private names are relative to the validator state, except configured setup
@@ -283,7 +287,7 @@ func CaptureReleaseEvidenceV2(ctx context.Context, cfg *ReleaseConfig, chain *Ch
 			if err != nil {
 				return nil, err
 			}
-			expected, path, err := releaseArtifactHttpRequestV2(cfg, options.Hotkey, artifact, audit.NoID, audit.SourceEpoch, reader)
+			expected, path, err := releaseDepositObservationRequestV2(cfg, options.Hotkey, artifact, audit, reader)
 			if err != nil {
 				return nil, err
 			}
@@ -292,8 +296,14 @@ func CaptureReleaseEvidenceV2(ctx context.Context, cfg *ReleaseConfig, chain *Ch
 			if err != nil {
 				return nil, err
 			}
-			if _, err := decodeArtifactHttpObservationV2(ctx, encoded, maximum, expected); err != nil {
+			observation, err := decodeArtifactHttpObservationV2(ctx, encoded, maximum, expected)
+			if err != nil {
 				return nil, err
+			}
+			if audit.UsageEvidence != "" {
+				if err := emitDepositUsageObjectsV2(ctx, cfg.StateDir, operator.APIURL, audit, observation.Exchanges, emit); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
