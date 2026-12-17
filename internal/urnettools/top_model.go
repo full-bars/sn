@@ -33,6 +33,9 @@ const (
 	// for a second and building one is the costly part, so asking more often
 	// gains nothing.
 	topSnapshotEvery = time.Second
+	// topRSSHistory is how many snapshots of resident memory are kept: ten
+	// minutes at the one second snapshot cadence.
+	topRSSHistory = 600
 	// topRetryDelay is how long a silent provider is left alone between
 	// attempts, and the number the DISCONNECTED countdown counts down from.
 	topRetryDelay = 3 * time.Second
@@ -173,10 +176,13 @@ type topModel struct {
 	// sampleClock dates the provider's history samples, so a graph places each
 	// sample at one local time however the polls fall (top_sample_clock.go)
 	sampleClock topSampleClock
-	downSince   time.Time
-	nextRetry   time.Time
-	lastErr     string
-	events      []topEvent
+	// rssHist is the provider's resident memory, one reading per accepted
+	// snapshot, for the trend beside the rss figure
+	rssHist   []float64
+	downSince time.Time
+	nextRetry time.Time
+	lastErr   string
+	events    []topEvent
 	// actionSeq is the newest provider action already shown as an event and
 	// actionRun names the provider process it came from. A new process starts its
 	// numbering again, so a change of run resets the count.
@@ -790,6 +796,12 @@ func (m *topModel) apply(gen int, snap *NodeSnapshot, err error) {
 		historyInterval = time.Duration(snap.Rate.HistoryIntervalSeconds * float64(time.Second))
 	}
 	m.sampleClock.observe(now, snap.Rate.HistorySeq, historyInterval)
+	if snap.Resources.RSSBytes != nil {
+		m.rssHist = append(m.rssHist, float64(*snap.Resources.RSSBytes))
+		if len(m.rssHist) > topRSSHistory {
+			m.rssHist = m.rssHist[len(m.rssHist)-topRSSHistory:]
+		}
+	}
 	if m.cur < len(m.providerSnaps) {
 		// The overview rows read the same snapshot the live screen does, so
 		// the per provider history accumulates as top polls.
@@ -1271,6 +1283,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.trafficHistory = topTrafficHistory{}
 	m.winRing.reset()
 	m.sampleClock.reset()
+	m.rssHist = nil
 	m.peaks.reset()
 	for i := range m.winScaleB {
 		m.winScaleB[i].reset()
@@ -1292,6 +1305,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.lastAnswer, m.lastDone, m.failStreak, m.backoff, m.slowReported = time.Time{}, time.Time{}, 0, 0, false
 	m.zoom.reset()
 	m.sampleClock.reset()
+	m.rssHist = nil
 	m.scaleB.reset()
 	m.scaleT.reset()
 	m.zoomScaleB.reset()
