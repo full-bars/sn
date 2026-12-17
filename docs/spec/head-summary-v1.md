@@ -1,5 +1,9 @@
 # Validator head summary v1
 
+The backward-compatible decoder also supports [v2](head-summary-v2.md), which
+adds exact cut references and a private census scoped to the recipient operator.
+Version 1 retains the encoding and signature contract below.
+
 After each native tempo's steering intent is decided, the validator uploads a
 signed summary of its head result to each configured operator. The operator
 shows the validator's actual ranking of claimed fleets (server `LEADERTOP.md`
@@ -92,6 +96,11 @@ implemented by `protocol/headscore`):
 `eligible_head_scores`, and `selected_uids` and `rejected_uids` equal its
 `selected_head_uids` and `rejected_head_uids`. An empty head is a valid summary
 with three empty arrays; the validator still sends it every tempo.
+
+`selected` is a head seat, not a positive weight. On the mainnet treasury row a
+selected fleet whose exact share rounds to zero in `u16` is left out of that
+tempo's weights and named in the row's `excluded_head_uids`; its entry here does
+not change.
 
 ## Canonical encoding and signature
 

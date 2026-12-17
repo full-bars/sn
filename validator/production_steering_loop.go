@@ -58,14 +58,25 @@ func runReleaseProductionSteeringLoopWithCutWait(ctx context.Context, submit fun
 			return releaseRuntimeError(ctx, errors.Join(pendingErr, err))
 		}
 		err := observeReleaseError(submit())
+		gapHold := productionSteeringNativeGapHoldOf(err)
 		if ctx.Err() != nil {
+			// A completed refusal is the answer, not a failure of this shutdown.
+			if gapHold != nil && gapHold.cause == nil {
+				err = nil
+			}
 			return releaseRuntimeError(ctx, errors.Join(pendingErr, err, ctx.Err()))
+		}
+		if recorded := releaseErrorMarker[*productionNativeGapEdgeRecorded](err); recorded != nil && releaseOnlyErrors(err, recorded) {
+			return recorded
 		}
 		readWait := releaseErrorMarker[*productionSteeringReadWait](err)
 		originalPending := releaseErrorMarker[*productionPendingReconciliation](err)
+		nonceWait := releaseErrorMarker[*productionPendingNonceWait](err)
+		epochHold := releaseErrorMarker[*productionSteeringEpochHold](err)
 		transition := releaseErrorMarker[*productionSteeringTransition](err)
 		preparation := releaseErrorMarker[*productionPreparationPending](err)
 		authentication := releaseErrorMarker[*productionOperatorAuthenticationPending](err)
+		runtimeHold := productionSteeringRuntimeHoldOf(err)
 		cutWait := productionSteeringCutWait(err)
 		if !cutWait {
 			cutWaitSince, cutWaits = time.Time{}, 0
@@ -92,6 +103,19 @@ func runReleaseProductionSteeringLoopWithCutWait(ctx context.Context, submit fun
 		case originalPending != nil && (originalPending.cause == nil || retryableProductionSteeringRead(originalPending.cause)) && releaseOnlyErrors(err, originalPending):
 			progress.observeSteering(originalPending.nativeEpoch, true, "receipt_pending", originalPending.cause == nil)
 			releaseDiagnostic(ctx, "steering", "receipt_pending", originalPending.nativeEpoch, true, 0, releaseDiagnosticFacts{phase: productionReadReceipt, cause: releaseDiagnosticReadCause(originalPending.cause)})
+		case nonceWait != nil && releaseOnlyErrors(err, nonceWait):
+			// The signed bytes stay pending on their nonce, typically held by
+			// the weight fallback's transaction, and finality decides them.
+			// The wait neither spends nor restores the failure budget.
+			progress.observeSteering(nonceWait.nativeEpoch, true, "receipt_pending", true)
+			releaseDiagnostic(ctx, "steering", "nonce_wait", nonceWait.nativeEpoch, true, 0, releaseDiagnosticFacts{phase: productionReadReceipt})
+			releaseDiagnosticCauses(ctx, "steering", "nonce_wait", 0, err)
+		case epochHold != nil && releaseOnlyErrors(err, epochHold):
+			// The epoch's weights are already written as decided, so its work
+			// is complete; the next native epoch brings the next decision.
+			failures, pendingErr = 0, nil
+			progress.observeSteering(epochHold.nativeEpoch, true, "epoch_wait", true)
+			releaseDiagnostic(ctx, "steering", "epoch_wait", epochHold.nativeEpoch, true, 0)
 		case transition != nil && releaseOnlyErrors(err, transition):
 			outcome := "working"
 			if transition.revealWait {
@@ -100,6 +124,32 @@ func runReleaseProductionSteeringLoopWithCutWait(ctx context.Context, submit fun
 			progress.observeSteering(transition.nativeEpoch, true, outcome, true)
 			if !transition.revealWait {
 				failures, pendingErr = 0, nil
+			}
+		case gapHold != nil:
+			// Nothing here can change the refusal, so it spends no failures and
+			// the failures before it cannot end a process that has nothing left
+			// to retry. The hold still reads as a failure on every health signal.
+			failures, pendingErr = 0, nil
+			observeProductionNativeGapHold(ctx, progress, gapHold, err)
+			if gapHold.cause == nil {
+				// This epoch's cut is done. Trails, settlement and the audit run
+				// on; steering looks again at its slower pace.
+				for range productionNativeGapHoldPolls - 1 {
+					if !wait() {
+						return releaseRuntimeError(ctx, pendingErr)
+					}
+				}
+			}
+		case runtimeHold != nil:
+			// Only a release that admits the chain's runtime can change this
+			// answer, so the refusal spends no failures and cannot end the
+			// process. It looks again at the gap hold's slower pace.
+			failures, pendingErr = 0, nil
+			observeProductionRuntimeHold(ctx, progress, runtimeHold)
+			for range productionRuntimeHoldPolls - 1 {
+				if !wait() {
+					return releaseRuntimeError(ctx, pendingErr)
+				}
 			}
 		case cutWait && now().Sub(cutWaitSince) <= cutWaitLimit:
 			// The drain keeps the failure budget: it neither spends nor
@@ -126,16 +176,33 @@ func runReleaseProductionSteeringLoopWithCutWait(ctx context.Context, submit fun
 	}
 }
 
+// An attempt an upstream refused for load waits out its pause before the loop
+// sees its outcome, so the next attempt cannot follow at the poll interval.
+// The outcome is returned unchanged; a pause cut short by shutdown joins the
+// owner's error, which the loop then treats as shutdown.
+func paceReleaseSteeringAttempt(ctx context.Context, err error, settings ReleaseSteeringSettings, wait releaseSnapshotRetryWait) error {
+	pause := releaseRateLimitPause(err, settings)
+	if pause <= 0 {
+		return err
+	}
+	if waitErr := wait(ctx, pause); waitErr != nil {
+		return errors.Join(err, waitErr)
+	}
+	return err
+}
+
 // The deadline covers preparation as well as bounded retained reads. A poll
 // never consults fresh signing runtime before the durable intent owner does.
-func (self *ReleaseSteerer) runProductionSteering(ctx context.Context, poll, timeout time.Duration) error {
+func (self *ReleaseSteerer) runProductionSteering(ctx context.Context, poll time.Duration) error {
+	timeout := releaseSteeringOperationTimeout(ctx)
 	if ctx == nil || poll <= 0 || timeout < productionSteeringReadTimeout {
 		return errors.New("production steering timing owner is invalid")
 	}
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
+	settings := releaseSteeringSettingsFrom(ctx)
 	return runReleaseProductionSteeringLoopWithCutWait(ctx, func() error {
-		return runReleaseSteeringOperation(ctx, timeout, self.SubmitOnce)
+		return paceReleaseSteeringAttempt(ctx, runConfiguredReleaseSteeringOperation(ctx, self.SubmitOnce), settings, waitReleaseSnapshotRetry)
 	}, func() bool {
 		select {
 		case <-ctx.Done():
