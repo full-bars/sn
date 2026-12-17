@@ -266,7 +266,10 @@ type topModel struct {
 	scaleB, scaleT         topScale
 	zoomScaleB, zoomScaleT topScale
 
-	windowHours                int
+	windowHours int
+	// bytesSinceStart makes page 7 count the extender since the provider
+	// started instead of over its lifetime (key e on that page)
+	bytesSinceStart            bool
 	windowB, windowT           topWindow
 	windowScaleB, windowScaleT topScale
 
@@ -1163,6 +1166,10 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 		case '[':
 			if pageKeys {
 				m.stepPage(-1)
+			}
+		case 'e':
+			if m.selectedPage().id == "bytes" {
+				m.bytesSinceStart = !m.bytesSinceStart
 			}
 		case 't':
 			switch m.windowHours {
