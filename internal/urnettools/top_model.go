@@ -33,6 +33,9 @@ const (
 	// for a second and building one is the costly part, so asking more often
 	// gains nothing.
 	topSnapshotEvery = time.Second
+	// topRSSHistory is how many snapshots of resident memory are kept: ten
+	// minutes at the one second snapshot cadence.
+	topRSSHistory = 600
 	// topRetryDelay is how long a silent provider is left alone between
 	// attempts, and the number the DISCONNECTED countdown counts down from.
 	topRetryDelay = 3 * time.Second
@@ -169,7 +172,15 @@ type topModel struct {
 	snap *NodeSnapshot // last good snapshot of the current provider
 	// snapAt is when that snapshot was accepted, so a page can age its samples
 	// from the moment they arrived rather than the wall clock.
-	snapAt    time.Time
+	snapAt time.Time
+	// sampleClock dates the provider's history samples, so a graph places each
+	// sample at one local time however the polls fall (top_sample_clock.go)
+	sampleClock topSampleClock
+	// rssHist is the provider's resident memory, one reading per accepted
+	// snapshot, for the trend beside the rss figure
+	rssHist []float64
+	// cpu is the provider's CPU load from the change in its CPU seconds
+	cpu       topCPU
 	downSince time.Time
 	nextRetry time.Time
 	lastErr   string
@@ -257,7 +268,10 @@ type topModel struct {
 	scaleB, scaleT         topScale
 	zoomScaleB, zoomScaleT topScale
 
-	windowHours                int
+	windowHours int
+	// bytesSinceStart makes page 7 count the extender since the provider
+	// started instead of over its lifetime (key e on that page)
+	bytesSinceStart            bool
 	windowB, windowT           topWindow
 	windowScaleB, windowScaleT topScale
 
@@ -782,6 +796,20 @@ func (m *topModel) apply(gen int, snap *NodeSnapshot, err error) {
 	m.conn = topConnected
 	m.snap = snap
 	m.snapAt = now
+	historyInterval := time.Second
+	if snap.Rate.HistoryIntervalSeconds > 0 {
+		historyInterval = time.Duration(snap.Rate.HistoryIntervalSeconds * float64(time.Second))
+	}
+	m.sampleClock.observe(now, snap.Rate.HistorySeq, historyInterval)
+	if snap.Resources.CPUSeconds != nil {
+		m.cpu.observe(*snap.Resources.CPUSeconds, now)
+	}
+	if snap.Resources.RSSBytes != nil {
+		m.rssHist = append(m.rssHist, float64(*snap.Resources.RSSBytes))
+		if len(m.rssHist) > topRSSHistory {
+			m.rssHist = m.rssHist[len(m.rssHist)-topRSSHistory:]
+		}
+	}
 	if m.cur < len(m.providerSnaps) {
 		// The overview rows read the same snapshot the live screen does, so
 		// the per provider history accumulates as top polls.
@@ -918,6 +946,10 @@ func (m *topModel) noteChange(now time.Time, prev, cur *NodeSnapshot) {
 	if restarted {
 		m.lossSeq++
 		m.transportsHistory.reset()
+		// the new process counts its history samples from its own start
+		m.sampleClock.reset()
+		m.rssHist = nil
+		m.cpu.reset()
 		txt := restartEventText(cur)
 		if txt == "" {
 			txt = "restart"
@@ -1144,6 +1176,10 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			if pageKeys {
 				m.stepPage(-1)
 			}
+		case 'e':
+			if m.selectedPage().id == "bytes" {
+				m.bytesSinceStart = !m.bytesSinceStart
+			}
 		case 't':
 			switch m.windowHours {
 			case 0:
@@ -1262,6 +1298,9 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.liveFamilyBytes = topFamilyBytes{}
 	m.trafficHistory = topTrafficHistory{}
 	m.winRing.reset()
+	m.sampleClock.reset()
+	m.rssHist = nil
+	m.cpu.reset()
 	m.peaks.reset()
 	for i := range m.winScaleB {
 		m.winScaleB[i].reset()
@@ -1282,6 +1321,9 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.lastExtender = time.Time{}
 	m.lastAnswer, m.lastDone, m.failStreak, m.backoff, m.slowReported = time.Time{}, time.Time{}, 0, 0, false
 	m.zoom.reset()
+	m.sampleClock.reset()
+	m.rssHist = nil
+	m.cpu.reset()
 	m.scaleB.reset()
 	m.scaleT.reset()
 	m.zoomScaleB.reset()

@@ -294,13 +294,17 @@ type snapshotResources struct {
 	HeapInuseBytes uint64  `json:"heap_inuse_bytes"`
 	MemLimitBytes  *uint64 `json:"mem_limit_bytes,omitempty"`
 	RSSBytes       *uint64 `json:"rss_bytes,omitempty"`
-	Goroutines     int     `json:"goroutines"`
-	OpenFDs        *int    `json:"open_fds,omitempty"`
-	FDLimit        *int    `json:"fd_limit,omitempty"`
-	Threads        *uint64 `json:"threads,omitempty"`
-	TasksMax       *uint64 `json:"tasks_max,omitempty"`
-	SwapUsedBytes  *uint64 `json:"swap_used_bytes,omitempty"`
-	SwapTotalBytes *uint64 `json:"swap_total_bytes,omitempty"`
+	// CPUSeconds is the user and system CPU time the process has used since it
+	// started. A reader divides the change between two reads by the time between
+	// them to get a load, where 1.0 is one core.
+	CPUSeconds     *float64 `json:"cpu_seconds,omitempty"`
+	Goroutines     int      `json:"goroutines"`
+	OpenFDs        *int     `json:"open_fds,omitempty"`
+	FDLimit        *int     `json:"fd_limit,omitempty"`
+	Threads        *uint64  `json:"threads,omitempty"`
+	TasksMax       *uint64  `json:"tasks_max,omitempty"`
+	SwapUsedBytes  *uint64  `json:"swap_used_bytes,omitempty"`
+	SwapTotalBytes *uint64  `json:"swap_total_bytes,omitempty"`
 }
 
 // nodeInternals is the reply to "internals".

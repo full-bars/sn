@@ -149,9 +149,11 @@ type ExtenderObservation struct {
 	LimitedBySourceCount  int                    `json:"limited_by_source_count,omitempty"`
 	Carriers              []ExtenderCarrierStats `json:"carriers,omitempty"`
 	CarrierBytes          []ExtenderCarrierBytes `json:"carrier_bytes,omitempty"`
-	Ports                 []ExtenderPort         `json:"ports,omitempty"`
-	Dns53State            string                 `json:"dns53_state,omitempty"`
-	Discovery             *ExtenderDiscovery     `json:"discovery,omitempty"`
+	// CarrierBytesSinceUnixMs is when the saved lifetime byte totals began.
+	CarrierBytesSinceUnixMs int64              `json:"carrier_bytes_since_unix_ms,omitempty"`
+	Ports                   []ExtenderPort     `json:"ports,omitempty"`
+	Dns53State              string             `json:"dns53_state,omitempty"`
+	Discovery               *ExtenderDiscovery `json:"discovery,omitempty"`
 }
 
 // pendingOp is an entry in ~/.urnetwork/pending_overrides.json.

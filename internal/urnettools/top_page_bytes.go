@@ -1,15 +1,9 @@
 package urnettools
 
 import (
-	"fmt"
-
 	"github.com/urfoundation/sn/internal/tui"
 )
 
-// Page for `urnet-tools top`: the full byte figures the Now panel has to
-// shorten. Session billable and moved bytes come from the snapshot, the saved
-// lifetime totals from the provider store, and the proxy counter sums from the
-// same live reply the family line uses. A missing lifetime figure shows -.
 func (m *topModel) drawBytesPage(b *tui.Buffer, content tui.Rect) {
 	th := m.theme
 	box := tui.DrawBox(b.Sub(content), "Bytes", th.Frame, th.Border, th.Accent, th.ASCII)
@@ -42,13 +36,11 @@ func (m *topModel) drawBytesPage(b *tui.Buffer, content tui.Rect) {
 	fb := m.liveFamilyBytes
 	if !fb.ok {
 		box.Put("unavailable", 0, 6, th.Dim)
+		m.drawBytesExtender(box, 8)
 		return
 	}
-	p4, p6, _ := familyShare(float64(fb.billableV4), float64(fb.billableV6))
-	q4, q6, _ := familyShare(float64(fb.totalV4), float64(fb.totalV6))
-	put(6, "billable v4", fmt.Sprintf("%s (%d%%)", tui.Bytes(float64(fb.billableV4)), p4))
-	put(7, "billable v6", fmt.Sprintf("%s (%d%%)", tui.Bytes(float64(fb.billableV6)), p6))
-	put(8, "moved v4", fmt.Sprintf("%s (%d%%)", tui.Bytes(float64(fb.totalV4)), q4))
-	put(9, "moved v6", fmt.Sprintf("%s (%d%%)", tui.Bytes(float64(fb.totalV6)), q6))
-	box.Put(tui.Truncate("moved counts every socket byte, so it exceeds billable", box.Width(), th.ASCII), 0, 10, th.Dim)
+	m.familyBarRow(box, 6, "billable", fb.billableV4, fb.billableV6)
+	m.familyBarRow(box, 7, "moved", fb.totalV4, fb.totalV6)
+	box.Put(tui.Truncate("moved counts every socket byte, so it exceeds billable", box.Width(), th.ASCII), 0, 8, th.Dim)
+	m.drawBytesExtender(box, 10)
 }

@@ -44,6 +44,16 @@ type ExtenderCarrierBytes struct {
 	LiveConnsV6    uint64 `json:"live_conns_v6,omitempty"`
 	ConnsTotalV4   uint64 `json:"conns_total_v4,omitempty"`
 	ConnsTotalV6   uint64 `json:"conns_total_v6,omitempty"`
+
+	// What this carrier has relayed over the provider's lifetime, kept across
+	// restarts. They are zero from a provider that does not save them. The
+	// reading's CarrierBytesSinceUnixMs says when the count began.
+	LifetimeIngressBytes   uint64 `json:"lifetime_ingress_bytes,omitempty"`
+	LifetimeEgressBytes    uint64 `json:"lifetime_egress_bytes,omitempty"`
+	LifetimeIngressBytesV4 uint64 `json:"lifetime_ingress_bytes_v4,omitempty"`
+	LifetimeIngressBytesV6 uint64 `json:"lifetime_ingress_bytes_v6,omitempty"`
+	LifetimeEgressBytesV4  uint64 `json:"lifetime_egress_bytes_v4,omitempty"`
+	LifetimeEgressBytesV6  uint64 `json:"lifetime_egress_bytes_v6,omitempty"`
 }
 
 // ExtenderCarrierStats holds cumulative served and refused request counts for one carrier.
@@ -115,9 +125,12 @@ type ExtenderReading struct {
 	LimitedBySourceCount  int
 	Carriers              []ExtenderCarrierStats
 	CarrierBytes          []ExtenderCarrierBytes
-	Ports                 []ExtenderPort
-	Dns53State            string
-	Discovery             *ExtenderDiscovery
+	// CarrierBytesSinceUnixMs is when the provider's saved lifetime byte totals
+	// began. Zero from a provider that does not save them.
+	CarrierBytesSinceUnixMs int64
+	Ports                   []ExtenderPort
+	Dns53State              string
+	Discovery               *ExtenderDiscovery
 
 	// BindRoute says how an unprivileged provider gets TCP 443 on this host.
 	// It is a host reading set by the printing commands, not by the provider.
@@ -212,7 +225,7 @@ func queryExtenderFromSocket(p Provider) (*ExtenderReading, error) {
 		PeerPingCount: ex.PeerPingCount, PeerPingCosignedCount: ex.PeerPingCosignedCount,
 		PeerPingRejectedCount: ex.PeerPingRejectedCount, PeerPingUnknownCount: ex.PeerPingUnknownCount,
 		LastPeerPingTime: ex.LastPeerPingTime, LimitedBySubnetsCount: ex.LimitedBySubnetsCount,
-		LimitedBySourceCount: ex.LimitedBySourceCount, Carriers: ex.Carriers, CarrierBytes: ex.CarrierBytes,
+		LimitedBySourceCount: ex.LimitedBySourceCount, Carriers: ex.Carriers, CarrierBytes: ex.CarrierBytes, CarrierBytesSinceUnixMs: ex.CarrierBytesSinceUnixMs,
 		Ports: ex.Ports, Dns53State: ex.Dns53State,
 		Discovery: ex.Discovery,
 	}, nil

@@ -171,6 +171,9 @@ func providerExtenderControlLatest() *providerExtenderControlReading {
 	detail := extenderDetailState
 	detail.Carriers = extenderCarrierReadings(detail.Carriers)
 	detail.CarrierBytes = extenderCarrierBytesReadings(time.Now())
+	if since, _ := extenderBytesLifetimeUpdate(nil, time.Now()); !since.IsZero() {
+		detail.CarrierBytesSinceUnixMs = since.UnixMilli()
+	}
 	detail.Dns53State = determineDns53State(&extenderObservationState, &detail, globalControlState)
 	detail.Ports = buildExtenderPortReadings(&extenderObservationState, &detail, globalControlState)
 	return &providerExtenderControlReading{providerExtenderObservation: extenderObservationState, providerExtenderDetail: detail}

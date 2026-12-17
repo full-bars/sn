@@ -385,6 +385,9 @@ func collectMinerResources() snapshotResources {
 		resources.OpenFDs = &openCopy
 		resources.FDLimit = &limitCopy
 	}
+	if sec, ok := readProcessCPUSeconds(); ok {
+		resources.CPUSeconds = &sec
+	}
 	collectMinerPlatformResources(&resources)
 	return resources
 }
