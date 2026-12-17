@@ -372,6 +372,9 @@ func encodeExclusions(rows []Exclusion) []byte {
 	return b
 }
 
+// The most rows DecodeCensusRows reserves before it has seen them in order.
+const maxCensusRowsReserved = 131072
+
 // DecodeCensusRows decodes census row chunks, checking the chunk shape of a
 // ledger chunk list and the rows (§8 check 1): each valid, in strictly
 // ascending order, a client at most once per role and each unit with one
@@ -384,7 +387,10 @@ func DecodeCensusRows(chunks [][]byte) ([]Candidate, error) {
 		}
 		n += len(chunk) / CensusRowBytes
 	}
-	rows := make([]Candidate, 0, n)
+	// A header may list one chunk many times, so the row count of the whole
+	// list is not a size to reserve: reserve one chunk's worth at most, and
+	// stop at the first row that does not follow the one before it.
+	rows := make([]Candidate, 0, min(n, maxCensusRowsReserved))
 	for _, chunk := range chunks {
 		for offset := 0; offset < len(chunk); offset += CensusRowBytes {
 			b := chunk[offset : offset+CensusRowBytes]
@@ -395,6 +401,10 @@ func DecodeCensusRows(chunks [][]byte) ([]Candidate, error) {
 			r.Family = b[35]
 			copy(r.ClientID[:], b[36:52])
 			rows = append(rows, r)
+			if len(rows) > 1 && compareCandidates(&rows[len(rows)-2], &r) >= 0 {
+				// checkCandidates names the first bad row, which may be an earlier one
+				return nil, checkCandidates(rows)
+			}
 		}
 	}
 	if err := checkCandidates(rows); err != nil {

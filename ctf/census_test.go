@@ -301,3 +301,31 @@ func TestCensusHeaderMutations(t *testing.T) {
 	}
 	t.Logf("%d of %d single-byte mutations decode, each as another census", accepted, 3*len(objects.Header))
 }
+
+// A header can list one full chunk many times. The decoder stops at the second
+// copy, where the rows stop ascending, and never reserves a repeated list's
+// whole row count.
+func TestDecodeCensusRowsRefusesARepeatedChunkAtTheSecondCopy(t *testing.T) {
+	template := provider(1, "de", 1)
+	rows := make([]Candidate, ledger.ChunkRows)
+	for i := range rows {
+		rows[i] = template
+		rows[i].ClientID = [16]byte{byte(i >> 24), byte(i >> 16), byte(i >> 8), byte(i), 1}
+	}
+	slices.SortFunc(rows, func(a, b Candidate) int { return compareCandidates(&a, &b) })
+	chunk := make([]byte, 0, len(rows)*CensusRowBytes)
+	for i := range rows {
+		chunk = appendCandidate(chunk, &rows[i])
+	}
+	chunks := make([][]byte, 3000)
+	for i := range chunks {
+		chunks[i] = chunk
+	}
+	if _, err := DecodeCensusRows(chunks); !errors.Is(err, ErrCensusOrder) {
+		t.Fatalf("repeated chunk: %v, want %v", err, ErrCensusOrder)
+	}
+	// the same rows once are fine
+	if decoded, err := DecodeCensusRows([][]byte{chunk}); err != nil || len(decoded) != len(rows) {
+		t.Fatalf("one chunk: %d rows, %v", len(decoded), err)
+	}
+}
