@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -35,6 +36,18 @@ func phase2State(t *testing.T) string {
 	t.Setenv("URNETWORK_SERVICE_NAME", "")
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "config"))
 	return dir
+}
+
+func fakeSystemdDiscovery(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "systemctl"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	old := systemdSystemUnitDir
+	systemdSystemUnitDir = filepath.Join(dir, "units")
+	t.Cleanup(func() { systemdSystemUnitDir = old })
 }
 
 func fakeJwt(claims map[string]any) string {
@@ -65,8 +78,9 @@ func TestProvidePreflight(t *testing.T) {
 	}
 	writeState(t, dir, "jwt", fakeJwt(map[string]any{"network_name": "kitchen-pi"}))
 	errOut.Reset()
-	// start outside a terminal never registers on its own
-	if providePreflight(docopt.Opts{}, true, nil, &out, &errOut) || !strings.Contains(errOut.String(), "--allow-client-registration") {
+	// start outside a terminal (a service) lets the miner register a signed-in
+	// device by itself, as provide does
+	if !providePreflight(docopt.Opts{}, true, nil, &out, &errOut) || errOut.Len() != 0 {
 		t.Fatalf("fresh device: %q", errOut.String())
 	}
 	// provide keeps its own behaviour once signed in
@@ -117,7 +131,7 @@ func TestMinerStatusFileFollowsProgress(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer progress.close()
-	stop := startMinerStatusFile(t.Context(), progress)
+	stop := startMinerStatusFile(t.Context(), progress, nil, nil)
 	deadline := time.Now().Add(5 * time.Second)
 	var status *minerLocalStatus
 	for time.Now().Before(deadline) {
@@ -203,6 +217,67 @@ func TestStatusReportAndExitCodes(t *testing.T) {
 }
 
 var defaultCliRun = cliRun
+
+// A running miner's active findings, recorded in its status file, show in
+// provider status — as rows with their fix in text, and in the report in
+// JSON — instead of scrolling away with the log line that announced them.
+func TestStatusShowsActiveFindings(t *testing.T) {
+	dir := phase2State(t)
+	writeState(t, dir, "jwt", fakeJwt(map[string]any{"network_name": "kitchen-pi"}))
+	cliRun = func(string, ...string) (string, error) { return "", fmt.Errorf("no service manager in tests") }
+	defer func() { cliRun = defaultCliRun }()
+	now := time.Now().UTC()
+	finding := minerFinding{
+		Code:    minerFindingExitDnsBlocked,
+		Title:   "Clients' DNS lookups through the direct slot fail",
+		Summary: "None of the 3 encrypted DNS servers clients resolve names with through the direct slot answers from here within 5s. Every name a client looks up through the direct slot fails at DNS.",
+		Fix:     "Run the miner on a network that allows it,\nor give it a proxy slot through a network that does: provider proxy add <host:port>",
+		FoundAt: now,
+	}
+	status := &minerLocalStatus{Schema: minerStatusSchema, Pid: os.Getpid(), Version: "2026.10.21-7", StartedAt: now.Add(-time.Minute), UpdatedAt: now,
+		Members:  []minerMemberStatus{{Slot: "direct", ClientId: "01a15cc0-0000-0000-0000-00000000c21f", Lifecycle: "running", Connected: true}},
+		Findings: []minerFinding{finding}}
+	if err := writeMinerLocalStatus(status); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if code := statusCmd(docopt.Opts{}, &out); code != 0 {
+		t.Fatalf("status exit %d, want 0 while running:\n%s", code, out.String())
+	}
+	for _, want := range []string{finding.Title, finding.Summary, "Fix:", "provider proxy add <host:port>"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("status missing %q:\n%s", want, out.String())
+		}
+	}
+	out.Reset()
+	statusCmd(docopt.Opts{"--json": true}, &out)
+	decoded := minerStatusReport{}
+	if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"code": "`+minerFindingExitDnsBlocked+`"`) {
+		t.Fatalf("json carries no findings:\n%s", out.String())
+	}
+	found := false
+	for _, problem := range decoded.Problems {
+		if problem == finding.Title {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("json problems %v do not name the finding %q", decoded.Problems, finding.Title)
+	}
+	// With no active finding the rows are gone.
+	status.Findings = nil
+	if err := writeMinerLocalStatus(status); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	statusCmd(docopt.Opts{}, &out)
+	if strings.Contains(out.String(), finding.Title) {
+		t.Fatalf("finding shown with none active:\n%s", out.String())
+	}
+}
 
 func TestReleaseVersions(t *testing.T) {
 	a, ok := parseMinerReleaseVersion("v2026.10.20-1077406510")
@@ -475,6 +550,7 @@ func TestServiceInstallWithSystemd(t *testing.T) {
 	}
 	defer func() { cliRun = defaultCliRun }()
 	manager := newSystemdService(false)
+	manager.currentUser = func() (*user.User, error) { return &user.User{Username: "miner-fixture"}, nil }
 	var out bytes.Buffer
 	stateDir, _ := providerStateDir()
 	if err := manager.install("/bin/provider", stateDir, &out); err != nil {
@@ -484,7 +560,7 @@ func TestServiceInstallWithSystemd(t *testing.T) {
 		t.Fatal("unit not written")
 	}
 	joined := strings.Join(calls, "\n")
-	for _, want := range []string{"systemctl --user daemon-reload", "systemctl --user enable --now urnetwork-provider.service urnetwork-provider-update.timer", "loginctl enable-linger"} {
+	for _, want := range []string{"systemctl --user daemon-reload", "systemctl --user enable --now urnetwork-provider.service urnetwork-provider-update.timer", "loginctl enable-linger miner-fixture"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing %q in\n%s", want, joined)
 		}
@@ -615,6 +691,7 @@ func TestTheOfficialInstallerKeepsItsUpdates(t *testing.T) {
 		t.Skip("the Linux installer")
 	}
 	phase2State(t)
+	fakeSystemdDiscovery(t)
 	// the installer's unit mines ~/.urnetwork
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -708,4 +785,20 @@ var defaultCliRunAttached = cliRunAttached
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
+}
+
+func TestSameMinerVersionReleaseStamp(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		same bool
+	}{
+		{"v2026.12.15-123-sn", "2026.12.15+123", true},
+		{"2026.12.15+123", "2026.12.15-124", false},
+		{"development", "development", true},
+		{"development", "other", false},
+	} {
+		if got := sameMinerVersion(tc.a, tc.b); got != tc.same {
+			t.Errorf("sameMinerVersion(%q, %q) = %v", tc.a, tc.b, got)
+		}
+	}
 }

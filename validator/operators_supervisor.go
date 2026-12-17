@@ -55,11 +55,20 @@ type operatorSupervisorSettings struct {
 // runner, hotkey sign-in, clientauth provisioning, real timers and stderr.
 type operatorSupervisorHooks struct {
 	run       func(context.Context, operatorlist.Operator, measurementRunSettings) error
-	signIn    func(context.Context, string) (string, error)
+	signIn    func(context.Context, operatorlist.Operator) (string, error)
 	provision func(context.Context, measurementRunSettings) (bool, error)
 	after     func(time.Duration) <-chan time.Time
 	now       func() time.Time
 	log       func(string)
+}
+
+// The hooks' log, or the validator's log when they name none, for the list
+// refresher's refusals.
+func (self operatorSupervisorHooks) logLine() func(string) {
+	if self.log != nil {
+		return self.log
+	}
+	return logOperatorLine
 }
 
 type operatorSupervisor struct {
@@ -91,8 +100,8 @@ func newOperatorSupervisor(ctx context.Context, source operatorListSource, setti
 	}
 	if hooks.signIn == nil {
 		hotkey := settings.hotkey
-		hooks.signIn = func(ctx context.Context, apiUrl string) (string, error) {
-			return hotkeySignInJwt(ctx, apiUrl, hotkey)
+		hooks.signIn = func(ctx context.Context, operator operatorlist.Operator) (string, error) {
+			return hotkeySignInJwt(ctx, operator.ApiUrl, operator.Domain, hotkey)
 		}
 	}
 	if hooks.provision == nil {
@@ -132,26 +141,58 @@ func (self *operatorSupervisor) run(ctx context.Context) {
 	}()
 	for {
 		snapshot, update := self.source.Snapshot()
-		self.reconcile(ctx, snapshot, workers)
+		var retry <-chan time.Time
+		var timer *time.Timer
+		if self.reconcile(ctx, snapshot, workers) {
+			// an operator whose pin could not be checked stays left out only
+			// until the check works again, which an unchanged list never signals
+			timer = time.NewTimer(operatorPinRetryInterval)
+			retry = timer.C
+		}
 		select {
 		case <-ctx.Done():
+			if timer != nil {
+				timer.Stop()
+			}
 			return
 		case <-update:
+		case <-retry:
+		}
+		if timer != nil {
+			timer.Stop()
 		}
 	}
 }
 
+// How long an operator whose pin could not be checked waits before the next
+// reconcile. A var so tests can shorten it.
+var operatorPinRetryInterval = time.Minute
+
 // Stopped runners are joined before replacements start, so a state
 // directory never has two runners.
-func (self *operatorSupervisor) reconcile(ctx context.Context, snapshot *operatorlist.Snapshot, workers map[string]*operatorWorker) {
+// It reports whether an operator was left out because its pin check failed, so
+// the caller reconciles again without waiting for the list to change.
+func (self *operatorSupervisor) reconcile(ctx context.Context, snapshot *operatorlist.Snapshot, workers map[string]*operatorWorker) (retryPinCheck bool) {
 	listed := map[string]operatorlist.Operator{}
 	var selected []operatorlist.Operator
 	if snapshot != nil {
 		for _, operator := range snapshot.List.Operators {
 			listed[operator.Domain] = operator
-			if self.settings.include == nil || self.settings.include(operator) {
-				selected = append(selected, operator)
+			if self.settings.include != nil && !self.settings.include(operator) {
+				continue
 			}
+			// credentials go only to the endpoints pinned for the operator; the
+			// only unsigned list, a cache from before signed lists, cannot move them
+			previous, err := operatorlist.CheckPinIn(self.settings.runner(operator).stateDir, operator, snapshot.Signed)
+			if err != nil {
+				self.hooks.log(fmt.Sprintf("operator %s is left out: %v", operator.Domain, err))
+				retryPinCheck = true
+				continue
+			}
+			if previous != nil {
+				self.hooks.log(fmt.Sprintf("operator %s moved by the signed operator list (serial %d): api %s to %s, connect %s to %s", operator.Domain, snapshot.Serial, previous.ApiUrl, operator.ApiUrl, previous.ConnectUrl, operator.ConnectUrl))
+			}
+			selected = append(selected, operator)
 		}
 	}
 	running := map[string]bool{}
@@ -192,6 +233,7 @@ func (self *operatorSupervisor) reconcile(ctx context.Context, snapshot *operato
 			self.supervise(workerCtx, operator)
 		}()
 	}
+	return retryPinCheck
 }
 
 // One operator until its context ends: credentials, identity, then the
@@ -243,7 +285,7 @@ func (self *operatorSupervisor) prepare(ctx context.Context, operator operatorli
 			self.hooks.log(fmt.Sprintf("operator %s is awaiting auth: %s", operator.Domain, self.settings.authCommand(operator.Domain)))
 			return false, nil
 		}
-		byJwt, err := self.hooks.signIn(ctx, operator.ApiUrl)
+		byJwt, err := self.hooks.signIn(ctx, operator)
 		if err != nil {
 			return false, fmt.Errorf("hotkey sign-in: %w", err)
 		}

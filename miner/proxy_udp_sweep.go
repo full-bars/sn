@@ -8,7 +8,7 @@ package miner
 import (
 	"context"
 	"math/bits"
-	"math/rand"
+	"math/rand/v2"
 	"os"
 	"sort"
 	"strings"
@@ -245,7 +245,7 @@ func runUDPProbeTick(ctx context.Context, store *proxyUDPCheckStore, online []*c
 	}
 	store.prune(now)
 	store.mu.Unlock()
-	batch := selectUDPProbeBatch(now, candidates, recheckWindow, tick, rand.New(rand.NewSource(now.UnixNano())))
+	batch := selectUDPProbeBatch(now, candidates, recheckWindow, tick, rand.New(rand.NewPCG(uint64(now.UnixNano()), 0)))
 	workers = min(workers, len(batch))
 	if workers == 0 {
 		return
@@ -392,7 +392,7 @@ func selectUDPProbeBatch(now time.Time, candidates []udpProbeCandidate, recheckW
 	if rng != nil {
 		span := batch / 5
 		if span > 0 {
-			delta := rng.Intn(2*span+1) - span
+			delta := rng.IntN(2*span+1) - span
 			if delta > 0 && delta > len(due)-batch {
 				batch = len(due)
 			} else {

@@ -148,7 +148,7 @@ Usage:
     provider setup [--auth-code-file=<path>] [--yes] [--no-service] [--system] [-v...]
     provider status [--json] [-v...]
     provider doctor [-v...]
-    provider service install [--system] [-v...]
+    provider service install [--system [--as=<user>]] [-v...]
     provider service uninstall [--system] [-v...]
     provider service (start | stop | restart | status) [--system] [-v...]
     provider service logs [--follow] [--system] [-v...]
@@ -163,6 +163,7 @@ Usage:
     provider provide --all-operators [--operators-url=<url>] [--operators-refresh=<duration>]
         [--auto-register --hotkey_seed_file=<path> | --hotkey_seed_file=<path>]
         [--port=<port>] [--max-memory=<mem>] [--allow-client-registration]
+        [--no-port-mapping]
         [-v...]
     provider operators [--operators-url=<url>] [-v...]
     provider provide [--port=<port>]
@@ -175,7 +176,7 @@ Usage:
 		[--no-legacy-import]
 		[--legacy-import-budget=<dur>]
 		[--quarantine-rejected-sign-in]
-        [--proxy_file=<proxy_file>] [--file=<file>]
+        [--no-port-mapping] [--proxy_file=<proxy_file>] [--file=<file>]
         [--api_url=<api_url>]
         [--connect_url=<connect_url>]
         [--proxy_url=<proxy_url>]... [--url=<url>]... [--URL=<URL>]...
@@ -195,7 +196,7 @@ Usage:
 		[--no-legacy-import]
 		[--legacy-import-budget=<dur>]
     	[--port=<port>]
-        [--proxy_file=<proxy_file>] [--file=<file>]
+        [--no-port-mapping] [--proxy_file=<proxy_file>] [--file=<file>]
         [--api_url=<api_url>]
         [--connect_url=<connect_url>]
         [--proxy_url=<proxy_url>]... [--url=<url>]... [--URL=<URL>]...
@@ -317,6 +318,9 @@ Options:
     --no-service                     With setup, don't install the background service.
     --system                         With setup and service, a system-wide service run as root, with its
                                      state in /var/lib/urnetwork. Needs sudo.
+    --as=<user>                      With service install --system (Linux), run the system service as this
+                                     user, with their state folder and binary and only the right to bind
+                                     ports below 1024, such as the extender's TCP 443. Needs sudo.
     --json                           Output in JSON format for scripts and monitoring (status and other
                                      commands that support it).
     --follow                         With service logs, keep printing new lines.
@@ -403,6 +407,9 @@ Options:
                                      run that reads the live burn economics and quotes the signed extrinsic.
 	--quarantine-rejected-sign-in        When the network rejects the saved sign-in, set it aside and exit 75 so
 	                                     the --all-operators supervisor signs in again and restarts this provider.
+	--no-port-mapping                    Don't ask the router (UPnP, NAT-PMP or PCP) to forward the extender's
+	                                     TCP 443, UDP 443 and UDP 4053 to this device, which the miner does by
+	                                     default behind a router. The same as URNETWORK_PORT_MAPPING=0.
 	--test-egress-source-ip=<source_ip>  Integration-harness-only IPv4 loopback source bound to both
 	                                     platform control and provider exit sockets.
     <coldkey_ss58>                   Subnet claim wallet: an ss58 coldkey address (prefix 42).
@@ -446,7 +453,9 @@ Options:
 	                                   With --hotkey_seed_file and a hotkey wallet chain, every authenticated
 	                                   operator gets the chain and a delegation to its head at start and hourly.
 	--operators-url=<url>              The operator list (https, or http only for loopback); default %[3]s.
-	                                   The last good copy is kept as operators.yml in the provider state directory.
+	                                   Only a list signed by the subnet owner's key is taken, never one older than
+	                                   the list held. The last good copy is kept as operators.yml in the provider
+	                                   state directory, and each operator's endpoints are pinned at first use.
 	--operators-refresh=<duration>     How often --all-operators refetches the operator list, as a Go duration
 	                                   of at least 1m; default 1h. Providers follow the list as it changes.
 	--auto-register                    With --all-operators: sign in with the hotkey of --hotkey_seed_file to each
@@ -925,6 +934,9 @@ func provideWith(opts docopt.Opts, start bool) {
 	if !providePreflight(opts, start, os.Stdin, os.Stdout, os.Stderr) {
 		os.Exit(minerExitNeedsSetup)
 	}
+	// SIGUSR1 goroutine dump (goroutine_dump.go): a stuck provider can be
+	// diagnosed even when the control socket and pprof are unavailable.
+	defer startGoroutineDumpSignal(os.Stderr)()
 	var ui *startTerminalUi
 	if start && cliIsTerminal(os.Stdout) && cliIsTerminal(os.Stderr) && cliVerbosity(os.Args[1:]) == 0 && os.Getenv("PROVIDER_DEBUG") == "" {
 		ui = newStartTerminalUi(os.Stdout)
@@ -1044,6 +1056,7 @@ func provideWith(opts docopt.Opts, start bool) {
 	// applyPoolAutoSize for the pinned-connect adaptation.
 	applyPoolAutoSize(maxMemory)
 
+	applyNoPortMappingFlag(opts)
 	explicitClientRegistration := providerClientRegistrationAllowed(opts)
 	allowClientRegistration := explicitClientRegistration
 	adoptLegacyProviderKey, _ := opts.Bool("--adopt-legacy-provider-key")
@@ -1057,6 +1070,9 @@ func provideWith(opts docopt.Opts, start bool) {
 		fmt.Fprintf(os.Stderr, "signed close evidence unavailable: %v\n", domainErr)
 	}
 	settings := providerRunSettings{apiUrl: apiUrl, connectUrl: connectUrl, port: port, proxySettings: allProxySettings, proxySourceOf: proxyManager.proxySourceOf(), memoryPlan: memoryPlan, maxMemory: maxMemory, testEgressDialer: testEgressDialer, allowClientRegistration: allowClientRegistration, explicitClientRegistration: explicitClientRegistration, adoptLegacyProviderKey: adoptLegacyProviderKey, noLegacyImport: noLegacyImport, legacyImportBudget: legacyImportBudget, quarantineRejectedSignIn: quarantineRejectedSignIn, hotSwapIPC: hotSwapIPC, hotSwapCandidate: isHotSwapCandidate, opts: opts}
+	// Exit DNS check (exit_dns.go) and finding log for the running miner.
+	settings.exitDnsCheck = defaultMinerExitDnsCheckSettings()
+	settings.findingLog = os.Stderr
 	settings.wallet, _ = opts.String("--wallet")
 	if settings.wallet != "" {
 		settings.walletProof, err = snWalletProofFromOpts(opts)
@@ -1126,12 +1142,9 @@ func provideWith(opts docopt.Opts, start bool) {
 	}
 }
 
-// Creating a provider identity (its key and its client) is allowed only on an
-// explicit operator signal: --allow-client-registration, or the
-// ALLOW_CLIENT_REGISTRATION environment setting. A bare provide on a fresh
-// state dir with neither refuses instead of allocating; an identity already on
-// disk starts without either because nothing is created. Contract:
-// docs/Feature-Matrix-CI.md, identity-gate-fresh.
+// Explicit registration also permits deliberate retained-key rotation. A
+// separate custody check permits self-registration for a signed-in directory
+// without provider history; it does not grant rotation authority.
 func providerClientRegistrationAllowed(opts docopt.Opts) bool {
 	if allow, _ := opts.Bool("--allow-client-registration"); allow {
 		return true
@@ -1279,8 +1292,24 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// Per-slot sessions: the control snapshot counts connected/ready slots
 	// through this owner.
 	controlRuntime.setProviderProgress(progress)
+	// Findings the running miner reports in its status file (miner_findings.go).
+	findings := newMinerFindings()
 	// provider status reads this; it stops before progress closes
-	defer startMinerStatusFile(ctx, progress)()
+	// what the extender slot's router port mapping comes to (S10)
+	portMapping := newMinerPortMappingHolder(minerPortMappingEnabled())
+	defer startMinerStatusFile(ctx, progress, findings, portMapping)()
+	// Exit DNS check (exit_dns.go): with a direct slot, check that the DNS
+	// over HTTPS servers clients use answer from this host. A proxy-only run
+	// checks nothing: its exits leave through proxies the host cannot check.
+	if self.exitDnsCheck != nil {
+		if _, hasDirect := directSlotIndex(providers); hasDirect {
+			exitDns := &minerExitDnsCheck{settings: self.exitDnsCheck, dohUrls: connect.DefaultDnsResolverSettings().RemoteDohUrlsIpv4, proxied: 1 < len(providers), findings: findings, report: func(finding minerFinding) {
+				output.observeGuided(providerExitDnsBlocked, 0, false, nil, 0, nil, "", finding.guidance())
+				writeMinerFindingBlock(self.findingLog, finding)
+			}}
+			defer exitDns.start(ctx)()
+		}
+	}
 	status, err := newProviderStatusServer(self.port, output, cancel, progress)
 	if err != nil {
 		output.observe(providerStatusFailed, 0, false, err, 0, nil)
@@ -1495,7 +1524,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			return newSdkLegacyImportProver(ctx, self.apiUrl, wait)
 		},
 	})
-	keyOwner, err := clientauth.OpenProviderClientKey(ctx, keyPath, clientauth.ProviderClientKeyOptions{AllowCreate: self.explicitClientRegistration && !captureLaunch, AdoptLegacyKey: self.adoptLegacyProviderKey})
+	keyOwner, err := clientauth.OpenProviderClientKey(ctx, keyPath, clientauth.ProviderClientKeyOptions{AllowCreate: self.explicitClientRegistration && !captureLaunch, AdoptLegacyKey: self.adoptLegacyProviderKey, SelfRegister: !captureLaunch && !self.adoptLegacyProviderKey && !self.explicitClientRegistration})
 	if err != nil {
 		if ctx.Err() == nil {
 			output.observe(providerStartupRecoveryRequired, 0, false, err, 0, nil)
@@ -1779,9 +1808,10 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		slot := providerRegistrationSlot(slotIdentities, proxySettings)
 		retained := captureLaunchRetainedIdentity(workProfile, contractProfile, slot)
 		captureRefusal := captureLaunchIdentityRefusal(workProfile, contractProfile, slot)
-		// The explicit flag always allocates; the automatic import enables a
-		// new registration only for this slot's recorded fallback.
-		allowCreate := providerSlotCreatePermitted(self.allowClientRegistration, legacyImport.mintAllowed(legacyImportStoreKey(proxySettings)), captureRefusal)
+		// A legacy import fallback can describe a previously owned identity.
+		// It must not authorize an automatic replacement. The custody census
+		// permits first registration only when no provider history exists.
+		allowCreate := providerSlotCreatePermitted(self.allowClientRegistration || keyOwner.SelfRegistering(), false, captureRefusal)
 		// Fork hook: the ported v33 hot-restart reuse (client_jwt_hotrestart.go)
 		// sits in front of the durable-registration mint. With hot restart on
 		// (the v33 default), a stored client JWT for this proxy identity is
@@ -2125,6 +2155,9 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		// one line per change, so the activation prints once it settles and
 		// nothing repeats while it holds (connect/EXTENDER.md F3, G3)
 		extenderStatusListener := newProviderExtenderStatusListener(output, index, extenderActivationUserId())
+		if proxySettings == nil {
+			extenderStatusListener.portMapping = portMapping
+		}
 		extenderStatusSub := device.AddExtenderProvideStatusChangeListener(extenderStatusListener)
 		defer extenderStatusSub.Close()
 		// The device's status watch ends here, and nothing would replace the
@@ -2135,7 +2168,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		// Always-on public mode includes network and friends/family service,
 		// matching the SDK's hierarchical provide contract.
 		device.SetProvideControlMode(providerProvideControlMode())
-		progressGeneration, err := progress.attach(proxyCtx, providerRegistrationSlot(slotIdentities, proxySettings), device)
+		progressGeneration, err := progress.attachWithKeyRegistration(proxyCtx, providerRegistrationSlot(slotIdentities, proxySettings), device, settings.ClientKeyRegistrationRequired)
 		if err != nil {
 			return err
 		}

@@ -55,6 +55,8 @@ const (
 	providerProxyUdpEnabled
 	// a proxy slot carries tcp only: its proxy carries no udp now
 	providerProxyUdpTcpOnly
+	// no DNS over HTTPS server clients use answers from here (exit_dns.go)
+	providerExitDnsBlocked
 )
 
 // LegacyImport reports the fork-only automatic import of 3.23-fix saved
@@ -74,16 +76,17 @@ const providerNetworkSignInGuidance = "Run `provider auth` to sign in again (for
 // the same booleans after a new attempt is still a new refusal, while a
 // standing error re-read beside another changed fact is the same attempt.
 type providerExtenderObservation struct {
-	Known             bool  `json:"known"`
-	Enabled           bool  `json:"enabled"`
-	Listening         bool  `json:"listening"`
-	ListenFailed      bool  `json:"listen_failed"`
-	ActivatedV4       bool  `json:"activated_v4"`
-	ActivatedV6       bool  `json:"activated_v6"`
-	ActivationFailed  bool  `json:"activation_failed"`
-	ActivationTime    int64 `json:"activation_time"`
-	ActivationRefused bool  `json:"activation_refused"`
-	Revoked           bool  `json:"revoked"`
+	Known             bool   `json:"known"`
+	Enabled           bool   `json:"enabled"`
+	Listening         bool   `json:"listening"`
+	ListenFailed      bool   `json:"listen_failed"`
+	ActivatedV4       bool   `json:"activated_v4"`
+	ActivatedV6       bool   `json:"activated_v6"`
+	ActivationFailed  bool   `json:"activation_failed"`
+	ActivationTime    int64  `json:"activation_time"`
+	ActivationRefused bool   `json:"activation_refused"`
+	Revoked           bool   `json:"revoked"`
+	PortMapping       string `json:"port_mapping,omitempty"`
 }
 
 // Optional operational delivery evidence is independent of status=ok, which
@@ -339,6 +342,8 @@ func (self *providerDiagnostics) observeFile(event providerDiagnosticEvent, prov
 		domain, code = "proxy", "proxy_udp_enabled"
 	case providerProxyUdpTcpOnly:
 		domain, code = "proxy", "proxy_udp_tcp_only"
+	case providerExitDnsBlocked:
+		code = minerFindingExitDnsBlocked
 	}
 	// Count the failure codes where they are classified. This is the only
 	// producer of the persistent error store (metrics_errors.go): the event
@@ -406,6 +411,46 @@ func (self *providerDiagnostics) observeFile(event providerDiagnosticEvent, prov
 	raw, encodeErr := json.Marshal(record)
 	if encodeErr != nil {
 		return // All fields above are scalar; no arbitrary marshaler is invoked.
+	}
+	self.offerRecord(domain, code, append(raw, '\n'))
+}
+
+// observeGuided records an event with caller-supplied guidance, for findings
+// whose text is built from the check result (exit_dns.go).
+func (self *providerDiagnostics) observeGuided(event providerDiagnosticEvent, provider uint64, known bool, err error, retry time.Duration, extender *providerExtenderObservation, file string, extraGuidance string) {
+	if self == nil {
+		return
+	}
+	domain, code := "runtime", "unknown"
+	switch event {
+	case providerExitDnsBlocked:
+		code = minerFindingExitDnsBlocked
+	default:
+		// Fall back to the standard observeFile path for other events.
+		self.observeFile(event, provider, known, err, retry, extender, file)
+		return
+	}
+	if persistentErrorCategory(code) {
+		IncrPersistentError(code)
+	}
+	if retry < 0 {
+		retry = 0
+	}
+	record := struct {
+		Schema        string                       `json:"schema"`
+		Domain        string                       `json:"domain"`
+		Event         string                       `json:"event"`
+		Provider      uint64                       `json:"provider"`
+		ProviderKnown bool                         `json:"provider_known"`
+		Cause         string                       `json:"cause"`
+		RetryMs       uint64                       `json:"retry_ms"`
+		Extender      *providerExtenderObservation `json:"extender,omitempty"`
+		Guidance      string                       `json:"guidance,omitempty"`
+		File          string                       `json:"file,omitempty"`
+	}{Schema: providerDiagnosticSchema, Domain: domain, Event: code, Provider: provider, ProviderKnown: known, Cause: providerDiagnosticCause(err), RetryMs: uint64(retry / time.Millisecond), Guidance: extraGuidance, File: file}
+	raw, encodeErr := json.Marshal(record)
+	if encodeErr != nil {
+		return
 	}
 	self.offerRecord(domain, code, append(raw, '\n'))
 }

@@ -2,7 +2,7 @@ package miner
 
 import (
 	"context"
-	"math/rand"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"sort"
@@ -443,8 +443,8 @@ func backoffPacerWithDelay(baseDelay time.Duration, slotDuration time.Duration, 
 	if slotDuration > 0 {
 		halfSlotMs := int(slotDuration.Milliseconds()) / 2
 		if halfSlotMs > 0 {
-			jMs := rand.Intn(halfSlotMs + 1)
-			if rand.Intn(2) == 0 {
+			jMs := rand.IntN(halfSlotMs + 1)
+			if rand.IntN(2) == 0 {
 				jMs = -jMs
 			}
 			jitter = time.Duration(jMs) * time.Millisecond

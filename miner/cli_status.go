@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/docopt/docopt-go"
@@ -45,11 +46,17 @@ type minerStatusReport struct {
 	Service    minerServiceState `json:"service"`
 	// Unreported: a service runs the miner, but it doesn't report its
 	// connection (an older version, or one just starting).
-	Unreported bool              `json:"connection_unreported,omitempty"`
-	Update     minerUpdateReport `json:"update"`
-	StateDir   string            `json:"state_dir"`
-	Problems   []string          `json:"problems"`
-	Next       string            `json:"next,omitempty"`
+	Unreported bool `json:"connection_unreported,omitempty"`
+	// the extender's router port mapping, while a miner that reports it runs
+	// (connect/EXTENDER.md S10)
+	PortMapping *minerPortMappingStatus `json:"port_mapping,omitempty"`
+	Update      minerUpdateReport       `json:"update"`
+	// Findings the running miner recorded in its status file
+	// (miner_findings.go): what it found wrong here, each with its fix
+	Findings []minerFinding `json:"findings,omitempty"`
+	StateDir string         `json:"state_dir"`
+	Problems []string       `json:"problems"`
+	Next     string         `json:"next,omitempty"`
 }
 
 const minerInstallerUpdateUnknown = "can't tell whether it checks for updates here"
@@ -88,6 +95,11 @@ func buildMinerStatusReport(now time.Time) (minerStatusReport, int) {
 		report.Connected = local.connected()
 		report.Members = len(local.Members)
 		report.MembersUp = local.connectedCount()
+		report.Findings = local.Findings
+		for _, finding := range local.Findings {
+			report.Problems = append(report.Problems, finding.Title)
+		}
+		report.PortMapping = local.PortMapping
 		for _, member := range local.Members {
 			if report.ClientId == "" && member.ClientId != "" {
 				report.ClientId = member.ClientId
@@ -233,6 +245,13 @@ func statusCmd(opts docopt.Opts, stdout io.Writer) int {
 	default:
 		w.row(nil, "Connected", cliDim(stdout, "not running"))
 	}
+	// What the running miner found wrong here (miner_findings.go), from
+	// its status file: still shown long after the log line scrolled away.
+	for _, finding := range report.Findings {
+		w.warn("Finding", finding.Title)
+		w.explain(finding.Summary, finding.Fix)
+	}
+	w.portMapping(report.PortMapping)
 	_, release := parseMinerReleaseVersion(report.Version)
 	_, testFeed := minerUpdateSource()
 	if command := report.Update.PackageManager; command != "" {
@@ -308,9 +327,39 @@ func (self statusWriter) warn(label string, detail string) {
 	fmt.Fprintf(self.out, "  %s %-12s %s\n", cliYellow(self.out, "!"), label, detail)
 }
 
+func (self statusWriter) explain(summary string, fix string) {
+	indent := strings.Repeat(" ", 17)
+	if summary != "" {
+		fmt.Fprintf(self.out, "%s%s\n", indent, summary)
+	}
+	if fix == "" {
+		return
+	}
+	fmt.Fprintf(self.out, "%s%s\n", indent, cliBold(self.out, "Fix:"))
+	for _, line := range strings.Split(fix, "\n") {
+		fmt.Fprintf(self.out, "%s  %s\n", indent, line)
+	}
+}
+
+// The extender's router port mapping line, while a running miner reports it
+// (connect/EXTENDER.md S10). A router that did not open the ports is a warning:
+// the miner provides without it.
+func (self statusWriter) portMapping(status *minerPortMappingStatus) {
+	if status == nil {
+		return
+	}
+	ok, warn, detail := minerPortMappingRow(status)
+	if warn {
+		self.warn("Port mapping", detail)
+	} else {
+		self.row(ok, "Port mapping", detail)
+	}
+}
+
 // doctor
 
 func doctorCmd(opts docopt.Opts, stdout io.Writer) int {
+	settings := defaultDoctorSettings()
 	w := statusWriter{out: stdout}
 	problems := 0
 	fail := func(label string, detail string) {
@@ -354,6 +403,17 @@ func doctorCmd(opts docopt.Opts, stdout io.Writer) int {
 		}
 	}
 
+	// the exit's DNS: do the encrypted DNS servers that clients, and the
+	// network's quality check, resolve names with through this device answer
+	// from here (exit_dns.go)
+	exitDns := checkMinerExitDns(context.Background(), settings.ExitDnsTimeout, connect.DefaultDnsResolverSettings().RemoteDohUrlsIpv4)
+	if exitDns.ok() {
+		w.row(true, "Exit DNS", exitDns.detail())
+	} else {
+		fail("Exit DNS", exitDns.detail())
+		w.explain(exitDns.summary(), exitDns.fix(0 < len(readProxySettings())))
+	}
+
 	// the miner itself
 	switch {
 	case report.Unreported:
@@ -367,6 +427,9 @@ func doctorCmd(opts docopt.Opts, stdout io.Writer) int {
 	default:
 		w.row(nil, "Miner", "not running ("+minerStartHint()+")")
 	}
+	// the extender's router port mapping, and why the router did not open the
+	// ports when it did not (connect/EXTENDER.md S10)
+	w.portMapping(report.PortMapping)
 
 	// updates: can this binary replace itself?
 	if command := report.Update.PackageManager; command != "" {
@@ -509,4 +572,16 @@ func doctorClockSkew(ctx context.Context, apiUrl string) (time.Duration, bool) {
 		return 0, false
 	}
 	return time.Since(date), true
+}
+
+type doctorSettings struct {
+	// ExitDnsTimeout bounds each encrypted DNS server's answer: 5 seconds,
+	// the network quality check's DNS budget through a provider (dial_dns).
+	ExitDnsTimeout time.Duration
+}
+
+func defaultDoctorSettings() *doctorSettings {
+	return &doctorSettings{
+		ExitDnsTimeout: 5 * time.Second,
+	}
 }

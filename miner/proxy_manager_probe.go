@@ -5,7 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"io"
-	mathrand "math/rand"
+	mathrand "math/rand/v2"
 	"net"
 	"sync"
 	"time"
@@ -253,7 +253,7 @@ var proxyProbeTLSClientConfig = func(serverName string) *tls.Config {
 // honoured via RFC 1929 so credentialed entries are probed on the same
 // terms the real auth path will use.
 func probeProxy(ctx context.Context, address, user, password string, apiHost string, apiPort uint16) probeResult {
-	stagger := time.Duration(mathrand.Intn(int(proxyProbeStagger)))
+	stagger := time.Duration(mathrand.IntN(int(proxyProbeStagger)))
 	timer := time.NewTimer(stagger)
 	select {
 	case <-ctx.Done():

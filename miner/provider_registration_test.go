@@ -65,6 +65,16 @@ type providerRegistrationFixture struct {
 	onCommit   func()
 	// the server rejects every network token renewal (401)
 	networkRefreshes int
+	// the api url the runner names this server by, when not its own url: a
+	// test that needs a dotted host maps it to the listener with its own
+	// dialer
+	apiUrl string
+	// the api runs a server from before provide intent (c5aff331d): it refuses
+	// a versioned request with any other field name at decoding, with the
+	// router's 400, before it binds or takes a status
+	olderApi bool
+	// every versioned request, in order, refused or not
+	bodies [][]byte
 }
 
 // Explicit private parents keep both positive and negative custody fixtures
@@ -267,6 +277,12 @@ func (self *providerRegistrationFixture) serveHttp(w http.ResponseWriter, r *htt
 	var client string
 	if versioned {
 		self.posts++
+		self.bodies = append(self.bodies, bytes.Clone(body))
+		if self.olderApi && olderApiRefusesRegistrationBody(body) {
+			self.stateLock.Unlock()
+			http.Error(w, "Invalid request body.", http.StatusBadRequest)
+			return
+		}
 		key := request.ScopeSha256
 		original, exists := self.requests[key]
 		if exists && !bytes.Equal(original, body) {
@@ -347,15 +363,17 @@ func TestProviderRegistrationCreationFlagIsExplicit(t *testing.T) {
 		}
 	}
 	fixture := newProviderRegistrationFixture(t)
-	if err := fixture.run(t.Context(), false, providerRegistrationHooks{}); err == nil {
-		t.Fatal("provider startup created identity without explicit permission")
+	stop := errors.New("registration observed")
+	var authenticated bool
+	if err := fixture.run(t.Context(), false, providerRegistrationHooks{afterAuthenticated: func(_ string, _ connect.Id, _ []byte) error {
+		authenticated = true
+		return stop
+	}}); !errors.Is(err, stop) {
+		t.Fatalf("automatic first registration: %v", err)
 	}
 	posts, legacy, allocated, _ := fixture.counts()
-	// A pristine directory may publish its first key: that is the device
-	// identity, not a provider client. The client itself stays refused.
-	_, clientErr := os.Stat(filepath.Join(fixture.dir, ".provider.jwt"))
-	if posts != 0 || legacy != 0 || allocated != 0 || !errors.Is(clientErr, os.ErrNotExist) {
-		t.Fatal("unapproved provider startup allocated a client")
+	if !authenticated || posts != 1 || legacy != 0 || allocated != 1 {
+		t.Fatalf("automatic registration: authenticated=%t posts=%d legacy=%d allocations=%d", authenticated, posts, legacy, allocated)
 	}
 }
 

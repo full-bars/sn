@@ -125,7 +125,7 @@ type minerReleaseVersion struct {
 	build            uint64
 }
 
-var minerReleaseVersionPattern = regexp.MustCompile(`^v?(\d{4})\.(\d{1,2})\.(\d{1,2})-(\d+)(?:-sn)?$`)
+var minerReleaseVersionPattern = regexp.MustCompile(`^v?(\d{4})\.(\d{1,2})\.(\d{1,2})[-+](\d+)(?:-sn)?$`)
 
 func parseMinerReleaseVersion(version string) (minerReleaseVersion, bool) {
 	match := minerReleaseVersionPattern.FindStringSubmatch(strings.TrimSpace(version))
@@ -154,6 +154,17 @@ func (self minerReleaseVersion) newerThan(other minerReleaseVersion) bool {
 		return other.day < self.day
 	}
 	return other.build < self.build
+}
+
+// sameMinerVersion accepts the release tag and binary stamp spellings of one release.
+func sameMinerVersion(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if a == b {
+		return true
+	}
+	x, ok := parseMinerReleaseVersion(a)
+	y, otherOK := parseMinerReleaseVersion(b)
+	return ok && otherOK && x == y
 }
 
 // minerUpdateSource is the release feed: GitHub's latest release of
@@ -410,7 +421,7 @@ func installMinerRelease(ctx context.Context, release *minerRelease, executable 
 		return fmt.Errorf("the new binary doesn't run on this device: %w", err)
 	}
 	got := strings.TrimSpace(string(versionOut))
-	if strings.TrimPrefix(got, "v") != strings.TrimPrefix(release.version(), "v") {
+	if !sameMinerVersion(got, release.version()) {
 		return fmt.Errorf("the new binary says it is %q, not %s; nothing was changed", got, release.version())
 	}
 	return replaceMinerBinary(newPath, executable)
@@ -513,7 +524,7 @@ var readMinerRunningState = func() minerRunningState {
 func waitMinerHealthy(version string, needConnected bool, window time.Duration, tick func()) bool {
 	deadline := time.Now().Add(window)
 	for time.Now().Before(deadline) {
-		if status, err := readMinerLocalStatus(); err == nil && status.running(time.Now()) && status.Version == version {
+		if status, err := readMinerLocalStatus(); err == nil && status.running(time.Now()) && sameMinerVersion(status.Version, version) {
 			if !needConnected || status.connected() {
 				return true
 			}
@@ -752,7 +763,7 @@ func autoUpdate(stdout io.Writer, state minerUpdateState, executable string) int
 		}
 		return 0
 	}
-	if state.HeldBack == release.version() && state.HeldUntil != nil && now.Before(*state.HeldUntil) {
+	if sameMinerVersion(state.HeldBack, release.version()) && state.HeldUntil != nil && now.Before(*state.HeldUntil) {
 		state.LastResult = release.version() + " was rolled back; skipped until " + state.HeldUntil.Format(time.RFC3339)
 		_ = writeMinerUpdateState(state)
 		fmt.Fprintf(stdout, "automatic update: %s\n", state.LastResult)
