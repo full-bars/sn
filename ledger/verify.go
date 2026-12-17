@@ -805,13 +805,16 @@ func (v *verifier) allocation(h *Header, p uint64, held []bool, heldRecovery [][
 		if _, _, err := w.step(v.ctx, &ordinary, rows, epoch.Null); err != nil {
 			return err
 		}
-		if !epoch.Null && !held[i] {
-			if err := v.in.Custody.KeepValidRows(v.ctx, v.in.NoID, epoch.Epoch, epoch.Providers); err != nil {
+		// The component is kept before the rows: rows held without a component
+		// read as an epoch fixed without one (fixedExtenders), so a failure
+		// between the two writes must leave the component, never the rows alone.
+		if epoch.Extenders != nil && !heldExtenders[i] {
+			if err := v.in.Custody.KeepValidExtenders(v.ctx, v.in.NoID, epoch.Epoch, epoch.Extenders); err != nil {
 				return err
 			}
 		}
-		if epoch.Extenders != nil && !heldExtenders[i] {
-			if err := v.in.Custody.KeepValidExtenders(v.ctx, v.in.NoID, epoch.Epoch, epoch.Extenders); err != nil {
+		if !epoch.Null && !held[i] {
+			if err := v.in.Custody.KeepValidRows(v.ctx, v.in.NoID, epoch.Epoch, epoch.Providers); err != nil {
 				return err
 			}
 		}

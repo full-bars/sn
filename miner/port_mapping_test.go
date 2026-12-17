@@ -3,6 +3,7 @@ package miner
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -160,5 +161,34 @@ func TestStatusWriterPrintsThePortMapping(t *testing.T) {
 	w.portMapping(&minerPortMappingStatus{Enabled: true, State: sdk.ExtenderPortMappingFailed, Error: "upnp error 718"})
 	if line := out.String(); !strings.Contains(line, "! Port mapping") || !strings.Contains(line, "upnp error 718") {
 		t.Fatalf("line = %q, expected the warning with the router's reason", line)
+	}
+}
+
+// --no-port-mapping reaches the environment of every provide path, so the
+// operator children of --all-operators inherit it.
+func TestNoPortMappingFlagReachesTheEnvironment(t *testing.T) {
+	parser := &docopt.Parser{HelpHandler: docopt.NoHelpHandler, SkipHelpFlags: true}
+	for _, args := range [][]string{
+		{"provide", "--no-port-mapping"},
+		{"provide", "--all-operators", "--no-port-mapping"},
+	} {
+		t.Setenv(minerPortMappingEnv, "")
+		opts, err := parser.ParseArgs(mainUsage(), args, "")
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		applyNoPortMappingFlag(opts)
+		if got := os.Getenv(minerPortMappingEnv); got != "0" {
+			t.Fatalf("%v: %s = %q, expected 0", args, minerPortMappingEnv, got)
+		}
+	}
+	t.Setenv(minerPortMappingEnv, "")
+	opts, err := parser.ParseArgs(mainUsage(), []string{"provide", "--all-operators"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyNoPortMappingFlag(opts)
+	if got := os.Getenv(minerPortMappingEnv); got != "" {
+		t.Fatalf("without the flag %s = %q, expected unset", minerPortMappingEnv, got)
 	}
 }

@@ -297,3 +297,29 @@ func TestOperatorSupervisorProvisionsAPristineDirectoryForTheRunner(t *testing.T
 		t.Fatal("completed provisioning kept its creation authority", err)
 	}
 }
+
+// A pin that cannot be read leaves its operator out, and the operator starts
+// once the pin reads again, with no change to the list.
+func TestOperatorSupervisorRetriesAnOperatorWhosePinCannotBeChecked(t *testing.T) {
+	previous := operatorPinRetryInterval
+	operatorPinRetryInterval = 5 * time.Millisecond
+	t.Cleanup(func() { operatorPinRetryInterval = previous })
+	test := newOperatorSupervisorTest(t)
+	operator := operatorTestOperator("one")
+	writeOperatorTestJwt(t, test.settings.operatorRunner(operator).networkPath)
+	// a directory where the pin file belongs: reading it fails, and it is not "does not exist"
+	pin := filepath.Join(test.settings.operatorRunner(operator).stateDir, "operator-endpoints.json")
+	if err := os.MkdirAll(pin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	test.start(t, operatorSupervisorSettings{}, test.hooks())
+	test.source.publish(operator)
+	test.log.wait(t, "is left out")
+	if err := os.Remove(pin); err != nil {
+		t.Fatal(err)
+	}
+	run := test.runner.next(t)
+	if run.operator.Domain != operator.Domain {
+		t.Fatalf("started %s, expected %s", run.operator.Domain, operator.Domain)
+	}
+}

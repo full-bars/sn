@@ -141,18 +141,38 @@ func (self *operatorSupervisor) run(ctx context.Context) {
 	}()
 	for {
 		snapshot, update := self.source.Snapshot()
-		self.reconcile(ctx, snapshot, workers)
+		var retry <-chan time.Time
+		var timer *time.Timer
+		if self.reconcile(ctx, snapshot, workers) {
+			// an operator whose pin could not be checked stays left out only
+			// until the check works again, which an unchanged list never signals
+			timer = time.NewTimer(operatorPinRetryInterval)
+			retry = timer.C
+		}
 		select {
 		case <-ctx.Done():
+			if timer != nil {
+				timer.Stop()
+			}
 			return
 		case <-update:
+		case <-retry:
+		}
+		if timer != nil {
+			timer.Stop()
 		}
 	}
 }
 
+// How long an operator whose pin could not be checked waits before the next
+// reconcile. A var so tests can shorten it.
+var operatorPinRetryInterval = time.Minute
+
 // Stopped runners are joined before replacements start, so a state
 // directory never has two runners.
-func (self *operatorSupervisor) reconcile(ctx context.Context, snapshot *operatorlist.Snapshot, workers map[string]*operatorWorker) {
+// It reports whether an operator was left out because its pin check failed, so
+// the caller reconciles again without waiting for the list to change.
+func (self *operatorSupervisor) reconcile(ctx context.Context, snapshot *operatorlist.Snapshot, workers map[string]*operatorWorker) (retryPinCheck bool) {
 	listed := map[string]operatorlist.Operator{}
 	var selected []operatorlist.Operator
 	if snapshot != nil {
@@ -166,6 +186,7 @@ func (self *operatorSupervisor) reconcile(ctx context.Context, snapshot *operato
 			previous, err := operatorlist.CheckPinIn(self.settings.runner(operator).stateDir, operator, snapshot.Signed)
 			if err != nil {
 				self.hooks.log(fmt.Sprintf("operator %s is left out: %v", operator.Domain, err))
+				retryPinCheck = true
 				continue
 			}
 			if previous != nil {
@@ -212,6 +233,7 @@ func (self *operatorSupervisor) reconcile(ctx context.Context, snapshot *operato
 			self.supervise(workerCtx, operator)
 		}()
 	}
+	return retryPinCheck
 }
 
 // One operator until its context ends: credentials, identity, then the

@@ -1056,9 +1056,7 @@ func provideWith(opts docopt.Opts, start bool) {
 	// applyPoolAutoSize for the pinned-connect adaptation.
 	applyPoolAutoSize(maxMemory)
 
-	if noPortMapping, _ := opts.Bool("--no-port-mapping"); noPortMapping {
-		os.Setenv(minerPortMappingEnv, "0")
-	}
+	applyNoPortMappingFlag(opts)
 	explicitClientRegistration := providerClientRegistrationAllowed(opts)
 	allowClientRegistration := explicitClientRegistration
 	adoptLegacyProviderKey, _ := opts.Bool("--adopt-legacy-provider-key")

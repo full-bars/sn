@@ -344,3 +344,34 @@ func (self *headsAfter) HeadBindings(ctx context.Context, epoch uint64) (map[[16
 	}
 	return self.heads[epoch], nil
 }
+
+// A custody error between the two writes of an epoch leaves custody in a state
+// the same root can be verified from again: it never holds an epoch's rows
+// without its extender component.
+func TestVerifyExtendersRetriesAfterACustodyError(t *testing.T) {
+	s := newScenario(t)
+	l := s.buildExtenders(t, nil, &ExtenderInput{Bytes: z12, Census: census12()})
+	base := cloneCustodyAfterF(t, s)
+	for n := 1; ; n++ {
+		custody := &failingCustody{MemoryCustody: cloneCustody(base), n: n}
+		in := s.extendersFrom(l.Commit, l.Objects, 12)
+		in.Custody = custody
+		res, err := Verify(context.Background(), in)
+		if custody.calls < n {
+			expectPass(t, res)
+			return
+		}
+		if !errors.Is(err, errInjected) || res != nil {
+			t.Fatalf("custody call %d failing: %v %v", n, res, err)
+		}
+		// the same root again, on the custody the failure left, with no failure
+		custody.n = -1
+		retry := s.extendersFrom(l.Commit, l.Objects, 12)
+		retry.Custody = custody
+		res, err = Verify(context.Background(), retry)
+		if err != nil {
+			t.Fatalf("retry after custody call %d failed: %v", n, err)
+		}
+		expectPass(t, res)
+	}
+}
