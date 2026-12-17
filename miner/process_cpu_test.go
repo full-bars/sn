@@ -20,6 +20,9 @@ func TestReadProcessCPUSecondsDoesNotGoBack(t *testing.T) {
 	if r := collectMinerResources(); r.CPUSeconds == nil || *r.CPUSeconds < second {
 		t.Fatalf("the snapshot resources lost the cpu figure: %v", r.CPUSeconds)
 	}
+	if r := collectMinerResources(); r.CPUAtUnixMilli == nil || *r.CPUAtUnixMilli <= 0 {
+		t.Fatalf("the cpu figure carries no read time: %v", r.CPUAtUnixMilli)
+	}
 	if r := collectMetricsResources(); r.CPUSeconds == nil {
 		t.Fatal("the gauge resources lost the cpu figure")
 	}

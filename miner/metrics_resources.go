@@ -44,7 +44,8 @@ func collectMetricsResources() snapshotResources {
 		res.RSSBytes = &rss
 	}
 	if sec, ok := readProcessCPUSeconds(); ok {
-		res.CPUSeconds = &sec
+		at := time.Now().UnixMilli()
+		res.CPUSeconds, res.CPUAtUnixMilli = &sec, &at
 	}
 	if open, limit, ok := controlReportOpenFDs(); ok {
 		res.OpenFDs = &open

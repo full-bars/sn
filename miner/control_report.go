@@ -297,14 +297,17 @@ type snapshotResources struct {
 	// CPUSeconds is the user and system CPU time the process has used since it
 	// started. A reader divides the change between two reads by the time between
 	// them to get a load, where 1.0 is one core.
-	CPUSeconds     *float64 `json:"cpu_seconds,omitempty"`
-	Goroutines     int      `json:"goroutines"`
-	OpenFDs        *int     `json:"open_fds,omitempty"`
-	FDLimit        *int     `json:"fd_limit,omitempty"`
-	Threads        *uint64  `json:"threads,omitempty"`
-	TasksMax       *uint64  `json:"tasks_max,omitempty"`
-	SwapUsedBytes  *uint64  `json:"swap_used_bytes,omitempty"`
-	SwapTotalBytes *uint64  `json:"swap_total_bytes,omitempty"`
+	CPUSeconds *float64 `json:"cpu_seconds,omitempty"`
+	// CPUAtUnixMilli is when CPUSeconds was read. A reader divides by the time
+	// between two of these, so the load does not depend on how long a reply took.
+	CPUAtUnixMilli *int64  `json:"cpu_at_unix_milli,omitempty"`
+	Goroutines     int     `json:"goroutines"`
+	OpenFDs        *int    `json:"open_fds,omitempty"`
+	FDLimit        *int    `json:"fd_limit,omitempty"`
+	Threads        *uint64 `json:"threads,omitempty"`
+	TasksMax       *uint64 `json:"tasks_max,omitempty"`
+	SwapUsedBytes  *uint64 `json:"swap_used_bytes,omitempty"`
+	SwapTotalBytes *uint64 `json:"swap_total_bytes,omitempty"`
 }
 
 // nodeInternals is the reply to "internals".
