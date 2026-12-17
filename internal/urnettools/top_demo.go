@@ -280,6 +280,9 @@ func (d demoTopSource) Fetch(Provider) (*NodeSnapshot, error) {
 		Directions:            directions,
 	}
 
+	// The load swings between 0.3 and 0.9 of a core, so the CPU seconds are its
+	// running total.
+	cpuSeconds := 0.6*s - 15*math.Cos(s/50)
 	return &NodeSnapshot{
 		V:               1,
 		Version:         "v3.23.0-fix.demo",
@@ -316,6 +319,7 @@ func (d demoTopSource) Fetch(Provider) (*NodeSnapshot, error) {
 			HeapInuseBytes: uint64(1800*demoMiB) + uint64(120*demoMiB*(1+math.Sin(s/60))/2),
 			MemLimitBytes:  &memLimit,
 			RSSBytes:       &rss,
+			CPUSeconds:     &cpuSeconds,
 			Goroutines:     1200 + int(40*math.Sin(s/45)),
 			OpenFDs:        &fds,
 			FDLimit:        &fdLimit,

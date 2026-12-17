@@ -408,6 +408,11 @@ func writeNodeGauges(b *strings.Builder) {
 		fmt.Fprintf(b, "# TYPE urnet_mem_limit_bytes gauge\n")
 		fmt.Fprintf(b, "urnet_mem_limit_bytes %d\n", *res.MemLimitBytes)
 	}
+	if res.CPUSeconds != nil && *res.CPUSeconds > 0 {
+		fmt.Fprintf(b, "# HELP urnet_cpu_seconds_total CPU time the provider process has used, user plus system.\n")
+		fmt.Fprintf(b, "# TYPE urnet_cpu_seconds_total counter\n")
+		fmt.Fprintf(b, "urnet_cpu_seconds_total %.3f\n", *res.CPUSeconds)
+	}
 	if res.RSSBytes != nil && *res.RSSBytes > 0 {
 		fmt.Fprintf(b, "# HELP urnet_rss_bytes Resident set size of the provider process (Linux).\n")
 		fmt.Fprintf(b, "# TYPE urnet_rss_bytes gauge\n")
