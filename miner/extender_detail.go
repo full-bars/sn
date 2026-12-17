@@ -292,9 +292,8 @@ func extenderCarrierBytesReadings(now time.Time) []extenderCarrierBytesReading {
 		extenderBytesSample.last = now
 	}
 	extenderBytesSample.Unlock()
-	stats := extender.ProcessCarrierByteStats(now)
+	stats, _, lifetime := extenderBytesObserveProcess(now)
 	out := extenderCarrierBytesReadingsFrom(stats)
-	_, lifetime := extenderBytesLifetimeUpdate(stats, now)
 	for i := range out {
 		l := lifetime[out[i].Carrier]
 		out[i].LifetimeIngressBytes, out[i].LifetimeEgressBytes = l.IngressBytes, l.EgressBytes

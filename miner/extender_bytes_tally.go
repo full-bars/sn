@@ -56,6 +56,10 @@ type extenderBytesTally struct {
 	// gen counts the changes to the totals. Save keeps the tally dirty when
 	// the totals changed while it was writing.
 	gen uint64
+	// unread is true while the saved file exists but could not be read. Save
+	// then reads it again first and adds what was counted since, so the saved
+	// totals are never replaced by a count that began at zero.
+	unread bool
 	// afterSnapshot runs in Save between taking the snapshot and writing it,
 	// so a test can change the totals at that point. It is nil otherwise.
 	afterSnapshot func()
@@ -175,6 +179,9 @@ func (t *extenderBytesTally) Load() error {
 		return nil
 	}
 	if err != nil {
+		t.mu.Lock()
+		t.unread = true
+		t.mu.Unlock()
 		return err
 	}
 	var file extenderBytesTallyFile
@@ -183,6 +190,7 @@ func (t *extenderBytesTally) Load() error {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.unread = false
 	t.sinceUnix = file.SinceUnix
 	t.carriers = map[string]extenderBytesLifetime{}
 	for carrier, total := range file.Carriers {
@@ -191,10 +199,58 @@ func (t *extenderBytesTally) Load() error {
 	return nil
 }
 
-// Save writes the totals if they changed since the last save.
+// recoverUnread reads the saved file again after a failed Load and adds the
+// bytes counted since to its totals. A file that is still unreadable leaves
+// everything as it is. A file with bad contents is replaced, as a first start.
+func (t *extenderBytesTally) recoverUnread() error {
+	b, err := os.ReadFile(t.path)
+	var file extenderBytesTallyFile
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return err
+	case json.Unmarshal(b, &file) != nil:
+		file = extenderBytesTallyFile{}
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	merged := make(map[string]extenderBytesLifetime, len(file.Carriers)+len(t.carriers))
+	for carrier, total := range file.Carriers {
+		merged[carrier] = total
+	}
+	for carrier, add := range t.carriers {
+		m := merged[carrier]
+		m.IngressBytes += add.IngressBytes
+		m.EgressBytes += add.EgressBytes
+		m.IngressBytesV4 += add.IngressBytesV4
+		m.IngressBytesV6 += add.IngressBytesV6
+		m.EgressBytesV4 += add.EgressBytesV4
+		m.EgressBytesV6 += add.EgressBytesV6
+		merged[carrier] = m
+	}
+	t.carriers = merged
+	if file.SinceUnix != 0 && (t.sinceUnix == 0 || file.SinceUnix < t.sinceUnix) {
+		t.sinceUnix = file.SinceUnix
+	}
+	t.unread = false
+	t.dirty = true
+	t.gen++
+	return nil
+}
+
+// Save writes the totals if they changed since the last save. While the saved
+// file could not be read it writes nothing, and tries to read it on every call.
 func (t *extenderBytesTally) Save() error {
 	t.saveMu.Lock()
 	defer t.saveMu.Unlock()
+	t.mu.Lock()
+	unread := t.unread
+	t.mu.Unlock()
+	if unread {
+		if err := t.recoverUnread(); err != nil {
+			return err
+		}
+	}
 	t.mu.Lock()
 	if !t.dirty {
 		t.mu.Unlock()
@@ -225,15 +281,20 @@ func (t *extenderBytesTally) Save() error {
 	return nil
 }
 
-// The process keeps one tally. It is loaded from the state directory on first
-// use and saved at most once a minute, because the serving core's counters are
-// process wide and every reader sees the same ones.
-var extenderBytesProcess struct {
+// extenderBytesProcessState is the one tally the process keeps. It is loaded
+// from the state directory on first use. The serving core's counters are process
+// wide, so one reading serves every caller. A background pass folds them in and
+// saves them every few seconds, so the saved totals do not depend on anyone
+// reading the status.
+type extenderBytesProcessState struct {
 	sync.Mutex
 	tally    *extenderBytesTally
 	loaded   bool
+	ticking  bool
 	lastSave time.Time
 }
+
+var extenderBytesProcess extenderBytesProcessState
 
 // extenderBytesTallyPath is where the tally is saved. A test sets it to return
 // an empty path, which keeps the tally in memory.
@@ -241,15 +302,37 @@ var extenderBytesTallyPath = func() (string, error) {
 	return providerStatePath(extenderBytesTallyFileName)
 }
 
-const extenderBytesSaveEvery = time.Minute
+// extenderProcessStats reads the process wide carrier counters. A test replaces it.
+var extenderProcessStats = extender.ProcessCarrierByteStats
 
-// extenderBytesLifetimeUpdate folds the process's cumulative carrier counters
-// into the saved totals and returns when the count began and the totals per
-// carrier. A nil stats map only reads the totals.
+const extenderBytesSaveEvery = 15 * time.Second
+
+// extenderBytesLifetimeUpdate folds the given cumulative carrier counters into
+// the saved totals and returns when the count began and the totals per carrier.
+// A nil stats map only reads the totals.
 func extenderBytesLifetimeUpdate(stats map[string]extender.ExtenderCarrierByteStats, now time.Time) (time.Time, map[string]extenderBytesLifetime) {
 	p := &extenderBytesProcess
 	p.Lock()
 	defer p.Unlock()
+	return p.updateLocked(stats, now)
+}
+
+// extenderBytesObserveProcess reads the process counters and folds them into the
+// totals under one lock, so a slower caller can never apply an older reading
+// after a newer one. A tally sees an older reading as a counter reset, which
+// would add the whole old value again. It returns the reading with the totals.
+func extenderBytesObserveProcess(now time.Time) (map[string]extender.ExtenderCarrierByteStats, time.Time, map[string]extenderBytesLifetime) {
+	p := &extenderBytesProcess
+	p.Lock()
+	defer p.Unlock()
+	stats := extenderProcessStats(now)
+	since, lifetime := p.updateLocked(stats, now)
+	return stats, since, lifetime
+}
+
+// updateLocked loads the tally the first time, folds in the stats, saves when
+// the interval has passed and returns the totals. The caller holds the lock.
+func (p *extenderBytesProcessState) updateLocked(stats map[string]extender.ExtenderCarrierByteStats, now time.Time) (time.Time, map[string]extenderBytesLifetime) {
 	if p.tally == nil {
 		path, err := extenderBytesTallyPath()
 		if err != nil {
@@ -261,9 +344,13 @@ func extenderBytesLifetimeUpdate(stats map[string]extender.ExtenderCarrierByteSt
 		p.loaded = true
 		if p.tally.path != "" {
 			if err := p.tally.Load(); err != nil {
-				importantLogf("🌉⚠️ [extender] the saved byte tally %s could not be read (%v); counting from zero. The file will be replaced.\n", p.tally.path, err)
+				importantLogf("🌉⚠️ [extender] the saved byte tally %s could not be read (%v); counting from zero. A file that cannot be read is kept and merged once it can, and one with bad contents is replaced.\n", p.tally.path, err)
 			}
 		}
+	}
+	if p.tally.path != "" && !p.ticking {
+		p.ticking = true
+		go extenderBytesTallyLoop()
 	}
 	if stats != nil {
 		p.tally.Observe(stats)
@@ -275,4 +362,14 @@ func extenderBytesLifetimeUpdate(stats map[string]extender.ExtenderCarrierByteSt
 		}
 	}
 	return p.tally.Lifetime()
+}
+
+// extenderBytesTallyLoop keeps the totals current when nobody reads the status.
+// It runs for the life of the process and only starts when the tally has a file.
+func extenderBytesTallyLoop() {
+	ticker := time.NewTicker(extenderBytesSaveEvery)
+	defer ticker.Stop()
+	for now := range ticker.C {
+		extenderBytesObserveProcess(now)
+	}
 }
