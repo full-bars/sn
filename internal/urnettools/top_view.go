@@ -157,6 +157,7 @@ func (m *topModel) drawFrame(b *tui.Buffer) {
 	rows := tui.SplitRows(rest, tui.Flex(1), tui.Fixed(footerRows))
 	content, footer := rows[0], rows[1]
 	pages, current := m.pageStrip(content)
+	m.paintedPages = pages
 	if m.stripShown(r, len(pages)) {
 		frame := tui.SplitRows(rest, tui.Fixed(topPageStripRows), tui.Flex(1), tui.Fixed(footerRows))
 		content = frame[1]

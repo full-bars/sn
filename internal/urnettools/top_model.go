@@ -427,7 +427,11 @@ type topModel struct {
 	lastPress topPress
 	// The geometry of the last full frame, used to translate pointer cells
 	// into divider rows while dragging.
-	contentRect                 tui.Rect
+	contentRect tui.Rect
+	// paintedPages is the page list behind the labels of the last frame. A digit
+	// key resolves against it, so the key picks the page whose label is on screen
+	// even when a result changed availability since that frame.
+	paintedPages                []int
 	nowRows, resRows, extRows   int
 	showExtender, withInternals bool
 
@@ -1341,7 +1345,10 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			// 1 to 9 and 0 jump straight to a page, numbered as the strip
 			// numbers them.
 			if ev.Rune >= '0' && ev.Rune <= '9' && pageKeys {
-				pages, _ := m.pageStrip(m.pageArea())
+				pages := m.paintedPages
+				if len(pages) == 0 {
+					pages, _ = m.pageStrip(m.pageArea())
+				}
 				for position, page := range pages {
 					if topPageKey(position) == ev.Rune {
 						m.page = page
