@@ -40,7 +40,7 @@ func TestTopDashboardDrawsThePageStrip(t *testing.T) {
 	if m.contentRect.Y != 2 || m.contentRect.H != 37 {
 		t.Fatalf("content rect = %+v, want the band under the strip at y=2 h=37", m.contentRect)
 	}
-	for _, label := range []string{"[1 Overview]", "[2 Remote]", "[5 Transports]", "[7 Bytes]", "[/] page", "p tabs"} {
+	for _, label := range []string{"[1 Overview]", "[4 Traffic]", "[5 Transports]", "[6 Bytes]", "[/] page", "p tabs"} {
 		if !strings.Contains(text, label) {
 			t.Fatalf("the dashboard frame is missing %q:\n%s", label, text)
 		}
@@ -55,12 +55,20 @@ func TestTopPageKeysSwitchPages(t *testing.T) {
 		t.Fatalf("a new model starts on page %d", m.page)
 	}
 	pressRune(m, ']')
-	if got := m.selectedPage().id; got != "remote" {
+	if got := m.selectedPage().id; got != "flow" {
 		t.Fatalf("] selected %q", got)
 	}
 	pressRune(m, ']')
+	if got := m.selectedPage().id; got != "panel" {
+		t.Fatalf("the second ] selected %q", got)
+	}
+	pressRune(m, ']')
+	if got := m.selectedPage().id; got != "remote" {
+		t.Fatalf("the third ] selected %q", got)
+	}
+	pressRune(m, ']')
 	// The direction and family pages need a provider block this snapshot does
-	// not carry, so the strip skips from Remote to Transports.
+	// not carry, so the strip skips from Traffic to Transports.
 	if got := m.selectedPage().id; got != "transports" {
 		t.Fatalf("the second ] selected %q", got)
 	}
@@ -89,21 +97,29 @@ func TestTopPageKeysSwitchPages(t *testing.T) {
 		t.Fatalf("1 selected %q", got)
 	}
 	pressRune(m, '2')
-	if got := m.selectedPage().id; got != "remote" {
+	if got := m.selectedPage().id; got != "flow" {
 		t.Fatalf("2 selected %q", got)
 	}
 	pressRune(m, '3')
-	// Billable is not offered, so the digit changes nothing.
+	if got := m.selectedPage().id; got != "panel" {
+		t.Fatalf("3 selected %q", got)
+	}
+	pressRune(m, '4')
 	if got := m.selectedPage().id; got != "remote" {
-		t.Fatalf("3 selected the unavailable Billable page: %q", got)
+		t.Fatalf("4 selected %q", got)
 	}
 	pressRune(m, '5')
 	if got := m.selectedPage().id; got != "transports" {
 		t.Fatalf("5 selected %q", got)
 	}
-	pressRune(m, '7')
+	pressRune(m, '6')
 	if got := m.selectedPage().id; got != "bytes" {
-		t.Fatalf("7 selected %q", got)
+		t.Fatalf("6 selected %q", got)
+	}
+	pressRune(m, '9')
+	// Only seven pages are offered, so the digit changes nothing.
+	if got := m.selectedPage().id; got != "bytes" {
+		t.Fatalf("9 selected an unavailable page: %q", got)
 	}
 	// The page keys belong to the overview, the help and the menu.
 	m.help = true
@@ -136,7 +152,7 @@ func TestTopPageStripToggle(t *testing.T) {
 	pressRune(m, 'p')
 	b.Fill(b.Rect(), ' ', tui.Style{})
 	m.render(b)
-	if !strings.Contains(b.String(), "[2 Remote]") {
+	if !strings.Contains(b.String(), "[4 Traffic]") {
 		t.Fatal("p did not bring the strip back")
 	}
 }

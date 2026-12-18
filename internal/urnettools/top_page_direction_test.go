@@ -107,8 +107,8 @@ func TestTopDirectionPagesHiddenForOldProvider(t *testing.T) {
 		t.Fatal("the direction pages are offered without the block")
 	}
 	idx, _ := m.pageStrip(m.pageArea())
-	// Transports stays offered without data, so it is the third tab here.
-	want := []int{pageByID("overview"), pageByID("remote"), pageByID("transports"), pageByID("bytes"), pageByID("system")}
+	// Lanes and Transports stay offered without data.
+	want := []int{pageByID("overview"), pageByID("flow"), pageByID("panel"), pageByID("remote"), pageByID("transports"), pageByID("bytes"), pageByID("system")}
 	if !slices.Equal(idx, want) {
 		t.Fatalf("strip offers %v, want %v", idx, want)
 	}
@@ -120,7 +120,7 @@ func TestTopDirectionPagesJoinTheStrip(t *testing.T) {
 	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
 	m.apply(0, directionFixture(t), nil)
 	idx, _ := m.pageStrip(m.pageArea())
-	want := []int{pageByID("overview"), pageByID("remote"), pageByID("billable"), pageByID("total"), pageByID("transports"), pageByID("bytes"), pageByID("system")}
+	want := []int{pageByID("overview"), pageByID("flow"), pageByID("panel"), pageByID("remote"), pageByID("billable"), pageByID("total"), pageByID("transports"), pageByID("bytes"), pageByID("system")}
 	if len(idx) != len(want) {
 		t.Fatalf("strip offers %v, want %v", idx, want)
 	}

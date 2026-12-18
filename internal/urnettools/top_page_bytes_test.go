@@ -45,7 +45,7 @@ func TestTopBytesPageShowsSessionAndLifetime(t *testing.T) {
 		"ipv4 80.0 MiB (80%)",
 		"ipv6 20.0 MiB (20%)",
 		"moved counts every socket byte",
-		"[7 Bytes]",
+		"[6 Bytes]",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the bytes page is missing %q:\n%s", want, text)

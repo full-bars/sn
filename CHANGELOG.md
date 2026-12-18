@@ -6,7 +6,11 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Added
 
-- **Page 8 in `urnet-tools top` shows CPU and memory.** The System page graphs the miner process and shows Linux host CPU load, the memory breakdown and swap.
+- **Lanes and Gauges pages in `urnet-tools top`.** Lanes shows billable traffic as OUT and BACK lanes, with a lane for each extender carrier and the CPU split below. Gauges shows dials for billable traffic and host CPU busy, extender bars, the H1 and H3 link and socket rates, warning lamps and the CPU split. The Remote page is now called Traffic and the System page is now called Host. The strip has up to ten pages, and the keys `1` to `9` and `0` follow the position in the strip.
+
+- **A `cpu_window` control request.** The provider samples its CPU with the Go profiler for about five seconds, reuses the result for 15 seconds and reports the share of `h3`, `h1`, `tls`, `proxy_dial`, `extender`, `contracts`, `gc`, `idle` and `other`. The Lanes and Gauges pages show it. An older provider shows `Unavailable on this provider`.
+
+- **The Host page in `urnet-tools top` shows CPU and memory.** The Host page graphs the miner process and shows Linux host CPU load, the memory breakdown and swap.
 
 - **The Overview graphs in `urnet-tools top` show upload and download on one filled graph.** Billable and total traffic each draw upload above the line and download below it, filled with a colour gradient, with the peaks labelled. A 1 hour or 24 hour zoom keeps the single graphs. The resources panel shows a resident memory trend beside the `rss` figure.
 

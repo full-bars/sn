@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/urfoundation/sn/miner/cpuwindow"
 	"github.com/urnetwork/connect"
 )
 
@@ -79,6 +80,8 @@ type settingInfo struct {
 	SetAt  *time.Time `json:"set_at,omitempty"`
 }
 
+var cpuWindowRead = cpuwindow.NewCollector(0).Get
+
 // controlResponse is one line of the socket protocol's reply.
 type controlResponse struct {
 	OK           bool   `json:"ok"`
@@ -98,6 +101,8 @@ type controlResponse struct {
 	// HostCapability reports what this host can reach, which is why an
 	// activation pass is charged one post or two.
 	HostCapability *hostCapability `json:"host_capability,omitempty"`
+	// CPUWindow is the host CPU split of the last profile window (see cpuwindow).
+	CPUWindow *cpuwindow.Reply `json:"cpu_window,omitempty"`
 	// StartupValues maps restart-required keys to the values the running
 	// process actually started with; the dashboard compares them against the
 	// current values to decide whether a restart banner is warranted.
@@ -1313,6 +1318,10 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		// value here and nowhere written back.
 		hostCap, _ := readHostCapability()
 		return controlResponse{OK: true, Settings: settings, StartupValues: startupValues(), MetricsAddrs: metricsServedAddrs(), ProxyAudit: snap, Audit: snap, HostCapability: &hostCap, Extender: providerExtenderControlForState(state)}
+
+	case "cpu_window":
+		reply := cpuWindowRead()
+		return controlResponse{OK: true, CPUWindow: &reply}
 
 	case "extender":
 		return controlResponse{OK: true, Extender: providerExtenderControlForState(state)}

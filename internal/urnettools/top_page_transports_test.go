@@ -74,7 +74,7 @@ func TestTopTransportsPageNoDataYet(t *testing.T) {
 		"no transport data yet",
 		"does not report transport counters",
 		"when the miner reports its per-transport block",
-		"[1 Overview] [2 Remote] [5 Transports]",
+		"[1 Overview] [2 Lanes] [3 Gauges] [4 Traffic] [5 Transports]",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the no-data page is missing %q:\n%s", want, text)
