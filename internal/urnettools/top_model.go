@@ -179,6 +179,10 @@ type topModel struct {
 	// rssHist is the provider's resident memory, one reading per accepted
 	// snapshot, for the trend beside the rss figure
 	rssHist []float64
+	// rssAt is when each rssHist reading arrived, so a slow refresh keeps its
+	// real spacing on the System page
+	rssAt []time.Time
+	host  topHostHistory
 	// cpu is the provider's CPU load from the change in its CPU seconds
 	cpu       topCPU
 	downSince time.Time
@@ -796,6 +800,7 @@ func (m *topModel) apply(gen int, snap *NodeSnapshot, err error) {
 	m.conn = topConnected
 	m.snap = snap
 	m.snapAt = now
+	m.host.observe(snap.Resources.Host, snap.Now, now)
 	historyInterval := time.Second
 	if snap.Rate.HistoryIntervalSeconds > 0 {
 		historyInterval = time.Duration(snap.Rate.HistoryIntervalSeconds * float64(time.Second))
@@ -806,12 +811,15 @@ func (m *topModel) apply(gen int, snap *NodeSnapshot, err error) {
 		if ms := snap.Resources.CPUAtUnixMilli; ms != nil && *ms > 0 {
 			at, exact = time.UnixMilli(*ms), true
 		}
+		m.cpu.seen = now
 		m.cpu.observe(*snap.Resources.CPUSeconds, at, exact)
 	}
 	if snap.Resources.RSSBytes != nil {
 		m.rssHist = append(m.rssHist, float64(*snap.Resources.RSSBytes))
+		m.rssAt = append(m.rssAt, now)
 		if len(m.rssHist) > topRSSHistory {
 			m.rssHist = m.rssHist[len(m.rssHist)-topRSSHistory:]
+			m.rssAt = m.rssAt[len(m.rssAt)-topRSSHistory:]
 		}
 	}
 	if m.cur < len(m.providerSnaps) {
@@ -952,8 +960,9 @@ func (m *topModel) noteChange(now time.Time, prev, cur *NodeSnapshot) {
 		m.transportsHistory.reset()
 		// the new process counts its history samples from its own start
 		m.sampleClock.reset()
-		m.rssHist = nil
+		m.rssHist, m.rssAt = nil, nil
 		m.cpu.reset()
+		m.host = topHostHistory{}
 		txt := restartEventText(cur)
 		if txt == "" {
 			txt = "restart"
@@ -1304,8 +1313,9 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.trafficHistory = topTrafficHistory{}
 	m.winRing.reset()
 	m.sampleClock.reset()
-	m.rssHist = nil
+	m.rssHist, m.rssAt = nil, nil
 	m.cpu.reset()
+	m.host = topHostHistory{}
 	m.peaks.reset()
 	for i := range m.winScaleB {
 		m.winScaleB[i].reset()
@@ -1327,8 +1337,9 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.lastAnswer, m.lastDone, m.failStreak, m.backoff, m.slowReported = time.Time{}, time.Time{}, 0, 0, false
 	m.zoom.reset()
 	m.sampleClock.reset()
-	m.rssHist = nil
+	m.rssHist, m.rssAt = nil, nil
 	m.cpu.reset()
+	m.host = topHostHistory{}
 	m.scaleB.reset()
 	m.scaleT.reset()
 	m.zoomScaleB.reset()

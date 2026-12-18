@@ -6,6 +6,8 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Added
 
+- **Page 8 in `urnet-tools top` shows CPU and memory.** The System page graphs the miner process and shows Linux host CPU load, the memory breakdown and swap.
+
 - **The Overview graphs in `urnet-tools top` show upload and download on one filled graph.** Billable and total traffic each draw upload above the line and download below it, filled with a colour gradient, with the peaks labelled. A 1 hour or 24 hour zoom keeps the single graphs. The resources panel shows a resident memory trend beside the `rss` figure.
 
 - **`urnet-tools top` shows the provider's CPU load.** The miner reports the CPU time its process has used. The Resources panel shows the load as a percentage of one core, where 100% is one core, with a trend beside it. The same figure is exported as `urnet_cpu_seconds_total`. The row is absent on Windows and with a provider that does not send the figure.

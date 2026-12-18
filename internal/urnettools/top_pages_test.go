@@ -69,12 +69,20 @@ func TestTopPageKeysSwitchPages(t *testing.T) {
 		t.Fatalf("the third ] selected %q", got)
 	}
 	pressRune(m, ']')
+	if got := m.selectedPage().id; got != "system" {
+		t.Fatalf("the fourth ] selected %q", got)
+	}
+	pressRune(m, ']')
 	if got := m.selectedPage().id; got != "overview" {
 		t.Fatalf("] did not wrap, selected %q", got)
 	}
 	pressRune(m, '[')
-	if got := m.selectedPage().id; got != "bytes" {
+	if got := m.selectedPage().id; got != "system" {
 		t.Fatalf("[ selected %q", got)
+	}
+	pressRune(m, '[')
+	if got := m.selectedPage().id; got != "bytes" {
+		t.Fatalf("the second [ selected %q", got)
 	}
 	pressRune(m, '1')
 	if got := m.selectedPage().id; got != "overview" {
