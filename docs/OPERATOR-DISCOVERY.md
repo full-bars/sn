@@ -677,7 +677,7 @@ netuid 0 if necessary.
 
 ## 8. ur.xyz
 
-- **Signing:** like `price.yml` ([DEPOSIT-PRICES.md](../mainnet/DEPOSIT-PRICES.md) step 4), with `cli/operatorlist`,
+- **Signing:** like `price.yml` ([DEPOSIT-PRICES.md](https://github.com/full-bars/sn/blob/main/mainnet/DEPOSIT-PRICES.md) step 4), with `cli/operatorlist`,
   which holds no key:
   1. Edit `operators.yml`.
   2. `go run ./cli/operatorlist message --in=operators.yml --ledger-path="<the owner key's derivation path>"` prints the
