@@ -38,9 +38,11 @@ type topResult struct {
 	isCPU bool
 	// cpuLossSeq is the loss count when the cpu_window request started.
 	cpuLossSeq int
-	isLinger   bool
-	linger     []topLingerReading
-	lingerRev  int
+	// cpuAt is when that request started.
+	cpuAt     time.Time
+	isLinger  bool
+	linger    []topLingerReading
+	lingerRev int
 
 	gen       int
 	snap      *NodeSnapshot
@@ -129,9 +131,9 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 	fetchCPU := func(gen int, p Provider) {
 		cpuBusy = true
 		cpuAt = m.now()
-		lossSeq := m.lossSeq
+		lossSeq, startedAt := m.lossSeq, cpuAt
 		go func() {
-			res := topResult{gen: gen, isCPU: true, cpuLossSeq: lossSeq}
+			res := topResult{gen: gen, isCPU: true, cpuLossSeq: lossSeq, cpuAt: startedAt}
 			defer func() {
 				if r := recover(); r != nil {
 					res.err = fmt.Errorf("cpu fetch panicked: %v", r)
@@ -427,7 +429,7 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 			switch {
 			case r.isCPU:
 				cpuBusy = false
-				m.applyCPU(r.gen, r.cpuLossSeq, r.cpuWindow, r.err)
+				m.applyCPU(r.gen, r.cpuLossSeq, r.cpuWindow, r.err, r.cpuAt)
 			case r.isLinger:
 				lingerBusy = false
 				// A check that started before a fix carries the old answer.
