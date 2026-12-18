@@ -15,6 +15,7 @@ var minerProcResources struct {
 	sync.Mutex
 	at                                     time.Time
 	threads, tasksMax, swapUsed, swapTotal *uint64
+	host                                   *snapshotHostResources
 }
 
 // collectMinerPlatformResources caches proc and cgroup reads for one second.
@@ -30,10 +31,12 @@ func collectMinerPlatformResources(r *snapshotResources) {
 		minerProcResources.tasksMax = minerPidsLimit(cgroups, "/sys/fs/cgroup", "/sys/fs/cgroup/pids")
 		mem, _ := os.ReadFile("/proc/meminfo")
 		minerProcResources.swapUsed, minerProcResources.swapTotal = minerSwap(mem)
+		minerProcResources.host = readMinerHostResources()
 		minerProcResources.at = now
 	}
 	r.Threads, r.TasksMax = minerProcResources.threads, minerProcResources.tasksMax
 	r.SwapUsedBytes, r.SwapTotalBytes = minerProcResources.swapUsed, minerProcResources.swapTotal
+	r.Host = minerProcResources.host
 }
 
 func minerProcField(data []byte, name string, scale uint64) *uint64 {

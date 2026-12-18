@@ -123,7 +123,7 @@ The dashboard uses the writable `/root/.urnetwork` mount for its settings when t
 `urnet-tools top` groups its screens into pages. The strip under the header lists them and marks the one on screen:
 
 ```
-[1 Overview] [2 Remote] [3 Billable] [4 Total] [5 Transports] [6 IPv4 / IPv6] [7 Bytes]
+[1 Overview] [2 Remote] [3 Billable] [4 Total] [5 Transports] [6 IPv4 / IPv6] [7 Bytes] [8 System]
 ```
 
 Press `]` or `[`, or `PageDown` and `PageUp`, to move between pages. A number key goes straight to a page, a click on a strip tab does the same, and `b` opens the Bytes page directly. The strip is on by default and `p` hides it or shows it again. A hidden strip gives its row back to the page. Page 1 keeps the dashboard that earlier versions drew.
@@ -195,6 +195,19 @@ A provider that runs as a systemd user unit stops when the account logs out unle
 ## The Bytes page
 
 Press `b` for the Bytes page. It lists the session billable and moved bytes, the lifetime billable and moved bytes in full units, and then, under the caption `proxy counter sums, restored history included`, the IPv4 and IPv6 billable and moved sums that the proxy records report. The caption means each record's counters carry the history restored from the per-proxy store, so the sums are not live or session figures. The IPv4 and IPv6 billable and moved sums are drawn as one stacked bar each, green for IPv4 and blue for IPv6, with the total after the bar, and on a wide terminal the IPv4 and IPv6 byte counts with their whole-number shares. A missing lifetime figure shows `-`. When the provider records when the saved traffic totals began, a line under them says `lifetime moved since <date>`. Below that, when the extender is on, the page shows an `Extender` block. Its headline gives the total the extender relayed and the rate now. One stacked bar for all ports gives the overall IPv4 and IPv6 share. Then each carrier (`tcp-443`, `udp-443`, `udp-4053` and `udp-53`) has a row with a bar scaled to the busiest port and split into IPv4 and IPv6, its total, its rate now, a 30 minute trend and its live connections. Carriers that have moved nothing yet keep their row. The counts are the lifetime totals the provider saves across restarts in `extender_bytes_tally.json` in its state directory, and the line under the headline says when the count began. Stop the provider before you delete that file to start the count again. Press `e` on this page to switch to what the extender relayed since the provider started. A provider that saves no lifetime totals is shown since it started. A short page keeps one row per carrier and drops the notes and the all-ports bar first. A terminal without color or braille uses `#` for IPv4 and `=` for IPv6, and the legend says so. The page appears only when the provider reports traffic. `moved` counts every byte on the provider's sockets, including traffic forwarded for other peers and control traffic, so it is expected to be larger than billable.
+
+## The System page
+
+Press `8` to open System when the miner supplies CPU or memory readings.
+On Linux the left side shows host CPU across all logical cores, scaled from 0% to 100%.
+The memory panel shows Total, Used, Available, Cached and Free, plus Buffers and Swap when reported.
+Used is Total minus Available. Available estimates the RAM that new work can use without swapping.
+Swap shows used and total space.
+
+The right side shows the miner's CPU and resident memory (RSS). For the miner's CPU, 100% is one core, so the value can go higher.
+The graphs show the latest readings and the peak in the visible sample window.
+A miner without host readings shows the available process graphs and a short note.
+Run `urnet-tools top --demo` to see sample readings move.
 
 ## The Resources panel
 

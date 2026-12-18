@@ -179,6 +179,7 @@ type topModel struct {
 	// rssHist is the provider's resident memory, one reading per accepted
 	// snapshot, for the trend beside the rss figure
 	rssHist []float64
+	host    topHostHistory
 	// cpu is the provider's CPU load from the change in its CPU seconds
 	cpu       topCPU
 	downSince time.Time
@@ -796,6 +797,7 @@ func (m *topModel) apply(gen int, snap *NodeSnapshot, err error) {
 	m.conn = topConnected
 	m.snap = snap
 	m.snapAt = now
+	m.host.observe(snap.Resources.Host, snap.Now)
 	historyInterval := time.Second
 	if snap.Rate.HistoryIntervalSeconds > 0 {
 		historyInterval = time.Duration(snap.Rate.HistoryIntervalSeconds * float64(time.Second))
@@ -954,6 +956,7 @@ func (m *topModel) noteChange(now time.Time, prev, cur *NodeSnapshot) {
 		m.sampleClock.reset()
 		m.rssHist = nil
 		m.cpu.reset()
+		m.host = topHostHistory{}
 		txt := restartEventText(cur)
 		if txt == "" {
 			txt = "restart"
@@ -1306,6 +1309,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.sampleClock.reset()
 	m.rssHist = nil
 	m.cpu.reset()
+	m.host = topHostHistory{}
 	m.peaks.reset()
 	for i := range m.winScaleB {
 		m.winScaleB[i].reset()
@@ -1329,6 +1333,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.sampleClock.reset()
 	m.rssHist = nil
 	m.cpu.reset()
+	m.host = topHostHistory{}
 	m.scaleB.reset()
 	m.scaleT.reset()
 	m.zoomScaleB.reset()
