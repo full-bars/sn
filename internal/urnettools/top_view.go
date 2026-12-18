@@ -267,7 +267,7 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 		m.drawThroughputBox(b.Sub(graphArea), title, sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph)
 	}
 	if showRemote {
-		m.drawRemote(box(remoteArea, "remote", "Remote"))
+		m.drawRemote(box(remoteArea, "remote", "Traffic"))
 		m.recordBox("remote", remoteArea)
 	}
 	proxiesTitle := "Proxies"
@@ -1551,7 +1551,7 @@ func (m *topModel) drawCompact(b *tui.Buffer) {
 var helpLines = []string{
 	"q, Esc, Ctrl-C   quit",
 	"Tab, Shift-Tab   next or previous provider",
-	"]  [             next or previous page   1 - 9   go to a page",
+	"]  [             next or previous page   1 - 9, 0   go to a page",
 	"p                show or hide page tabs",
 	"+  -             change refresh interval, down to 100ms",
 	"w  W             graph time scale: 10s, 1m, 5m, 15m   z  live zoom 15s",
@@ -1560,8 +1560,8 @@ var helpLines = []string{
 	"S                start a UDP and IPv6 capability scan on the selected provider",
 	"M                mouse on/off (Shift+drag selects text in most terminals)",
 	"t                cycle graph history: 10m, 1h, 24h",
-	"r                show or hide the mirrored Remote transfer chart",
-	"s                page 6: one combined IPv4/IPv6 chart or one chart per family",
+	"r                show or hide the mirrored Traffic transfer chart",
+	"s                IPv4 / IPv6 page: one combined IPv4/IPv6 chart or one chart per family",
 	"L                enable lingering for the provider's user",
 	"c                copy the screen to the clipboard",
 	"A                about: logo, version and build",

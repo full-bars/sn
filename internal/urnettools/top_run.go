@@ -35,12 +35,14 @@ func topSignalEndsTop(sig os.Signal) bool {
 // topResult is one finished fetch, tagged with the selection it was for. A
 // traffic result carries the light live counters instead of a snapshot.
 type topResult struct {
+	isCPU     bool
 	isLinger  bool
 	linger    []topLingerReading
 	lingerRev int
 
 	gen       int
 	snap      *NodeSnapshot
+	cpuWindow *panelCPUWindow
 	err       error
 	isTraffic bool
 	traffic   *LiveTraffic
@@ -117,6 +119,26 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 				}
 			}()
 			res.snap, res.err = src.Fetch(p)
+		}()
+	}
+	cpu, hasCPU := src.(panelCPUSource)
+	var cpuBusy bool
+	var cpuAt time.Time
+	fetchCPU := func(gen int, p Provider) {
+		cpuBusy = true
+		cpuAt = m.now()
+		go func() {
+			res := topResult{gen: gen, isCPU: true}
+			defer func() {
+				if r := recover(); r != nil {
+					res.err = fmt.Errorf("cpu fetch panicked: %v", r)
+				}
+				select {
+				case results <- res:
+				case <-ctx.Done():
+				}
+			}()
+			res.cpuWindow, res.err = cpu.FetchCPUWindow(p)
 		}()
 	}
 	var detailBusy bool
@@ -309,6 +331,9 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 		}
 	}()
 	for {
+		if hasCPU && !cpuBusy && m.cur >= 0 && m.cur < len(m.providers) && (cpuAt.IsZero() || m.now().Sub(cpuAt) >= 5*time.Second) {
+			fetchCPU(m.gen, m.providers[m.cur])
+		}
 		if _, ok := src.(socketTopSource); ok && !lingerBusy && (lingerAt.IsZero() || m.now().Sub(lingerAt) >= 30*time.Second) {
 			fetchLinger()
 		}
@@ -397,6 +422,11 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 			}
 		case r := <-results:
 			switch {
+			case r.isCPU:
+				cpuBusy = false
+				if r.gen == m.gen && r.err == nil && r.cpuWindow != nil {
+					m.panelCPU = r.cpuWindow
+				}
 			case r.isLinger:
 				lingerBusy = false
 				// A check that started before a fix carries the old answer.

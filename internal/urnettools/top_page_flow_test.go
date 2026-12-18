@@ -1,0 +1,142 @@
+package urnettools
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urfoundation/sn/internal/tui"
+)
+
+func TestFlowPage(t *testing.T) {
+	m, b, _ := pageModel(t, 120, 40)
+	if i := pageByID("flow"); i != 1 || topPages[i].title != "Lanes" {
+		t.Fatalf("Lanes page index = %d", i)
+	}
+	m.selectPageID("flow")
+	renderFresh(m, b)
+	text := b.String()
+	for _, want := range []string{"[2 Lanes]", "Reading guide:", "URNETWORK", "THIS HOST", "THE INTERNET", "OUT ", "BACK ", "paid", "to websites", "from websites", "relayed by extender, bytes only"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q:\n%s", want, text)
+		}
+	}
+	for _, old := range []string{"RELAY CORE", "earns a hop share", "payout"} {
+		if strings.Contains(text, old) {
+			t.Errorf("unexpected %q", old)
+		}
+	}
+}
+
+func flowUpperModel(t *testing.T, ascii bool, out, back float64) (*topModel, *tui.Buffer, *time.Time) {
+	t.Helper()
+	m, b, _ := pageModel(t, 120, 40)
+	if ascii {
+		m.theme = tui.MonoTheme()
+	}
+	flowSetRates(m, out, back)
+	now := m.snapAt
+	m.now = func() time.Time { return now }
+	m.selectPageID("flow")
+	return m, b, &now
+}
+
+func TestFlowUpperLayout(t *testing.T) {
+	for _, ascii := range []bool{false, true} {
+		for _, tc := range []struct {
+			name      string
+			out, back float64
+			verdict   string
+		}{{"balanced", 3 << 20, 3 << 20, "balanced"}, {"out", 6 << 20, 1 << 20, "mostly OUT to the internet"}, {"back", 1 << 20, 6 << 20, "mostly BACK to users"}} {
+			t.Run(fmt.Sprintf("%s_ascii%v", tc.name, ascii), func(t *testing.T) {
+				m, b, _ := flowUpperModel(t, ascii, tc.out, tc.back)
+				renderFresh(m, b)
+				text := b.String()
+				for _, want := range []string{"OUT 3", "BACK ", "URNETWORK", "THIS HOST", "THE INTERNET", tc.verdict, "paid"} {
+					if want == "OUT 3" {
+						want = "OUT "
+					}
+					if !strings.Contains(text, want) {
+						t.Errorf("missing %q:\n%s", want, text)
+					}
+				}
+				if ascii {
+					for _, r := range text {
+						if r > 127 {
+							t.Fatalf("non ASCII %q in an ASCII frame:\n%s", r, text)
+						}
+					}
+					if !strings.Contains(text, "*") || !strings.Contains(text, ">") || !strings.Contains(text, "<") {
+						t.Errorf("ASCII lanes need dots and arrowheads:\n%s", text)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestFlowLanesMoveWithTheClock(t *testing.T) {
+	m, b, now := flowUpperModel(t, false, 4<<20, 4<<20)
+	renderFresh(m, b)
+	first := b.String()
+	*now = now.Add(200 * time.Millisecond)
+	renderFresh(m, b)
+	if second := b.String(); second == first {
+		t.Errorf("dots did not move:\n%s", first)
+	}
+	renderFresh(m, b)
+	if again := b.String(); again == first {
+		t.Errorf("clock moved but frame is unchanged")
+	}
+}
+
+func TestFlowStaleLanesAreStill(t *testing.T) {
+	for _, ascii := range []bool{false, true} {
+		m, b, now := flowUpperModel(t, ascii, 4<<20, 4<<20)
+		*now = now.Add(time.Hour)
+		renderFresh(m, b)
+		first := b.String()
+		*now = now.Add(300 * time.Millisecond)
+		renderFresh(m, b)
+		if b.String() != first {
+			t.Errorf("stale dots moved with the clock (ascii=%v)", ascii)
+		}
+		if strings.Contains(first, "MiB/s paid") {
+			t.Errorf("stale frame still claims paid traffic:\n%s", first)
+		}
+		if !strings.Contains(first, "no data") {
+			t.Errorf("stale frame has no data text:\n%s", first)
+		}
+	}
+}
+
+func TestFlowZeroRateKeepsOneArrowhead(t *testing.T) {
+	m, b, _ := flowUpperModel(t, false, 0, 0)
+	renderFresh(m, b)
+	text := b.String()
+	if !strings.Contains(text, "balanced") || !strings.Contains(text, "▶") || !strings.Contains(text, "◀") {
+		t.Errorf("zero rate lanes need both arrowheads and a balanced verdict:\n%s", text)
+	}
+	rows := strings.Split(text, "\n")
+	for _, i := range []int{7, 9} {
+		if i < len(rows) && strings.Contains(rows[i], "●") {
+			t.Errorf("a zero rate lane must have no dots, row %d: %q", i, rows[i])
+		}
+	}
+}
+
+func TestFlowVerdict(t *testing.T) {
+	for _, tc := range []struct {
+		out, back float64
+		stale     bool
+		want      string
+	}{
+		{0, 0, false, "balanced"}, {1e6, 1e6, false, "balanced"}, {1e6, 1.2e6, false, "balanced"}, {1e6, 2e6, false, "mostly BACK to users"},
+		{2e6, 1e6, false, "mostly OUT to the internet"}, {5e6, 0, false, "mostly OUT to the internet"}, {0, 5e6, false, "mostly BACK to users"}, {9e6, 1e6, true, "no data"},
+	} {
+		if got := flowVerdict(tc.out, tc.back, tc.stale); got != tc.want {
+			t.Errorf("flowVerdict(%v, %v, %v) = %q, want %q", tc.out, tc.back, tc.stale, got, tc.want)
+		}
+	}
+}

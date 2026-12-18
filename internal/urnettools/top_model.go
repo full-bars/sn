@@ -1,6 +1,7 @@
 package urnettools
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -119,6 +120,28 @@ func (socketTopSource) FetchExtender(p Provider) ExtenderReading {
 	return ReadExtenderStatus(p)
 }
 
+func (socketTopSource) FetchCPUWindow(p Provider) (*panelCPUWindow, error) {
+	if p.StateDir == "" {
+		return nil, fmt.Errorf("provider has no state dir")
+	}
+	resp, err := sendSocketRequestTimeout(filepath.Join(p.StateDir, "provider.sock"), controlRequest{Cmd: "cpu_window"}, topLightTimeout)
+	if err != nil {
+		return nil, err
+	}
+	return decodePanelCPUResponse(resp)
+}
+
+func decodePanelCPUResponse(resp controlResponse) (*panelCPUWindow, error) {
+	var window panelCPUWindow
+	if err := json.Unmarshal(resp.Raw, &window); err == nil && panelCPUValidState(window.State) {
+		return &window, nil
+	}
+	if !resp.OK {
+		return &panelCPUWindow{State: "unavailable"}, nil
+	}
+	return nil, fmt.Errorf("invalid cpu window response")
+}
+
 func (socketTopSource) FetchTraffic(p Provider) (*LiveTraffic, error) {
 	return fetchLiveTraffic(p)
 }
@@ -157,6 +180,8 @@ type topEvent struct {
 }
 
 type topModel struct {
+	// panelCPU is the last cpu_window reading, nil before the first.
+	panelCPU   *panelCPUWindow
 	theme      tui.Theme
 	colorDepth tui.Depth
 	providers  []Provider
@@ -180,7 +205,7 @@ type topModel struct {
 	// snapshot, for the trend beside the rss figure
 	rssHist []float64
 	// rssAt is when each rssHist reading arrived, so a slow refresh keeps its
-	// real spacing on the System page
+	// real spacing on the Host page
 	rssAt []time.Time
 	host  topHostHistory
 	// cpu is the provider's CPU load from the change in its CPU seconds
@@ -1274,10 +1299,16 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 				m.proxyLayerFetch = true
 			}
 		default:
-			// 1 to 9 jump straight to a page, numbered as the strip numbers
-			// them.
-			if ev.Rune >= '1' && ev.Rune <= '9' && pageKeys {
-				m.selectPage(int(ev.Rune - '1'))
+			// 1 to 9 and 0 jump straight to a page, numbered as the strip
+			// numbers them.
+			if ev.Rune >= '0' && ev.Rune <= '9' && pageKeys {
+				pages, _ := m.pageStrip(m.pageArea())
+				for position, page := range pages {
+					if topPageKey(position) == ev.Rune {
+						m.page = page
+						break
+					}
+				}
 			}
 		}
 	}
@@ -1304,6 +1335,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.gen++
 	m.conn, m.snap, m.events = topConnecting, nil, nil
 	m.snapAt = time.Time{}
+	m.panelCPU = nil
 	m.actionRun, m.actionSeq = "", 0
 	m.downSince, m.nextRetry, m.lastErr = time.Time{}, time.Time{}, ""
 	m.fetching, m.lastFetch = false, time.Time{}

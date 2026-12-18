@@ -3,7 +3,7 @@ package urnettools
 import "time"
 
 // topTransportWindow is the span the Transports page covers. It matches the
-// Remote page on the other lines, so the views answer over the same stretch of
+// Traffic page on the other lines, so the views answer over the same stretch of
 // time.
 const topTransportWindow = 60 * time.Second
 
