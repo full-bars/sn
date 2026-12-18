@@ -6,6 +6,20 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Added
 
+- **The extender asks the router to forward its ports by default.** The miner asks the router, by UPnP, NAT-PMP or PCP, to forward TCP 443, UDP 443 and UDP 4053 to this device, so a miner behind a home router can be an extender. A device with a public IPv4 address maps nothing. `URNETWORK_PORT_MAPPING=0` turns it off for a run and for the service it installs, and `provide --no-port-mapping` turns it off for one run, including the operator children of `provide --all-operators`. `provider status` and `provider doctor` show a `Port mapping` row. A failed mapping is a warning and the miner keeps providing.
+
+- **A Linux system service can run as a user and bind TCP 443.** `provider service install --system --as=<user>` installs a system unit that runs the miner as that user with only the right to bind ports below 1024, so the extender can listen on TCP 443 without root. An update restarts the service through a restart file that a root path unit watches. `--as` without `--system` is refused, and a user service and a system service never run for one identity. Plain `--system` is unchanged.
+
+- **A SIGUSR1 goroutine dump for a stuck miner.** `kill -USR1 <pid>` makes the running miner write a bounded goroutine profile (at most 1 MiB, identical stacks grouped with counts) to its standard error and keep running, even when the control socket does not answer. Windows has no signal dump and keeps the pprof endpoint only.
+
+- **An exit DNS check in `provider doctor` and in the running miner.** Clients resolve names through the provider with DNS over HTTPS to public servers within a 5 second budget. A network that blocks those servers fails every lookup through the direct slot. `provider doctor` shows an `Exit DNS` row. A running miner with a direct slot checks 3 minutes after start and every 6 hours, and records a finding when none of the servers answers. A run with only proxy slots checks nothing.
+
+- **`provider status` shows the active findings of the running miner.** Each finding is a warning row with its summary and its fix. A finding also goes to the log as a framed block and to the diagnostics record. Exit codes are unchanged.
+
+- **A signed-in device with no registration history registers by itself.** Bare `provide` and a noninteractive `start` (a service) register the device without a flag. A request already recorded on disk is recovered with the same operation and does not authorize another automatic identity.
+
+- **The miner verifies the signed operator list.** A signed `operators.yml` carries a serial and the subnet owner's signature. The miner refuses a list with a lower serial than the one it holds. A list that is not signed cannot move the endpoints pinned for an operator, so an operator's credentials never go to endpoints that only an unsigned list names. See [Operator discovery](https://github.com/full-bars/sn/blob/main/docs/OPERATOR-DISCOVERY.md).
+
 - **Lanes and Gauges pages in `urnet-tools top`.** Lanes shows billable traffic as OUT and BACK lanes, with a lane for each extender carrier and the CPU split below. Gauges shows dials for billable traffic and host CPU busy, extender bars, the H1 and H3 link and socket rates, warning lamps and the CPU split. The Remote page is now called Traffic and the System page is now called Host. The strip has up to ten pages, and the keys `1` to `9` and `0` follow the position in the strip.
 
 - **A `cpu_window` control request.** The provider samples its CPU with the Go profiler for about five seconds, reuses the result for 15 seconds and reports the share of `h3`, `h1`, `tls`, `proxy_dial`, `extender`, `contracts`, `gc`, `idle` and `other`. The Lanes and Gauges pages show it. An older provider shows `Unavailable on this provider`.
@@ -18,15 +32,19 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 - **The Bytes page in `urnet-tools top` shows the extender traffic per port with lifetime totals.** The provider now saves what each extender port relayed, split by IPv4 and IPv6, in `extender_bytes_tally.json` in its state directory, and keeps counting across restarts and updates. The page shows the total relayed, the rate now, one stacked IPv4 and IPv6 bar for all ports, and one row per port with a bar, its total, its rate, a 30 minute trend and its live connections. Press `e` on the page to switch between the lifetime count and the count since the provider started. Ports that have moved nothing yet keep their row. The IPv4 and IPv6 billable and moved sums at the top of the page are bars as well.
 
+### Changed
+
+- **The connect, sdk and server pins move.** The build pins connect `535704e37ba2`, sdk `eb9a9b6d0088` and the server fork at `8f1159f8444f`. The pins sit on the fork mains.
+
 ### Fixed
 
-- **The Remote, Billable and Total graphs in `urnet-tools top` no longer step backwards.** The graphs dated the newest sample with the local clock second, so a poll and a provider sample that fell on different sides of a second boundary shifted every sample by a second. They now date each sample from the provider's own sample count, which keeps every sample at one place on the time axis however the polls fall. The newest sample also eases in over half a second.
+- **The extender byte tally counts each restarted counter on its own.** A counter that restarts no longer hides the growth of the others. A corrupt tally file is moved aside to `.corrupt` and logged, and the tally starts empty.
 
-- **A blocked extender port shows in the health verdict.** With the extender on and tcp 443 unbound for more than 15 minutes, the pool `Verdict` line ends with `Extender not listed: tcp 443 could not be bound for 1h20m.` The clause leaves when the extender listens again. It never appears while the extender is off. The SDK does not name the process that holds the port, so the clause gives no holder.
+- **The `urnet-tools top` rates use a monotonic sample clock.** A step of the wall clock no longer bends the rate between two samples.
 
-- **Held proxies show in the health verdict.** The `[health][proxies]` line already carried `held=N`. The `Verdict` line now names the members on a platform client limit hold, for example `300 of 1000 on a platform client limit hold (not a proxy fault)`. A pool where every admitted member is on such a hold reads `held — all N proxies are on a platform client limit hold`, where it read `starting up`. The `[profit]` line gives `reason=held` when no proxy is up and members are held, where it gave `no_proxies`. The pool reading gains a `PlatformHeld` count, apart from the members the trim cap holds back.
+- **The updater treats the release tag and the version stamp of one release as the same version.** A `v2026.12.15-...-sn` tag and its `2026.12.15-...` binary stamp no longer read as two releases.
 
-- **Saved client identities are no longer deleted after 30 days.** The store pruned an entry 30 days after its mint time, at load and on every flush. The token lives about as long, so the identity was gone before the renewal path (`stored client JWT expired`) could renew it with the same client ID. A host reissued 489 client IDs this way. An entry whose proxy is still configured is now never pruned, however old. Parked, held, trimmed, capped and failing proxies still count as configured, and so does the direct identity. An entry whose proxy is no longer configured is kept for 90 days after it was last used or minted, then pruned. The store records a last-use time for this (`last_used_at`, stamped at most once a day in memory and saved with the next write). While the configured set is not known, for example when the URL cache could not be read, nothing is pruned. The count of pruned entries is written to the important log at load and at each flush.
+- **The Traffic, Billable and Total graphs in `urnet-tools top` no longer step backwards.** The graphs dated the newest sample with the local clock second, so a poll and a provider sample that fell on different sides of a second boundary shifted every sample by a second. They now date each sample from the provider's own sample count, which keeps every sample at one place on the time axis however the polls fall. The newest sample also eases in over half a second.
 
 ## [v2026.12.15-1125678320-sn] - 2026-12-15
 
@@ -107,6 +125,12 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 - **Unsaved proxy counters stay in the totals when a proxy is replaced.** The bytes a proxy slot counted but had not saved yet still count in the exported totals until the next save. Before, a total could dip at a replacement, and a rate query read the dip as a reset. An older build no longer overwrites a `.metrics-counters.json` store that a newer build wrote, even when the older build cannot parse the newer file. A catch-up with no state directory returns without an error. Operators who hot swap or rotate proxies see no dip in the totals at a replacement.
 
 - **`urnet-tools top` keeps the Internals rows when the Extender box or an optional block changes size.** Internals keeps its minimum rows whenever the column can hold it next to a minimum Extender box. Shorter columns keep the old order.
+
+- **A blocked extender port shows in the health verdict.** With the extender on and tcp 443 unbound for more than 15 minutes, the pool `Verdict` line ends with `Extender not listed: tcp 443 could not be bound for 1h20m.` The clause leaves when the extender listens again. It never appears while the extender is off. The SDK does not name the process that holds the port, so the clause gives no holder.
+
+- **Held proxies show in the health verdict.** The `[health][proxies]` line already carried `held=N`. The `Verdict` line now names the members on a platform client limit hold, for example `300 of 1000 on a platform client limit hold (not a proxy fault)`. A pool where every admitted member is on such a hold reads `held — all N proxies are on a platform client limit hold`, where it read `starting up`. The `[profit]` line gives `reason=held` when no proxy is up and members are held, where it gave `no_proxies`. The pool reading gains a `PlatformHeld` count, apart from the members the trim cap holds back.
+
+- **Saved client identities are no longer deleted after 30 days.** The store pruned an entry 30 days after its mint time, at load and on every flush. The token lives about as long, so the identity was gone before the renewal path (`stored client JWT expired`) could renew it with the same client ID. A host reissued 489 client IDs this way. An entry whose proxy is still configured is now never pruned, however old. Parked, held, trimmed, capped and failing proxies still count as configured, and so does the direct identity. An entry whose proxy is no longer configured is kept for 90 days after it was last used or minted, then pruned. The store records a last-use time for this (`last_used_at`, stamped at most once a day in memory and saved with the next write). While the configured set is not known, for example when the URL cache could not be read, nothing is pruned. The count of pruned entries is written to the important log at load and at each flush.
 
 ## [v2026.12.11-1122121040-sn] - 2026-12-11
 

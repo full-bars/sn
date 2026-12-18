@@ -1150,3 +1150,25 @@ The change touched `miner/run.go`, `miner/fleet.go`, `miner/fleet_init.go`, `min
 **How to Identify in New Upstream**: Search for the `83` in `proxyRemoveSource`, `fleetRuntimeDocumentMismatchError` and `fleetRuntimeBuildUnsupportedError`.
 
 **Status**: Shipped, pending next tagged release.
+
+---
+
+## 57. Extender Lifetime Byte Tally and the Bytes Page Extender Block
+
+**Purpose**: The extender counted relayed bytes in memory, so every restart started at zero. The miner now saves what each carrier relayed, split by IPv4 and IPv6, so an operator who runs the extender role can read lifetime totals.
+
+**Files Added**: `miner/extender_bytes_tally.go`, `miner/extender_tally_corrupt.go`, `internal/urnettools/top_page_bytes_extender.go`, `internal/urnettools/top_sample_clock.go`.
+
+**Files Modified**: `miner/extender_detail.go`, `internal/urnettools/top_model.go`, `internal/urnettools/top_view.go`.
+
+**Changes**:
+- The miner writes `extender_bytes_tally.json` in its state directory with in and out bytes per carrier and the IPv4 and IPv6 split. A counter that restarts counts from zero on its own. A save holds its lock from the snapshot to the write, so an older save cannot overwrite a newer one.
+- A tally file that cannot be parsed is moved to `extender_bytes_tally.json.corrupt` and logged, and a new tally starts.
+- The Bytes page shows the total relayed, the rate now, one stacked IPv4 and IPv6 bar, and one row per port. Key `e` switches between the lifetime count and the count since the miner started.
+- `top` dates each graph sample by the provider's own sample count and uses a monotonic clock for rates, so a wall clock step no longer bends them.
+
+**Impact**: Lifetime relayed bytes survive restarts and updates.
+
+**How to Identify in New Upstream**: Search for `extenderBytesTallyFileName` in `miner/extender_bytes_tally.go`.
+
+**Status**: Shipped, pending next tagged release.

@@ -53,9 +53,14 @@ The package is large. These are the main files of the newer features.
 | `lifetime_metrics.go`, `lifetime_clients.go`, `lifetime_journal.go` | Lifetime traffic, unique client counts and their handoff between processes. |
 | `state_store.go` | The provider's one database for machine state, `provider_state.db`. |
 | `onchain/v2_get.go` | Reads of the public payout ledger, with retries. |
+| `cpuwindow/` | The CPU split by class (`h3`, `h1`, `tls`, `proxy_dial`, `extender`, `contracts`, `gc`, `idle`, `other`) behind the `cpu_window` control request. |
+| `extender_bytes_tally.go`, `extender_tally_corrupt.go` | The bytes each extender port relayed over the miner's lifetime, saved in `extender_bytes_tally.json`, and the move of a damaged file to `.corrupt`. |
+| `port_mapping.go` | The router port mapping of the extender (UPnP, NAT-PMP or PCP) and the `Port mapping` row of `provider status` and `provider doctor`. |
+| `exit_dns.go`, `miner_findings.go` | The exit DNS check of `provider doctor` and the running miner, and the findings that `provider status` shows. |
+| `goroutine_dump.go`, `goroutine_dump_unix.go`, `goroutine_dump_other.go` | The bounded goroutine dump that `SIGUSR1` writes on Unix hosts. |
 | `provide_control_default.go`, `provide_control_soak.go` | Who a provider slot serves. The soak variant is a CI build tag and is never shipped. |
 
-In `internal/urnettools/`, `pending_overrides_rejected.go` shows the refused queued changes in `status`, and `provider_state_read.go` reads saved settings while the provider is stopped. `walletsign/payee.go` picks the coldkey that pays an epoch.
+In `internal/urnettools/`, the `top` pages are `top_page_flow*.go` (Lanes), `top_page_panel.go` (Gauges), `top_page_system.go` with `top_host.go` (Host) and `top_page_bytes_extender.go` (the extender block of Bytes), and `top_sample_clock.go` dates the graph samples. `pending_overrides_rejected.go` shows the refused queued changes in `status`, and `provider_state_read.go` reads saved settings while the provider is stopped. `walletsign/payee.go` picks the coldkey that pays an epoch.
 
 ## Subnet code
 

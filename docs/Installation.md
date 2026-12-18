@@ -119,6 +119,22 @@ Unlike traditional services that run as root, this build defaults to a **systemd
 - **Linger:** the installer enables `loginctl enable-linger`, so the provider starts automatically on boot and keeps running after logout.
 - **Root guard:** if installed as root, the script can create a restricted `urnet` user and add it to the appropriate admin group.
 
+### A system service that runs as your user and binds TCP 443
+
+On Linux, the extender role needs TCP 443. A user service cannot bind a port below 1024. This command installs a system service that runs the miner as your user with only the right to bind ports below 1024:
+
+```
+sudo "$(command -v provider)" service install --system --as=$USER
+```
+
+- `--as` names the user and works only on Linux. `--as` without `--system` is refused, and `--system` needs root.
+- Sign the miner in first, as that user: `provider setup --no-service`. The command stops when the user has no state folder yet.
+- The `provider` binary must sit where only root and that user can change it, for example in `~/.local/bin` of that user. The command refuses a binary that others can change.
+- The miner keeps that user's state folder, sign-in and identity.
+- An update restarts the service through a restart file that a root path unit watches.
+- A user service and a system service never run for one identity. If this user already has a user service made by `provider service install`, the command removes it and installs the system service. A service made by the URnetwork installer (`urnetwork.service`) is left alone and the command tells you to switch it with the installer.
+- Plain `--system` is unchanged.
+
 ## 🛠️ Post-Install Commands
 
 The installation includes the `urnet-tools` suite for management, a provider-aware Go binary. On multi-provider machines, pass a target (`--unit` / `--user` / `--network` / `--state-dir`) or the tool refuses. See [urnet-tools-go.md](https://github.com/full-bars/sn/wiki/urnet-tools-go).

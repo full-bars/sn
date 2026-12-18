@@ -138,7 +138,7 @@ Page 1's throughput graphs draw as a mirrored cube-root trace, so a short burst 
 
 Press `w` and `W` to step the graph time scale through `10s`, `1m`, `5m` and `15m`. The scale starts at `1m`, and every level fills the plot from edge to edge whatever the terminal width and the refresh rate. A young window grows in from the right and its title says how much it covers, such as `Billable, 15m (collecting 37s)`, so the graph never claims a span it does not have. The footer names the level (`w zoom 1m`), a click on a graph title steps it on, and the choice is saved as `graph.window` in `top.conf`. The older live zoom, the last 15 seconds at the poll rate, moved to `z` and `Z`.
 
-Page 5 draws the share of the window's traffic that each transport carried, in the shape of the client app's transport bar:
+The Transports page (page 7) draws the share of the window's traffic that each transport carried, in the shape of the client app's transport bar:
 
 ```
 last 60s
@@ -173,14 +173,14 @@ A provider that predates the transport block sends none. The page says `no trans
 
 ## IPv4 and IPv6 traffic
 
-Page 6 splits billable traffic by IP version. It uses the same mirrored layout as the direction pages, with two curves in each half:
+The IPv4 / IPv6 page (page 8) splits billable traffic by IP version. It uses the same mirrored layout as the direction pages, with two curves in each half:
 
 - IPv4 is drawn in the green the other pages use.
 - IPv6 is drawn in the URnetwork blue. The colorblind theme uses its own pair, and a theme without colour tells the two apart by the `#` and `+` glyphs. A `*` marks a cell where the IPv4 and IPv6 curves overlap.
 
 Each half carries two series, so the legend, the corner averages and the peak label all name both figures, in the same order as the legend. The line under the box title is the window share, for example `IPv4 78%  IPv6 22%`. The two percentages are whole numbers and always add to 100, IPv6 taking the remainder. A window with no traffic reads `IPv4 0%  IPv6 0%  idle`.
 
-Press `s` on page 6 to switch between the combined view and a split view with one chart per family. Elsewhere `s` still starts a capability scan; `S` always does. In split view, IPv4 and IPv6 each get a title row and their own scale, so a small IPv6 flow fills its own chart height. The two charts stack vertically when the box is tall enough, move side by side on shorter wide screens, and fall back to the combined chart when the screen has too little room. The choice lasts for the current session only.
+Press `s` on the IPv4 / IPv6 page to switch between the combined view and a split view with one chart per family. Elsewhere `s` still starts a capability scan; `S` always does. In split view, IPv4 and IPv6 each get a title row and their own scale, so a small IPv6 flow fills its own chart height. The two charts stack vertically when the box is tall enough, move side by side on shorter wide screens, and fall back to the combined chart when the screen has too little room. The choice lasts for the current session only.
 
 The provider counts IPv6 traffic and derives IPv4 by subtraction, so both curves are real figures from the same second. The IPv6 counters start at zero on every provider start and are not persisted, so a provider that just restarted reads as IPv4 until new IPv6 traffic arrives.
 

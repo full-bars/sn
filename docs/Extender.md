@@ -1,6 +1,6 @@
 # Let the network reach your provider on port 443
 
-An extender is a provider that also listens on a port the internet can reach, so the network can publish your address and clients can connect through it. The network accepts each address family on its own, IPv4 and IPv6, and each one has its own `activate v4` or `activate v6` log line. This page walks you through publishing TCP 443 from a Docker provider, then reading the log to see whether the role started and whether the network accepted it. You need it only if the host has a public IPv4 address and you can open inbound TCP 443. A host behind NAT cannot take the role today.
+An extender is a provider that also listens on a port the internet can reach, so the network can publish your address and clients can connect through it. The network accepts each address family on its own, IPv4 and IPv6, and each one has its own `activate v4` or `activate v6` log line. This page walks you through publishing TCP 443 from a Docker provider, then reading the log to see whether the role started and whether the network accepted it. You need it only if the host has a public IPv4 address and you can open inbound TCP 443. A host behind NAT can take the role only when its router forwards the ports (see Router port mapping below).
 
 ## See how much traffic the extender relays
 
@@ -15,7 +15,9 @@ An extender is a provider that also listens on a port the internet can reach, so
 
 `in` is the bytes from clients and `out` is the bytes to them. The rates are measured between two samples of the counters. `top` shows the same totals in its Extender box, one row per carrier that has carried traffic, with an `ipv4` and an `ipv6` row under each carrier. `urnet-tools extender status` prints the same split. `/metrics` exports `urnet_extender_carrier_bytes_total{carrier,direction,family}` and `urnet_extender_carrier_connections{carrier,family}`, with `family` `v4` or `v6`.
 
-These are the bytes this extender relayed. What the network credits depends on the contracts it counts, so these figures measure relayed traffic and are not a statement of earnings. The counts start at zero when the provider starts.
+These are the bytes this extender relayed. What the network credits depends on the contracts it counts, so these figures measure relayed traffic and are not a statement of earnings. The table above counts since the provider started.
+
+The provider also saves what each carrier relayed over its lifetime, in `extender_bytes_tally.json` in its state directory. The file holds in and out bytes per carrier, with an IPv4 and an IPv6 split, and the count continues across restarts and updates. The Bytes page of `urnet-tools top` shows the lifetime totals, one row per port. Press `e` on that page to switch between the lifetime count and the count since the provider started. A counter that restarts counts on its own, so it does not hide the growth of the others. If the file cannot be read as JSON, the provider moves it aside to `extender_bytes_tally.json.corrupt` and starts a new tally.
 
 ## Before you start
 
@@ -353,6 +355,23 @@ In every case:
 - The extender role is on by default and needs no environment variable. Turn it off or on with `docker exec urnetwork urnet-tools extender off` or `... on`, and read it with `... extender status`. `urnet-tools extender setup` configures a host install, not a container.
 - The port also has to be open on the host's firewall and forwarded by whatever sits in front of the host.
 
+## Router port mapping
+
+The miner asks the router to forward the extender's ports to this device. It uses UPnP, NAT-PMP or PCP and asks for TCP 443, UDP 443 and UDP 4053, so a miner behind a home router can take the role when the router agrees. This is on by default. A device with a public IPv4 address maps nothing.
+
+`provider status` and `provider doctor` show a `Port mapping` row. These are the states it reports:
+
+| Row says | Meaning |
+| :--- | :--- |
+| `on, waiting for the extender` | The mapping is on and the extender has not reported yet. |
+| `not needed: this device has a public IPv4 address` | There is nothing to map. |
+| `asking the router` | The request is under way. |
+| `the router forwards TCP 443, UDP 443, UDP 4053 (<method>)` | The router opened the ports. A port the router gave under another external number reads `TCP <external> to <internal>`. |
+| `the router didn't open the extender's ports: <reason>` | The router refused or did not answer. This is a warning, and the miner keeps providing. |
+| `off (URNETWORK_PORT_MAPPING=0 or --no-port-mapping)` | The mapping is off. |
+
+Set `URNETWORK_PORT_MAPPING=0` (`false`, `off` and `no` also work) to turn it off for a run and for the service the miner installs. Pass `provide --no-port-mapping` to turn it off for one run. The flag also reaches the operator children of `provide --all-operators`.
+
 ## Where the extender will not forward
 
 A client names the destination, and the name resolves on this host. Before any forward socket connects, the role judges the resolved address. A destination that is not public unicast, or that is one of this host's own addresses as the rule defines them, is refused with `refused by the provider security policy: <reason>`. The same rule covers the stream forward and the datagram relay. This stops a client from using the extender to reach the provider's own services or non-public addresses, and it needs no setting.
@@ -377,4 +396,4 @@ A contract that comes through an extender counts the extender as one of its hops
 - The `is now activated` line appears once, when the network accepts an address family. Renewals do not print it again, so a quiet log after that line is normal.
 - An accepted activation does not mean clients will use you. The network publishes your address and clients choose among the addresses it lists.
 - UDP 443, UDP 4053 and UDP 53 do not gate activation. A host with TCP 443 and no UDP is accepted; a host with both UDP ports and no TCP 443 is not.
-- A host without inbound TCP 443 cannot run this role today. The network's design describes a peer-to-peer webrtc path for hosts behind NAT, but the provider has no switch for it and does not offer that carrier.
+- A host without inbound TCP 443 cannot run this role. Behind a router, the miner asks the router to forward the port (see Router port mapping). The network's design describes a peer-to-peer webrtc path for hosts behind NAT, but the provider has no switch for it and does not offer that carrier.

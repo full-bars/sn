@@ -20,6 +20,8 @@ The platform has reached its limit on concurrent clients, and these identities r
 | `code=killed, signal=PIPE` and the unit stays inactive | [The miner stopped after SIGPIPE](#the-miner-stopped-after-sigpipe) |
 | The startup log says the state folder belongs to another user, or other users can change it | [The miner will not start](#the-miner-will-not-start) |
 | A `FATAL [exit <code>]: ...` line, or a non-zero exit code | [Exit codes](#exit-codes) |
+| The miner is stuck and its control socket does not answer | [A miner is stuck and the control socket does not answer](#a-miner-is-stuck-and-the-control-socket-does-not-answer) |
+| A framed block says clients' DNS lookups through the direct slot fail, or `provider doctor` shows a bad `Exit DNS` row | [DNS lookups fail through the direct slot](#dns-lookups-fail-through-the-direct-slot) |
 | The container keeps exiting | [A container exits](#a-container-exits) |
 | Exit `3`, `12`, `15`, `78` or `79`, or the auth code fails | [Login and auth](#login-and-auth) |
 | Exit `1` with `no provider slot authenticated` | [No slot authenticated](#no-slot-authenticated) |
@@ -312,6 +314,16 @@ ls /proc/$(systemctl --user show urnetwork -p MainPID --value)/task | wc -l
 
 `goroutine?debug=2` prints every goroutine. On a host with tens of thousands of goroutines it costs memory and a short pause, so start with `debug=1`. The listener answers on loopback only, so any local user can read it, and a heap profile can hold tokens that were in memory. `urnet-tools set pprof off` turns it off and `urnet-tools set pprof 127.0.0.1:7000` moves it. If the default port stays in use, for example by another miner on the same host, the miner binds a free loopback port and the log names it.
 
+### A miner is stuck and the control socket does not answer
+
+Send `SIGUSR1` to the miner process:
+
+```
+kill -USR1 <pid>
+```
+
+The miner writes a goroutine profile to its standard error, between a `==== goroutine dump (SIGUSR1) <time> ====` line and a `==== end goroutine dump ====` line, and keeps running. Identical stacks are grouped with counts, and a dump over 1 MiB is cut and marked as truncated. It works when the control socket and the loopback profiling port do not answer. Read it in `journalctl`, `docker logs` or the miner log. Windows has no signal dump. A miner built before this release ignores the signal.
+
 ### Resource warnings at startup
 
 **Symptom:** a `[proxy][resources]` line at startup, or `[proxy][resources] low memory headroom` while the miner runs.
@@ -438,6 +450,17 @@ If `status` shows a PID but no socket, look in the log for the control socket bi
 > `profile` and `ramlogs` are set through the socket but need a restart, which `urnet-tools` does for you. Reads with `get` are not logged.
 
 ---
+
+## DNS lookups fail through the direct slot
+
+**Symptom:** the log shows a framed block that starts with `Clients' DNS lookups through the direct slot fail`, `provider status` shows the same finding as a warning row, or `provider doctor` shows an `Exit DNS` row that is not ok.
+
+Clients resolve names through the provider with DNS over HTTPS to well-known public servers, within a 5 second budget. The check asks each of those servers for one name from this host. It fails only when none of them answers. A network that blocks or slows those servers fails every lookup through the direct slot, and the network's quality check fails with it, so the network offers the device less on the direct slot.
+
+A running miner with a direct slot checks 3 minutes after it starts and then every 6 hours. A run with only proxy slots checks nothing, because a proxy slot's exit leaves through its proxy. `provider doctor` runs the same check on demand, also while the miner is stopped.
+
+**Fix:** nothing on the device changes how its network treats DNS over HTTPS. Run the miner on a network that allows it, or give it a proxy slot through a network that does: `provider proxy add <host:port>`. The finding leaves `provider status` when a later check passes.
+
 
 ## Extender
 
