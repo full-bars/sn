@@ -85,8 +85,9 @@ func (m *topModel) drawDetails(b *tui.Buffer) {
 	in.Put(tui.Truncate(closeHint, in.Width(), m.theme.ASCII), 0, in.Height()-1, m.theme.Dim)
 }
 
-// drawNowPopup renders the full Now box inside a popup with every optional
-// section enabled when data is present.
+// drawNowPopup renders the full Now box inside a popup, keeping every optional
+// section when the height allows and dropping peaks or the family line before
+// they can push the state reason out of the box.
 func (m *topModel) drawNowPopup(content *tui.Buffer) {
 	prevPeaks := m.showPeaks
 	prevFamily := m.showFamilyRates
@@ -99,8 +100,29 @@ func (m *topModel) drawNowPopup(content *tui.Buffer) {
 
 	m.showLifetimeTraffic = m.hasTraffic()
 	_, _, _, _, haveFamily := m.familyRates()
-	m.showFamilyRates = m.hasTraffic() && haveFamily
-	m.showPeaks = m.hasTraffic() && m.peaks.watching()
+	canFamily := m.hasTraffic() && haveFamily
+	canPeaks := m.hasTraffic() && m.peaks.watching()
+
+	// Fixed rows before the state reason: the traffic block (header, two
+	// rate rows, gap, bytes header, two byte rows, gap) or the three plain
+	// rate rows, then clients, sessions, pressure and the reserved restart
+	// row.
+	fixed := 7
+	if m.hasTraffic() {
+		fixed = 12
+	}
+	whyLines := 0
+	if m.snap != nil {
+		if _, text, ok := m.snap.whyRow(); ok {
+			whyLines = len(wrapText(text, content.Width(), 2, m.theme.ASCII))
+		}
+	}
+	used := fixed + whyLines
+	m.showFamilyRates = canFamily && used+1 <= content.Height()
+	if m.showFamilyRates {
+		used++
+	}
+	m.showPeaks = canPeaks && used+topPeakRows <= content.Height()
 	m.drawNow(content)
 }
 
