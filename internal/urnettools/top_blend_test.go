@@ -758,3 +758,36 @@ func TestTopBlendTrafficFirstBandWithLingerBanner(t *testing.T) {
 		t.Fatalf("first Traffic band did not render its rate row with the linger banner at 80x24:\n%s", out)
 	}
 }
+
+// Blend graph buckets follow sample time, not the array's right edge: a
+// stalled provider's newest sample moves left as now advances and leaves the
+// unsampled interval empty.
+func TestBucketBlendSeriesPlacesSamplesByTime(t *testing.T) {
+	now := time.Unix(1_790_000_000, 0)
+	interval := time.Second
+	hist := []float64{1, 2, 3, 4, 5, 6}
+	newest := now.Add(-30 * time.Second) // samples at now-35 .. now-30
+	cols := 60
+	bTot, _, _ := bucketBlendSeries(hist, nil, nil, false, cols, 60, newest, now, interval)
+	if bTot[25] != 1 || bTot[30] != 6 {
+		t.Fatalf("dated buckets = %v, want sample 1 at col 25 and sample 6 at col 30", bTot)
+	}
+	for x := 31; x < cols; x++ {
+		if bTot[x] != 0 {
+			t.Fatalf("unsampled interval col %d = %v, want 0", x, bTot[x])
+		}
+	}
+	// The same stalled history in a later frame moves further left.
+	later := now.Add(25 * time.Second)
+	bLater, _, _ := bucketBlendSeries(hist, nil, nil, false, cols, 60, newest, later, interval)
+	if bLater[0] != 1 || bLater[5] != 6 || bLater[6] != 0 {
+		t.Fatalf("later dated buckets = %v, want samples at cols 0..5", bLater)
+	}
+	// Once the newest sample leaves the window every column is empty.
+	expired, _, _ := bucketBlendSeries(hist, nil, nil, false, cols, 60, newest, now.Add(40*time.Second), interval)
+	for x, v := range expired {
+		if v != 0 {
+			t.Fatalf("expired sample left at col %d = %v", x, v)
+		}
+	}
+}

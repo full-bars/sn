@@ -5,6 +5,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/urfoundation/sn/internal/tui"
 )
@@ -83,12 +84,15 @@ func (m *topModel) blendSeriesSet() (series [4]blendSeriesData, hasV6, combined 
 		interval = m.snap.Rate.HistoryIntervalSeconds
 	}
 	hasV6 = m.hasBlendV6Data()
+	intervalDur := time.Duration(interval * float64(time.Second))
+	newest := m.historyNewest(intervalDur)
 
 	if m.snap.Traffic != nil && m.snap.Traffic.Directions != nil {
 		d := m.snap.Traffic.Directions
 		f := d.Families
 		fill := func(dst *blendSeriesData, dir SnapshotTrafficDirection, fam *SnapshotFamilySplit) {
 			dst.intervalSec = interval
+			dst.newest = newest
 			dst.hasV6 = hasV6 && fam != nil
 			dst.nowTotal = max(dir.NowBps, 0)
 			dst.histTotal = dir.HistoryBps
@@ -124,6 +128,7 @@ func (m *topModel) blendSeriesSet() (series [4]blendSeriesData, hasV6, combined 
 		label:       "COMBINED TOTAL",
 		nowTotal:    rates.total,
 		intervalSec: interval,
+		newest:      newest,
 	}
 	if m.snap.Traffic != nil {
 		series[0].histTotal = m.snap.Traffic.TotalHistoryBps
@@ -133,6 +138,7 @@ func (m *topModel) blendSeriesSet() (series [4]blendSeriesData, hasV6, combined 
 		nowTotal:    rates.billable,
 		histTotal:   m.history(),
 		intervalSec: interval,
+		newest:      newest,
 	}
 	computeBlendStats(&series[0], blendStatsWindowSec)
 	computeBlendStats(&series[1], blendStatsWindowSec)
@@ -325,7 +331,7 @@ func (m *topModel) drawBlendCard(b *tui.Buffer, s blendSeriesData, windowSec int
 		graphH := axisY - y
 		if graphH >= 1 {
 			winSamples := max(1, int(math.Round(float64(windowSec)/max(s.intervalSec, 0.1))))
-			bTot, bV4, bV6 := bucketBlendSeries(s.histTotal, s.histV4, s.histV6, s.hasV6, w, winSamples)
+			bTot, bV4, bV6 := bucketBlendSeries(s.histTotal, s.histV4, s.histV6, s.hasV6, w, winSamples, s.newest, m.now(), time.Duration(s.intervalSec*float64(time.Second)))
 			drawBlendStackedGraph(in.Sub(tui.Rect{Y: y, W: w, H: graphH}), bTot, bV4, bV6, s.hasV6, s.peak, v4Style, v6Style, fallbackStyle, th.ASCII)
 		}
 		if axisY >= y {
@@ -394,7 +400,7 @@ func (m *topModel) drawBlendCard(b *tui.Buffer, s blendSeriesData, windowSec int
 	graphH := h - y
 	if graphH >= 1 {
 		winSamples := max(1, int(math.Round(float64(windowSec)/max(s.intervalSec, 0.1))))
-		bTot, bV4, bV6 := bucketBlendSeries(s.histTotal, s.histV4, s.histV6, s.hasV6, w, winSamples)
+		bTot, bV4, bV6 := bucketBlendSeries(s.histTotal, s.histV4, s.histV6, s.hasV6, w, winSamples, s.newest, m.now(), time.Duration(s.intervalSec*float64(time.Second)))
 		drawBlendStackedGraph(in.Sub(tui.Rect{Y: y, W: w, H: graphH}), bTot, bV4, bV6, s.hasV6, s.peak, v4Style, v6Style, fallbackStyle, th.ASCII)
 	}
 }
@@ -774,7 +780,7 @@ func (m *topModel) drawBlendBand(b *tui.Buffer, s blendSeriesData, detail bool) 
 	graphH := axisY - graphY
 	if graphH >= 1 {
 		winSamples := max(1, int(math.Round(float64(blendStatsWindowSec)/max(s.intervalSec, 0.1))))
-		bTot, bV4, bV6 := bucketBlendSeries(s.histTotal, s.histV4, s.histV6, s.hasV6, midW, winSamples)
+		bTot, bV4, bV6 := bucketBlendSeries(s.histTotal, s.histV4, s.histV6, s.hasV6, midW, winSamples, s.newest, m.now(), time.Duration(s.intervalSec*float64(time.Second)))
 		drawBlendStackedGraph(in.Sub(tui.Rect{X: midX, Y: graphY, W: midW, H: graphH}), bTot, bV4, bV6, s.hasV6, s.peak, v4Style, v6Style, fallbackStyle, th.ASCII)
 	}
 	if axisY >= graphY {

@@ -3,6 +3,7 @@ package urnettools
 import (
 	"math"
 	"sort"
+	"time"
 
 	"github.com/urfoundation/sn/internal/tui"
 )
@@ -24,6 +25,10 @@ type blendSeriesData struct {
 	histV6      []float64
 	hasV6       bool
 	intervalSec float64
+	// newest is the sample-clock time of the last history sample. Bucketing
+	// places samples against the display clock from it, so a stalled provider
+	// ages left instead of staying pinned to the right edge.
+	newest time.Time
 
 	peak       float64
 	peakAgeSec int
@@ -124,10 +129,13 @@ func blendSampleSplit(total, v4s, v6s []float64, idx int) (v4, v6 float64) {
 	return v4, v6
 }
 
-// bucketBlendSeries maps the newest windowSamples of histTotal/histV4/histV6
-// into cols right-aligned columns. Each column takes the busiest second in its
-// bucket (highest total rate) and keeps the v4/v6 split from that same second.
-func bucketBlendSeries(histTotal, histV4, histV6 []float64, hasV6 bool, cols, windowSamples int) (bTotal, bV4, bV6 []float64) {
+// bucketBlendSeries maps history samples into cols time buckets ending at
+// now. newest is the sample-clock time of the last sample and interval its
+// spacing; each sample is dated back from newest and dropped once it leaves
+// the window, so a stalled provider's curve moves left and leaves the
+// unsampled interval empty. Each column takes the busiest sample in its
+// bucket (highest total rate) and keeps the v4/v6 split from that same sample.
+func bucketBlendSeries(histTotal, histV4, histV6 []float64, hasV6 bool, cols, windowSamples int, newest, now time.Time, interval time.Duration) (bTotal, bV4, bV6 []float64) {
 	if cols <= 0 {
 		return nil, nil, nil
 	}
@@ -137,45 +145,44 @@ func bucketBlendSeries(histTotal, histV4, histV6 []float64, hasV6 bool, cols, wi
 		bV6 = make([]float64, cols)
 	}
 	n := len(histTotal)
-	if n == 0 || windowSamples <= 0 {
+	if n == 0 || windowSamples <= 0 || interval <= 0 {
 		return bTotal, bV4, bV6
 	}
-	// Right-align samples so the newest sample lands in column cols-1.
-	startSample := n - windowSamples
-	for x := 0; x < cols; x++ {
-		s0 := startSample + (x*windowSamples)/cols
-		s1 := startSample + ((x+1)*windowSamples)/cols
-		if s1 <= s0 {
-			s1 = s0 + 1
+	window := time.Duration(windowSamples) * interval
+	if window <= 0 {
+		return bTotal, bV4, bV6
+	}
+	windowStart := now.Add(-window)
+	for idx := 0; idx < n; idx++ {
+		at := newest.Add(-time.Duration(n-1-idx) * interval)
+		if at.Before(windowStart) {
+			continue
 		}
-		bestIdx := -1
-		bestTotal := -1.0
-		for idx := s0; idx < s1; idx++ {
-			if idx < 0 || idx >= n {
-				continue
-			}
-			tot := histTotal[idx]
-			if tot < 0 {
-				tot = 0
-			}
-			if hasV6 {
-				v4, v6 := blendSampleSplit(histTotal, histV4, histV6, idx)
-				if v4+v6 > tot {
-					tot = v4 + v6
-				}
-			}
-			if tot > bestTotal {
-				bestTotal = tot
-				bestIdx = idx
+		x := int(math.Floor(float64(at.Sub(windowStart)) / float64(window) * float64(cols)))
+		if x < 0 {
+			x = 0
+		}
+		if x >= cols {
+			x = cols - 1
+		}
+		tot := histTotal[idx]
+		if tot < 0 {
+			tot = 0
+		}
+		var v4, v6 float64
+		if hasV6 {
+			v4, v6 = blendSampleSplit(histTotal, histV4, histV6, idx)
+			if v4+v6 > tot {
+				tot = v4 + v6
 			}
 		}
-		if bestIdx >= 0 && bestTotal > 0 {
-			bTotal[x] = bestTotal
-			if hasV6 {
-				v4, v6 := blendSampleSplit(histTotal, histV4, histV6, bestIdx)
-				bV4[x] = v4
-				bV6[x] = v6
-			}
+		if tot <= 0 || tot <= bTotal[x] {
+			continue
+		}
+		bTotal[x] = tot
+		if hasV6 {
+			bV4[x] = v4
+			bV6[x] = v6
 		}
 	}
 	return bTotal, bV4, bV6
