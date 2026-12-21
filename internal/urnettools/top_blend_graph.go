@@ -49,10 +49,6 @@ func computeBlendStats(s *blendSeriesData, windowSec int, now time.Time) {
 		s.intervalSec = 1
 	}
 	n := len(s.histTotal)
-	if n == 0 {
-		s.peak = max(s.nowTotal, 0)
-		return
-	}
 	winSamples := int(math.Round(float64(windowSec) / s.intervalSec))
 	if winSamples < 1 {
 		winSamples = 1
@@ -125,8 +121,25 @@ func computeBlendStats(s *blendSeriesData, windowSec int, now time.Time) {
 	s.peak = peak
 	s.last30Peak = last30Peak
 	s.peakAgeSec = 0
-	if s.nowTotal > s.peak {
+	// nowTotal is observed with the snapshot sample clock, so a stalled
+	// provider's current-rate override expires with the history instead of
+	// restoring a stale peak at age 0.
+	includeNow := s.nowTotal > 0
+	nowAge := 0.0
+	if includeNow && aging {
+		elapsed := now.Sub(s.newest).Seconds()
+		if elapsed < 0 {
+			elapsed = 0
+		}
+		if s.newest.Before(windowStart) {
+			includeNow = false
+		} else {
+			nowAge = elapsed
+		}
+	}
+	if includeNow && s.nowTotal > s.peak {
 		s.peak = s.nowTotal
+		s.peakAgeSec = int(math.Round(nowAge))
 	} else if peakIdx >= 0 {
 		age := float64(count-1-peakIdx) * s.intervalSec
 		if aging {

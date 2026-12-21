@@ -833,6 +833,68 @@ func TestBlendStatsExpireWithSampleClock(t *testing.T) {
 	}
 }
 
+// A stale snapshot's current rate must not restore a peak after its history
+// has aged out, while a fresh current-rate peak keeps its elapsed age.
+func TestBlendPeakExpiresCurrentRateWithSampleClock(t *testing.T) {
+	now := time.Unix(1_790_000_000, 0)
+	stalled := blendSeriesData{
+		intervalSec: 1,
+		nowTotal:    50,
+		histTotal:   []float64{100, 50},
+		newest:      now.Add(-181 * time.Second),
+	}
+	computeBlendStats(&stalled, 180, now)
+	if stalled.peak != 0 || stalled.peakAgeSec != 0 {
+		t.Fatalf("stalled current-rate peak = %v age %ds, want expired", stalled.peak, stalled.peakAgeSec)
+	}
+	fresh := blendSeriesData{
+		intervalSec: 1,
+		nowTotal:    50,
+		histTotal:   []float64{10, 20},
+		newest:      now.Add(-10 * time.Second),
+	}
+	computeBlendStats(&fresh, 180, now)
+	if fresh.peak != 50 || fresh.peakAgeSec != 10 {
+		t.Fatalf("fresh current-rate peak = %v age %ds, want 50 age 10s", fresh.peak, fresh.peakAgeSec)
+	}
+}
+
+// Both directional and combined blend series expire the stale current-rate
+// peak when the snapshot stops updating.
+func TestBlendSeriesPeakExpiresWhenSnapshotStalls(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		directions bool
+	}{
+		{"directional", true},
+		{"combined", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := &fakeClock{t: topBase}
+			m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+			snap := blendTestSnapshot(true)
+			if !tc.directions {
+				snap.Traffic.Directions = nil
+			}
+			m.apply(0, snap, nil)
+			clock.Advance(181 * time.Second)
+			series, _, combined := m.blendSeriesSet()
+			if combined == tc.directions {
+				t.Fatalf("combined = %t, want directions=%t", combined, tc.directions)
+			}
+			limit := 4
+			if combined {
+				limit = 2
+			}
+			for i := 0; i < limit; i++ {
+				if series[i].peak != 0 || series[i].peakAgeSec != 0 {
+					t.Fatalf("series %d stale peak = %v age %ds, want expired", i, series[i].peak, series[i].peakAgeSec)
+				}
+			}
+		})
+	}
+}
+
 // An explicit --style must win over the saved top.conf style, while a run
 // without --style keeps the saved style.
 func TestCmdTopStyleFlagWinsOverSavedSettings(t *testing.T) {
