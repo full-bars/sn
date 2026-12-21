@@ -36,6 +36,26 @@ type topFooterHint struct {
 // footerHints returns the clickable hints at the bottom of the screen, in
 // draw order.
 func (m *topModel) footerHints() []topFooterHint {
+	if m.isBlendStyle() && m.blendStyleAppliesToPage() {
+		hints := []topFooterHint{
+			{"footer:now", "N now"},
+			{"footer:extender", "X extender"},
+			{"footer:internals", "I internals"},
+			{"footer:events", "E events"},
+			{"footer:resources", "S resources"},
+			{"footer:style", "V style " + m.styleName()},
+		}
+		if pages, _ := m.pageStrip(m.pageArea()); len(pages) > 1 {
+			hints = append(hints, topFooterHint{"footer:pages", "[/] page"})
+		}
+		mouse := "mouse off"
+		if m.mouse {
+			mouse = "mouse on"
+		}
+		hints = append(hints, topFooterHint{"footer:mouse", "M " + mouse})
+		hints = append(hints, topFooterHint{"footer:menu", "m menu"}, topFooterHint{"footer:quit", "q quit"})
+		return hints
+	}
 	hints := []topFooterHint{{"footer:quit", "q quit"}}
 	if len(m.providers) > 1 {
 		hints = append(hints, topFooterHint{"footer:provider", "tab provider"})
@@ -84,4 +104,15 @@ func footerHintRects(f tui.Rect, hints []topFooterHint) []topRegion {
 		x += w + 3
 	}
 	return out
+}
+
+// blendStyleAppliesToPage reports whether the active page is one of the pages
+// that the style selector controls (page 1 Overview, pages 4/5/6 Traffic,
+// Billable, Total). Pages 2, 3, 7, 8, 9, 0 are always unchanged.
+func (m *topModel) blendStyleAppliesToPage() bool {
+	switch m.selectedPage().id {
+	case "overview", "remote", "billable", "total":
+		return true
+	}
+	return false
 }

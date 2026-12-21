@@ -190,6 +190,29 @@ The page appears only when the provider reports the split. A provider that preda
 
 `urnet-tools top` draws the URnetwork artwork in three places: as a splash for the first 1.5 seconds (any key or click skips it), as a dim watermark behind a graph or page that has no data yet, and in the About window on `A`. The About window names the tool version, the commit the binary was built from when the build recorded one, the repository and the switches that turn the logo off. The artwork is chosen for the terminal size: the wide wordmark on a wide screen, the icon on a standard one, and nothing when the terminal cannot show it. `--no-logo`, `URNET_NO_LOGO=1` or `ui.logo = off` in `top.conf` turns all three off, and `--copy`, `--plain`, a non-terminal stdout and the ASCII theme keep the art out as well.
 
+## Dashboard style
+
+`urnet-tools top` keeps the classic `split` layout as the default and adds an extensible style selector for page 1 (Overview) and pages 4, 5 and 6 (Traffic, Billable and Total). Pages 2, 3, 7, 8, 9 and 0 stay unchanged in every style.
+
+Press `V` to cycle the style, pass `--style <name>` on the command line, or set `style = <name>` in `~/.config/urnet-tools/top.conf`. The active style name is shown in the legend bar and footer.
+
+```bash
+urnet-tools top --style blend
+```
+
+The available styles are:
+
+- `split` (default): classic side-by-side dashboard layout.
+- `blend` (alias `scoreboard`): Scoreboard layout with Stacks-style two-colour graphs.
+
+In `blend` mode:
+
+- Page 1 draws four Scoreboard cards (`↑ TOTAL`, `↓ TOTAL`, `↑ BILLABLE`, `↓ BILLABLE`) in four columns on wide terminals (120+ columns) or a 2x2 grid on narrow terminals (80 columns), with a two-line Extender ribbon at the bottom showing role state, clients, served counts, DOWN port warnings and a compact IPv4/IPv6 carrier split.
+- Pages 4, 5 and 6 draw three-minute stacked horizontal bands with rate summaries.
+- Stacked graphs draw IPv4 in `#508CEE` below IPv6 in `#C1F28C` (leaf). Whenever IPv6 traffic is non-zero, IPv6 always occupies at least one visible cell on top of IPv4, accompanied by a separate one-row IPv6 strip on its own scale and the live `v4 / v6` figures beside the headline rate.
+- When a provider snapshot has nil IPv6 counters, the graphs fall back to single-colour combined bars with no IPv6 columns and display `no IPv6 counters / combined rates only`.
+- Side panels open as toggleable popups: `N` (Now), `X` (Extender), `I` (Internals), `E` (Events) and `S` (Resources). Press the same key or `Esc` to close; use Up/Down arrows to scroll long popups. `R` remains the Traffic chart toggle.
+
 ## Lingering for systemd user units
 
 A provider that runs as a systemd user unit stops when the account logs out unless lingering is on for that user. On Linux, `urnet-tools top` reads `loginctl show-user <user> -p Linger --value` for every applicable provider at most every 30 seconds. When it is off, a red banner under the header says `LINGERING IS OFF for <user>` and that the provider stops at logout. The banner keeps its row on every page and in the compact view. Press `L` or click the banner for a confirmation dialog that names the commands it will run, `loginctl enable-linger <user>` first and `sudo loginctl enable-linger <user>` if that is refused. Yes hands the terminal back for the sudo password prompt and takes it over again, and top rechecks before it claims success; a refusal or a terminal that does not come back is reported on the footer. If top cannot hand the terminal back, it does not run sudo: it stops with a notice that gives `sudo loginctl enable-linger <user>` to run in a root shell. The banner clears only when the recheck says lingering is on.

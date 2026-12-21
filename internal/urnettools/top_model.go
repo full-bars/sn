@@ -321,6 +321,11 @@ type topModel struct {
 	// the live screen is not showing.
 	overviewLast time.Time
 
+	// viewStyle selects the visual layout for page 1 and pages 4, 5, 6 (default
+	// split; blend selects the Scoreboard + Stacks layout).
+	viewStyle   topStyleID
+	panelScroll int
+
 	// rt is the runtime (Internals) panel's state.
 	rt topRuntime
 
@@ -1204,6 +1209,7 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 		case tcellui.KeyEsc:
 			if m.panel != "" {
 				m.panel = ""
+				m.panelScroll = 0
 				return topNone
 			}
 			// Esc backs out of the help overlay first; it quits only from the
@@ -1214,6 +1220,16 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			}
 			m.quit = true
 			return topQuit
+		case tcellui.KeyUp:
+			if m.panel != "" {
+				m.scrollPopup(-1)
+				return topNone
+			}
+		case tcellui.KeyDown:
+			if m.panel != "" {
+				m.scrollPopup(1)
+				return topNone
+			}
 		case tcellui.KeyTab:
 			return m.selectProvider(1)
 		case tcellui.KeyBacktab:
@@ -1243,9 +1259,34 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			} else if !m.overview && !m.help && !m.menu && m.panel == "" && m.drag == nil {
 				m.triggerProxyScan()
 			}
+		case 'V':
+			if !m.overview && !m.help && !m.menu && m.drag == nil {
+				m.cycleStyle(1)
+				m.saveSettings()
+			}
+		case 'N':
+			if !m.overview && !m.help && !m.menu {
+				m.togglePanel("now")
+			}
+		case 'X':
+			if !m.overview && !m.help && !m.menu {
+				m.togglePanel("extender")
+			}
+		case 'I':
+			if !m.overview && !m.help && !m.menu {
+				m.togglePanel("internals")
+			}
+		case 'E':
+			if !m.overview && !m.help && !m.menu {
+				m.togglePanel("events")
+			}
 		case 'S':
-			if !m.overview && !m.help && !m.menu && m.panel == "" && m.drag == nil {
-				m.triggerProxyScan()
+			if !m.overview && !m.help && !m.menu && m.drag == nil {
+				if m.isBlendStyle() || m.panel == "resources" {
+					m.togglePanel("resources")
+				} else if m.panel == "" {
+					m.triggerProxyScan()
+				}
 			}
 		case 'm':
 			m.openMenu()
