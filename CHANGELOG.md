@@ -6,6 +6,8 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Added
 
+- **The macOS installer links `provider` to `urnetwork` inside `$install_path/bin`.** Created as a relative symlink on install and update so `provider` resolves on PATH alongside `urnetwork`, leaving any real `provider` file untouched.
+
 - **The Linux installer and `urnet-tools update` link `provider` next to `urnetwork`.** The docs and the release download call the program `provider`, but a machine set up by the installer only had `urnetwork`, so `provider sn-status` printed `command not found`. `provider` is now a second name for `urnetwork`, linked into `~/.local/bin` and `/usr/local/bin` with the other tools. A real file named `provider` is left alone. The uninstall step removes only links that point into the install, and now also removes the `urtop` and `urlogs` links, which it missed before.
 
 - **Scheduled chain runtime intake workflow (PR-only).** `.github/workflows/runtime-intake.yml` runs `scripts/runtime-intake.sh` on a schedule and via `workflow_dispatch` to detect new `mainnet/fleet-runtime-authority/runtime-<n>.json` documents on upstream `urfoundation/sn` `main`, verify each document's SHA-256 against upstream's `README.md` table, cherry-pick the runtime admission and authority commits onto `chore/runtime-<n>-intake`, run `scripts/sync-tripwire.sh` plus the `crv4` and fleet runtime tests, and open one pull request per runtime for human review. It never commits or pushes to `main`, never tags, uses only `GITHUB_TOKEN`, and never applies `needs-fleet-deploy` or `security` labels automatically.
