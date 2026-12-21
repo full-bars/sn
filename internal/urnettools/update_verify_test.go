@@ -20,12 +20,14 @@ func stubVerifyLoop(t *testing.T) {
 	origHandle := verifyRunningImageHandleFn
 	origPath := verifyRunningImagePathFn
 	origVersion := verifyProviderVersionFn
+	origReadOnly := verifyProviderVersionReadOnlyFn
 	origSocket := verifySocketVersionFn
 	origAlive := verifyPidIsAliveFn
 	origPrune := verifyPruneBackupsFn
 	origSleep := verifySleepFn
 	origSuccess := verifyRecordSuccessFn
 	origDecline := verifyRecordDeclineFn
+	origStarted := verifyProcessStartedAfterFn
 	origProof := verifyTakeoverProofFn
 
 	t.Cleanup(func() {
@@ -33,12 +35,14 @@ func stubVerifyLoop(t *testing.T) {
 		verifyRunningImageHandleFn = origHandle
 		verifyRunningImagePathFn = origPath
 		verifyProviderVersionFn = origVersion
+		verifyProviderVersionReadOnlyFn = origReadOnly
 		verifySocketVersionFn = origSocket
 		verifyPidIsAliveFn = origAlive
 		verifyPruneBackupsFn = origPrune
 		verifySleepFn = origSleep
 		verifyRecordSuccessFn = origSuccess
 		verifyRecordDeclineFn = origDecline
+		verifyProcessStartedAfterFn = origStarted
 		verifyTakeoverProofFn = origProof
 	})
 
