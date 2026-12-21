@@ -278,6 +278,23 @@ func TestTopBlendGoldens(t *testing.T) {
 	}
 }
 
+// TestTopBlendSummaryCountsDegradedAsOnline checks the summary strip includes
+// degraded proxies in the online numerator while keeping connecting and dead
+// proxies in the total denominator.
+func TestTopBlendSummaryCountsDegradedAsOnline(t *testing.T) {
+	m, _ := newBlendTestModel(t, true)
+	m.selectPageID("overview")
+	b := tui.New(140, 40)
+	m.render(b)
+	out := b.String()
+	if !strings.Contains(out, "Online") || !strings.Contains(out, "60 / 60") {
+		t.Fatalf("summary strip missing Online 60 / 60:\n%s", out)
+	}
+	if strings.Contains(out, "58 / 60") {
+		t.Fatalf("summary strip still excludes degraded proxies from Online:\n%s", out)
+	}
+}
+
 func TestTopBlendV6MinimumCellAndThinStrip(t *testing.T) {
 	v4Style, v6Style, fallbackStyle, _ := blendPalette(mustTheme(t, "default"))
 	if v4Style.FG != tui.RGB(0x50, 0x8C, 0xEE) {
