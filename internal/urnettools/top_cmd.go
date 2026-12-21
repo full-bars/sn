@@ -33,11 +33,24 @@ func cmdTop(args []string) error {
 	// on a box with no provider. It is peeled off before the real parsers.
 	demo, args := stripDemoFlag(args)
 	showAll, args := stripAllFlag(args)
-	styleFlag, args, err := stripStyleFlag(args)
-	if err != nil {
-		return err
+	var styleFlag string
+	filteredArgs := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--style":
+			if i+1 >= len(args) {
+				return errors.New("--style needs a value, for example --style blend")
+			}
+			i++
+			styleFlag = args[i]
+		case strings.HasPrefix(a, "--style="):
+			styleFlag = strings.TrimPrefix(a, "--style=")
+		default:
+			filteredArgs = append(filteredArgs, a)
+		}
 	}
-	interval, copyOnQuit, plain, targetArgs, err := parseTopFlags(args)
+	interval, copyOnQuit, plain, targetArgs, err := parseTopFlags(filteredArgs)
 	if err != nil {
 		return err
 	}
