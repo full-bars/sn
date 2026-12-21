@@ -823,6 +823,9 @@ func TestCmdTopStyleFlagWinsOverSavedSettings(t *testing.T) {
 			})
 			dir := t.TempDir()
 			t.Setenv("HOME", dir)
+			t.Setenv("USERPROFILE", dir)
+			t.Setenv("APPDATA", filepath.Join(dir, ".config"))
+			t.Setenv("LOCALAPPDATA", filepath.Join(dir, ".config"))
 			t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
 			confDir := filepath.Join(dir, ".config", "urnet-tools")
 			if err := os.MkdirAll(confDir, 0o755); err != nil {
