@@ -340,16 +340,18 @@ type topModel struct {
 
 	// proxyCells is the decoded proxy_cells grid payload and when it was
 	// fetched. The Proxies panel draws it as a heatmap when tall enough.
-	proxyCells            []proxyCell
-	proxyCellsAt          time.Time
-	proxyGlow             map[int]proxyGlowSample
-	proxyFlashes          map[int]time.Time
-	proxyAfterglowSeconds int
-	proxyMotion           string
-	proxyHeatmapLinked    bool
-	proxyLinkedCurX       int
-	proxyLinkedCurY       int
-	proxyLinkedState      linkedMapsState
+	proxyCells                []proxyCell
+	proxyCellsAt              time.Time
+	proxyGlow                 map[int]proxyGlowSample
+	proxyFlashes              map[int]time.Time
+	proxyAfterglowSeconds     int
+	proxyMotion               string
+	proxyHeatmapLinked        bool
+	proxyLinkedCurX           int
+	proxyLinkedCurY           int
+	proxyLinkedState          linkedMapsState
+	proxyHeatmapView          heatmapView
+	proxyHeatmapProbeCoverage bool
 	// proxyHeatmapStyle picks the Proxies heatmap renderer; the zero value is
 	// Glow, the grid with the state legend.
 	proxyHeatmapStyle heatmapStyle
@@ -1379,12 +1381,15 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 				m.rt.gLast = time.Time{}
 			}
 		case 'h', 'H':
-			// The Proxies panel toggles between the health layer and the IPv6
-			// layer. The IPv6 layer reads the per-proxy verdicts from the
-			// detail map, so turning it on asks for a fetch.
-			m.proxyHeatmapIPv6 = !m.proxyHeatmapIPv6
-			if m.proxyHeatmapIPv6 {
-				m.proxyLayerFetch = true
+			if pageKeys {
+				// The Proxies panel toggles between the health layer and the IPv6
+				// layer. The IPv6 layer reads the per-proxy verdicts from the
+				// detail map, so turning it on asks for a fetch.
+				m.proxyHeatmapIPv6 = !m.proxyHeatmapIPv6
+				if m.proxyHeatmapIPv6 {
+					m.proxyHeatmapProbeCoverage = false
+					m.proxyLayerFetch = true
+				}
 			}
 		case 'x', 'X':
 			if pageKeys {
