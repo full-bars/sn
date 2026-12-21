@@ -1577,7 +1577,7 @@ var helpLines = []string{
 	"The page tabs need a 20 row terminal. Smaller screens keep the compact view.",
 	"Grid state: up green (UDP ok bright, unch mid, no UDP lime), dead slate.",
 	"Connecting/dropped blue, parked dim. Green brightness is throughput.",
-	"IPv6 layer (h): yes+UDP blue, unch mid blue, no UDP lime, no gray, unk navy.",
+	"IPv6 layer (h): yes+UDP leaf green, unch green, no UDP amber, no blue, unk slate.",
 	"A bright dot fades after recent traffic. proxy.afterglow_seconds sets the time.",
 	"One dot is one proxy. A cell has upper and lower dots.",
 	"Groups show the worst state. Hover or click for addresses.",

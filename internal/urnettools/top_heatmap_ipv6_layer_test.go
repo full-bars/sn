@@ -444,7 +444,7 @@ func TestHeatmapIPv6LayerDoesNotInventUDPFromTheIPv4Relay(t *testing.T) {
 
 	legend := tui.New(100, 1)
 	m.drawProxyIPv6Legend(legend, 0)
-	if text := legend.String(); strings.Contains(text, "(udp:") || !strings.Contains(text, "IPv6: 1 yes") {
+	if text := legend.String(); strings.Contains(text, "(udp:") || !strings.Contains(text, "1 yes") {
 		t.Fatalf("legend with no IPv6 UDP measurement = %q, want the yes count and no UDP split", text)
 	}
 
@@ -496,7 +496,7 @@ func TestHeatmapIPv6LayerFooterFillsTwoRowsOnTallPanel(t *testing.T) {
 	b := tui.New(70, minProxyIPv6FooterRows)
 	m.drawProxies(b)
 	text := b.String()
-	for _, want := range []string{"IPv6 UDP:", "1 ok", "1 unchecked", "0 no UDP", "h health layer"} {
+	for _, want := range []string{"IPv6 UDP:", "1 ok", "1 unchecked", "0 no UDP", "h health"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("IPv6 footer missing %q:\n%s", want, text)
 		}
