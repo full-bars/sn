@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"testing"
+	"time"
 )
 
 // A proxy configured with a user name and an empty password still offers
@@ -14,8 +15,18 @@ func TestProxyIPv6GreetOffersEmptyPasswordForUser(t *testing.T) {
 	client, server := net.Pipe()
 	defer client.Close()
 	defer server.Close()
+	// net.Pipe is synchronous, so bound both endpoints and close the server
+	// from its goroutine to make a protocol regression fail instead of hang.
+	deadline := time.Now().Add(5 * time.Second)
+	if err := client.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
 	done := make(chan error, 1)
 	go func() {
+		defer server.Close()
 		defer close(done)
 		greeting := make([]byte, 4)
 		if _, err := io.ReadFull(server, greeting); err != nil {
