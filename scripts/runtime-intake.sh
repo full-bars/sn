@@ -1,0 +1,615 @@
+#!/usr/bin/env bash
+# runtime-intake.sh - Detect new chain runtime authority documents on upstream
+# urfoundation/sn main, verify their SHA-256 against upstream's README table,
+# cherry-pick the runtime admission and authority commits onto an isolated
+# branch chore/runtime-<n>-intake, run sync-tripwire and tests, and open one
+# pull request per runtime for human review.
+#
+# Never commits to main, never pushes to main, never creates tags, and never
+# applies needs-fleet-deploy or security labels automatically.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TRIPWIRE_SCRIPT="${SCRIPT_DIR}/sync-tripwire.sh"
+
+REPO_DIR=""
+BASE_REF="origin/main"
+BASE_BRANCH="main"
+UPSTREAM_URL="https://github.com/urfoundation/sn.git"
+UPSTREAM_BRANCH="main"
+UPSTREAM_REF=""
+TARGET_RUNTIME=""
+DRY_RUN=0
+SKIP_TESTS=0
+TEST_CMD=""
+OUTPUT_DIR=""
+GH_BIN="${GH_BIN:-gh}"
+REMOTE_NAME="origin"
+
+usage() {
+  cat <<'EOF' >&2
+Usage: runtime-intake.sh [options]
+
+Options:
+  --repo-dir <dir>         Repository root (default: current git top-level)
+  --base-ref <ref>         Base git ref for the fork (default: origin/main)
+  --base-branch <name>     Base branch name for PRs (default: main)
+  --remote <name>          Git remote to push intake branches to (default: origin)
+  --upstream-url <url>     Upstream git URL to fetch (default: https://github.com/urfoundation/sn.git)
+  --upstream-branch <name> Upstream branch to fetch (default: main)
+  --upstream-ref <ref>     Use an existing git ref as upstream instead of fetching
+  --runtime <n>            Only process a single numeric runtime spec version
+  --dry-run                Verify, apply, test, and render PR body without pushing or opening PRs
+  --skip-tests             Skip running the Go/Python test suite
+  --test-cmd <cmd>         Custom shell command to run inside the intake worktree instead of default Go tests
+  --output-dir <dir>       Directory to write rendered PR bodies and summary JSON
+  --gh-bin <path>          Path to gh CLI binary (default: gh or $GH_BIN)
+  -h, --help               Show this help message
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --repo-dir)        REPO_DIR="$2"; shift 2 ;;
+    --base-ref)        BASE_REF="$2"; shift 2 ;;
+    --base-branch)     BASE_BRANCH="$2"; shift 2 ;;
+    --remote)          REMOTE_NAME="$2"; shift 2 ;;
+    --upstream-url)    UPSTREAM_URL="$2"; shift 2 ;;
+    --upstream-branch) UPSTREAM_BRANCH="$2"; shift 2 ;;
+    --upstream-ref)    UPSTREAM_REF="$2"; shift 2 ;;
+    --runtime)         TARGET_RUNTIME="$2"; shift 2 ;;
+    --dry-run)         DRY_RUN=1; shift ;;
+    --skip-tests)      SKIP_TESTS=1; shift ;;
+    --test-cmd)        TEST_CMD="$2"; shift 2 ;;
+    --output-dir)      OUTPUT_DIR="$2"; shift 2 ;;
+    --gh-bin)          GH_BIN="$2"; shift 2 ;;
+    -h|--help)         usage; exit 0 ;;
+    *)
+      echo "ERROR: unknown option: $1" >&2
+      usage
+      exit 2
+      ;;
+  esac
+done
+
+if [ -z "$REPO_DIR" ]; then
+  REPO_DIR="$(git rev-parse --show-toplevel)"
+fi
+REPO_DIR="$(cd "$REPO_DIR" && pwd)"
+
+if [ -n "$TARGET_RUNTIME" ] && ! [[ "$TARGET_RUNTIME" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: --runtime must be a positive integer, got '$TARGET_RUNTIME'" >&2
+  exit 2
+fi
+
+if [ ! -x "$TRIPWIRE_SCRIPT" ] && [ ! -f "$TRIPWIRE_SCRIPT" ]; then
+  echo "ERROR: sync-tripwire script not found at $TRIPWIRE_SCRIPT" >&2
+  exit 2
+fi
+
+if ! git -C "$REPO_DIR" rev-parse --verify "${BASE_REF}^{commit}" >/dev/null 2>&1; then
+  echo "ERROR: base ref '$BASE_REF' does not resolve to a commit in $REPO_DIR" >&2
+  exit 2
+fi
+
+if [ -n "$OUTPUT_DIR" ]; then
+  mkdir -p "$OUTPUT_DIR"
+fi
+
+# Track temporary worktrees so we always clean them up on exit.
+TEMP_WORKTREES=()
+TEMP_DIRS=()
+# shellcheck disable=SC2329
+cleanup() {
+  local wt d
+  for wt in "${TEMP_WORKTREES[@]:-}"; do
+    if [ -n "$wt" ] && [ -d "$wt" ]; then
+      git -C "$REPO_DIR" worktree remove --force "$wt" >/dev/null 2>&1 || rm -rf "$wt"
+    fi
+  done
+  for d in "${TEMP_DIRS[@]:-}"; do
+    if [ -n "$d" ] && [ -d "$d" ]; then
+      rm -rf "$d"
+    fi
+  done
+}
+trap cleanup EXIT
+
+# Step 1: Resolve upstream ref (fetch unless --upstream-ref was supplied).
+if [ -z "$UPSTREAM_REF" ]; then
+  UPSTREAM_REF="refs/runtime-intake/upstream"
+  echo "Fetching ${UPSTREAM_URL} (${UPSTREAM_BRANCH}) -> ${UPSTREAM_REF}"
+  git -C "$REPO_DIR" fetch --no-tags "$UPSTREAM_URL" "${UPSTREAM_BRANCH}:${UPSTREAM_REF}"
+fi
+
+if ! git -C "$REPO_DIR" rev-parse --verify "${UPSTREAM_REF}^{commit}" >/dev/null 2>&1; then
+  echo "ERROR: upstream ref '$UPSTREAM_REF' does not resolve to a commit" >&2
+  exit 2
+fi
+
+UPSTREAM_HEAD="$(git -C "$REPO_DIR" rev-parse "$UPSTREAM_REF")"
+UPSTREAM_HEAD_SHORT="$(git -C "$REPO_DIR" rev-parse --short=10 "$UPSTREAM_REF")"
+BASE_HEAD="$(git -C "$REPO_DIR" rev-parse "$BASE_REF")"
+echo "Base ref:     ${BASE_REF} (${BASE_HEAD})"
+echo "Upstream ref: ${UPSTREAM_REF} (${UPSTREAM_HEAD})"
+
+# Step 2: Detect runtime-*.json present in upstream and absent from fork base.
+list_runtimes() {
+  local ref="$1"
+  git -C "$REPO_DIR" ls-tree --name-only "$ref" mainnet/fleet-runtime-authority/ 2>/dev/null \
+    | sed -nE 's|^mainnet/fleet-runtime-authority/runtime-([0-9]+)\.json$|\1|p' \
+    | sort -n -u
+}
+
+mapfile -t UPSTREAM_RUNTIMES < <(list_runtimes "$UPSTREAM_REF")
+mapfile -t BASE_RUNTIMES < <(list_runtimes "$BASE_REF")
+
+MISSING_RUNTIMES=()
+for rt in "${UPSTREAM_RUNTIMES[@]}"; do
+  [ -n "$rt" ] || continue
+  found=0
+  for base_rt in "${BASE_RUNTIMES[@]}"; do
+    if [ "$rt" = "$base_rt" ]; then
+      found=1
+      break
+    fi
+  done
+  if [ "$found" -eq 0 ]; then
+    MISSING_RUNTIMES+=("$rt")
+  fi
+done
+
+if [ -n "$TARGET_RUNTIME" ]; then
+  in_base=0
+  for base_rt in "${BASE_RUNTIMES[@]}"; do
+    if [ "$base_rt" = "$TARGET_RUNTIME" ]; then
+      in_base=1
+      break
+    fi
+  done
+  if [ "$in_base" -eq 1 ]; then
+    echo "Runtime ${TARGET_RUNTIME} is already present in ${BASE_REF}. Nothing to do."
+    exit 0
+  fi
+  in_upstream=0
+  for up_rt in "${UPSTREAM_RUNTIMES[@]}"; do
+    if [ "$up_rt" = "$TARGET_RUNTIME" ]; then
+      in_upstream=1
+      break
+    fi
+  done
+  if [ "$in_upstream" -eq 0 ]; then
+    echo "ERROR: runtime ${TARGET_RUNTIME} not found in upstream ${UPSTREAM_REF}" >&2
+    exit 1
+  fi
+  MISSING_RUNTIMES=("$TARGET_RUNTIME")
+fi
+
+if [ "${#MISSING_RUNTIMES[@]}" -eq 0 ]; then
+  echo "No new chain runtimes found."
+  exit 0
+fi
+
+echo "Missing runtimes detected: ${MISSING_RUNTIMES[*]}"
+
+# Helper: verify document SHA-256 against upstream README table and JSON fields.
+# Outputs "<doc_sha256> <review_sha256>" on stdout, or exits non-zero with error on stderr.
+verify_runtime_doc() {
+  local rt="$1"
+  local doc_path="mainnet/fleet-runtime-authority/runtime-${rt}.json"
+  local readme_path="mainnet/fleet-runtime-authority/README.md"
+
+  local tmp_verify
+  tmp_verify="$(mktemp -d)"
+  TEMP_DIRS+=("$tmp_verify")
+
+  git -C "$REPO_DIR" show "${UPSTREAM_REF}:${doc_path}" > "${tmp_verify}/doc.json"
+  git -C "$REPO_DIR" show "${UPSTREAM_REF}:${readme_path}" > "${tmp_verify}/README.md"
+
+  python3 -I - "$rt" "${tmp_verify}/doc.json" "${tmp_verify}/README.md" <<'PY'
+import hashlib
+import hmac
+import json
+import re
+import sys
+
+rt = sys.argv[1]
+doc_file = sys.argv[2]
+readme_file = sys.argv[3]
+doc_name = f"runtime-{rt}.json"
+
+with open(doc_file, "rb") as f:
+    raw = f.read()
+
+actual_sha = hashlib.sha256(raw).hexdigest().lower()
+
+with open(readme_file, "r", encoding="utf-8") as f:
+    readme = f.read()
+
+matches = []
+for line in readme.splitlines():
+    stripped = line.strip()
+    if not stripped.startswith("|") or not stripped.endswith("|"):
+        continue
+    cols = [c.strip() for c in stripped.strip("|").split("|")]
+    if len(cols) < 3:
+        continue
+    doc_col = cols[1]
+    sha_col = cols[2]
+    # Match markdown link [`runtime-<n>.json`](runtime-<n>.json) or exact filename token.
+    if re.search(rf"(?<![A-Za-z0-9_-]){re.escape(doc_name)}(?![A-Za-z0-9_-])", doc_col):
+        sha_clean = sha_col.strip("`").strip().lower()
+        matches.append(sha_clean)
+
+if len(matches) == 0:
+    print(f"ERROR: no Published table row found for {doc_name} in upstream README.md", file=sys.stderr)
+    sys.exit(1)
+
+unique_matches = sorted(set(matches))
+if len(unique_matches) > 1:
+    print(f"ERROR: conflicting SHA-256 rows for {doc_name} in upstream README.md: {unique_matches}", file=sys.stderr)
+    sys.exit(1)
+
+expected_sha = unique_matches[0]
+if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+    print(f"ERROR: upstream README.md SHA-256 for {doc_name} is not a 64-char hex digest: {expected_sha!r}", file=sys.stderr)
+    sys.exit(1)
+
+if not hmac.compare_digest(actual_sha, expected_sha):
+    print(
+        f"ERROR: SHA-256 mismatch for {doc_name}: actual={actual_sha} expected_readme={expected_sha}",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+try:
+    doc = json.loads(raw.decode("utf-8"))
+except Exception as exc:
+    print(f"ERROR: {doc_name} is not valid JSON: {exc}", file=sys.stderr)
+    sys.exit(1)
+
+spec_ver = doc.get("runtime_version", {}).get("specVersion")
+if spec_ver != int(rt):
+    print(f"ERROR: {doc_name} specVersion={spec_ver!r} does not match filename runtime {rt}", file=sys.stderr)
+    sys.exit(1)
+
+review_sha = str(doc.get("runtime_review_sha256", "")).strip().lower()
+if not re.fullmatch(r"[0-9a-f]{64}", review_sha):
+    print(f"ERROR: {doc_name} runtime_review_sha256 is not a finalized 64-char hex digest: {review_sha!r}", file=sys.stderr)
+    sys.exit(1)
+
+print(f"{actual_sha} {review_sha}")
+PY
+}
+
+# Helper: select upstream non-merge commits that add runtime <rt> admission and authority files.
+select_runtime_commits() {
+  local rt="$1"
+  python3 -I - "$REPO_DIR" "$BASE_REF" "$UPSTREAM_REF" "$rt" <<'PY'
+import re
+import subprocess
+import sys
+
+repo_dir, base_ref, upstream_ref, rt = sys.argv[1:5]
+
+forbidden_commits = ("f1f7ed05c6", "e3cfcb0abb", "39aecf4f86", "8126b3cf4d")
+forbidden_paths = {
+    "go.mod",
+    "go.sum",
+    "miner/run.go",
+    "miner/direct_slot.go",
+    "miner/extender_standing.go",
+    "miner/provider_close_launch.go",
+}
+
+def is_allowed_path(path: str) -> bool:
+    if path in forbidden_paths:
+        return False
+    if path.startswith("crv4/"):
+        return True
+    if path.startswith("mainnet/fleet-runtime-authority/"):
+        return True
+    if path == "miner/FLEET-MAINNET-RUNTIME.md":
+        return True
+    if path.startswith("validator/production_runtime_successor"):
+        return True
+    if path == "validator/runtime_successor_storage_test.go":
+        return True
+    return False
+
+path_rt_re = re.compile(rf"(?:runtime-?{re.escape(rt)}|successor{re.escape(rt)})(?![0-9])")
+msg_rt_re = re.compile(rf"(?i)\bruntime[- ]?{re.escape(rt)}\b")
+
+rev_list = subprocess.check_output(
+    ["git", "-C", repo_dir, "rev-list", "--no-merges", "--reverse", f"{base_ref}..{upstream_ref}"],
+    text=True,
+).splitlines()
+
+selected = []
+for sha in rev_list:
+    sha = sha.strip()
+    if not sha:
+        continue
+    if any(sha.startswith(fc) for fc in forbidden_commits):
+        continue
+
+    raw_status = subprocess.check_output(
+        ["git", "-C", repo_dir, "diff-tree", "--no-commit-id", "--name-status", "-r", sha],
+        text=True,
+    ).splitlines()
+    entries = []
+    for line in raw_status:
+        parts = line.split("\t")
+        if len(parts) >= 2:
+            status = parts[0].strip()
+            path = parts[-1].strip()
+            if path:
+                entries.append((status, path))
+    if not entries:
+        continue
+    if not all(is_allowed_path(path) for _, path in entries):
+        continue
+
+    subject = subprocess.check_output(
+        ["git", "-C", repo_dir, "show", "-s", "--format=%s", sha],
+        text=True,
+    ).strip()
+
+    doc_path = f"mainnet/fleet-runtime-authority/runtime-{rt}.json"
+    adds_rt_file = any(status.startswith("A") and path_rt_re.search(path) for status, path in entries)
+    touches_rt_doc = any(path == doc_path for _, path in entries)
+    if adds_rt_file or touches_rt_doc or msg_rt_re.search(subject):
+        selected.append(sha)
+
+for sha in selected:
+    print(sha)
+PY
+}
+
+# Helper: check whether an open PR already exists for the intake branch.
+pr_already_exists() {
+  local branch="$1"
+  if [ "$DRY_RUN" -eq 1 ] && [ -z "${GH_TOKEN:-}" ] && [ "$GH_BIN" = "gh" ]; then
+    # Offline dry-run without token or mock gh binary: cannot query GitHub API.
+    return 1
+  fi
+  if ! command -v "$GH_BIN" >/dev/null 2>&1; then
+    return 1
+  fi
+  local out
+  if ! out="$("$GH_BIN" pr list --head "$branch" --state open --json number,url 2>/dev/null)"; then
+    return 1
+  fi
+  python3 -I - "$out" <<'PY'
+import json
+import sys
+
+try:
+    data = json.loads(sys.argv[1])
+except Exception:
+    sys.exit(1)
+
+if isinstance(data, list) and len(data) > 0:
+    first = data[0]
+    print(f"PR #{first.get('number', '?')} ({first.get('url', '')})")
+    sys.exit(0)
+sys.exit(1)
+PY
+}
+
+# Helper: run default build and test suite inside a worktree.
+run_default_tests() {
+  local wt="$1"
+  (
+    cd "$wt"
+    export GOWORK=off
+    echo "Running: go build ./..."
+    go build ./...
+    echo "Running: go test -count=1 ./crv4/..."
+    go test -count=1 ./crv4/...
+    echo "Running: go test -count=1 ./validator -run 'TestProductionRuntimeSuccessor|TestRuntimeSuccessorStorage'"
+    go test -count=1 ./validator -run 'TestProductionRuntimeSuccessor|TestRuntimeSuccessorStorage'
+    echo "Running: go test -count=1 ./miner -run 'TestDirectSlot|TestProviderExtenderSlot|TestFleetMainnet|TestFleetRuntime'"
+    go test -count=1 ./miner -run 'TestDirectSlot|TestProviderExtenderSlot|TestFleetMainnet|TestFleetRuntime'
+    if [ -f mainnet/fleet-runtime-authority/check_test.py ]; then
+      echo "Running: python3 -I -m unittest mainnet/fleet-runtime-authority/check_test.py"
+      python3 -I -m unittest mainnet/fleet-runtime-authority/check_test.py
+    fi
+  )
+}
+
+failures=0
+processed=0
+skipped=0
+
+for rt in "${MISSING_RUNTIMES[@]}"; do
+  echo "============================================================"
+  echo "Processing runtime ${rt}"
+  branch="chore/runtime-${rt}-intake"
+
+  # Hard safety guard: never target main, master, or the base branch.
+  if [ "$branch" = "main" ] || [ "$branch" = "master" ] || [ "$branch" = "$BASE_BRANCH" ]; then
+    echo "ERROR: refusing to target protected branch '${branch}'" >&2
+    failures=$((failures + 1))
+    continue
+  fi
+
+  # Step 3a: Skip if an open PR already exists for this runtime.
+  if existing_pr="$(pr_already_exists "$branch")"; then
+    echo "Skipping runtime ${rt}: open pull request already exists (${existing_pr})."
+    skipped=$((skipped + 1))
+    continue
+  fi
+
+  # Step 3b: Verify SHA-256 of upstream runtime-<n>.json against upstream README.md.
+  if ! verify_out="$(verify_runtime_doc "$rt")"; then
+    echo "ERROR: authority document verification failed for runtime ${rt}; refusing." >&2
+    failures=$((failures + 1))
+    continue
+  fi
+  read -r doc_sha256 review_sha256 <<< "$verify_out"
+  echo "Verified runtime-${rt}.json SHA-256: ${doc_sha256}"
+  echo "Verified runtime_review_sha256:      ${review_sha256}"
+
+  # Step 3c: Select upstream commits for runtime <n>.
+  mapfile -t selected_commits < <(select_runtime_commits "$rt")
+  if [ "${#selected_commits[@]}" -eq 0 ]; then
+    echo "ERROR: no safe upstream commits found for runtime ${rt}; manual port required." >&2
+    failures=$((failures + 1))
+    continue
+  fi
+  echo "Selected ${#selected_commits[@]} upstream commit(s) for runtime ${rt}:"
+  for c in "${selected_commits[@]}"; do
+    echo "  - $(git -C "$REPO_DIR" show -s --format='%h %s' "$c")"
+  done
+
+  # Step 3d: Create an isolated temporary worktree from BASE_REF.
+  wt_dir="$(mktemp -d)"
+  rm -rf "$wt_dir"
+  TEMP_WORKTREES+=("$wt_dir")
+  git -C "$REPO_DIR" worktree add --detach "$wt_dir" "$BASE_REF" >/dev/null
+
+  # Apply selected commits with cherry-pick -x.
+  apply_ok=1
+  applied_lines=()
+  for c in "${selected_commits[@]}"; do
+    short_sha="$(git -C "$REPO_DIR" rev-parse --short=10 "$c")"
+    subject="$(git -C "$REPO_DIR" show -s --format='%s' "$c")"
+    if ! git -C "$wt_dir" cherry-pick -x "$c" >/dev/null 2>&1; then
+      echo "ERROR: cherry-pick conflict on commit ${short_sha} (${subject}); aborting runtime ${rt}." >&2
+      git -C "$wt_dir" cherry-pick --abort >/dev/null 2>&1 || true
+      apply_ok=0
+      break
+    fi
+    applied_lines+=("- \`${short_sha}\`: ${subject}")
+  done
+  if [ "$apply_ok" -ne 1 ]; then
+    failures=$((failures + 1))
+    continue
+  fi
+
+  # Verify go.mod and go.sum were not touched.
+  if [ -n "$(git -C "$wt_dir" diff --name-only "${BASE_REF}..HEAD" -- go.mod go.sum)" ]; then
+    echo "ERROR: runtime ${rt} intake modified go.mod or go.sum; refusing." >&2
+    failures=$((failures + 1))
+    continue
+  fi
+
+  # Verify the resulting runtime-<n>.json in the worktree still matches the verified SHA-256.
+  doc_wt_path="${wt_dir}/mainnet/fleet-runtime-authority/runtime-${rt}.json"
+  if [ ! -f "$doc_wt_path" ]; then
+    echo "ERROR: ${doc_wt_path} missing after applying commits for runtime ${rt}; refusing." >&2
+    failures=$((failures + 1))
+    continue
+  fi
+  wt_sha256="$(sha256sum "$doc_wt_path" | awk '{print $1}')"
+  if [ "$wt_sha256" != "$doc_sha256" ]; then
+    echo "ERROR: worktree runtime-${rt}.json SHA-256 (${wt_sha256}) != verified upstream SHA-256 (${doc_sha256}); refusing." >&2
+    failures=$((failures + 1))
+    continue
+  fi
+
+  # Step 3e: Run sync-tripwire.sh on the worktree HEAD.
+  if ! bash "$TRIPWIRE_SCRIPT" "$wt_dir" HEAD --base "$BASE_REF"; then
+    echo "ERROR: sync-tripwire failed for runtime ${rt}; refusing." >&2
+    failures=$((failures + 1))
+    continue
+  fi
+
+  # Step 3f: Run build and tests.
+  tests_summary="skipped (--skip-tests)"
+  if [ "$SKIP_TESTS" -eq 0 ]; then
+    if [ -n "$TEST_CMD" ]; then
+      echo "Running custom test command: ${TEST_CMD}"
+      if ! (cd "$wt_dir" && bash -c "$TEST_CMD"); then
+        echo "ERROR: tests failed for runtime ${rt}; refusing." >&2
+        failures=$((failures + 1))
+        continue
+      fi
+      tests_summary="passed (custom command: \`${TEST_CMD}\`)"
+    else
+      if ! run_default_tests "$wt_dir"; then
+        echo "ERROR: default Go/Python test suite failed for runtime ${rt}; refusing." >&2
+        failures=$((failures + 1))
+        continue
+      fi
+      tests_summary="passed (\`go build ./...\`, \`go test -count=1 ./crv4/...\`, validator successor tests, miner direct-slot/extender/fleet-runtime tests, authority \`check_test.py\`)"
+    fi
+  fi
+
+  # Step 3g: Render plain-English PR body (no em dashes, no upstream auto-links).
+  pr_body_dir="$(mktemp -d)"
+  TEMP_DIRS+=("$pr_body_dir")
+  pr_body_file="${pr_body_dir}/pr-body-runtime-${rt}.md"
+
+  {
+    echo "## Summary"
+    echo ""
+    echo "Proposed intake for chain runtime \`${rt}\` from upstream \`urfoundation/sn\` \`main\`."
+    echo ""
+    echo "No chain runtime is adopted automatically. An authority document is a reviewed sign-off, so this pull request only proposes the change. A person must review the diff, verify the authority document digest against independent sources, and merge this pull request."
+    echo ""
+    echo "## Verification"
+    echo ""
+    echo "- Authority document: \`mainnet/fleet-runtime-authority/runtime-${rt}.json\`"
+    echo "- Verified document SHA-256 (matched upstream README table): \`${doc_sha256}\`"
+    echo "- Review SHA-256 inside document: \`${review_sha256}\`"
+    echo "- Upstream head SHA: \`${UPSTREAM_HEAD}\` (short \`${UPSTREAM_HEAD_SHORT}\`)"
+    echo "- Sync tripwire (\`scripts/sync-tripwire.sh\`): PASS"
+    echo "- Tests: ${tests_summary}"
+    echo ""
+    echo "## Upstream Commits Applied"
+    echo ""
+    for line in "${applied_lines[@]}"; do
+      echo "$line"
+    done
+    echo ""
+    echo "## Labels and Review Notes"
+    echo ""
+    echo "- \`needs-fleet-deploy\` and \`security\` are not applied automatically. Apply them by hand after review if operators need to update their fleet."
+    echo "- This workflow never commits or pushes to \`main\` and never creates tags."
+    echo ""
+    echo "## Follow-up for Provider Repos"
+    echo ""
+    echo "After this pull request merges into \`full-bars/sn\` \`main\`, open a pin-bump pull request in \`urnetwork-3.23-fix\`, \`full-bars/meso-miner\`, and \`urfoundation/meso-miner\` to update \`github.com/urfoundation/sn\` (keeping the required \`replace\` set from \`sn/go.mod\` and never introducing a local \`../quic-go\` replacement)."
+  } > "$pr_body_file"
+
+  if [ -n "$OUTPUT_DIR" ]; then
+    cp "$pr_body_file" "${OUTPUT_DIR}/pr-body-runtime-${rt}.md"
+  fi
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "DRY-RUN: would push branch '${branch}' to '${REMOTE_NAME}' and open PR against '${BASE_BRANCH}'."
+    echo "--- Rendered PR Body (${branch}) ---"
+    cat "$pr_body_file"
+    echo "--- End PR Body ---"
+    processed=$((processed + 1))
+    continue
+  fi
+
+  # Step 3h: Push branch and open ONE PR (never push to main, never tag, no auto labels).
+  echo "Pushing branch ${branch} to ${REMOTE_NAME}..."
+  if git -C "$wt_dir" ls-remote --exit-code --heads "$REMOTE_NAME" "$branch" >/dev/null 2>&1; then
+    old_remote_sha="$(git -C "$wt_dir" ls-remote --heads "$REMOTE_NAME" "$branch" | awk '{print $1}')"
+    git -C "$wt_dir" push --force-with-lease="refs/heads/${branch}:${old_remote_sha}" "$REMOTE_NAME" "HEAD:refs/heads/${branch}"
+  else
+    git -C "$wt_dir" push "$REMOTE_NAME" "HEAD:refs/heads/${branch}"
+  fi
+
+  echo "Opening pull request for runtime ${rt}..."
+  "$GH_BIN" pr create \
+    --base "$BASE_BRANCH" \
+    --head "$branch" \
+    --title "chore(runtime): intake runtime ${rt} admission and fleet authority" \
+    --body-file "$pr_body_file"
+
+  processed=$((processed + 1))
+done
+
+echo "============================================================"
+echo "Runtime intake finished: processed=${processed} skipped=${skipped} failures=${failures}"
+if [ "$failures" -gt 0 ]; then
+  exit 1
+fi
+exit 0

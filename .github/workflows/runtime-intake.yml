@@ -1,0 +1,75 @@
+name: Runtime Intake Proposal
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Run verification and tests without pushing branches or opening PRs'
+        required: false
+        type: boolean
+        default: false
+      runtime:
+        description: 'Optional numeric runtime spec version (leave blank for all missing runtimes)'
+        required: false
+        type: string
+        default: ''
+
+concurrency:
+  group: runtime-intake
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  intake:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Run runtime intake
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_RUNTIME: ${{ inputs.runtime }}
+        run: |
+          set -euo pipefail
+          out_dir="$(mktemp -d)"
+          args=(
+            --base-ref origin/main
+            --base-branch main
+            --upstream-url https://github.com/urfoundation/sn.git
+            --upstream-branch main
+            --output-dir "$out_dir"
+          )
+          if [ "${INPUT_DRY_RUN:-false}" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          if [ -n "${INPUT_RUNTIME:-}" ]; then
+            args+=(--runtime "$INPUT_RUNTIME")
+          fi
+          bash scripts/runtime-intake.sh "${args[@]}"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            for body in "$out_dir"/pr-body-runtime-*.md; do
+              [ -f "$body" ] || continue
+              cat "$body" >> "$GITHUB_STEP_SUMMARY"
+              printf '\n---\n\n' >> "$GITHUB_STEP_SUMMARY"
+            done
+          fi
