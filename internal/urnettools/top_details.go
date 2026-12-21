@@ -215,6 +215,8 @@ func extenderPopupRows(r ExtenderReading, maxRows int) []extenderPopupRow {
 				} else {
 					value = "DOWN: " + text
 				}
+			} else if port.Error != "" {
+				value = "DOWN: " + port.Error
 			}
 		}
 		rows = append(rows, extenderPopupRow{port.Name, value, level})

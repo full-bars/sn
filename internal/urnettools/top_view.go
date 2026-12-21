@@ -1494,6 +1494,9 @@ func (m *topModel) extenderLinesFor(maxRows int) []extenderLine {
 						value = "DOWN: " + text
 						style = th.Warn
 					}
+				} else if port.Error != "" {
+					value = "DOWN: " + port.Error
+					style = th.Warn
 				}
 			}
 			lines = append(lines, extenderLine{"dns 53", value, style})
