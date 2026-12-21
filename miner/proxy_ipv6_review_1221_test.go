@@ -809,6 +809,12 @@ func TestOption1Stage1MixedTargetSucceeds(t *testing.T) {
 func TestOption1Stage2CachedTCPExitReuseAndExpiry(t *testing.T) {
 	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
 	t0 := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	// Pin the stage clock so the recorded exit time is exactly the passed
+	// sweep time and the 6 hour boundary is deterministic.
+	oldStageNow := proxyIPv6StageNow
+	clock := time.Now()
+	proxyIPv6StageNow = func() time.Time { return clock }
+	t.Cleanup(func() { proxyIPv6StageNow = oldStageNow })
 
 	var tcpCalls atomic.Int32
 	tcpAnswer := "2001:db8::1"
@@ -856,6 +862,33 @@ func TestOption1Stage2CachedTCPExitReuseAndExpiry(t *testing.T) {
 	r5, ok := runProxyIPv6Stage(context.Background(), settings, r4, t0.Add(proxyTCPExitMaxAge+time.Hour), dials)
 	if !ok || tcpCalls.Load() != 3 || r5.TCPExit != "2001:db8::9" || r5.UDP != "yes" {
 		t.Fatalf("run 5 (rotated exit): %+v, calls=%d, want 3 and yes", r5, tcpCalls.Load())
+	}
+}
+
+// A fresh Stage 2 TCP exit lookup is recorded at the decision clock, not the
+// earlier sweep stamp: a long Stage 2 lookup must not age the exit early and
+// turn STUN silence into unknown.
+func TestIPv6ReviewFreshTCPExitRecordsLookupTime(t *testing.T) {
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	t0 := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	oldStageNow := proxyIPv6StageNow
+	clock := time.Now()
+	proxyIPv6StageNow = func() time.Time { return clock }
+	t.Cleanup(func() { proxyIPv6StageNow = oldStageNow })
+	dials := proxyIPv6Dials{
+		connect: func(context.Context, *connect.ProxySettings, string) (byte, error) { return 0x00, nil },
+		tcpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+			clock = clock.Add(4 * time.Second)
+			return "2001:db8::1", nil
+		},
+		udpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+			clock = clock.Add(proxyTCPExitMaxAge - 2*time.Second)
+			return "", proxyIPv6UDPNoError{error: errors.New("stun timeout")}
+		},
+	}
+	res, ok := runProxyIPv6Stage(context.Background(), settings, proxyIPv6Result{}, t0, dials)
+	if !ok || res.Status != proxyIPv6Yes || res.UDP != "no" {
+		t.Fatalf("got %+v, %v; want yes/no: the fresh TCP exit was still under six hours old at the decision", res, ok)
 	}
 }
 
