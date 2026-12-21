@@ -10,7 +10,17 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 **Fork Based On**: urfoundation/sn (connect v2026: H3/QUIC transport + IPv6 dual-stack)
 **Repository**: github.com/full-bars/sn
 **Binary Versioning**: `v<YYYY.M.D>-<build>-sn` for current fork releases; earlier releases used `-meso`.
-**Latest published release**: v2026.12.11-1122121040-sn (see [releases/v2026.12.11-1122121040-sn.md](releases/v2026.12.11-1122121040-sn.md))
+**Latest published release**: v2026.12.21-1130309720-sn (see [releases/v2026.12.21-1130309720-sn.md](releases/v2026.12.21-1130309720-sn.md))
+
+---
+
+## `provider` command on PATH on Linux, macOS, and Windows
+
+**Purpose**: Docs and release tarballs call the binary `provider`, while installer setups exposed only `urnetwork` on PATH.
+
+**Files changed**: `scripts/Provider_Install_Linux.sh`, `scripts/Provider_Install_Mac.sh`, `scripts/Provider_Install_Win32.ps1`, `scripts/Provider_Uninstall_Win32.ps1`, `internal/urnettools/tool_path_unix.go`, `scripts/test_provider_link_mac.sh`, `scripts/test_provider_install.sh`, `scripts/test_uninstall_windows_guard.py`.
+
+**Behavior**: The Linux, macOS, and Windows installers expose `provider` on PATH alongside `urnetwork` (a symlink on Linux and macOS, a `provider.cmd` shim on Windows) without replacing any existing real `provider` file, and uninstall removes only links or shims owned by the install. FreeBSD and OpenBSD remain pending in `sn`.
 
 ---
 

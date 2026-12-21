@@ -25,7 +25,7 @@ curl -fSsL https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/script
 
 ### 🔑 Post-Install Authentication
 
-After installation, source your terminal profile so the new commands are available in the terminal you installed from (new terminals, `ssh host urnet-tools ...`, cron and root find them without this step: the installer links `urnet-tools` and `urnetwork` into `~/.local/bin` and `/usr/local/bin` and writes the PATH block to `~/.bashrc`, `~/.profile` and `~/.zshenv`), and authenticate the provider. Then you can load your proxy list:
+After installation, source your terminal profile so the new commands are available in the terminal you installed from (new terminals, `ssh host urnet-tools ...`, cron and root find them without this step: the installer links `urnet-tools`, `urnetwork` and `provider` (unless a real `provider` file already exists) into `~/.local/bin` and `/usr/local/bin` and writes the PATH block to `~/.bashrc`, `~/.profile` and `~/.zshenv`), and authenticate the provider. The Linux, macOS, and Windows installers expose `provider` on PATH alongside `urnetwork` so `provider <subcmd>` works after install without renaming the binary. Then you can load your proxy list:
 
 A direct unattended `provide` on a new state directory needs `--allow-client-registration` or an allowing `ALLOW_CLIENT_REGISTRATION` value such as `Y` or `auto`. With the variable unset or empty, a direct `provide` refuses registration. Docker instead defaults the variable to `auto`, which permits unattended registration, including when an identity is missing. Stop and restore the original state directory rather than registering a replacement. Interactive `provider start` asks before a first registration. The supplied systemd provider unit passes the flag; other service wrappers can differ.
 
@@ -79,6 +79,7 @@ rm -rf ~/.urnetwork
 | Component | Location |
 |-----------|----------|
 | Provider binary | `~/.local/share/urnetwork-provider/bin/urnetwork` |
+| Provider command alias | `~/.local/share/urnetwork-provider/bin/provider` (relative symlink to `urnetwork`, unless a real `provider` file already exists) |
 | launchd plist | `~/Library/LaunchAgents/com.urnetwork.provider.plist` |
 | Logs | `~/Library/Logs/com.urnetwork.provider/stdout.log` + `stderr.log` |
 | State directory | `~/.urnetwork/` (same as Linux) |
@@ -204,6 +205,7 @@ irm https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/scripts/Provi
 | Component | Location |
 |-----------|----------|
 | Provider binary | `%LOCALAPPDATA%\urnetwork\provider\urnetwork.exe` |
+| Provider command shim | `%LOCALAPPDATA%\urnetwork\provider\provider.cmd` (runs `urnetwork.exe`, unless a foreign `provider.exe` or `provider.cmd` already exists) |
 | Management tool | `urnet-tools` (Go binary) |
 | State directory | `%USERPROFILE%\.urnetwork\` |
 | Startup (optional) | Task Scheduler logon task `urnetwork-autostart` |
