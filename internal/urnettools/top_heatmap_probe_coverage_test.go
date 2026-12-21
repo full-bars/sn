@@ -846,11 +846,11 @@ func TestDemoModeSupportsProbeCoverage(t *testing.T) {
 	for _, want := range []string{
 		"Proxies [Probe coverage]",
 		"IPv6 decided",
-		"20 / 60  33.33%",
+		"1,380 / 4,127  33.44%",
 		"UDP decided",
-		"56 / 60  93.33%",
+		"3,855 / 4,127  93.41%",
 		"UDP over IPv6 decided",
-		"4 / 12  33.33%",
+		"276 / 828  33.33%",
 		"map: health",
 	} {
 		if !strings.Contains(got, want) {
@@ -930,6 +930,55 @@ func TestDemoDetailClientCountsMatchGrid(t *testing.T) {
 		if detail[i].Clients != 0 {
 			t.Errorf("demo connecting/dead index %d detail clients = %d, want 0", i, detail[i].Clients)
 		}
+	}
+	if len(cells) != demoProxyCellCount {
+		t.Fatalf("demo cells len=%d, want the full %d-cell pool", len(cells), demoProxyCellCount)
+	}
+	for _, c := range cells {
+		if c.state == ProxyCellConnecting || c.state == ProxyCellDead {
+			if detail[c.index].Clients != 0 {
+				t.Errorf("demo connecting/dead index %d detail clients = %d, want 0", c.index, detail[c.index].Clients)
+			}
+		}
+	}
+}
+
+// The demo grid fetch keeps the large synthetic pool and the snapshot counts
+// and details are derived from that same pool.
+func TestDemoProxyPoolStaysLargeAndConsistent(t *testing.T) {
+	src := newDemoTopSource(func() time.Time { return topBase })
+	gridSrc, ok := src.(topProxyGridSource)
+	if !ok {
+		t.Fatalf("demoTopSource must implement topProxyGridSource")
+	}
+	snap, err := src.Fetch(demoProvider())
+	if err != nil {
+		t.Fatalf("demo Fetch: %v", err)
+	}
+	cells, err := gridSrc.FetchProxyCells(demoProvider())
+	if err != nil {
+		t.Fatalf("demo FetchProxyCells: %v", err)
+	}
+	detail, err := gridSrc.FetchProxyCellDetail(demoProvider())
+	if err != nil {
+		t.Fatalf("demo FetchProxyCellDetail: %v", err)
+	}
+	if len(cells) != demoProxyCellCount || len(detail) != len(cells) {
+		t.Fatalf("demo pool sizes cells=%d detail=%d, want %d each", len(cells), len(detail), demoProxyCellCount)
+	}
+	want := demoProxyCounts(cells)
+	if snap.Proxies.Up != want.Up || snap.Proxies.Degraded != want.Degraded ||
+		snap.Proxies.Connecting != want.Connecting || snap.Proxies.Dead != want.Dead ||
+		snap.Proxies.Parked != want.Parked {
+		t.Fatalf("demo snapshot proxies = %+v, want counts from the same pool %+v", snap.Proxies, want)
+	}
+	m := newTestModel(tui.DefaultTheme(), []Provider{demoProvider()}, &fakeClock{t: topBase})
+	m.apply(0, snap, nil)
+	m.applyProxyCells(0, cells, nil)
+	m.applyProxyCellDetail(0, detail, nil)
+	got := m.probeCoverageTotals()
+	if got.total != len(cells)-1 || got.online != want.Up+want.Degraded {
+		t.Fatalf("demo coverage totals = %+v, want %d proxies and %d online", got, len(cells)-1, want.Up+want.Degraded)
 	}
 }
 
