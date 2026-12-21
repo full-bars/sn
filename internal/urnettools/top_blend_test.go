@@ -543,6 +543,34 @@ func TestTopBlendPopupsContainAllFields(t *testing.T) {
 	}
 }
 
+// The help overlay must not direct blend-style users to press S for a scan,
+// because S opens Resources there and lowercase s runs the scan.
+func TestTopHelpIsStyleAwareForScanAndResources(t *testing.T) {
+	clock := &fakeClock{t: topBase}
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+	m.apply(0, blendTestSnapshot(true), nil)
+
+	split := strings.Join(m.helpText(), "\n")
+	if !strings.Contains(split, "S                start a UDP and IPv6 capability scan on the selected provider") {
+		t.Fatalf("split help lost the S scan binding:\n%s", split)
+	}
+	if strings.Contains(split, "open the Resources popup") {
+		t.Fatalf("split help offered S for Resources:\n%s", split)
+	}
+
+	m.viewStyle = topStyleBlend
+	blend := strings.Join(m.helpText(), "\n")
+	if !strings.Contains(blend, "S                open the Resources popup") {
+		t.Fatalf("blend help lost the S Resources binding:\n%s", blend)
+	}
+	if !strings.Contains(blend, "s starts a capability scan") {
+		t.Fatalf("blend help did not name the available scan key:\n%s", blend)
+	}
+	if strings.Contains(blend, "S                start a UDP and IPv6 capability scan") {
+		t.Fatalf("blend help still says S starts a scan:\n%s", blend)
+	}
+}
+
 func TestTopBlendKeyHandlingAndPersistence(t *testing.T) {
 	clock := &fakeClock{t: topBase}
 	m := newTestModel(mustTheme(t, "default"), topProviders(1), clock)

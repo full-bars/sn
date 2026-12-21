@@ -1663,15 +1663,17 @@ var helpLines = []string{
 }
 
 // helpText is the key reference the ? overlay shows, less the copy line when
-// this run has no clipboard to copy to.
+// this run has no clipboard to copy to. In blend style S opens the Resources
+// popup, so the scan moves to lowercase s there.
 func (m *topModel) helpText() []string {
-	if m.clip != nil {
-		return helpLines
-	}
+	blend := m.isBlendStyle()
 	out := make([]string, 0, len(helpLines))
 	for _, l := range helpLines {
-		if strings.HasPrefix(l, "c ") {
+		if m.clip == nil && strings.HasPrefix(l, "c ") {
 			continue
+		}
+		if blend && strings.HasPrefix(l, "S ") {
+			l = "S                open the Resources popup; s starts a capability scan off the IPv4/IPv6 page"
 		}
 		out = append(out, l)
 	}
