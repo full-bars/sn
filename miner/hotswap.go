@@ -32,6 +32,8 @@ package miner
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -126,6 +128,45 @@ var (
 	activeHotSwapControlSocketMu sync.RWMutex
 	activeHotSwapControlSocket   *hotSwapControlSocketOwner
 )
+
+// processInstanceID identifies this process image. It is generated once
+// per image at startup, so a HotSwap successor — spawned candidate or
+// Docker in-place execve — always carries a different instance than the
+// parent it replaced, even when execve preserves the PID. Update
+// verification compares it across the trigger to confirm a takeover
+// without peer credentials or PID/start-time landmarks.
+var processInstanceID = newProcessInstanceID()
+
+func newProcessInstanceID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// crypto/rand failure is vanishingly rare; pid+time keeps the
+		// instance unique per image anyway.
+		return fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// hotSwapTakeoverAtUnixNano is when this process completed a HotSwap
+// takeover and bound its own control socket as the successor. Zero
+// means this process booted normally and never took over.
+var hotSwapTakeoverAtUnixNano atomic.Int64
+
+// markHotSwapTakeover stamps takeover completion. A spawned candidate
+// calls it right after binding its control socket post-ACK; a Docker
+// execve successor calls it at its startup bind.
+func markHotSwapTakeover() {
+	hotSwapTakeoverAtUnixNano.Store(time.Now().UnixNano())
+}
+
+// hotSwapTakeover returns the stamped takeover completion time, if any.
+func hotSwapTakeover() (bool, time.Time) {
+	ns := hotSwapTakeoverAtUnixNano.Load()
+	if ns == 0 {
+		return false, time.Time{}
+	}
+	return true, time.Unix(0, ns).UTC()
+}
 
 func setActiveHotSwapControlSocket(owner *hotSwapControlSocketOwner) {
 	activeHotSwapControlSocketMu.Lock()
@@ -1583,6 +1624,11 @@ func (self providerRunSettings) hotSwapTakeoverCandidate(ctx context.Context, ca
 		// Do not carry the parent's socket closer into the hotswap commit
 		// point: this process never bound that socket.
 		setQuiesceHook(nil)
+	} else {
+		// Takeover is complete and this process owns the socket: stamp
+		// it so the version reply proves the handoff to update
+		// verification.
+		markHotSwapTakeover()
 	}
 	startHotSwapSignalListener(ctx, cancel, self.opts)
 	setHotSwapTrigger(func() error {

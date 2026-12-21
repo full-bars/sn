@@ -1440,7 +1440,7 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 					m.proxyLayerFetch = true
 				}
 			}
-		case 'x', 'X':
+		case 'x':
 			if pageKeys {
 				m.proxyHeatmapLinked = !m.proxyHeatmapLinked
 				if m.proxyHeatmapLinked {

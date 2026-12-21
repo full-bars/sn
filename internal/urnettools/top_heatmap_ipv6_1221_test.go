@@ -12,63 +12,6 @@ import (
 	"github.com/urfoundation/sn/internal/tui"
 )
 
-func bufferToANSI(b *tui.Buffer) string {
-	var sb strings.Builder
-	for y := 0; y < b.Height(); y++ {
-		var last tui.Style
-		styled := false
-		for x := 0; x < b.Width(); x++ {
-			c := b.Cell(x, y)
-			r := c.Rune
-			if r == 0 {
-				r = ' '
-			}
-			if !styled || c.Style != last {
-				sb.WriteString("\x1b[0m")
-				if c.Style.Attrs&tui.AttrBold != 0 {
-					sb.WriteString("\x1b[1m")
-				}
-				if c.Style.Attrs&tui.AttrDim != 0 {
-					sb.WriteString("\x1b[2m")
-				}
-				switch c.Style.FG.Kind {
-				case tui.ColorRGB:
-					v := c.Style.FG.Value
-					fmt.Fprintf(&sb, "\x1b[38;2;%d;%d;%dm", (v>>16)&0xff, (v>>8)&0xff, v&0xff)
-				case tui.Color256:
-					fmt.Fprintf(&sb, "\x1b[38;5;%dm", c.Style.FG.Value)
-				case tui.Color16:
-					idx := c.Style.FG.Value
-					if idx < 8 {
-						fmt.Fprintf(&sb, "\x1b[%dm", 30+idx)
-					} else {
-						fmt.Fprintf(&sb, "\x1b[%dm", 90+idx-8)
-					}
-				}
-				switch c.Style.BG.Kind {
-				case tui.ColorRGB:
-					v := c.Style.BG.Value
-					fmt.Fprintf(&sb, "\x1b[48;2;%d;%d;%dm", (v>>16)&0xff, (v>>8)&0xff, v&0xff)
-				case tui.Color256:
-					fmt.Fprintf(&sb, "\x1b[48;5;%dm", c.Style.BG.Value)
-				case tui.Color16:
-					idx := c.Style.BG.Value
-					if idx < 8 {
-						fmt.Fprintf(&sb, "\x1b[%dm", 40+idx)
-					} else {
-						fmt.Fprintf(&sb, "\x1b[%dm", 100+idx-8)
-					}
-				}
-				last = c.Style
-				styled = true
-			}
-			sb.WriteRune(r)
-		}
-		sb.WriteString("\x1b[0m\n")
-	}
-	return sb.String()
-}
-
 // makeProductionIPv6Model builds a deterministic 4439-cell model matching the
 // owner's 2026-12-21 production report: 1 direct + 103 IPv6 yes (1 UDP ok,
 // 102 unchecked), 29 no, 4084 unknown, 10 not probed, 212 dead.

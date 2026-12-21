@@ -464,10 +464,10 @@ func TestHeatmapLinkedKeyHandlingAndMotionOff(t *testing.T) {
 		t.Fatalf("expected 'h' to toggle proxyHeatmapIPv6")
 	}
 
-	// Toggle off with 'X'.
-	m.handle(tcellui.Event{Kind: tcellui.EventRune, Rune: 'X'})
+	// Toggle off with 'x'.
+	m.handle(tcellui.Event{Kind: tcellui.EventRune, Rune: 'x'})
 	if m.proxyHeatmapLinked {
-		t.Fatalf("expected 'X' to disable linked mode")
+		t.Fatalf("expected 'x' to disable linked mode")
 	}
 
 	// While help overlay is open, 'x' must not toggle linked mode.

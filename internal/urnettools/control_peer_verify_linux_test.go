@@ -44,10 +44,10 @@ func TestVerifySocketPeerBinding(t *testing.T) {
 	verifyDiscoverFn = func() []Provider { return []Provider{{StateDir: dir, PID: os.Getpid()}} }
 	verifyRunningImageHandleFn = func(int) (string, error) { return "", os.ErrPermission }
 	verifySocketVersionFn = providerVersionFromSocketForPID
-	if err := verifyRestartLoop(p, testConfig("wrong"), true, ""); err == nil {
+	if err := verifyRestartLoopWithProof(p, testConfig("wrong"), true, "", takeoverProof{snapshotAnswered: true}); err == nil {
 		t.Fatal("accepted wrong version from authenticated peer")
 	}
-	if err := verifyRestartLoop(p, testConfig("wanted"), true, ""); err != nil {
+	if err := verifyRestartLoopWithProof(p, testConfig("wanted"), true, "", takeoverProof{snapshotAnswered: true}); err != nil {
 		t.Fatalf("matching peer rejected: %v", err)
 	}
 }
