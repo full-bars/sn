@@ -92,7 +92,8 @@ func TestRuntime499ProducerApiDeclaration(t *testing.T) {
 		reply   string
 		want    string
 	}{
-		{name: "runtime499 version5", version: 5, reply: runtime499TestVersionReplyForkRepro, want: "consumed SubnetInfoRuntimeApi is not version2"},
+		{name: "runtime499 version6", version: 6, reply: runtime499TestVersionReplyForkRepro, want: "consumed SubnetInfoRuntimeApi is not version2"},
+		{name: "runtime499 version5", version: 5, reply: runtime499TestVersionReplyForkRepro, want: "SubnetInfoRuntimeApi version5 requires the reviewed"},
 		{name: "runtime499 version3", version: 3, reply: runtime499TestVersionReplyForkRepro, want: "SubnetInfoRuntimeApi version3 requires the reviewed"},
 		{name: "runtime499 version2", version: 2, reply: runtime499TestVersionReplyForkRepro, want: "version2 is not carried by runtime498 or runtime499"},
 	} {
