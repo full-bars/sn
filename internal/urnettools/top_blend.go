@@ -145,6 +145,29 @@ func (m *topModel) blendSeriesSet() (series [4]blendSeriesData, hasV6, combined 
 	return series, false, true
 }
 
+// blendTrafficAvailable reports whether the blend Traffic page has histories
+// that blendSeriesSet reads: directional histories, the fallback combined
+// total history, or the rate history. It must not depend on remoteChartData,
+// which rejects a snapshot whose Rate.HistoryBps is empty even when the
+// per-direction blocks carry the data.
+func (m *topModel) blendTrafficAvailable() bool {
+	if m.snap == nil {
+		return false
+	}
+	if m.snap.Traffic != nil && m.snap.Traffic.Directions != nil {
+		d := m.snap.Traffic.Directions
+		for _, dir := range []SnapshotTrafficDirection{d.TotalTx, d.TotalRx, d.BillableTx, d.BillableRx} {
+			if len(dir.HistoryBps) > 0 {
+				return true
+			}
+		}
+	}
+	if len(m.history()) > 0 {
+		return true
+	}
+	return m.snap.Traffic != nil && len(m.snap.Traffic.TotalHistoryBps) > 0
+}
+
 // drawBlendLegendBar paints the 1-row legend bar at the top of pages 1, 4, 5, 6.
 func (m *topModel) drawBlendLegendBar(b *tui.Buffer, hasV6 bool, windowSec int) {
 	th := m.theme
