@@ -76,6 +76,48 @@ type ExtenderPort struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// ExtenderFamilyPort is one carrier's platform state on one address family.
+type ExtenderFamilyPort struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+}
+
+// ExtenderFamily is one address family's activation state. The miner reports
+// activation per family through ActivatedV4/ActivatedV6 and the bound address;
+// per-family port probe states are not reported and stay empty.
+type ExtenderFamily struct {
+	IpVersion         int                  `json:"ip_version"`
+	State             string               `json:"state"`
+	Ip                string               `json:"ip,omitempty"`
+	Detail            string               `json:"detail,omitempty"`
+	Ports             []ExtenderFamilyPort `json:"ports,omitempty"`
+	LastAttemptUnixMs int64                `json:"last_attempt_unix_ms,omitempty"`
+	NextAttemptUnixMs int64                `json:"next_attempt_unix_ms,omitempty"`
+	ExpireUnixMs      int64                `json:"expire_unix_ms,omitempty"`
+}
+
+// ExtenderServed is requests served for clients over three windows. The miner
+// reports cumulative served counts per carrier only, so Lifetime is their sum
+// and the 24h and 7d windows stay zero because it keeps no windowed tally.
+type ExtenderServed struct {
+	Last24h  uint64 `json:"last_24h"`
+	Last7d   uint64 `json:"last_7d"`
+	Lifetime uint64 `json:"lifetime"`
+}
+
+// extenderFamilyName is the display name of an address family number.
+func extenderFamilyName(ipVersion int) string {
+	if ipVersion == 6 {
+		return "IPv6"
+	}
+	return "IPv4"
+}
+
+// extenderServedText formats the three served windows for the blend ribbon.
+func extenderServedText(s ExtenderServed) string {
+	return fmt.Sprintf("%d 24h %d 7d %d all", s.Last24h, s.Last7d, s.Lifetime)
+}
+
 // extenderPortReasonText is the plain-words form of a port's Reason. The
 // second result is true when the reason is no fault, so a renderer can show it
 // as information and not as a warning.
@@ -98,6 +140,9 @@ func extenderPortReasonText(reason string) (text string, informational bool) {
 type ExtenderDiscovery struct {
 	State                 string  `json:"state,omitempty"`
 	Requested             string  `json:"requested,omitempty"`
+	Failure               string  `json:"failure,omitempty"`
+	Peers                 int     `json:"peers"`
+	FeedSubscribers       int     `json:"feed_subscribers"`
 	ActiveRecords         *int    `json:"active_records,omitempty"`
 	MessagesAccepted      *uint64 `json:"messages_accepted,omitempty"`
 	LastAcceptedUnixMilli *int64  `json:"last_accepted_unix_milli,omitempty"`
@@ -105,17 +150,27 @@ type ExtenderDiscovery struct {
 
 // ExtenderReading holds the provider's live control-socket observation.
 type ExtenderReading struct {
-	Source                string
-	RoleState             string
-	OffReason             string
-	Bound                 bool
-	ActivatedV4           bool
-	ActivatedV6           bool
-	Ipv4                  string
-	Ipv6                  string
-	LastRefusal           string
-	DnsPorts              string
-	ConnectionCount       int
+	Source          string
+	RoleState       string
+	OffReason       string
+	Running         bool
+	Bound           bool
+	ActivatedV4     bool
+	ActivatedV6     bool
+	Ipv4            string
+	Ipv6            string
+	LastRefusal     string
+	DnsPorts        string
+	ConnectionCount int
+	// LiveClients is the provider's connection count, the closest real miner
+	// figure to clients connected now.
+	LiveClients int
+	// Served holds cumulative requests served per carrier; the miner keeps no
+	// 24h or 7d windows.
+	Served ExtenderServed
+	// Families is the address-family activation state derived from the
+	// provider's ActivatedV4/ActivatedV6 flags and bound addresses.
+	Families              []ExtenderFamily
 	PeerPingCount         int
 	PeerPingCosignedCount int
 	PeerPingRejectedCount int
@@ -217,11 +272,20 @@ func queryExtenderFromSocket(p Provider) (*ExtenderReading, error) {
 			roleState = "enabled"
 		}
 	}
+	var servedTotal uint64
+	for _, c := range ex.Carriers {
+		servedTotal += c.Served
+	}
+	families := []ExtenderFamily{
+		{IpVersion: 4, State: familyState(ex.ActivatedV4), Ip: ex.Ipv4},
+		{IpVersion: 6, State: familyState(ex.ActivatedV6), Ip: ex.Ipv6},
+	}
 	return &ExtenderReading{
-		Source: SourceControlSocket, RoleState: roleState, OffReason: ex.OffReason, Bound: ex.Listening,
+		Source: SourceControlSocket, RoleState: roleState, OffReason: ex.OffReason, Running: ex.Enabled, Bound: ex.Listening,
 		ActivatedV4: ex.ActivatedV4, ActivatedV6: ex.ActivatedV6,
 		Ipv4: ex.Ipv4, Ipv6: ex.Ipv6, LastRefusal: ex.LastActivationError,
-		DnsPorts: ex.DnsPorts, ConnectionCount: ex.ConnectionCount,
+		DnsPorts: ex.DnsPorts, ConnectionCount: ex.ConnectionCount, LiveClients: ex.ConnectionCount,
+		Served: ExtenderServed{Lifetime: servedTotal}, Families: families,
 		PeerPingCount: ex.PeerPingCount, PeerPingCosignedCount: ex.PeerPingCosignedCount,
 		PeerPingRejectedCount: ex.PeerPingRejectedCount, PeerPingUnknownCount: ex.PeerPingUnknownCount,
 		LastPeerPingTime: ex.LastPeerPingTime, LimitedBySubnetsCount: ex.LimitedBySubnetsCount,
@@ -229,6 +293,15 @@ func queryExtenderFromSocket(p Provider) (*ExtenderReading, error) {
 		Ports: ex.Ports, Dns53State: ex.Dns53State,
 		Discovery: ex.Discovery,
 	}, nil
+}
+
+// familyState maps the provider's per-family activation flag to the family
+// state the blend ribbon shows.
+func familyState(activated bool) string {
+	if activated {
+		return "activated"
+	}
+	return "not_active"
 }
 
 // Windows can report a network error when the Unix socket path does not exist.

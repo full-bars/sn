@@ -39,6 +39,9 @@ func (m *topModel) applySettings(s topSettings) {
 	if g, ok := tui.GraphSymbolsByName(s.Graph); ok {
 		m.graph = g
 	}
+	if id, ok := topStyleByName(s.Style); ok {
+		m.viewStyle = id
+	}
 	if level, ok := topGraphWindowIndex(s.GraphWindow); ok {
 		m.winLevel = level
 	}
@@ -61,7 +64,7 @@ func (m *topModel) settings() topSettings {
 	if m.themeLocked {
 		theme = m.savedTheme
 	}
-	return topSettings{Theme: theme, Graph: m.graph.String(), GraphWindow: topGraphWindowNames[m.winLevel], ProxyAfterglowSeconds: m.proxyAfterglowSeconds, ProxyMotion: m.proxyMotion, ProxyHeatmapStyle: m.proxyHeatmapStyle, ProxyHeatmapView: m.proxyHeatmapView, LayoutSideWidth: m.layout.SideWidth, LayoutDividers: m.layout.Dividers, Logo: m.logoSetting}
+	return topSettings{Theme: theme, Graph: m.graph.String(), Style: string(m.viewStyle), GraphWindow: topGraphWindowNames[m.winLevel], ProxyAfterglowSeconds: m.proxyAfterglowSeconds, ProxyMotion: m.proxyMotion, ProxyHeatmapStyle: m.proxyHeatmapStyle, ProxyHeatmapView: m.proxyHeatmapView, LayoutSideWidth: m.layout.SideWidth, LayoutDividers: m.layout.Dividers, Logo: m.logoSetting}
 }
 
 // motionMode is the dot motion in force, with the default filled in.

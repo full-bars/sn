@@ -155,6 +155,19 @@ func (m *topModel) mouseClick(name string, ev tcellui.Event) topEffect {
 		}
 	case "footer:mouse":
 		m.mouse = !m.mouse
+	case "footer:style":
+		m.cycleStyle(1)
+		m.saveSettings()
+	case "footer:now":
+		m.togglePanel("now")
+	case "footer:extender":
+		m.togglePanel("extender")
+	case "footer:internals":
+		m.togglePanel("internals")
+	case "footer:events":
+		m.togglePanel("events")
+	case "footer:resources":
+		m.togglePanel("resources")
 	}
 	return topNone
 }
