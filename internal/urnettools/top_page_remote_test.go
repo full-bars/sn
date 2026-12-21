@@ -118,3 +118,35 @@ func TestTopRemotePage(t *testing.T) {
 		}
 	}
 }
+
+// The blend Traffic page must keep the chart's waiting/disconnected message
+// when no transfer history is available instead of drawing zero bands.
+func TestTopBlendTrafficPageShowsEmptyState(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		conn   topConn
+		errMsg string
+		want   string
+	}{
+		{"waiting", topConnecting, "", "waiting for the provider"},
+		{"disconnected", topDisconnected, "connection refused", "no data: connection refused"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := &fakeClock{t: topBase}
+			m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+			m.viewStyle = topStyleBlend
+			m.conn = tc.conn
+			m.lastErr = tc.errMsg
+			m.page = pageByID("remote")
+			b := tui.New(120, 40)
+			renderFresh(m, b)
+			out := b.String()
+			if !strings.Contains(out, "Traffic") || !strings.Contains(out, tc.want) {
+				t.Fatalf("blend Traffic empty state missing %q:\n%s", tc.want, out)
+			}
+			if strings.Contains(out, "3 MINUTES") {
+				t.Fatalf("blend Traffic empty state drew zero-valued bands:\n%s", out)
+			}
+		})
+	}
+}
