@@ -725,3 +725,36 @@ func TestTopBlendFallbackLabelsCombinedSeries(t *testing.T) {
 		}
 	}
 }
+
+// At 80x24 the linger banner takes one row and leaves the first Traffic band
+// a two-row interior. The band still shows its label and rate instead of
+// disappearing.
+func TestTopBlendTrafficFirstBandWithLingerBanner(t *testing.T) {
+	m, _ := newBlendTestModel(t, true)
+	m.providers[0].User, m.providers[0].Unit = "alice", "urnetwork.service"
+	m.linger = []topLingerReading{{User: "alice", Enabled: false, CheckedAt: topBase}}
+	m.lingerFixable = true
+	m.selectPageID("remote")
+	b := tui.New(80, 24)
+	renderFresh(m, b)
+	out := b.String()
+	if !strings.Contains(out, "LINGERING IS OFF") {
+		t.Fatalf("linger banner not drawn:\n%s", out)
+	}
+	lines := strings.Split(out, "\n")
+	found := false
+	for i, line := range lines {
+		if !strings.Contains(line, "↑ TOTAL") {
+			continue
+		}
+		if i+1 >= len(lines) {
+			t.Fatalf("first band label on last row:\n%s", out)
+		}
+		if strings.Contains(lines[i+1], "│") && tui.StringWidth(strings.TrimSpace(lines[i+1])) > 2 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("first Traffic band did not render its rate row with the linger banner at 80x24:\n%s", out)
+	}
+}

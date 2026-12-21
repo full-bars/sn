@@ -710,7 +710,9 @@ func (m *topModel) drawBlendBand(b *tui.Buffer, s blendSeriesData, detail bool) 
 	v4Style, v6Style, fallbackStyle, numStyle := blendPalette(th)
 	in := tui.DrawBox(b, "", th.Frame, th.Border, th.Border, th.ASCII)
 	w, h := in.Width(), in.Height()
-	if w < 20 || h < 3 {
+	// A 4-row band (2-row interior) still carries its label and live rate on
+	// 80x24 when the linger banner takes a row; never drop the band whole.
+	if w < 20 || h < 2 {
 		return
 	}
 
