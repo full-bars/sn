@@ -69,6 +69,7 @@ const (
 func (m *topModel) render(b *tui.Buffer) {
 	m.sonarVisible = false
 	m.heatmapVisible = false
+	m.proxyLinkedState = linkedMapsState{}
 	m.regions = m.regions[:0]
 	m.proxyGridW, m.proxyGridH = 0, 0
 	m.proxyHeatmapHits = nil
