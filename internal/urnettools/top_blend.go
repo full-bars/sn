@@ -683,10 +683,31 @@ func (m *topModel) drawBlendBand(b *tui.Buffer, s blendSeriesData, detail bool) 
 		return
 	}
 
-	leftW := min(24, max(16, w/5))
 	rightW := 0
 	if w >= 96 {
 		rightW = min(28, max(22, w/5))
+	}
+	leftW := min(24, max(16, w/5))
+	sep := " / "
+	v4Part, v6Part := "", ""
+	if s.hasV6 {
+		v4Part = "v4 " + blendFormatSplit(s.nowV4)
+		v6Part = "v6 " + blendFormatSplit(s.nowV6)
+		// Keep both live rates readable in the left column, including on
+		// narrow terminals. Prefer the labelled pair and fall back to bare
+		// values only when the pane is too narrow for it; never take width
+		// from the graph's minimum.
+		maxLeft := w - rightW - 2 - 8
+		if need := tui.StringWidth(v4Part+sep+v6Part) + 1; need <= maxLeft {
+			leftW = max(leftW, need)
+		} else {
+			v4Part = blendFormatSplit(s.nowV4)
+			v6Part = blendFormatSplit(s.nowV6)
+			sep = "/"
+			if need := tui.StringWidth(v4Part+sep+v6Part) + 1; need <= maxLeft {
+				leftW = max(leftW, need)
+			}
+		}
 	}
 	midW := max(8, w-leftW-rightW-2)
 
@@ -703,10 +724,8 @@ func (m *topModel) drawBlendBand(b *tui.Buffer, s blendSeriesData, detail bool) 
 	}
 	if ly < h {
 		if s.hasV6 {
-			v4Part := "v4 " + blendFormatSplit(s.nowV4)
-			v6Part := "v6 " + blendFormatSplit(s.nowV6)
 			sx := in.Put(v4Part, 1, ly, v4Style)
-			sx = in.Put(" / ", sx, ly, th.Dim)
+			sx = in.Put(sep, sx, ly, th.Dim)
 			in.Put(tui.Truncate(v6Part, max(0, leftW-sx), th.ASCII), sx, ly, v6Style)
 		} else {
 			in.Put("combined rate", 1, ly, th.Dim)

@@ -366,6 +366,34 @@ func TestTopBlendV6MinimumCellAndThinStrip(t *testing.T) {
 	}
 }
 
+// TestTopBlendNarrowTrafficBandsKeepBothRates checks 80-column blend bands
+// retain both formatted IPv4 and IPv6 live rates instead of truncating v6.
+func TestTopBlendNarrowTrafficBandsKeepBothRates(t *testing.T) {
+	m, _ := newBlendTestModel(t, true)
+	m.selectPageID("remote")
+	b := tui.New(80, 24)
+	m.render(b)
+	out := b.String()
+	for _, want := range []string{
+		"v4 21.74 / v6 13.33",
+		"v4 27.64 / v6 21.71",
+		"v4 2.13 / v6 1.54",
+		"v4 10.28 / v6 7.15",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("80x24 blend Traffic bands missing full rate pair %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "v6 …") {
+		t.Errorf("80x24 blend Traffic bands truncated the IPv6 rate:\n%s", out)
+	}
+	for i, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
+		if w := tui.StringWidth(line); w > 80 {
+			t.Fatalf("row %d is %d cells in an 80 wide screen", i, w)
+		}
+	}
+}
+
 func TestTopBlendNilV6Fallback(t *testing.T) {
 	m, _ := newBlendTestModel(t, false)
 	b := tui.New(140, 40)
