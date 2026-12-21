@@ -123,7 +123,7 @@ type controlResponse struct {
 	// handoff and bound its own control socket as the successor.
 	TookOverHotSwap bool `json:"took_over_hotswap,omitempty"`
 	// TakeoverAt is when that takeover completed (the socket bind).
-	TakeoverAt time.Time `json:"takeover_at,omitempty"`
+	TakeoverAt time.Time `json:"takeover_at,omitzero"`
 	// MetricsAddrs are the addresses /metrics listens on. Empty when metrics
 	// is off.
 	MetricsAddrs []string `json:"metrics_addrs,omitempty"`
