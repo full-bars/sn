@@ -173,8 +173,12 @@ func unindexedHistoryShift(prev, cur []float64) (int, bool) {
 			// more than one shift, so a repeated snapshot cannot prove zero
 			// progress. Treat it as ambiguous and let the arrival time
 			// advance the clock; an identifiable duplicate still returns 0.
-			if unindexedSequencePeriodic(prev[pStart : pStart+overlap]) {
-				return 0, false
+			// For a positive shift, only give up the cap if the competing
+			// shift (k+period) still has enough overlap to be considered.
+			if period, periodic := unindexedSequencePeriod(prev[pStart : pStart+overlap]); periodic {
+				if k == 0 || len(cur)-(k+period) >= minOverlap {
+					return 0, false
+				}
 			}
 			return k, true
 		}
@@ -182,11 +186,11 @@ func unindexedHistoryShift(prev, cur []float64) (int, bool) {
 	return 0, false
 }
 
-// unindexedSequencePeriodic reports whether seq repeats with some period
-// shorter than its length, so matching shifts are not unique. A candidate
-// needs enough compared pairs to rule out accidental equal edges around a
-// long uncompared middle.
-func unindexedSequencePeriodic(seq []float64) bool {
+// unindexedSequencePeriod returns the smallest period p shorter than len(seq)
+// that repeats with meaningful overlap, so matching shifts are not unique. A
+// candidate needs enough compared pairs to rule out accidental equal edges
+// around a long uncompared middle.
+func unindexedSequencePeriod(seq []float64) (int, bool) {
 	for p := 1; p < len(seq); p++ {
 		if len(seq)-p < (p+1)/2 {
 			continue
@@ -200,10 +204,16 @@ func unindexedSequencePeriodic(seq []float64) bool {
 			}
 		}
 		if periodic {
-			return true
+			return p, true
 		}
 	}
-	return false
+	return 0, false
+}
+
+// unindexedSequencePeriodic reports whether seq repeats with some shorter period.
+func unindexedSequencePeriodic(seq []float64) bool {
+	_, ok := unindexedSequencePeriod(seq)
+	return ok
 }
 
 // historyNewest is the local time of the newest sample of the current snapshot's

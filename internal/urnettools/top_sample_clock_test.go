@@ -532,6 +532,18 @@ func TestUnindexedSequencePeriodicRejectsLongEdgeMatch(t *testing.T) {
 	}
 }
 
+// A positive periodic overlap with no competing candidate inside the search
+// still applies the one-sample cap instead of jumping newest to arrival time.
+func TestUnindexedPeriodicOverlapWithoutCompetingShiftKeepsCap(t *testing.T) {
+	base := time.Unix(1_790_000_000, 0)
+	var c topSampleClock
+	c.observeUnindexed(base, []float64{0, 5, 0, 0, 5, 0}, time.Second)
+	c.observeUnindexed(base.Add(4*time.Second), []float64{5, 0, 0, 5, 0, 7}, time.Second)
+	if want := base.Add(time.Second); !c.unindexedNewest.Equal(want) {
+		t.Fatalf("shifted periodic overlap newest = %v, want %v", c.unindexedNewest, want)
+	}
+}
+
 // An identifiable duplicate non-periodic snapshot still reports zero
 // progress, keeping the unindexed newest time where it was.
 func TestUnindexedDuplicateSnapshotKeepsZeroProgress(t *testing.T) {
