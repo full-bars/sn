@@ -1166,3 +1166,62 @@ func TestIPv6ReviewBlockedSTUNSendKeepsReplyWindow(t *testing.T) {
 		t.Fatalf("reply window starts %s after the write deadline, want %s: the read deadline was computed before the send", got, conn.advance)
 	}
 }
+
+// A pass mixing a ruleset refusal (0x02) with a transient connect timeout
+// reaches classifyProxyIPv6Attempts(..., true) as no once the timeout is
+// ignored. It must still confirm the refusal against unrelated destinations
+// before recording a hard no; inconclusive confirmation stays unknown.
+func TestIPv6ReviewMixedRulesetAndTransientNeedsConfirmation(t *testing.T) {
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	timeoutErr := proxyIPv6ConnectTimeout{errors.New("i/o timeout")}
+	for _, tc := range []struct {
+		name        string
+		confirmCode byte
+		confirmErr  error
+		wantStatus  proxyIPv6Status
+		wantConnect int32
+		wantControl int32
+	}{
+		{"confirmed reachable yields yes", 0x05, nil, proxyIPv6Yes, 3, 0},
+		{"confirmed refused yields no", 0x02, nil, proxyIPv6No, 4, 0},
+		{"inconclusive confirmation stays unknown", 0, timeoutErr, proxyIPv6Unknown, 4, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var connectCalls, controlCalls atomic.Int32
+			probeFirst := proxyIPv6Targets[0]
+			dials := proxyIPv6Dials{
+				connect: func(_ context.Context, _ *connect.ProxySettings, target string) (byte, error) {
+					connectCalls.Add(1)
+					if target == probeFirst {
+						return 0x02, nil
+					}
+					if target == proxyIPv6Targets[1] {
+						return 0, timeoutErr
+					}
+					return tc.confirmCode, tc.confirmErr
+				},
+				control: func(context.Context, *connect.ProxySettings, string) (byte, error) {
+					controlCalls.Add(1)
+					return 0x00, nil
+				},
+				tcpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+					return "2001:db8::1", nil
+				},
+				udpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+					return "2001:db8::1", nil
+				},
+			}
+			res, ok := runProxyIPv6Stage(context.Background(), settings, proxyIPv6Result{}, now, dials)
+			if !ok {
+				t.Fatal("stage reported no measurement")
+			}
+			if res.Status != tc.wantStatus {
+				t.Fatalf("status = %s, want %s", res.Status, tc.wantStatus)
+			}
+			if connectCalls.Load() != tc.wantConnect || controlCalls.Load() != tc.wantControl {
+				t.Fatalf("calls connect=%d control=%d, want %d,%d", connectCalls.Load(), controlCalls.Load(), tc.wantConnect, tc.wantControl)
+			}
+		})
+	}
+}

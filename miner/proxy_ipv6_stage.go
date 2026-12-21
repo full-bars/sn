@@ -367,7 +367,10 @@ func proxyIPv6TCPExitWith(
 // targets against unrelated IPv6 destinations.
 func probeProxyIPv6StagePass(ctx context.Context, settings *connect.ProxySettings, dial func(context.Context, *connect.ProxySettings, string) (byte, error)) (proxyIPv6Status, []proxyIPv6Attempt) {
 	status, attempts := probeProxyIPv6Attempts(ctx, settings, proxyIPv6Targets, dial)
-	if status == proxyIPv6No && ctx.Err() == nil && proxyIPv6PolicyOnlyFailure(attempts) {
+	// A ruleset refusal can become a hard no through the soft path as well
+	// when paired with a connect timeout or hangup; confirm against
+	// unrelated destinations before accepting any no from a pass with 0x02.
+	if ctx.Err() == nil && classifyProxyIPv6Attempts(attempts, true) == proxyIPv6No && proxyIPv6PassHasRulesetRefusal(attempts) {
 		status = confirmProxyIPv6PolicyRefusal(ctx, settings, proxyIPv6PolicyConfirmTargets, dial)
 	}
 	return status, attempts
@@ -563,7 +566,7 @@ func runProxyIPv6Stage(ctx context.Context, settings *connect.ProxySettings, pre
 	// confirmation was needed for a ruleset refusal stays out of this path:
 	// its confirmation result already decides it, and the control cannot tell
 	// destination policy from missing IPv6.
-	if status == proxyIPv6Unknown && stage1Ctx.Err() == nil && !proxyIPv6PolicyOnlyFailure(attempts) && classifyProxyIPv6Attempts(attempts, true) == proxyIPv6No {
+	if status == proxyIPv6Unknown && stage1Ctx.Err() == nil && !proxyIPv6PassHasRulesetRefusal(attempts) && classifyProxyIPv6Attempts(attempts, true) == proxyIPv6No {
 		if proxyIPv4ControlAlive(stage1Ctx, settings, proxyIPv4ControlTargets, dials.control) {
 			// Confirm a soft negative with a second full pass: a single reset,
 			// hangup or 0x01 under load must not record a 24 hour hard no.
@@ -574,7 +577,7 @@ func runProxyIPv6Stage(ctx context.Context, settings *connect.ProxySettings, pre
 					status = proxyIPv6Yes
 				case secondStatus == proxyIPv6No:
 					status = proxyIPv6No
-				case stage1Ctx.Err() == nil && !proxyIPv6PolicyOnlyFailure(secondAttempts) && classifyProxyIPv6Attempts(secondAttempts, true) == proxyIPv6No:
+				case stage1Ctx.Err() == nil && !proxyIPv6PassHasRulesetRefusal(secondAttempts) && classifyProxyIPv6Attempts(secondAttempts, true) == proxyIPv6No:
 					status = proxyIPv6No
 				}
 			}
