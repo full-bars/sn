@@ -1,6 +1,7 @@
 package urnettools
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -98,11 +99,39 @@ type ExtenderFamily struct {
 
 // ExtenderServed is requests served for clients over three windows. The miner
 // reports cumulative served counts per carrier only, so Lifetime is their sum
-// and the 24h and 7d windows stay zero because it keeps no windowed tally.
+// and the 24h and 7d windows are unavailable rather than a numeric zero.
 type ExtenderServed struct {
-	Last24h  uint64 `json:"last_24h"`
-	Last7d   uint64 `json:"last_7d"`
-	Lifetime uint64 `json:"lifetime"`
+	Last24h            uint64 `json:"last_24h"`
+	Last7d             uint64 `json:"last_7d"`
+	Lifetime           uint64 `json:"lifetime"`
+	WindowsUnavailable bool   `json:"-"`
+}
+
+// UnmarshalJSON records whether a reply actually carried both window keys, so
+// a provider that omits them is unavailable rather than a numeric zero.
+func (s *ExtenderServed) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	type plain ExtenderServed
+	var v plain
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	*s = ExtenderServed(v)
+	_, has24 := fields["last_24h"]
+	_, has7 := fields["last_7d"]
+	s.WindowsUnavailable = !has24 || !has7
+	return nil
+}
+
+// extenderServedWindowText formats one served window, n/a when unavailable.
+func extenderServedWindowText(value uint64, unavailable bool) string {
+	if unavailable {
+		return "n/a"
+	}
+	return strconv.FormatUint(value, 10)
 }
 
 // extenderFamilyName is the display name of an address family number.
@@ -115,7 +144,7 @@ func extenderFamilyName(ipVersion int) string {
 
 // extenderServedText formats the three served windows for the blend ribbon.
 func extenderServedText(s ExtenderServed) string {
-	return fmt.Sprintf("%d 24h %d 7d %d all", s.Last24h, s.Last7d, s.Lifetime)
+	return fmt.Sprintf("%s 24h %s 7d %d all", extenderServedWindowText(s.Last24h, s.WindowsUnavailable), extenderServedWindowText(s.Last7d, s.WindowsUnavailable), s.Lifetime)
 }
 
 // extenderPortReasonText is the plain-words form of a port's Reason. The
@@ -285,7 +314,7 @@ func queryExtenderFromSocket(p Provider) (*ExtenderReading, error) {
 		ActivatedV4: ex.ActivatedV4, ActivatedV6: ex.ActivatedV6,
 		Ipv4: ex.Ipv4, Ipv6: ex.Ipv6, LastRefusal: ex.LastActivationError,
 		DnsPorts: ex.DnsPorts, ConnectionCount: ex.ConnectionCount, LiveClients: ex.ConnectionCount,
-		Served: ExtenderServed{Lifetime: servedTotal}, Families: families,
+		Served: ExtenderServed{Lifetime: servedTotal, WindowsUnavailable: true}, Families: families,
 		PeerPingCount: ex.PeerPingCount, PeerPingCosignedCount: ex.PeerPingCosignedCount,
 		PeerPingRejectedCount: ex.PeerPingRejectedCount, PeerPingUnknownCount: ex.PeerPingUnknownCount,
 		LastPeerPingTime: ex.LastPeerPingTime, LimitedBySubnetsCount: ex.LimitedBySubnetsCount,
