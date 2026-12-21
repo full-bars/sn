@@ -212,6 +212,7 @@ func (self *v6PinController) register(
 			auth:      proxySettings.Auth,
 			v4Target:  v4Target,
 			v6Target:  v6Target,
+			proxy:     proxySettings,
 		},
 	}
 	// the observer goes on before any pin can exist, so the first dial is
@@ -240,13 +241,24 @@ func (self *v6PinController) register(
 }
 
 // scheduleFromLedgerWithLock sets the slot's next probe from its ledger
-// entry: a live yes is re-probed shortly before it expires, a live no when it
-// expires, anything else now. Must be called with mu.
+// entry: a measured result waits for its measured interval, a live yes is
+// re-probed shortly before it expires, a live no when it expires, anything
+// else now. Must be called with mu.
 func (self *v6PinController) scheduleFromLedgerWithLock(slot *v6PinSlot) {
 	now := self.now()
 	slot.nextProbe = now
 	entry, ok := self.ledger.entry(slot.key)
-	if !ok || !entry.live(now) {
+	if !ok {
+		return
+	}
+	if entry.Interval > 0 {
+		slot.unknownRetry = 0
+		if due := entry.CheckedAt.Add(entry.Interval); due.After(now) {
+			slot.nextProbe = due
+		}
+		return
+	}
+	if !entry.live(now) {
 		return
 	}
 	switch entry.Verdict {
@@ -336,6 +348,16 @@ func (self *v6PinController) serviceDial(slot *v6PinSlot, success bool) {
 // record applies one round's verdict. Must be called with mu.
 func (self *v6PinController) recordWithLock(slot *v6PinSlot, round v6ProbeRound) {
 	now := self.now()
+	if round.measured && round.result != nil {
+		entry := v6EntryFromProxyResult(*round.result)
+		if entry.CheckedAt.IsZero() {
+			entry.CheckedAt = now
+		}
+		self.ledger.RecordMeasured(slot.key, entry)
+		self.persister.MarkDirty()
+		self.scheduleFromLedgerWithLock(slot)
+		return
+	}
 	switch round.verdict {
 	case v6Yes, v6No:
 		self.ledger.Record(slot.key, round.verdict)
@@ -371,7 +393,12 @@ func (self *v6PinController) probeOneWithContext(ctx context.Context, slot *v6Pi
 			probePanic = recover()
 			endedErr = ctx.Err()
 		}()
-		round = self.runProbe(ctx, slot.probe)
+		probeSettings := slot.probe
+		if previous, ok := self.ledger.entry(slot.key); ok {
+			probeSettings.previous = previous.proxyResult()
+		}
+		probeSettings.now = self.now()
+		round = self.runProbe(ctx, probeSettings)
 	}()
 	self.mu.Lock()
 	self.running--

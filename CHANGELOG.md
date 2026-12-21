@@ -50,6 +50,8 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Fixed
 
+- **The IPv6 pin probe classifies IPv4-only and non-IPv6-UDP proxies in three stages and backs off by UDP result.** It dials up to two IPv6 targets per pass without sending data; routing refusals (`0x03`, `0x04`, `0x08`) are `no` at once and ruleset refusals (`0x02`) are confirmed on two unrelated IPv6 destinations. CONNECT timeouts, hangups and `0x01` need a fresh IPv4 control, a short pause and a second pass before `no`. Stage 2 looks up the IPv6 TCP exit through `api6.ipify.org` then `ipv6.icanhazip.com`, caches AAAA lookups for 10 minutes, reuses a fresh exit for up to 6 hours, bounds each address attempt to 6 seconds and resolves hosts lazily. Stages 1 to 3 each get 15 seconds under a 45 second cap. Stage 3 bounds STUN host lookups, matches the reply by port and transaction ID, treats cached IPv4 UDP proof as live for only 5 minutes, records `udp: no` only on a typed UDP ASSOCIATE refusal or two completed unanswered IPv6 STUN requests over a working relay with a fresh TCP exit, and ignores local socket failures. The result is kept in `v6-ledger.json`; `yes` with unknown UDP backs off 1, 2, 4 and 12 hours, `yes` with `udp: no` backs off 6, 12, 24 and 72 hours, and `yes` with `udp: yes` starts at 12 hours.
+
 - **The extender byte tally counts each restarted counter on its own.** A counter that restarts no longer hides the growth of the others. A corrupt tally file is moved aside to `.corrupt` and logged, and the tally starts empty.
 
 - **The `urnet-tools top` rates use a monotonic sample clock.** A step of the wall clock no longer bends the rate between two samples.
