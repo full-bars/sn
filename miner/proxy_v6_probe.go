@@ -196,6 +196,66 @@ type v6Entry struct {
 	// yes. It is persisted so a restart does not hand a failing proxy a
 	// fresh budget.
 	Failures int `json:"failures,omitempty"`
+	// UDP is the IPv6 UDP verdict measured with the IPv6 path: "yes" when the
+	// UDP relay exits at the measured IPv6 TCP exit, "no" when the probe proved
+	// the proxy refuses UDP ASSOCIATE or cannot reach IPv6 UDP, and "unknown"
+	// otherwise. Optional fields keep older state files loading.
+	UDP      string        `json:"udp,omitempty"`
+	TCPExit  string        `json:"tcp_exit,omitempty"`
+	UDPExit  string        `json:"udp_exit,omitempty"`
+	Interval time.Duration `json:"interval,omitempty"`
+	// tcpExitAt is when TCPExit was observed rather than reused from cache.
+	// In memory only: a persisted exit is never reused as fresh evidence.
+	tcpExitAt time.Time
+}
+
+func v6VerdictFromProxyStatus(status proxyIPv6Status) v6Verdict {
+	switch status {
+	case proxyIPv6Yes:
+		return v6Yes
+	case proxyIPv6No:
+		return v6No
+	default:
+		return v6Unknown
+	}
+}
+
+func proxyStatusFromV6Verdict(verdict v6Verdict) proxyIPv6Status {
+	switch verdict {
+	case v6Yes:
+		return proxyIPv6Yes
+	case v6No:
+		return proxyIPv6No
+	default:
+		return proxyIPv6Unknown
+	}
+}
+
+// proxyResult converts a persisted entry to the probe result shape used by
+// the staged IPv6 measurement.
+func (e v6Entry) proxyResult() proxyIPv6Result {
+	return proxyIPv6Result{
+		Status:    proxyStatusFromV6Verdict(e.Verdict),
+		Source:    "measured",
+		UDP:       e.UDP,
+		TCPExit:   e.TCPExit,
+		UDPExit:   e.UDPExit,
+		At:        e.CheckedAt,
+		Interval:  e.Interval,
+		tcpExitAt: e.tcpExitAt,
+	}
+}
+
+func v6EntryFromProxyResult(result proxyIPv6Result) v6Entry {
+	return v6Entry{
+		Verdict:   v6VerdictFromProxyStatus(result.Status),
+		CheckedAt: result.At,
+		UDP:       result.UDP,
+		TCPExit:   result.TCPExit,
+		UDPExit:   result.UDPExit,
+		Interval:  result.Interval,
+		tcpExitAt: result.tcpExitAt,
+	}
 }
 
 // ttl returns the trust window of the entry's verdict; zero means "never
@@ -280,6 +340,23 @@ func (l *v6Ledger) Record(addr string, v v6Verdict) {
 		}
 	}
 	l.entries[addr] = v6Entry{Verdict: v, CheckedAt: t}
+}
+
+// RecordMeasured stores a full IPv6 measurement for addr, including the UDP
+// verdict, exits and next-probe interval. An older entry's failure count is
+// kept while the verdict stays yes, matching Record's failure semantics.
+func (l *v6Ledger) RecordMeasured(addr string, entry v6Entry) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if entry.CheckedAt.IsZero() {
+		entry.CheckedAt = l.now()
+	}
+	if entry.Verdict == v6Yes {
+		if previous, ok := l.entries[addr]; ok && previous.Verdict == v6Yes {
+			entry.Failures = previous.Failures
+		}
+	}
+	l.entries[addr] = entry
 }
 
 // ServiceFailure reports a failed IPv6 use of a proxy that is in service. It

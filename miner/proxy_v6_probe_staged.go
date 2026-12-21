@@ -37,6 +37,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"golang.org/x/net/proxy"
 )
 
@@ -115,6 +116,11 @@ type v6ProbeRound struct {
 	v4      socksAttempt
 	v6      socksAttempt
 	verdict v6Verdict
+	// measured marks a staged IPv6/UDP measurement whose result carries the
+	// UDP verdict, exits and next-probe interval. Nil keeps the legacy
+	// single-round result path.
+	measured bool
+	result   *proxyIPv6Result
 }
 
 // decideV6Probe is the verdict table in the file comment.
@@ -151,6 +157,12 @@ type v6ProbeSettings struct {
 	// rootCAs verifies the v6 host's certificate; nil is the system pool
 	rootCAs *x509.CertPool
 	timeout time.Duration
+	// proxy runs the staged IPv6 and IPv6 UDP measurement for the slot's
+	// proxy identity. Nil keeps the legacy TLS round used by older tests.
+	proxy    *connect.ProxySettings
+	previous proxyIPv6Result
+	now      time.Time
+	dials    *proxyIPv6Dials
 }
 
 // newV6ProbeProxyDialer dials the proxy the way connect does for this
@@ -170,6 +182,9 @@ func newV6ProbeProxyDialer(network string, address string) func(ctx context.Cont
 // and decides. The attempts run one after the other, never in parallel, so a
 // round holds at most one connection to the proxy.
 func runV6ProbeRound(ctx context.Context, settings v6ProbeSettings) v6ProbeRound {
+	if settings.proxy != nil {
+		return runV6StagedProbe(ctx, settings)
+	}
 	timeout := settings.timeout
 	if timeout <= 0 {
 		timeout = v6ProbeAttemptTimeout

@@ -212,6 +212,7 @@ func (self *v6PinController) register(
 			auth:      proxySettings.Auth,
 			v4Target:  v4Target,
 			v6Target:  v6Target,
+			proxy:     proxySettings,
 		},
 	}
 	// the observer goes on before any pin can exist, so the first dial is
@@ -336,6 +337,25 @@ func (self *v6PinController) serviceDial(slot *v6PinSlot, success bool) {
 // record applies one round's verdict. Must be called with mu.
 func (self *v6PinController) recordWithLock(slot *v6PinSlot, round v6ProbeRound) {
 	now := self.now()
+	if round.measured && round.result != nil {
+		entry := v6EntryFromProxyResult(*round.result)
+		if entry.CheckedAt.IsZero() {
+			entry.CheckedAt = now
+		}
+		self.ledger.RecordMeasured(slot.key, entry)
+		self.persister.MarkDirty()
+		if entry.Verdict == v6Unknown {
+			if slot.unknownRetry == 0 {
+				slot.unknownRetry = v6UnknownRetryMin
+			} else {
+				slot.unknownRetry = min(slot.unknownRetry*2, v6UnknownRetryMax)
+			}
+			slot.nextProbe = now.Add(slot.unknownRetry)
+			return
+		}
+		self.scheduleFromLedgerWithLock(slot)
+		return
+	}
 	switch round.verdict {
 	case v6Yes, v6No:
 		self.ledger.Record(slot.key, round.verdict)
@@ -371,7 +391,12 @@ func (self *v6PinController) probeOneWithContext(ctx context.Context, slot *v6Pi
 			probePanic = recover()
 			endedErr = ctx.Err()
 		}()
-		round = self.runProbe(ctx, slot.probe)
+		probeSettings := slot.probe
+		if previous, ok := self.ledger.entry(slot.key); ok {
+			probeSettings.previous = previous.proxyResult()
+		}
+		probeSettings.now = self.now()
+		round = self.runProbe(ctx, probeSettings)
 	}()
 	self.mu.Lock()
 	self.running--
