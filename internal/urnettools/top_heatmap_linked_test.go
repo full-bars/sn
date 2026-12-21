@@ -15,7 +15,7 @@ import (
 // linkedMapsOwnerFixture builds a deterministic model shaped like the owner's
 // ~4450-proxy production node: 4214 up + 13 degraded (4227 online), 11
 // connecting, 212 dead, 103 IPv6 yes (1 UDP6 ok, 102 UDP6 unchecked), 29 IPv6
-// no, 4084 unknown, 11 not probed, UDP 3638 ok, 558 no UDP (540 no_relay + 18
+// no, 4084 unknown, 11 not probed, UDP 3655 ok, 541 no UDP (523 no_relay + 18
 // mismatch), 30 unknown, 1 unchecked (plus direct index 0).
 func linkedMapsOwnerFixture(t *testing.T, th tui.Theme) *topModel {
 	t.Helper()
