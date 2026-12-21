@@ -40,6 +40,7 @@ DEFAULT_GITHUB_REF = "main"
 DEFAULT_GITHUB_PATH = "mainnet/fleet-runtime-authority"
 DEFAULT_GITHUB_API_BASE = "https://api.github.com"
 DEFAULT_GITHUB_TIMEOUT = 15.0
+DEFAULT_DOCS_MIN_INTERVAL = 3600.0
 DEFAULT_DISCORD_TIMEOUT = 15.0
 DEFAULT_DISCORD_MAX_RETRIES = 3
 DEFAULT_FAILURE_ALERT_THRESHOLD = 6
@@ -124,6 +125,7 @@ def default_config() -> Dict[str, Any]:
         "github_api_base": DEFAULT_GITHUB_API_BASE,
         "github_token_file": None,
         "github_timeout_seconds": DEFAULT_GITHUB_TIMEOUT,
+        "docs_min_interval_seconds": DEFAULT_DOCS_MIN_INTERVAL,
         "state_file": default_state_file(),
         "webhook_file": default_webhook_file(),
         "discord_timeout_seconds": DEFAULT_DISCORD_TIMEOUT,
@@ -265,6 +267,7 @@ def empty_state() -> Dict[str, Any]:
         "last_rpc_endpoint": None,
         "docs_initialized": False,
         "docs_etag": None,
+        "docs_checked_at": None,
         "seen_docs": [],
         "checks": {
             "chain": {
@@ -302,6 +305,7 @@ def load_state(path: str) -> Dict[str, Any]:
         "last_rpc_endpoint",
         "docs_initialized",
         "docs_etag",
+        "docs_checked_at",
         "updated_at",
     ):
         if key in raw:
@@ -894,81 +898,96 @@ def run_once(
                 _persist(cfg["state_file"], state, dry_run, now_fn)
 
     # 2. Upstream runtime document check
-    try:
-        not_modified, new_etag, docs = list_runtime_docs(
-            cfg=cfg,
-            etag=state["docs_etag"] if state["docs_initialized"] else None,
-            github_token=github_token,
-            redactor=redactor,
-        )
-    except CheckError as exc:
-        had_error = True
-        err.write("docs check failed: {}\n".format(redactor.redact(str(exc))))
-        _handle_check_failure(
-            "docs", str(exc), cfg, state, webhook_url, redactor, dry_run, sleep_fn, now_fn, out, err
-        )
-    else:
-        doc_fetch_error = None  # type: Optional[str]
-        if not state["docs_initialized"]:
-            state["docs_initialized"] = True
-            state["seen_docs"] = [name for _, name in docs]
-            state["docs_etag"] = new_etag
-            _persist(cfg["state_file"], state, dry_run, now_fn)
-        elif not not_modified:
-            seen_set = set(state["seen_docs"])
-            all_delivered = True
-            for runtime_num, filename in docs:
-                if filename in seen_set:
-                    continue
-                try:
-                    sha256_hex = fetch_runtime_doc_sha256(
-                        cfg=cfg,
-                        filename=filename,
-                        github_token=github_token,
-                        redactor=redactor,
-                    )
-                except CheckError as exc:
-                    had_error = True
-                    all_delivered = False
-                    doc_fetch_error = str(exc)
-                    err.write("error fetching runtime doc {}: {}\n".format(filename, exc))
-                    continue
-
-                msg = format_doc_published_message(cfg, runtime_num, filename, sha256_hex)
-                try:
-                    post_discord(
-                        webhook_url=webhook_url,
-                        content=msg,
-                        timeout=cfg["discord_timeout_seconds"],
-                        max_retries=cfg["discord_max_retries"],
-                        user_agent=cfg["user_agent"],
-                        redactor=redactor,
-                        dry_run=dry_run,
-                        sleep_fn=sleep_fn,
-                        out_stream=out,
-                    )
-                except CheckError as exc:
-                    had_error = True
-                    all_delivered = False
-                    err.write("error posting alert for runtime doc {}: {}\n".format(filename, exc))
-                else:
-                    seen_set.add(filename)
-                    state["seen_docs"].append(filename)
-                    _persist(cfg["state_file"], state, dry_run, now_fn)
-
-            if all_delivered and new_etag != state["docs_etag"]:
-                state["docs_etag"] = new_etag
-                _persist(cfg["state_file"], state, dry_run, now_fn)
-
-        if doc_fetch_error is not None:
+    # The documents change rarely and GitHub reads are rate limited, so this
+    # check runs at most once per docs_min_interval_seconds (default one hour)
+    # even when the timer fires every ten minutes for the chain check.
+    docs_interval = cfg.get("docs_min_interval_seconds", DEFAULT_DOCS_MIN_INTERVAL)
+    last_docs = state.get("docs_checked_at")
+    docs_due = (
+        not state["docs_initialized"]
+        or not isinstance(last_docs, (int, float))
+        or isinstance(last_docs, bool)
+        or now_fn() - last_docs >= docs_interval
+        or now_fn() < last_docs
+    )
+    if docs_due:
+        try:
+            not_modified, new_etag, docs = list_runtime_docs(
+                cfg=cfg,
+                etag=state["docs_etag"] if state["docs_initialized"] else None,
+                github_token=github_token,
+                redactor=redactor,
+            )
+        except CheckError as exc:
+            had_error = True
+            err.write("docs check failed: {}\n".format(redactor.redact(str(exc))))
             _handle_check_failure(
-                "docs", doc_fetch_error, cfg, state, webhook_url, redactor, dry_run, sleep_fn, now_fn, out, err
+                "docs", str(exc), cfg, state, webhook_url, redactor, dry_run, sleep_fn, now_fn, out, err
             )
         else:
-            if not _handle_check_recovery(
-                "docs", cfg, state, webhook_url, redactor, dry_run, sleep_fn, now_fn, out, err
-            ):
-                had_error = True
+            doc_fetch_error = None  # type: Optional[str]
+            if not state["docs_initialized"]:
+                state["docs_initialized"] = True
+                state["seen_docs"] = [name for _, name in docs]
+                state["docs_etag"] = new_etag
+                _persist(cfg["state_file"], state, dry_run, now_fn)
+            elif not not_modified:
+                seen_set = set(state["seen_docs"])
+                all_delivered = True
+                for runtime_num, filename in docs:
+                    if filename in seen_set:
+                        continue
+                    try:
+                        sha256_hex = fetch_runtime_doc_sha256(
+                            cfg=cfg,
+                            filename=filename,
+                            github_token=github_token,
+                            redactor=redactor,
+                        )
+                    except CheckError as exc:
+                        had_error = True
+                        all_delivered = False
+                        doc_fetch_error = str(exc)
+                        err.write("error fetching runtime doc {}: {}\n".format(filename, exc))
+                        continue
+
+                    msg = format_doc_published_message(cfg, runtime_num, filename, sha256_hex)
+                    try:
+                        post_discord(
+                            webhook_url=webhook_url,
+                            content=msg,
+                            timeout=cfg["discord_timeout_seconds"],
+                            max_retries=cfg["discord_max_retries"],
+                            user_agent=cfg["user_agent"],
+                            redactor=redactor,
+                            dry_run=dry_run,
+                            sleep_fn=sleep_fn,
+                            out_stream=out,
+                        )
+                    except CheckError as exc:
+                        had_error = True
+                        all_delivered = False
+                        err.write("error posting alert for runtime doc {}: {}\n".format(filename, exc))
+                    else:
+                        seen_set.add(filename)
+                        state["seen_docs"].append(filename)
+                        _persist(cfg["state_file"], state, dry_run, now_fn)
+
+                if all_delivered and new_etag != state["docs_etag"]:
+                    state["docs_etag"] = new_etag
+                    _persist(cfg["state_file"], state, dry_run, now_fn)
+
+            if doc_fetch_error is not None:
+                _handle_check_failure(
+                    "docs", doc_fetch_error, cfg, state, webhook_url, redactor, dry_run, sleep_fn, now_fn, out, err
+                )
+            else:
+                if not _handle_check_recovery(
+                    "docs", cfg, state, webhook_url, redactor, dry_run, sleep_fn, now_fn, out, err
+                ):
+                    had_error = True
+        state["docs_checked_at"] = int(now_fn())
+        _persist(cfg["state_file"], state, dry_run, now_fn)
 
     return EXIT_RUNTIME_ERROR if had_error else EXIT_OK
 

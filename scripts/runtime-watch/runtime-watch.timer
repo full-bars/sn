@@ -1,5 +1,5 @@
 [Unit]
-Description=Run Bittensor runtime watcher every 10 minutes
+Description=Run Bittensor runtime watcher every 10 minutes (the chain), upstream documents at most hourly
 
 [Timer]
 OnBootSec=2min

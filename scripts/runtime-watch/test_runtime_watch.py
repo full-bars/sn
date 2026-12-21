@@ -175,6 +175,10 @@ class RuntimeWatchTests(unittest.TestCase):
         os.chmod(path, mode)
 
     def _write_config(self, data: Dict[str, Any]) -> None:
+        data = dict(data)
+        # Most tests run the watcher back to back and expect every run to check
+        # the documents; the interval gets its own test below.
+        data.setdefault("docs_min_interval_seconds", 0)
         with open(self.config_file, "w", encoding="utf-8") as fh:
             json.dump(data, fh)
 
@@ -304,6 +308,27 @@ class RuntimeWatchTests(unittest.TestCase):
         self.assertEqual(len(self.gh_state["requests"]), 1)
         self.assertEqual(self.gh_state["requests"][0][2], '"etag-v1"')
         self.assertEqual(len(self.discord_state["messages"]), 1)
+
+    def test_documents_are_checked_at_most_once_per_interval(self) -> None:
+        with open(self.config_file, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        data["docs_min_interval_seconds"] = 3600
+        with open(self.config_file, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        # The fake clock moves 600 s per reading, so a few runs stay inside one hour.
+        rc, _, err = self._run(["--once"])
+        self.assertEqual(rc, rw.EXIT_OK, err)
+        first = len(self.gh_state["requests"])
+        self.assertGreaterEqual(first, 1)
+        rc, _, err = self._run(["--once"])
+        self.assertEqual(rc, rw.EXIT_OK, err)
+        # Chain is still checked every run, GitHub is not asked again inside the hour.
+        self.assertEqual(len(self.gh_state["requests"]), first)
+        # After the interval has passed the documents are checked again.
+        self.clock[0] += 4000.0
+        rc, _, err = self._run(["--once"])
+        self.assertEqual(rc, rw.EXIT_OK, err)
+        self.assertGreater(len(self.gh_state["requests"]), first)
 
     def test_chain_change_with_rpc_fallback_and_reminder(self) -> None:
         rc, _, err = self._run()

@@ -90,3 +90,7 @@ Add to `crontab -e`:
 ```cron
 */10 * * * * /usr/bin/python3 -I $HOME/.local/bin/runtime_watch.py --once
 ```
+
+## Check intervals
+
+The timer runs the watcher every 10 minutes, and each run checks the chain. The upstream documents are checked at most once per `docs_min_interval_seconds` (default 3600, one hour), so GitHub sees about one request an hour. Set the value in the config file to change it. The first run always checks both.
