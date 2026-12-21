@@ -42,6 +42,8 @@ type blendSeriesData struct {
 }
 
 // computeBlendStats fills the 3-minute summary metrics on s from its history.
+// Samples are dated back from s.newest by s.intervalSec, so a stalled provider
+// ages out of the 3-minute and 30-second summaries just as it leaves the graph.
 func computeBlendStats(s *blendSeriesData, windowSec int, now time.Time) {
 	if s.intervalSec <= 0 {
 		s.intervalSec = 1
@@ -56,67 +58,105 @@ func computeBlendStats(s *blendSeriesData, windowSec int, now time.Time) {
 		winSamples = 1
 	}
 	start := max(0, n-winSamples)
-	win := s.histTotal[start:]
-
-	var sum, sum30, sumV4, sumV6 float64
-	n30 := int(math.Round(30.0 / s.intervalSec))
-	if n30 < 1 {
-		n30 = 1
+	step := time.Duration(s.intervalSec * float64(time.Second))
+	aging := !s.newest.IsZero() && !now.IsZero()
+	windowStart := now.Add(-time.Duration(windowSec) * time.Second)
+	last30Start := now.Add(-30 * time.Second)
+	at := func(idx int) time.Time {
+		return s.newest.Add(-time.Duration(n-1-idx) * step)
 	}
-	start30 := max(0, len(win)-n30)
 
-	sorted := make([]float64, len(win))
-	peakIdx := len(win) - 1
-	for i, v := range win {
+	var sum, sum30, sumV4, sumV6, last30Peak float64
+	count, count30 := 0, 0
+	var values []float64
+	peak, peakIdx := 0.0, -1
+	for idx := start; idx < n; idx++ {
+		sampleAt := at(idx)
+		if aging && sampleAt.Before(windowStart) {
+			continue
+		}
+		v := s.histTotal[idx]
 		if v < 0 {
 			v = 0
 		}
-		sorted[i] = v
+		values = append(values, v)
 		sum += v
-		if v >= s.peak {
-			s.peak = v
-			peakIdx = i
-		}
-		if i >= start30 {
-			sum30 += v
-			if v > s.last30Peak {
-				s.last30Peak = v
-			}
+		count++
+		if v >= peak {
+			peak = v
+			peakIdx = count - 1
 		}
 		if s.hasV6 {
-			idx := start + i
 			v4, v6 := blendSampleSplit(s.histTotal, s.histV4, s.histV6, idx)
 			sumV4 += v4
 			sumV6 += v6
 		}
+		if aging && !sampleAt.After(last30Start) {
+			continue
+		}
+		sum30 += v
+		count30++
+		if v > last30Peak {
+			last30Peak = v
+		}
 	}
+	if !aging {
+		// Without a sample clock the best available fallback is the trailing
+		// count of samples, as before.
+		sum30, count30, last30Peak = 0, 0, 0
+		n30 := int(math.Round(30.0 / s.intervalSec))
+		if n30 < 1 {
+			n30 = 1
+		}
+		start30 := max(0, count-n30)
+		for i := start30; i < count; i++ {
+			idx := start + i
+			v := s.histTotal[idx]
+			if v < 0 {
+				v = 0
+			}
+			sum30 += v
+			count30++
+			if v > last30Peak {
+				last30Peak = v
+			}
+		}
+	}
+	s.peak = peak
+	s.last30Peak = last30Peak
+	s.peakAgeSec = 0
 	if s.nowTotal > s.peak {
 		s.peak = s.nowTotal
-		s.peakAgeSec = 0
-	} else if len(win) > 0 {
-		age := float64(len(win)-1-peakIdx) * s.intervalSec
-		if !s.newest.IsZero() && !now.IsZero() {
+	} else if peakIdx >= 0 {
+		age := float64(count-1-peakIdx) * s.intervalSec
+		if aging {
 			if elapsed := now.Sub(s.newest).Seconds(); elapsed > 0 {
 				age += elapsed
 			}
 		}
 		s.peakAgeSec = int(math.Round(age))
 	}
-	if len(win) > 0 {
-		s.mean = sum / float64(len(win))
+	if count > 0 {
+		s.mean = sum / float64(count)
 		s.volTotal = sum * s.intervalSec
+		s.volV4, s.volV6 = 0, 0
 		if s.hasV6 {
 			s.volV4 = sumV4 * s.intervalSec
 			s.volV6 = sumV6 * s.intervalSec
 		}
-		sort.Float64s(sorted)
-		p95Idx := int(math.Ceil(0.95*float64(len(sorted)))) - 1
-		p95Idx = max(0, min(p95Idx, len(sorted)-1))
-		s.p95 = sorted[p95Idx]
+		sort.Float64s(values)
+		p95Idx := int(math.Ceil(0.95*float64(len(values)))) - 1
+		p95Idx = max(0, min(p95Idx, len(values)-1))
+		s.p95 = values[p95Idx]
+	} else {
+		s.mean = 0
+		s.volTotal, s.volV4, s.volV6 = 0, 0, 0
+		s.p95 = 0
 	}
-	count30 := len(win) - start30
 	if count30 > 0 {
 		s.last30Mean = sum30 / float64(count30)
+	} else {
+		s.last30Mean = 0
 	}
 }
 

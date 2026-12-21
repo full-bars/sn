@@ -775,6 +775,36 @@ func TestBlendPeakAgeAdvancesWhenSnapshotStalls(t *testing.T) {
 	}
 }
 
+// Summary stats expire with the sample clock and the 30-second figures use a
+// stricter cutoff than the 3-minute window.
+func TestBlendStatsExpireWithSampleClock(t *testing.T) {
+	now := time.Unix(1_790_000_000, 0)
+	stalled := blendSeriesData{intervalSec: 1, histTotal: []float64{100, 0}, newest: now.Add(-181 * time.Second)}
+	computeBlendStats(&stalled, 180, now)
+	if stalled.volTotal != 0 || stalled.mean != 0 || stalled.last30Mean != 0 || stalled.last30Peak != 0 || stalled.p95 != 0 || stalled.peak != 0 || stalled.peakAgeSec != 0 {
+		t.Fatalf("stalled stats survived the 3m window: %+v", stalled)
+	}
+
+	separate := blendSeriesData{
+		intervalSec: 1,
+		histTotal:   []float64{10, 20, 30, 40, 50, 60, 70},
+		newest:      now.Add(-27 * time.Second),
+	}
+	computeBlendStats(&separate, 180, now)
+	if separate.volTotal != 280 || separate.mean != 40 || separate.p95 != 70 || separate.peak != 70 {
+		t.Fatalf("3m stats = %+v, want all seven samples inside the window", separate)
+	}
+	if separate.last30Mean != 60 || separate.last30Peak != 70 {
+		t.Fatalf("30s stats = mean %v peak %v, want the last three samples only", separate.last30Mean, separate.last30Peak)
+	}
+
+	old := blendSeriesData{intervalSec: 1, histTotal: []float64{1, 2, 3, 4, 5}, newest: now.Add(-100 * time.Second)}
+	computeBlendStats(&old, 180, now)
+	if old.volTotal != 15 || old.mean != 3 || old.last30Mean != 0 || old.last30Peak != 0 {
+		t.Fatalf("old-but-in-window stats = %+v, want 3m window without 30s samples", old)
+	}
+}
+
 // Blend graph buckets follow sample time, not the array's right edge: a
 // stalled provider's newest sample moves left as now advances and leaves the
 // unsampled interval empty.
