@@ -622,10 +622,15 @@ func runProxyIPv6Stage(ctx context.Context, settings *connect.ProxySettings, pre
 		} else {
 			stage3Ctx, cancel3 := newProxyIPv6StageContext(ctx, udpCheckOverallLimit)
 			stage3Ctx = withProxyIPv6StageClock(stage3Ctx, currentTime)
+			tcpExitFresh := func() bool {
+				return tcpExit != "" && !tcpExitAt.IsZero() && currentTime().Sub(tcpExitAt) < proxyTCPExitMaxAge
+			}
 			if exit6, err := dials.udpExit(stage3Ctx, settings); err == nil && exit6 != "" && tcpExit != "" {
-				if reusedTCPExit && proxyIPv6UDPStatus(tcpExit, exit6) == "mismatch" {
-					// Confirm a mismatch against a fresh TCP exit in case the
-					// proxy rotated its IPv6 exit address.
+				status := proxyIPv6UDPStatus(tcpExit, exit6)
+				if (reusedTCPExit && status == "mismatch") || !tcpExitFresh() {
+					// Confirm a mismatch or refresh an expired reused observation
+					// before accepting the UDP exit, in case the proxy rotated
+					// its IPv6 exit address or Stage 3 outlived the proof.
 					if freshExit, freshErr := dials.tcpExit(stage3Ctx, settings); freshErr == nil && freshExit != "" {
 						tcpExit = freshExit
 						tcpExitAt = currentTime()
@@ -634,15 +639,14 @@ func runProxyIPv6Stage(ctx context.Context, settings *connect.ProxySettings, pre
 					}
 				} else {
 					udpExit = exit6
-					udp = proxyIPv6UDPStatus(tcpExit, udpExit)
+					udp = status
 				}
 			} else if err != nil && stage3Ctx.Err() == nil && ctx.Err() == nil {
 				var udpNo proxyIPv6UDPNoError
 				if errors.As(err, &udpNo) {
 					// Recheck the reused TCP exit before a negative: it may
 					// have expired while Stage 1, 2 or 3 ran.
-					tcpExitFresh := tcpExit != "" && !tcpExitAt.IsZero() && currentTime().Sub(tcpExitAt) < proxyTCPExitMaxAge
-					if udpNo.refused || tcpExitFresh {
+					if udpNo.refused || tcpExitFresh() {
 						// A relay refusal proves the proxy has no UDP relay
 						// even without a TCP exit. STUN silence only counts
 						// when Stage 2 (or its fresh cache) proved the IPv6

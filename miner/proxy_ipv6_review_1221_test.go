@@ -970,6 +970,61 @@ func TestIPv6ReviewFreshTCPExitRecordsLookupTime(t *testing.T) {
 	}
 }
 
+// A reused TCP exit that expires during Stage 3 is refreshed before its
+// matching UDP exit is accepted; an unexpired one keeps the fast path, and a
+// failed refresh keeps UDP unknown.
+func TestIPv6ReviewStage3RefreshesExpiredReusedTCPExit(t *testing.T) {
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	t0 := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name        string
+		tcpAt       time.Time
+		tcpRefresh  error
+		wantUDP     string
+		wantTCPCall int32
+	}{
+		{"expired during stage refreshes and accepts", t0.Add(-(proxyTCPExitMaxAge - time.Second)), nil, "yes", 1},
+		{"expired refresh failure stays unknown", t0.Add(-(proxyTCPExitMaxAge - time.Second)), errors.New("refresh failed"), "unknown", 1},
+		{"fresh matching observation uses fast path", t0.Add(-time.Hour), errors.New("must not call"), "yes", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oldStageNow := proxyIPv6StageNow
+			clock := time.Now()
+			proxyIPv6StageNow = func() time.Time { return clock }
+			t.Cleanup(func() { proxyIPv6StageNow = oldStageNow })
+			var tcpCalls atomic.Int32
+			dials := proxyIPv6Dials{
+				connect: func(context.Context, *connect.ProxySettings, string) (byte, error) { return 0, nil },
+				tcpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+					tcpCalls.Add(1)
+					if tc.tcpRefresh != nil {
+						return "", tc.tcpRefresh
+					}
+					return "2001:db8::1", nil
+				},
+				udpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+					clock = clock.Add(2 * time.Second)
+					return "2001:db8::1", nil
+				},
+			}
+			previous := proxyIPv6Result{
+				Status: proxyIPv6Yes, TCPExit: "2001:db8::1", UDP: "yes",
+				At: t0.Add(-time.Hour), Interval: time.Hour, tcpExitAt: tc.tcpAt,
+			}
+			res, ok := runProxyIPv6Stage(context.Background(), settings, previous, t0, dials)
+			if !ok || res.Status != proxyIPv6Yes || res.UDP != tc.wantUDP {
+				t.Fatalf("result = %+v ok=%t, want yes/%s", res, ok, tc.wantUDP)
+			}
+			if got := tcpCalls.Load(); got != tc.wantTCPCall {
+				t.Fatalf("tcpExit calls = %d, want %d", got, tc.wantTCPCall)
+			}
+			if tc.wantUDP == "yes" && tc.wantTCPCall > 0 && !res.tcpExitAt.Equal(t0.Add(2*time.Second)) {
+				t.Fatalf("refreshed tcpExitAt = %v, want decision time", res.tcpExitAt)
+			}
+		})
+	}
+}
+
 func TestOption1Stage3UDPAssociateRefusalProducesUDPNo(t *testing.T) {
 	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 
