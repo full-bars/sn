@@ -17,6 +17,7 @@
 * **[Bittensor Operations](Bittensor-Operations)**
 * **[Bittensor Head Tier](Bittensor-Head-Tier)**
 * **[Bittensor Fleet](Bittensor-Fleet)**
+* **[Chain Runtime Intake Workflow](Runtime-Intake-Workflow)**
 * **[Fleet Storage](Fleet-Storage)**
 * **[Bittensor Hotkey Delegation](Bittensor-Hotkey-Delegation)**
 * **[Bittensor Claim Daemons](Bittensor-Claim-Daemons)**
