@@ -1174,6 +1174,16 @@ func (m *topModel) proxyCellInfo(index int) []string {
 		fmt.Sprintf("age %s", age),
 	}
 	if d, ok := m.proxyDetail[c.index]; ok && index != 0 {
+		st := d.IPv6
+		if st == "" {
+			st = "unknown"
+		}
+		lines = append(lines, fmt.Sprintf("IPv6 %s", st))
+		if d.IPv6 == "yes" {
+			lines = append(lines, fmt.Sprintf("IPv6 UDP: %s", proxyIPv6UDPDisplay(d.IPv6UDP)))
+		}
+		// Keep the exit address lines last: the short-popup fitter trims the
+		// status lines before either exit address.
 		for _, exit := range []struct{ name, address string }{{"TCP", d.TCPExit}, {"UDP", d.UDPExit}} {
 			if ip := net.ParseIP(exit.address); ip != nil {
 				family := "IPv6"
@@ -1183,18 +1193,25 @@ func (m *topModel) proxyCellInfo(index int) []string {
 				lines = append(lines, fmt.Sprintf("%s exit (%s) %s", exit.name, family, ip.String()))
 			}
 		}
-		st := d.IPv6
-		if st == "" {
-			st = "unknown"
-		}
-		lines = append(lines, fmt.Sprintf("IPv6 %s", st))
-		if d.IPv6 == "yes" {
-			lines = append(lines, fmt.Sprintf("IPv6 UDP: %s", proxyIPv6UDPDisplay(d.IPv6UDP)))
-		}
 	} else if index != 0 {
 		lines = append(lines, "IPv6: ?")
 	}
 	return lines
+}
+
+// proxyCellExitCount counts the trailing exit-address lines of one proxy's
+// popup info; the IPv6 status lines are not exits.
+func proxyCellExitCount(info []string) int {
+	n := 0
+	for i := len(info) - 1; i >= 0; i-- {
+		line := info[i]
+		if strings.HasPrefix(line, "TCP exit (") || strings.HasPrefix(line, "UDP exit (") {
+			n++
+			continue
+		}
+		break
+	}
+	return n
 }
 
 // proxyIPv6Compact returns a short inline IPv6 + IPv6-UDP summary for grouped
@@ -1364,9 +1381,7 @@ func (m *topModel) drawProxyPopup(b *tui.Buffer) {
 		lines = append(lines, info[0]+" "+info[1])
 		if len(m.proxyPopupIndices) == 1 {
 			lines = append(lines, info[2:]...)
-			if n := len(info) - 6; n > 0 {
-				exitCount = n
-			}
+			exitCount = proxyCellExitCount(info)
 		} else {
 			prefix := lines[len(lines)-1]
 			if len(info) > 2 {

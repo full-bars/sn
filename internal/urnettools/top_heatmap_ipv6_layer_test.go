@@ -603,6 +603,29 @@ func TestFitPopupLinesKeepsTitleAndExits(t *testing.T) {
 	}
 }
 
+func TestProxyPopupKeepsBothExitLinesOnThreeRowInner(t *testing.T) {
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	m.proxyPopup = true
+	m.proxyPopupX, m.proxyPopupY = 0, 0
+	m.proxyPopupIndices = []int{1}
+	m.proxyPopupRect = tui.Rect{X: 0, Y: 0, W: 60, H: 5} // frame leaves 3 inner rows
+	m.proxyCells = []proxyCell{{index: 1, state: ProxyCellUp}}
+	m.proxyDetail = map[int]ProxyCellDetail{
+		1: {
+			Index: 1, Addr: "198.51.100.1:1080", UDP: "ok", IPv6: "yes", IPv6UDP: "yes",
+			TCPExit: "2001:db8::1", UDPExit: "2001:db8::2",
+		},
+	}
+	b := tui.New(60, 5)
+	m.drawProxyPopup(b)
+	out := b.String()
+	for _, want := range []string{"TCP exit (IPv6) 2001:db8::1", "UDP exit (IPv6) 2001:db8::2"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("three-row popup lost %q:\n%s", want, out)
+		}
+	}
+}
+
 func TestHeatmapIPv6AuroraMonoUsesIPv6Symbols(t *testing.T) {
 	m := newTestModel(tui.MonoTheme(), topProviders(1), &fakeClock{t: topBase})
 	m.proxyHeatmapStyle = heatmapAurora
