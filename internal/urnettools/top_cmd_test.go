@@ -57,6 +57,18 @@ func TestCmdTopRejectsABadIntervalBeforeTheTerminalCheck(t *testing.T) {
 	}
 }
 
+// An explicitly empty --style value is rejected instead of falling back to
+// the saved or default style, while omitting the flag keeps the saved style.
+func TestCmdTopRejectsEmptyStyleFlag(t *testing.T) {
+	for _, args := range [][]string{{"--style="}, {"--style", ""}} {
+		stubTopCmd(t, false, nil, nil)
+		err := cmdTop(args)
+		if err == nil || !strings.Contains(err.Error(), `unknown style ""`) {
+			t.Fatalf("cmdTop(%v) = %v, want unknown style error", args, err)
+		}
+	}
+}
+
 // If the terminal cannot be opened (a dumb terminal, a broken TERM), the error
 // names the alternative rather than dumping a tcell error alone.
 func TestCmdTopReportsAScreenThatCannotOpen(t *testing.T) {

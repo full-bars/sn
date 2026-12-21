@@ -34,6 +34,7 @@ func cmdTop(args []string) error {
 	demo, args := stripDemoFlag(args)
 	showAll, args := stripAllFlag(args)
 	var styleFlag string
+	styleSupplied := false
 	filteredArgs := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -43,8 +44,10 @@ func cmdTop(args []string) error {
 				return errors.New("--style needs a value, for example --style blend")
 			}
 			i++
+			styleSupplied = true
 			styleFlag = args[i]
 		case strings.HasPrefix(a, "--style="):
+			styleSupplied = true
 			styleFlag = strings.TrimPrefix(a, "--style=")
 		default:
 			filteredArgs = append(filteredArgs, a)
@@ -53,6 +56,14 @@ func cmdTop(args []string) error {
 	interval, copyOnQuit, plain, targetArgs, err := parseTopFlags(filteredArgs)
 	if err != nil {
 		return err
+	}
+	var styleID topStyleID
+	if styleSupplied {
+		var ok bool
+		styleID, ok = topStyleByName(styleFlag)
+		if !ok {
+			return fmt.Errorf("unknown style %q (try one of: %s)", styleFlag, strings.Join(topStyleNames(), ", "))
+		}
 	}
 	// Checked first: with no terminal there is nothing to draw on, and the
 	// question of which provider to show has no bearing on that.
@@ -163,12 +174,8 @@ func cmdTop(args []string) error {
 	}
 	// The explicit --style choice comes after the saved settings so a saved
 	// style never overrides it; without the flag the saved style stays.
-	if styleFlag != "" {
-		if id, ok := topStyleByName(styleFlag); ok {
-			m.viewStyle = id
-		} else {
-			return fmt.Errorf("unknown style %q (try one of: %s)", styleFlag, strings.Join(topStyleNames(), ", "))
-		}
+	if styleSupplied {
+		m.viewStyle = styleID
 	}
 	if err := runTop(ctx, scr, m, src, topTick); err != nil {
 		return err
