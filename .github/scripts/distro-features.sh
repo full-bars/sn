@@ -1265,7 +1265,7 @@ b1_identity_gate() {
         GATE_RC=0; wait "$gp" 2>/dev/null || GATE_RC=$?
         GATE_CALLS="$(curl -fsS --max-time 3 "$gate_api/__calls" 2>/dev/null)" || GATE_CALLS=unavailable
         GATE_KEY=no; { [ -e "$gate_home/.urnetwork/.provider.key" ] || [ -L "$gate_home/.urnetwork/.provider.key" ]; } && GATE_KEY=yes
-        GATE_HINT=no; grep -F -q -- '--allow-client-registration' "$1" && GATE_HINT=yes
+        GATE_HINT=no; grep -F -q "isn't signed in" "$1" && GATE_HINT=yes
     }
     # The control socket can precede the gate. Wait for a natural process exit,
     # and count registration requests at a local endpoint rather than inferring

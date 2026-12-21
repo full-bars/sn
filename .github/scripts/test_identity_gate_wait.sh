@@ -24,8 +24,13 @@ sock = socket.socket(socket.AF_UNIX)
 sock.bind(os.path.join(state, 'provider.sock'))
 mode = os.environ['GATE_FIXTURE_MODE']
 signed_in = os.path.isfile(os.path.join(state, 'jwt'))
+if not signed_in and mode == 'signed-in':
+    # No sign-in token: the provider refuses before touching the registration
+    # endpoint and tells the operator how to sign this device in.
+    print("This device isn't signed in yet. Set it up with: provider setup")
+    sys.exit(3)
 if mode == 'signed-in':
-    key, post, code = signed_in, signed_in, 1
+    key, post, code = True, True, 1
 elif mode == 'gated':
     key, post, code = False, False, 1
 elif mode == 'old':
