@@ -10,6 +10,11 @@ on:
         required: false
         type: boolean
         default: false
+      alert:
+        description: 'Send Discord webhook alerts for detected runtimes on this manual run'
+        required: false
+        type: boolean
+        default: false
       runtime:
         description: 'Optional numeric runtime spec version (leave blank for all missing runtimes)'
         required: false
@@ -28,6 +33,7 @@ jobs:
     permissions:
       contents: read
     outputs:
+      detected_count: ${{ steps.prepare.outputs.detected_count }}
       prepared_count: ${{ steps.prepare.outputs.prepared_count }}
     steps:
       - name: Checkout repository (read-only, no persisted credentials)
@@ -72,13 +78,20 @@ jobs:
           if [ -n "${INPUT_RUNTIME:-}" ]; then
             args+=(--runtime "$INPUT_RUNTIME")
           fi
-          bash scripts/runtime-intake.sh "${args[@]}"
-          count=0
+          intake_rc=0
+          bash scripts/runtime-intake.sh "${args[@]}" || intake_rc=$?
+          detected_count=0
+          for meta in "$out_dir"/runtime-*-meta.json; do
+            [ -f "$meta" ] || continue
+            detected_count=$((detected_count + 1))
+          done
+          prepared_count=0
           for bundle in "$out_dir"/runtime-*.bundle; do
             [ -f "$bundle" ] || continue
-            count=$((count + 1))
+            prepared_count=$((prepared_count + 1))
           done
-          echo "prepared_count=${count}" >> "$GITHUB_OUTPUT"
+          echo "detected_count=${detected_count}" >> "$GITHUB_OUTPUT"
+          echo "prepared_count=${prepared_count}" >> "$GITHUB_OUTPUT"
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
             for body in "$out_dir"/pr-body-runtime-*.md; do
               [ -f "$body" ] || continue
@@ -86,9 +99,10 @@ jobs:
               printf '\n---\n\n' >> "$GITHUB_STEP_SUMMARY"
             done
           fi
+          exit "$intake_rc"
 
-      - name: Upload verified intake bundles
-        if: ${{ !inputs.dry_run && steps.prepare.outputs.prepared_count != '0' }}
+      - name: Upload intake metadata and bundles
+        if: ${{ always() && steps.prepare.outputs.detected_count != '' && steps.prepare.outputs.detected_count != '0' && (!inputs.dry_run || inputs.alert) }}
         uses: actions/upload-artifact@v4
         with:
           name: runtime-intake-bundles
@@ -96,9 +110,40 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  propose-prs:
+  notify-detected:
     needs: prepare-and-test
-    if: ${{ !inputs.dry_run && needs.prepare-and-test.outputs.prepared_count != '0' }}
+    if: ${{ always() && needs.prepare-and-test.result != 'cancelled' && (github.event_name == 'schedule' || inputs.alert) && needs.prepare-and-test.outputs.detected_count != '' && needs.prepare-and-test.outputs.detected_count != '0' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository (read-only, no persisted credentials)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download intake metadata
+        uses: actions/download-artifact@v4
+        with:
+          name: runtime-intake-bundles
+          path: ${{ runner.temp }}/runtime-intake-in
+
+      - name: Send Discord alert for detected runtimes
+        env:
+          RUNTIME_SYNC_WEBHOOK: ${{ secrets.RUNTIME_SYNC_WEBHOOK }}
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/runtime-intake.sh \
+            --notify-detected-from "${RUNNER_TEMP}/runtime-intake-in" \
+            --run-url "${RUN_URL}"
+
+  propose-prs:
+    needs:
+      - prepare-and-test
+      - notify-detected
+    if: ${{ always() && !inputs.dry_run && needs.prepare-and-test.result == 'success' && needs.prepare-and-test.outputs.prepared_count != '' && needs.prepare-and-test.outputs.prepared_count != '0' && needs.notify-detected.result != 'cancelled' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -124,3 +169,34 @@ jobs:
             --base-ref origin/main \
             --base-branch main \
             --propose-from "${RUNNER_TEMP}/runtime-intake-in"
+
+  notify-propose-failure:
+    needs:
+      - prepare-and-test
+      - propose-prs
+    if: ${{ always() && (github.event_name == 'schedule' || inputs.alert) && needs.prepare-and-test.outputs.detected_count != '' && needs.prepare-and-test.outputs.detected_count != '0' && needs.propose-prs.result == 'failure' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository (read-only, no persisted credentials)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download intake metadata
+        uses: actions/download-artifact@v4
+        with:
+          name: runtime-intake-bundles
+          path: ${{ runner.temp }}/runtime-intake-in
+
+      - name: Send Discord failure alert for propose job
+        env:
+          RUNTIME_SYNC_WEBHOOK: ${{ secrets.RUNTIME_SYNC_WEBHOOK }}
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/runtime-intake.sh \
+            --notify-failure-from "${RUNNER_TEMP}/runtime-intake-in" \
+            --run-url "${RUN_URL}"

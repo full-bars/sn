@@ -5,6 +5,7 @@ Runs completely offline using temporary local git repositories and a mock gh bin
 """
 
 import hashlib
+import http.server
 import json
 import os
 import re
@@ -12,6 +13,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -71,6 +73,51 @@ def readme_table(rows):
         )
     lines.append("")
     return "\n".join(lines)
+
+
+class FakeDiscordWebhookServer:
+    """Local-only HTTP server capturing Discord webhook POST payloads for tests."""
+
+    def __init__(self, status_code=204):
+        self.status_code = status_code
+        self.requests = []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                raw_body = self.rfile.read(length)
+                parsed = json.loads(raw_body.decode("utf-8"))
+                outer.requests.append(
+                    {
+                        "path": self.path,
+                        "content_type": self.headers.get("Content-Type", ""),
+                        "user_agent": self.headers.get("User-Agent", ""),
+                        "json": parsed,
+                    }
+                )
+                self.send_response(outer.status_code)
+                self.end_headers()
+
+            def log_message(self, format, *args):
+                pass
+
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+
+    @property
+    def url(self):
+        host, port = self._server.server_address
+        return f"http://{host}:{port}/api/webhooks/000000/test-secret-token"
+
+    def __enter__(self):
+        self._thread.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=5)
 
 
 class RuntimeIntakeFixtureTest(unittest.TestCase):
@@ -741,32 +788,336 @@ sys.exit(1)
         self.assertIn("gh pr create failed for runtime 601", res.stderr)
         self.assertIn("processed=0 skipped=0 failures=1", res.stdout)
 
+    def test_discord_alert_built_correctly_and_mentions_disabled(self):
+        sha601 = self._add_upstream_runtime(601)
+        up_short = git(self.upstream_bare, "rev-parse", "--short=10", "refs/heads/main").stdout.strip()
+        bundle_dir = self.tmp / "bundles-alert"
+
+        run_cmd(
+            [
+                "bash",
+                str(INTAKE_SCRIPT),
+                "--repo-dir",
+                str(self.work_repo),
+                "--base-ref",
+                "origin/main",
+                "--upstream-url",
+                str(self.upstream_bare),
+                "--prepare-only",
+                "--output-dir",
+                str(bundle_dir),
+                "--test-cmd",
+                "true",
+            ]
+        )
+
+        with FakeDiscordWebhookServer() as server:
+            res = run_cmd(
+                [
+                    "bash",
+                    str(INTAKE_SCRIPT),
+                    "--notify-detected-from",
+                    str(bundle_dir),
+                    "--run-url",
+                    "https://github.com/full-bars/sn/actions/runs/12345",
+                    "--pr-url",
+                    "https://github.com/full-bars/sn/pull/99",
+                ],
+                env={"RUNTIME_SYNC_WEBHOOK": server.url, "DISCORD_WEBHOOK": ""},
+            )
+            self.assertEqual(len(server.requests), 1)
+            req = server.requests[0]
+            self.assertTrue(req["content_type"].startswith("application/json"))
+            self.assertIn("full-bars-sn-runtime-intake", req["user_agent"])
+            payload = req["json"]
+            self.assertEqual(payload["allowed_mentions"], {"parse": []})
+            content = payload["content"]
+            self.assertLessEqual(len(content), 2000)
+            self.assertIn("runtime 601", content)
+            self.assertIn(sha601, content)
+            self.assertIn(up_short, content)
+            self.assertIn("README SHA-256 match: yes", content)
+            self.assertIn("Tests: passed", content)
+            self.assertIn("https://github.com/full-bars/sn/actions/runs/12345", content)
+            self.assertIn("https://github.com/full-bars/sn/pull/99", content)
+            self.assertIn("A person reviews and merges the PR; nothing is adopted automatically.", content)
+            self.assertNotIn("@everyone", content)
+            self.assertNotIn("@here", content)
+            self.assertNotIn("\u2014", content)
+            # Webhook URL / token must never be echoed.
+            self.assertNotIn("test-secret-token", res.stdout)
+            self.assertNotIn("test-secret-token", res.stderr)
+
+    def test_discord_alert_skips_when_secret_absent_and_falls_back(self):
+        self._add_upstream_runtime(601)
+        bundle_dir = self.tmp / "bundles-fallback"
+        run_cmd(
+            [
+                "bash",
+                str(INTAKE_SCRIPT),
+                "--repo-dir",
+                str(self.work_repo),
+                "--base-ref",
+                "origin/main",
+                "--upstream-url",
+                str(self.upstream_bare),
+                "--prepare-only",
+                "--output-dir",
+                str(bundle_dir),
+                "--test-cmd",
+                "true",
+            ]
+        )
+
+        # Neither secret set => notice line and exit 0.
+        res_skip = run_cmd(
+            [
+                "bash",
+                str(INTAKE_SCRIPT),
+                "--notify-detected-from",
+                str(bundle_dir),
+            ],
+            env={"RUNTIME_SYNC_WEBHOOK": "", "DISCORD_WEBHOOK": ""},
+        )
+        self.assertEqual(res_skip.returncode, 0)
+        self.assertIn("skipping Discord alert", res_skip.stdout)
+
+        # Fallback to DISCORD_WEBHOOK when RUNTIME_SYNC_WEBHOOK is unset.
+        with FakeDiscordWebhookServer() as server:
+            res_fb = run_cmd(
+                [
+                    "bash",
+                    str(INTAKE_SCRIPT),
+                    "--notify-detected-from",
+                    str(bundle_dir),
+                ],
+                env={"RUNTIME_SYNC_WEBHOOK": "", "DISCORD_WEBHOOK": server.url},
+            )
+            self.assertEqual(res_fb.returncode, 0)
+            self.assertEqual(len(server.requests), 1)
+            self.assertEqual(server.requests[0]["json"]["allowed_mentions"], {"parse": []})
+
+    def test_discord_alert_sent_before_pr_creation_and_on_failure(self):
+        self._add_upstream_runtime(601)
+        self._write_mock_gh(existing_pr_branches=set(), fail_create_heads={"chore/runtime-601-intake"})
+
+        with FakeDiscordWebhookServer() as server:
+            res = run_cmd(
+                [
+                    "bash",
+                    str(INTAKE_SCRIPT),
+                    "--repo-dir",
+                    str(self.work_repo),
+                    "--base-ref",
+                    "origin/main",
+                    "--upstream-url",
+                    str(self.upstream_bare),
+                    "--test-cmd",
+                    "true",
+                    "--gh-bin",
+                    str(self.gh_bin),
+                    "--alert",
+                    "--run-url",
+                    "https://github.com/full-bars/sn/actions/runs/555",
+                ],
+                env={"RUNTIME_SYNC_WEBHOOK": server.url, "DISCORD_WEBHOOK": ""},
+                check=False,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertEqual(len(server.requests), 2)
+            detected_msg = server.requests[0]["json"]
+            failure_msg = server.requests[1]["json"]
+            self.assertEqual(detected_msg["allowed_mentions"], {"parse": []})
+            self.assertEqual(failure_msg["allowed_mentions"], {"parse": []})
+            self.assertIn("New upstream chain runtime detected: runtime 601", detected_msg["content"])
+            self.assertIn("Runtime intake PR proposal failed for runtime 601", failure_msg["content"])
+            self.assertIn("A person reviews and merges the PR; nothing is adopted automatically.", failure_msg["content"])
+
+        # Also test Stage 2b (--notify-failure-from) directly.
+        bundle_dir = self.tmp / "bundles-fail"
+        run_cmd(
+            [
+                "bash",
+                str(INTAKE_SCRIPT),
+                "--repo-dir",
+                str(self.work_repo),
+                "--base-ref",
+                "origin/main",
+                "--upstream-url",
+                str(self.upstream_bare),
+                "--prepare-only",
+                "--output-dir",
+                str(bundle_dir),
+                "--test-cmd",
+                "true",
+            ]
+        )
+        with FakeDiscordWebhookServer() as server:
+            run_cmd(
+                [
+                    "bash",
+                    str(INTAKE_SCRIPT),
+                    "--notify-failure-from",
+                    str(bundle_dir),
+                    "--run-url",
+                    "https://github.com/full-bars/sn/actions/runs/777",
+                ],
+                env={"RUNTIME_SYNC_WEBHOOK": server.url, "DISCORD_WEBHOOK": ""},
+            )
+            self.assertEqual(len(server.requests), 1)
+            payload = server.requests[0]["json"]
+            self.assertEqual(payload["allowed_mentions"], {"parse": []})
+            self.assertIn("Runtime intake PR proposal failed for runtime 601", payload["content"])
+            self.assertIn("https://github.com/full-bars/sn/actions/runs/777", payload["content"])
+            self.assertIn("A person reviews and merges the PR; nothing is adopted automatically.", payload["content"])
+
+    def test_discord_alert_on_sha_mismatch_reports_no_readme_match(self):
+        wrong_sha = "0" * 64
+        actual_sha = self._add_upstream_runtime(601, readme_sha_override=wrong_sha)
+        bundle_dir = self.tmp / "bundles-mismatch"
+
+        prep = run_cmd(
+            [
+                "bash",
+                str(INTAKE_SCRIPT),
+                "--repo-dir",
+                str(self.work_repo),
+                "--base-ref",
+                "origin/main",
+                "--upstream-url",
+                str(self.upstream_bare),
+                "--prepare-only",
+                "--output-dir",
+                str(bundle_dir),
+                "--test-cmd",
+                "true",
+            ],
+            check=False,
+        )
+        self.assertNotEqual(prep.returncode, 0)
+        self.assertTrue((bundle_dir / "runtime-601-meta.json").exists())
+        self.assertFalse((bundle_dir / "runtime-601.bundle").exists())
+
+        with FakeDiscordWebhookServer() as server:
+            run_cmd(
+                [
+                    "bash",
+                    str(INTAKE_SCRIPT),
+                    "--notify-detected-from",
+                    str(bundle_dir),
+                ],
+                env={"RUNTIME_SYNC_WEBHOOK": server.url, "DISCORD_WEBHOOK": ""},
+            )
+            self.assertEqual(len(server.requests), 1)
+            content = server.requests[0]["json"]["content"]
+            self.assertIn(actual_sha, content)
+            self.assertIn("README SHA-256 match: no", content)
+            self.assertIn("Tests: not run", content)
+
+    def test_discord_alert_truncates_overlong_content_and_redacts_webhook_on_error(self):
+        meta_dir = self.tmp / "meta-edge"
+        meta_dir.mkdir()
+        (meta_dir / "runtime-601-meta.json").write_text(
+            json.dumps(
+                {
+                    "runtime": "601",
+                    "doc_sha256": "a" * 64,
+                    "upstream_head": "b" * 40,
+                    "upstream_head_short": "b" * 10,
+                    "readme_sha_matched": True,
+                    "tests_status": "failed",
+                    "status": "failed",
+                    "failure_reason": "x" * 2500,
+                    "pr_url": "",
+                    "dry_run": False,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        with FakeDiscordWebhookServer(status_code=204) as server:
+            run_cmd(
+                [
+                    "bash",
+                    str(INTAKE_SCRIPT),
+                    "--notify-detected-from",
+                    str(meta_dir),
+                ],
+                env={"RUNTIME_SYNC_WEBHOOK": server.url, "DISCORD_WEBHOOK": ""},
+            )
+            content = server.requests[0]["json"]["content"]
+            self.assertLessEqual(len(content), 2000)
+            self.assertTrue(
+                content.endswith("A person reviews and merges the PR; nothing is adopted automatically.")
+            )
+
+        with FakeDiscordWebhookServer(status_code=500) as server:
+            res_err = run_cmd(
+                [
+                    "bash",
+                    str(INTAKE_SCRIPT),
+                    "--notify-detected-from",
+                    str(meta_dir),
+                ],
+                env={"RUNTIME_SYNC_WEBHOOK": server.url, "DISCORD_WEBHOOK": ""},
+                check=False,
+            )
+            self.assertNotEqual(res_err.returncode, 0)
+            self.assertIn("HTTP 500", res_err.stderr)
+            self.assertNotIn("test-secret-token", res_err.stdout)
+            self.assertNotIn("test-secret-token", res_err.stderr)
+
     def test_workflow_file_meets_safety_constraints(self):
         text = WORKFLOW_FILE.read_text(encoding="utf-8")
         self.assertIn("schedule:", text)
         self.assertIn("workflow_dispatch:", text)
+        self.assertIn("alert:", text)
 
-        # Allowlist check: ONLY GITHUB_TOKEN may be referenced under secrets.*.
+        # Allowlist check: ONLY GITHUB_TOKEN, RUNTIME_SYNC_WEBHOOK, and DISCORD_WEBHOOK may be referenced.
         referenced_secrets = set(re.findall(r"secrets\.([A-Za-z0-9_]+)", text))
-        self.assertEqual(referenced_secrets, {"GITHUB_TOKEN"})
+        self.assertEqual(referenced_secrets, {"GITHUB_TOKEN", "RUNTIME_SYNC_WEBHOOK", "DISCORD_WEBHOOK"})
 
         # Top-level permissions must be empty ({}).
         self.assertRegex(text, r"(?m)^permissions:\s*\{\s*\}\s*$")
 
         # Split job blocks and verify privilege separation.
-        prep_match = re.search(r"(?ms)^  prepare-and-test:\n(.*?)^  propose-prs:\n", text)
+        prep_match = re.search(r"(?ms)^  prepare-and-test:\n(.*?)^  notify-detected:\n", text)
         self.assertIsNotNone(prep_match, "prepare-and-test job missing")
         prep_block = prep_match.group(1)
         self.assertIn("persist-credentials: false", prep_block)
         self.assertNotIn("GITHUB_TOKEN", prep_block)
         self.assertNotIn("GH_TOKEN", prep_block)
+        self.assertNotIn("RUNTIME_SYNC_WEBHOOK", prep_block)
+        self.assertNotIn("DISCORD_WEBHOOK", prep_block)
         prep_perms = dict(re.findall(r"(?m)^      ([a-z-]+):\s*([a-z]+)\s*$", prep_block.split("    outputs:")[0]))
         self.assertEqual(prep_perms, {"contents": "read"})
 
-        propose_block = text.split("  propose-prs:\n", 1)[1]
+        notify_det_match = re.search(r"(?ms)^  notify-detected:\n(.*?)^  propose-prs:\n", text)
+        self.assertIsNotNone(notify_det_match, "notify-detected job missing")
+        notify_det_block = notify_det_match.group(1)
+        self.assertIn("persist-credentials: false", notify_det_block)
+        self.assertNotIn("GITHUB_TOKEN", notify_det_block)
+        self.assertNotIn("GH_TOKEN", notify_det_block)
+        self.assertIn("--notify-detected-from", notify_det_block)
+        notify_det_perms = dict(re.findall(r"(?m)^      ([a-z-]+):\s*([a-z]+)\s*$", notify_det_block.split("    steps:")[0]))
+        self.assertEqual(notify_det_perms, {"contents": "read"})
+
+        propose_match = re.search(r"(?ms)^  propose-prs:\n(.*?)^  notify-propose-failure:\n", text)
+        self.assertIsNotNone(propose_match, "propose-prs job missing")
+        propose_block = propose_match.group(1)
         propose_perms = dict(re.findall(r"(?m)^      ([a-z-]+):\s*([a-z]+)\s*$", propose_block.split("    steps:")[0]))
         self.assertEqual(propose_perms, {"contents": "write", "pull-requests": "write"})
         self.assertIn("--propose-from", propose_block)
+        self.assertNotIn("RUNTIME_SYNC_WEBHOOK", propose_block)
+        self.assertNotIn("DISCORD_WEBHOOK", propose_block)
+
+        notify_fail_block = text.split("  notify-propose-failure:\n", 1)[1]
+        self.assertIn("persist-credentials: false", notify_fail_block)
+        self.assertNotIn("GITHUB_TOKEN", notify_fail_block)
+        self.assertNotIn("GH_TOKEN", notify_fail_block)
+        self.assertIn("--notify-failure-from", notify_fail_block)
+        notify_fail_perms = dict(re.findall(r"(?m)^      ([a-z-]+):\s*([a-z]+)\s*$", notify_fail_block.split("    steps:")[0]))
+        self.assertEqual(notify_fail_perms, {"contents": "read"})
 
         # Workflow must never invoke git push directly (all pushes go through runtime-intake.sh guards).
         self.assertNotRegex(text, r"\bgit\s+push\b")

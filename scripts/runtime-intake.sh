@@ -5,12 +5,17 @@
 # branch chore/runtime-<n>-intake, run sync-tripwire and tests, and open one
 # pull request per runtime for human review.
 #
-# Supports two-stage privilege separation for CI:
-#   Stage 1 (--prepare-only --output-dir <dir>): runs with read-only credentials
-#     and no GH_TOKEN; builds, tests, and writes git bundles + PR bodies.
+# Supports privilege-separated stages for CI:
+#   Stage 1 (--prepare-only --output-dir <dir>): runs with read-only credentials,
+#     no GH_TOKEN, and no webhook secrets; builds, tests, and writes git bundles,
+#     PR bodies, and per-runtime metadata JSON.
+#   Stage 1b (--notify-detected-from <dir>): sends one Discord webhook alert per
+#     detected runtime before and independent of PR creation.
 #   Stage 2 (--propose-from <dir>): runs with write credentials and GH_TOKEN
 #     without executing any upstream code; re-checks sync-tripwire, checks open
 #     PRs (fail-closed), pushes chore/runtime-<n>-intake, and opens one PR each.
+#   Stage 2b (--notify-failure-from <dir>): sends a clear Discord failure alert
+#     when Stage 2 fails after one or more new runtimes were detected.
 #
 # Never commits to main, never pushes to main, never creates tags, and never
 # applies needs-fleet-deploy or security labels automatically.
@@ -30,6 +35,11 @@ TARGET_RUNTIME=""
 DRY_RUN=0
 PREPARE_ONLY=0
 PROPOSE_FROM=""
+NOTIFY_DETECTED_FROM=""
+NOTIFY_FAILURE_FROM=""
+ALERT=0
+RUN_URL=""
+PR_URL=""
 SKIP_TESTS=0
 TEST_CMD=""
 OUTPUT_DIR=""
@@ -41,43 +51,53 @@ usage() {
 Usage: runtime-intake.sh [options]
 
 Options:
-  --repo-dir <dir>         Repository root (default: current git top-level)
-  --base-ref <ref>         Base git ref for the fork (default: origin/main)
-  --base-branch <name>     Base branch name for PRs (default: main)
-  --remote <name>          Git remote to push intake branches to (default: origin)
-  --upstream-url <url>     Upstream git URL to fetch (default: https://github.com/urfoundation/sn.git)
-  --upstream-branch <name> Upstream branch to fetch (default: main)
-  --upstream-ref <ref>     Use an existing git ref as upstream instead of fetching
-  --runtime <n>            Only process a single numeric runtime spec version
-  --dry-run                Verify, apply, test, and render PR body without pushing or opening PRs
-  --prepare-only           Verify, apply, test, and write git bundles + PR bodies to --output-dir (no push, no PR)
-  --propose-from <dir>     Push prepared bundles from <dir> and open PRs without running upstream code
-  --skip-tests             Skip running the Go/Python test suite
-  --test-cmd <cmd>         Custom shell command to run inside the intake worktree instead of default Go tests
-  --output-dir <dir>       Directory to write rendered PR bodies and prepared bundles
-  --gh-bin <path>          Path to gh CLI binary (default: gh or $GH_BIN)
-  -h, --help               Show this help message
+  --repo-dir <dir>              Repository root (default: current git top-level)
+  --base-ref <ref>              Base git ref for the fork (default: origin/main)
+  --base-branch <name>          Base branch name for PRs (default: main)
+  --remote <name>               Git remote to push intake branches to (default: origin)
+  --upstream-url <url>          Upstream git URL to fetch (default: https://github.com/urfoundation/sn.git)
+  --upstream-branch <name>      Upstream branch to fetch (default: main)
+  --upstream-ref <ref>          Use an existing git ref as upstream instead of fetching
+  --runtime <n>                 Only process a single numeric runtime spec version
+  --dry-run                     Verify, apply, test, and render PR body without pushing or opening PRs
+  --prepare-only                Verify, apply, test, and write git bundles + PR bodies to --output-dir (no push, no PR)
+  --propose-from <dir>          Push prepared bundles from <dir> and open PRs without running upstream code
+  --notify-detected-from <dir>  Send one Discord alert per detected runtime metadata file in <dir>
+  --notify-failure-from <dir>   Send Discord failure alerts for detected runtimes in <dir> when propose fails
+  --alert                       Send Discord alerts in single-stage mode (before PR creation, and on PR failure)
+  --run-url <url>               Workflow run URL to include in Discord alerts
+  --pr-url <url>                Optional PR URL to include in Discord alerts
+  --skip-tests                  Skip running the Go/Python test suite
+  --test-cmd <cmd>              Custom shell command to run inside the intake worktree instead of default Go tests
+  --output-dir <dir>            Directory to write rendered PR bodies, metadata, and prepared bundles
+  --gh-bin <path>               Path to gh CLI binary (default: gh or $GH_BIN)
+  -h, --help                    Show this help message
 EOF
 }
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --repo-dir)        REPO_DIR="$2"; shift 2 ;;
-    --base-ref)        BASE_REF="$2"; shift 2 ;;
-    --base-branch)     BASE_BRANCH="$2"; shift 2 ;;
-    --remote)          REMOTE_NAME="$2"; shift 2 ;;
-    --upstream-url)    UPSTREAM_URL="$2"; shift 2 ;;
-    --upstream-branch) UPSTREAM_BRANCH="$2"; shift 2 ;;
-    --upstream-ref)    UPSTREAM_REF="$2"; shift 2 ;;
-    --runtime)         TARGET_RUNTIME="$2"; shift 2 ;;
-    --dry-run)         DRY_RUN=1; shift ;;
-    --prepare-only)    PREPARE_ONLY=1; shift ;;
-    --propose-from)    PROPOSE_FROM="$2"; shift 2 ;;
-    --skip-tests)      SKIP_TESTS=1; shift ;;
-    --test-cmd)        TEST_CMD="$2"; shift 2 ;;
-    --output-dir)      OUTPUT_DIR="$2"; shift 2 ;;
-    --gh-bin)          GH_BIN="$2"; shift 2 ;;
-    -h|--help)         usage; exit 0 ;;
+    --repo-dir)             REPO_DIR="$2"; shift 2 ;;
+    --base-ref)             BASE_REF="$2"; shift 2 ;;
+    --base-branch)          BASE_BRANCH="$2"; shift 2 ;;
+    --remote)               REMOTE_NAME="$2"; shift 2 ;;
+    --upstream-url)         UPSTREAM_URL="$2"; shift 2 ;;
+    --upstream-branch)      UPSTREAM_BRANCH="$2"; shift 2 ;;
+    --upstream-ref)         UPSTREAM_REF="$2"; shift 2 ;;
+    --runtime)              TARGET_RUNTIME="$2"; shift 2 ;;
+    --dry-run)              DRY_RUN=1; shift ;;
+    --prepare-only)         PREPARE_ONLY=1; shift ;;
+    --propose-from)         PROPOSE_FROM="$2"; shift 2 ;;
+    --notify-detected-from) NOTIFY_DETECTED_FROM="$2"; shift 2 ;;
+    --notify-failure-from)  NOTIFY_FAILURE_FROM="$2"; shift 2 ;;
+    --alert)                ALERT=1; shift ;;
+    --run-url)              RUN_URL="$2"; shift 2 ;;
+    --pr-url)               PR_URL="$2"; shift 2 ;;
+    --skip-tests)           SKIP_TESTS=1; shift ;;
+    --test-cmd)             TEST_CMD="$2"; shift 2 ;;
+    --output-dir)           OUTPUT_DIR="$2"; shift 2 ;;
+    --gh-bin)               GH_BIN="$2"; shift 2 ;;
+    -h|--help)              usage; exit 0 ;;
     *)
       echo "ERROR: unknown option: $1" >&2
       usage
@@ -86,15 +106,265 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+if [ -z "$RUN_URL" ] && [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
+  RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+fi
+
+mode_count=0
+[ "$PREPARE_ONLY" -eq 1 ] && mode_count=$((mode_count + 1))
+[ -n "$PROPOSE_FROM" ] && mode_count=$((mode_count + 1))
+[ -n "$NOTIFY_DETECTED_FROM" ] && mode_count=$((mode_count + 1))
+[ -n "$NOTIFY_FAILURE_FROM" ] && mode_count=$((mode_count + 1))
+if [ "$mode_count" -gt 1 ]; then
+  echo "ERROR: --prepare-only, --propose-from, --notify-detected-from, and --notify-failure-from cannot be combined" >&2
+  exit 2
+fi
+
+# Helper: write per-runtime metadata JSON safely (no shell string interpolation).
+write_runtime_meta() {
+  local meta_file="$1"
+  local rt="$2"
+  local doc_sha="$3"
+  local up_head="$4"
+  local up_short="$5"
+  local readme_matched="$6"
+  local tests_status="$7"
+  local status="$8"
+  local failure_reason="$9"
+  local pr_url="${10}"
+  local dry_run_flag="${11}"
+
+  python3 -I - "$meta_file" "$rt" "$doc_sha" "$up_head" "$up_short" \
+    "$readme_matched" "$tests_status" "$status" "$failure_reason" \
+    "$pr_url" "$dry_run_flag" <<'PY'
+import json
+import sys
+
+(
+    meta_file,
+    rt,
+    doc_sha,
+    up_head,
+    up_short,
+    readme_matched,
+    tests_status,
+    status,
+    failure_reason,
+    pr_url,
+    dry_run_flag,
+) = sys.argv[1:12]
+
+data = {
+    "runtime": rt,
+    "doc_sha256": doc_sha,
+    "upstream_head": up_head,
+    "upstream_head_short": up_short,
+    "readme_sha_matched": readme_matched == "1",
+    "tests_status": tests_status,
+    "status": status,
+    "failure_reason": failure_reason,
+    "pr_url": pr_url,
+    "dry_run": dry_run_flag == "1",
+}
+with open(meta_file, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2, sort_keys=True)
+    f.write("\n")
+PY
+}
+
+# Helper: send one Discord webhook alert from a runtime metadata JSON file.
+# Uses RUNTIME_SYNC_WEBHOOK (falling back to DISCORD_WEBHOOK) from the environment.
+# If neither is set, prints a notice and returns 0. Never echoes the webhook URL.
+send_discord_alert() {
+  local meta_file="$1"
+  local alert_mode="$2"
+  local run_url="${3:-$RUN_URL}"
+  local pr_url_override="${4:-$PR_URL}"
+  local error_override="${5:-}"
+
+  if [ -z "${RUNTIME_SYNC_WEBHOOK:-}" ] && [ -z "${DISCORD_WEBHOOK:-}" ]; then
+    echo "NOTICE: neither RUNTIME_SYNC_WEBHOOK nor DISCORD_WEBHOOK is set; skipping Discord alert."
+    return 0
+  fi
+
+  python3 -I - "$meta_file" "$alert_mode" "$run_url" "$pr_url_override" "$error_override" <<'PY'
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+meta_file, alert_mode, run_url, pr_url_override, error_override = sys.argv[1:6]
+
+webhook_url = (os.environ.get("RUNTIME_SYNC_WEBHOOK") or "").strip()
+if not webhook_url:
+    webhook_url = (os.environ.get("DISCORD_WEBHOOK") or "").strip()
+if not webhook_url:
+    print("NOTICE: neither RUNTIME_SYNC_WEBHOOK nor DISCORD_WEBHOOK is set; skipping Discord alert.")
+    sys.exit(0)
+
+parsed = urllib.parse.urlparse(webhook_url)
+is_https = parsed.scheme == "https" and bool(parsed.netloc)
+is_local_http = parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost", "::1")
+if not (is_https or is_local_http):
+    print("ERROR: Discord webhook URL must use https:// (or local http:// for tests)", file=sys.stderr)
+    sys.exit(1)
+
+with open(meta_file, "r", encoding="utf-8") as f:
+    meta = json.load(f)
+
+rt = str(meta.get("runtime", "unknown")).strip()
+doc_sha = str(meta.get("doc_sha256", "unavailable")).strip() or "unavailable"
+up_short = str(meta.get("upstream_head_short", "unknown")).strip() or "unknown"
+readme_matched = bool(meta.get("readme_sha_matched", False))
+tests_status_raw = str(meta.get("tests_status", "not_run")).strip()
+tests_display = {
+    "passed": "passed",
+    "failed": "failed",
+    "skipped": "skipped",
+    "not_run": "not run",
+}.get(tests_status_raw, tests_status_raw or "not run")
+failure_reason = str(meta.get("failure_reason", "")).strip()
+pr_url = (pr_url_override or str(meta.get("pr_url", ""))).strip()
+dry_run = bool(meta.get("dry_run", False))
+
+footer = "A person reviews and merges the PR; nothing is adopted automatically."
+
+if alert_mode == "failure":
+    header = f"Runtime intake PR proposal failed for runtime {rt}"
+elif dry_run:
+    header = f"New upstream chain runtime detected (dry-run): runtime {rt}"
+else:
+    header = f"New upstream chain runtime detected: runtime {rt}"
+
+lines = [
+    header,
+    f"Authority document: mainnet/fleet-runtime-authority/runtime-{rt}.json",
+    f"Authority SHA-256: {doc_sha}",
+    f"Upstream head: {up_short}",
+    f"README SHA-256 match: {'yes' if readme_matched else 'no'}",
+    f"Tests: {tests_display}",
+]
+
+if alert_mode == "failure":
+    err_text = error_override.strip() or failure_reason or "propose job failed while pushing intake branch or opening pull request"
+    lines.append(f"Error: {err_text}")
+elif failure_reason:
+    lines.append(f"Note: {failure_reason}")
+
+if run_url:
+    lines.append(f"Run: {run_url}")
+if pr_url:
+    lines.append(f"PR: {pr_url}")
+
+lines.append(footer)
+
+content = "\n".join(lines)
+if len(content) > 2000:
+    suffix = "\n" + footer
+    budget = 2000 - len(suffix) - 4
+    body_without_footer = "\n".join(lines[:-1])
+    content = body_without_footer[:max(budget, 0)].rstrip() + "...\n" + footer
+
+payload = json.dumps(
+    {
+        "content": content,
+        "allowed_mentions": {"parse": []},
+    },
+    ensure_ascii=True,
+).encode("utf-8")
+
+req = urllib.request.Request(
+    webhook_url,
+    data=payload,
+    headers={
+        "Content-Type": "application/json; charset=utf-8",
+        "User-Agent": "full-bars-sn-runtime-intake/1.0",
+    },
+    method="POST",
+)
+
+try:
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        status_code = resp.getcode()
+        if status_code < 200 or status_code >= 300:
+            print(f"ERROR: Discord webhook returned unexpected HTTP {status_code} for runtime {rt}", file=sys.stderr)
+            sys.exit(1)
+        print(f"Sent Discord {alert_mode} alert for runtime {rt} (HTTP {status_code}).")
+except urllib.error.HTTPError as exc:
+    print(f"ERROR: Discord webhook returned HTTP {exc.code} for runtime {rt}", file=sys.stderr)
+    sys.exit(1)
+except urllib.error.URLError as exc:
+    reason_name = type(exc.reason).__name__ if exc.reason is not None else "URLError"
+    print(f"ERROR: Discord webhook request failed ({reason_name}) for runtime {rt}", file=sys.stderr)
+    sys.exit(1)
+PY
+}
+
+# Helper: iterate runtime-*-meta.json files in numeric runtime order and send alerts.
+notify_from_dir() {
+  local dir="$1"
+  local alert_mode="$2"
+
+  if [ ! -d "$dir" ]; then
+    echo "ERROR: notify directory not found: $dir" >&2
+    exit 2
+  fi
+
+  if [ -z "${RUNTIME_SYNC_WEBHOOK:-}" ] && [ -z "${DISCORD_WEBHOOK:-}" ]; then
+    echo "NOTICE: neither RUNTIME_SYNC_WEBHOOK nor DISCORD_WEBHOOK is set; skipping Discord alert."
+    exit 0
+  fi
+
+  mapfile -t meta_files < <(
+    python3 -I - "$dir" <<'PY'
+import os
+import re
+import sys
+
+d = sys.argv[1]
+found = []
+for name in os.listdir(d):
+    m = re.fullmatch(r"runtime-([0-9]+)-meta\.json", name)
+    if m:
+        found.append((int(m.group(1)), os.path.join(d, name)))
+for _, path in sorted(found):
+    print(path)
+PY
+  )
+
+  if [ "${#meta_files[@]}" -eq 0 ]; then
+    echo "No detected runtime metadata files found in ${dir}."
+    exit 0
+  fi
+
+  local notify_failures=0
+  for mf in "${meta_files[@]}"; do
+    [ -n "$mf" ] || continue
+    if ! send_discord_alert "$mf" "$alert_mode" "$RUN_URL" "$PR_URL"; then
+      notify_failures=$((notify_failures + 1))
+    fi
+  done
+
+  if [ "$notify_failures" -gt 0 ]; then
+    exit 1
+  fi
+  exit 0
+}
+
+if [ -n "$NOTIFY_DETECTED_FROM" ]; then
+  notify_from_dir "$NOTIFY_DETECTED_FROM" "detected"
+fi
+
+if [ -n "$NOTIFY_FAILURE_FROM" ]; then
+  notify_from_dir "$NOTIFY_FAILURE_FROM" "failure"
+fi
+
 if [ -z "$REPO_DIR" ]; then
   REPO_DIR="$(git rev-parse --show-toplevel)"
 fi
 REPO_DIR="$(cd "$REPO_DIR" && pwd)"
-
-if [ "$PREPARE_ONLY" -eq 1 ] && [ -n "$PROPOSE_FROM" ]; then
-  echo "ERROR: --prepare-only and --propose-from cannot be combined" >&2
-  exit 2
-fi
 
 if [ "$PREPARE_ONLY" -eq 1 ] && [ -z "$OUTPUT_DIR" ]; then
   echo "ERROR: --prepare-only requires --output-dir <dir>" >&2
@@ -625,20 +895,48 @@ for rt in "${MISSING_RUNTIMES[@]}"; do
     continue
   fi
 
+  # Compute raw upstream authority document SHA-256 and initialize metadata file.
+  if git -C "$REPO_DIR" cat-file -e "${UPSTREAM_REF}:mainnet/fleet-runtime-authority/runtime-${rt}.json" 2>/dev/null; then
+    upstream_doc_sha="$(git -C "$REPO_DIR" show "${UPSTREAM_REF}:mainnet/fleet-runtime-authority/runtime-${rt}.json" | sha256sum | awk '{print $1}')"
+  else
+    upstream_doc_sha="unavailable"
+  fi
+  if [ -n "$OUTPUT_DIR" ]; then
+    meta_file="${OUTPUT_DIR}/runtime-${rt}-meta.json"
+  else
+    meta_tmp_dir="$(mktemp -d)"
+    TEMP_DIRS+=("$meta_tmp_dir")
+    meta_file="${meta_tmp_dir}/runtime-${rt}-meta.json"
+  fi
+  write_runtime_meta "$meta_file" "$rt" "$upstream_doc_sha" "$UPSTREAM_HEAD" "$UPSTREAM_HEAD_SHORT" \
+    "0" "not_run" "detected" "" "" "$DRY_RUN"
+
   # Step 3b: Verify SHA-256 of upstream runtime-<n>.json against upstream README.md.
   if ! verify_out="$(verify_runtime_doc "$rt")"; then
     echo "ERROR: authority document verification failed for runtime ${rt}; refusing." >&2
+    write_runtime_meta "$meta_file" "$rt" "$upstream_doc_sha" "$UPSTREAM_HEAD" "$UPSTREAM_HEAD_SHORT" \
+      "0" "not_run" "failed" "authority document SHA-256 verification failed" "" "$DRY_RUN"
+    if [ "$ALERT" -eq 1 ]; then
+      send_discord_alert "$meta_file" "detected" || true
+    fi
     failures=$((failures + 1))
     continue
   fi
   read -r doc_sha256 review_sha256 <<< "$verify_out"
   echo "Verified runtime-${rt}.json SHA-256: ${doc_sha256}"
   echo "Verified runtime_review_sha256:      ${review_sha256}"
+  write_runtime_meta "$meta_file" "$rt" "$doc_sha256" "$UPSTREAM_HEAD" "$UPSTREAM_HEAD_SHORT" \
+    "1" "not_run" "detected" "" "" "$DRY_RUN"
 
   # Step 3c: Select upstream commits for runtime <n>.
   mapfile -t selected_commits < <(select_runtime_commits "$rt")
   if [ "${#selected_commits[@]}" -eq 0 ]; then
     echo "ERROR: no safe upstream commits found for runtime ${rt}; manual port required." >&2
+    write_runtime_meta "$meta_file" "$rt" "$doc_sha256" "$UPSTREAM_HEAD" "$UPSTREAM_HEAD_SHORT" \
+      "1" "not_run" "failed" "no safe upstream commits found; manual port required" "" "$DRY_RUN"
+    if [ "$ALERT" -eq 1 ]; then
+      send_discord_alert "$meta_file" "detected" || true
+    fi
     failures=$((failures + 1))
     continue
   fi
@@ -668,6 +966,11 @@ for rt in "${MISSING_RUNTIMES[@]}"; do
     applied_lines+=("- \`${short_sha}\`: ${subject}")
   done
   if [ "$apply_ok" -ne 1 ]; then
+    write_runtime_meta "$meta_file" "$rt" "$doc_sha256" "$UPSTREAM_HEAD" "$UPSTREAM_HEAD_SHORT" \
+      "1" "not_run" "failed" "cherry-pick conflict while applying upstream commits" "" "$DRY_RUN"
+    if [ "$ALERT" -eq 1 ]; then
+      send_discord_alert "$meta_file" "detected" || true
+    fi
     failures=$((failures + 1))
     continue
   fi
@@ -675,6 +978,11 @@ for rt in "${MISSING_RUNTIMES[@]}"; do
   # Verify go.mod and go.sum were not touched.
   if [ -n "$(git -C "$wt_dir" diff --name-only "${BASE_REF}..HEAD" -- go.mod go.sum)" ]; then
     echo "ERROR: runtime ${rt} intake modified go.mod or go.sum; refusing." >&2
+    write_runtime_meta "$meta_file" "$rt" "$doc_sha256" "$UPSTREAM_HEAD" "$UPSTREAM_HEAD_SHORT" \
+      "1" "not_run" "failed" "intake modified go.mod or go.sum" "" "$DRY_RUN"
+    if [ "$ALERT" -eq 1 ]; then
+      send_discord_alert "$meta_file" "detected" || true
+    fi
     failures=$((failures + 1))
     continue
   fi
@@ -683,12 +991,22 @@ for rt in "${MISSING_RUNTIMES[@]}"; do
   doc_wt_path="${wt_dir}/mainnet/fleet-runtime-authority/runtime-${rt}.json"
   if [ ! -f "$doc_wt_path" ]; then
     echo "ERROR: ${doc_wt_path} missing after applying commits for runtime ${rt}; refusing." >&2
+    write_runtime_meta "$meta_file" "$rt" "$doc_sha256" "$UPSTREAM_HEAD" "$UPSTREAM_HEAD_SHORT" \
+      "1" "not_run" "failed" "authority document missing after applying commits" "" "$DRY_RUN"
+    if [ "$ALERT" -eq 1 ]; then
+      send_discord_alert "$meta_file" "detected" || true
+    fi
     failures=$((failures + 1))
     continue
   fi
   wt_sha256="$(sha256sum "$doc_wt_path" | awk '{print $1}')"
   if [ "$wt_sha256" != "$doc_sha256" ]; then
     echo "ERROR: worktree runtime-${rt}.json SHA-256 (${wt_sha256}) != verified upstream SHA-256 (${doc_sha256}); refusing." >&2
+    write_runtime_meta "$meta_file" "$rt" "$doc_sha256" "$UPSTREAM_HEAD" "$UPSTREAM_HEAD_SHORT" \
+      "1" "not_run" "failed" "worktree authority document SHA-256 mismatch" "" "$DRY_RUN"
+    if [ "$ALERT" -eq 1 ]; then
+      send_discord_alert "$meta_file" "detected" || true
+    fi
     failures=$((failures + 1))
     continue
   fi
@@ -696,28 +1014,46 @@ for rt in "${MISSING_RUNTIMES[@]}"; do
   # Step 3e: Run sync-tripwire.sh on the worktree HEAD.
   if ! bash "$TRIPWIRE_SCRIPT" "$wt_dir" HEAD --base "$BASE_REF"; then
     echo "ERROR: sync-tripwire failed for runtime ${rt}; refusing." >&2
+    write_runtime_meta "$meta_file" "$rt" "$doc_sha256" "$UPSTREAM_HEAD" "$UPSTREAM_HEAD_SHORT" \
+      "1" "not_run" "failed" "sync-tripwire check failed" "" "$DRY_RUN"
+    if [ "$ALERT" -eq 1 ]; then
+      send_discord_alert "$meta_file" "detected" || true
+    fi
     failures=$((failures + 1))
     continue
   fi
 
   # Step 3f: Run build and tests.
   tests_summary="skipped (--skip-tests)"
+  tests_status="skipped"
   if [ "$SKIP_TESTS" -eq 0 ]; then
     if [ -n "$TEST_CMD" ]; then
       echo "Running custom test command: ${TEST_CMD}"
       if ! (cd "$wt_dir" && bash -c "$TEST_CMD"); then
         echo "ERROR: tests failed for runtime ${rt}; refusing." >&2
+        write_runtime_meta "$meta_file" "$rt" "$doc_sha256" "$UPSTREAM_HEAD" "$UPSTREAM_HEAD_SHORT" \
+          "1" "failed" "failed" "tests failed" "" "$DRY_RUN"
+        if [ "$ALERT" -eq 1 ]; then
+          send_discord_alert "$meta_file" "detected" || true
+        fi
         failures=$((failures + 1))
         continue
       fi
       tests_summary="passed (custom command: \`${TEST_CMD}\`)"
+      tests_status="passed"
     else
       if ! run_default_tests "$wt_dir"; then
         echo "ERROR: default Go/Python test suite failed for runtime ${rt}; refusing." >&2
+        write_runtime_meta "$meta_file" "$rt" "$doc_sha256" "$UPSTREAM_HEAD" "$UPSTREAM_HEAD_SHORT" \
+          "1" "failed" "failed" "tests failed" "" "$DRY_RUN"
+        if [ "$ALERT" -eq 1 ]; then
+          send_discord_alert "$meta_file" "detected" || true
+        fi
         failures=$((failures + 1))
         continue
       fi
       tests_summary="passed (\`go build ./...\`, \`go test -count=1 ./crv4/...\`, validator successor tests, miner direct-slot/extender/fleet-runtime tests, authority \`check_test.py\`)"
+      tests_status="passed"
     fi
   fi
 
@@ -763,6 +1099,8 @@ for rt in "${MISSING_RUNTIMES[@]}"; do
   fi
 
   if [ "$PREPARE_ONLY" -eq 1 ]; then
+    write_runtime_meta "$meta_file" "$rt" "$doc_sha256" "$UPSTREAM_HEAD" "$UPSTREAM_HEAD_SHORT" \
+      "1" "$tests_status" "prepared" "" "" "0"
     git -C "$wt_dir" branch -f "$branch" HEAD >/dev/null
     git -C "$wt_dir" bundle create "${OUTPUT_DIR}/runtime-${rt}.bundle" "${BASE_REF}..refs/heads/${branch}" >/dev/null
     echo "Prepared bundle ${OUTPUT_DIR}/runtime-${rt}.bundle for branch '${branch}'."
@@ -771,6 +1109,11 @@ for rt in "${MISSING_RUNTIMES[@]}"; do
   fi
 
   if [ "$DRY_RUN" -eq 1 ]; then
+    write_runtime_meta "$meta_file" "$rt" "$doc_sha256" "$UPSTREAM_HEAD" "$UPSTREAM_HEAD_SHORT" \
+      "1" "$tests_status" "dry_run" "" "" "1"
+    if [ "$ALERT" -eq 1 ]; then
+      send_discord_alert "$meta_file" "detected" || true
+    fi
     echo "DRY-RUN: would push branch '${branch}' to '${REMOTE_NAME}' and open PR against '${BASE_BRANCH}'."
     echo "--- Rendered PR Body (${branch}) ---"
     cat "$pr_body_file"
@@ -779,7 +1122,16 @@ for rt in "${MISSING_RUNTIMES[@]}"; do
     continue
   fi
 
+  write_runtime_meta "$meta_file" "$rt" "$doc_sha256" "$UPSTREAM_HEAD" "$UPSTREAM_HEAD_SHORT" \
+    "1" "$tests_status" "detected" "" "" "0"
+  if [ "$ALERT" -eq 1 ]; then
+    send_discord_alert "$meta_file" "detected" || true
+  fi
+
   if ! push_and_open_pr "$wt_dir" "$rt" "$branch" "$pr_body_file"; then
+    if [ "$ALERT" -eq 1 ]; then
+      send_discord_alert "$meta_file" "failure" "$RUN_URL" "" "failed to push intake branch or open pull request" || true
+    fi
     failures=$((failures + 1))
     continue
   fi

@@ -6,6 +6,8 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Added
 
+- **Discord webhook alerts for the chain runtime intake workflow.** `.github/workflows/runtime-intake.yml` and `scripts/runtime-intake.sh` now send one plain-text Discord alert per newly detected upstream runtime before and independent of PR creation, plus a clear failure alert if the propose job fails after a new runtime is found. Scheduled runs alert by default, manual `workflow_dispatch` runs (including dry-runs) alert only when `alert` is set to `true`, and `RUNTIME_SYNC_WEBHOOK` (falling back to `DISCORD_WEBHOOK`) is passed only to the read-only notification steps with `allowed_mentions: {parse: []}` and a clean skip if unset.
+
 - **The Windows installer creates a `provider.cmd` shim next to `urnetwork.exe`.** Typing `provider` in PowerShell or cmd now invokes `urnetwork.exe` in the same directory without needing admin rights, and survives updates. Existing non-urnetwork `provider.exe` or `provider.cmd` files are left untouched by both install and uninstall.
 
 - **The macOS installer links `provider` to `urnetwork` inside `$install_path/bin`.** Created as a relative symlink on install and update so `provider` resolves on PATH alongside `urnetwork`, leaving any real `provider` file untouched.
