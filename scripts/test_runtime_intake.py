@@ -1014,6 +1014,145 @@ sys.exit(1)
             self.assertIn("README SHA-256 match: no", content)
             self.assertIn("Tests: not run", content)
 
+    def test_discord_alert_preserves_readme_match_when_review_sha_is_pending(self):
+        actual_sha = self._add_upstream_runtime(
+            601, review_sha="PENDING_SHA256_OF_SIGNED_OFF_RUNTIME_601_REVIEW"
+        )
+        bundle_dir = self.tmp / "bundles-pending-review"
+
+        prep = run_cmd(
+            [
+                "bash",
+                str(INTAKE_SCRIPT),
+                "--repo-dir",
+                str(self.work_repo),
+                "--base-ref",
+                "origin/main",
+                "--upstream-url",
+                str(self.upstream_bare),
+                "--prepare-only",
+                "--output-dir",
+                str(bundle_dir),
+                "--test-cmd",
+                "true",
+            ],
+            check=False,
+        )
+        self.assertNotEqual(prep.returncode, 0)
+        self.assertFalse((bundle_dir / "runtime-601.bundle").exists())
+
+        with FakeDiscordWebhookServer() as server:
+            run_cmd(
+                [
+                    "bash",
+                    str(INTAKE_SCRIPT),
+                    "--notify-detected-from",
+                    str(bundle_dir),
+                ],
+                env={"RUNTIME_SYNC_WEBHOOK": server.url, "DISCORD_WEBHOOK": ""},
+            )
+            self.assertEqual(len(server.requests), 1)
+            content = server.requests[0]["json"]["content"]
+            self.assertIn(actual_sha, content)
+            self.assertIn("README SHA-256 match: yes", content)
+            self.assertIn("runtime_review_sha256", content)
+
+    def test_propose_from_records_only_failed_runtimes_for_failure_alerts(self):
+        auth_dir = self.up_work / "mainnet" / "fleet-runtime-authority"
+        readme_path = auth_dir / "README.md"
+        base_readme = readme_path.read_text(encoding="utf-8")
+
+        doc601 = make_runtime_doc(601)
+        sha601 = hashlib.sha256(doc601).hexdigest()
+        doc602 = make_runtime_doc(602)
+        sha602 = hashlib.sha256(doc602).hexdigest()
+
+        spacer = "\n".join(["<!-- spacer -->"] * 8) + "\n"
+        (self.work_repo / "mainnet" / "fleet-runtime-authority" / "README.md").write_text(
+            base_readme + spacer + "| Placeholder | `none` | `0` | 2026-12-21 |\n",
+            encoding="utf-8",
+        )
+        git(self.work_repo, "add", "mainnet/fleet-runtime-authority/README.md")
+        git(self.work_repo, "commit", "-m", "docs: add spacer for partial propose failure")
+        git(self.work_repo, "push", "origin", "main")
+        git(self.work_repo, "push", "upstream", "main")
+        git(self.up_work, "pull", "--ff-only", "origin", "main")
+
+        (self.up_work / "crv4" / "runtime601_metadata_test.go").write_text("package crv4\n", encoding="utf-8")
+        (auth_dir / "runtime-601.json").write_bytes(doc601)
+        cur = readme_path.read_text(encoding="utf-8")
+        row601 = f"| `node-subtensor` 601/3/1 | [`runtime-601.json`](runtime-601.json) | `{sha601}` | 2026-12-21 |\n"
+        readme_path.write_text(cur.replace("<!-- spacer -->", row601 + "<!-- spacer -->", 1), encoding="utf-8")
+        git(self.up_work, "add", ".")
+        git(self.up_work, "commit", "-m", "Admit and publish runtime 601")
+
+        (self.up_work / "crv4" / "runtime602_metadata_test.go").write_text("package crv4\n", encoding="utf-8")
+        (auth_dir / "runtime-602.json").write_bytes(doc602)
+        cur = readme_path.read_text(encoding="utf-8")
+        row602 = f"| `node-subtensor` 602/3/1 | [`runtime-602.json`](runtime-602.json) | `{sha602}` | 2026-12-21 |\n"
+        readme_path.write_text(cur + row602, encoding="utf-8")
+        git(self.up_work, "add", ".")
+        git(self.up_work, "commit", "-m", "Admit and publish runtime 602")
+        git(self.up_work, "push", "origin", "main")
+
+        bundle_dir = self.tmp / "bundles-partial"
+        failed_dir = self.tmp / "failed-partial"
+        run_cmd(
+            [
+                "bash",
+                str(INTAKE_SCRIPT),
+                "--repo-dir",
+                str(self.work_repo),
+                "--base-ref",
+                "origin/main",
+                "--upstream-url",
+                str(self.upstream_bare),
+                "--prepare-only",
+                "--output-dir",
+                str(bundle_dir),
+                "--test-cmd",
+                "true",
+            ]
+        )
+
+        # Only runtime 602 fails PR creation; runtime 601 succeeds.
+        self._write_mock_gh(existing_pr_branches=set(), fail_create_heads={"chore/runtime-602-intake"})
+        prop = run_cmd(
+            [
+                "bash",
+                str(INTAKE_SCRIPT),
+                "--repo-dir",
+                str(self.work_repo),
+                "--base-ref",
+                "origin/main",
+                "--propose-from",
+                str(bundle_dir),
+                "--output-dir",
+                str(failed_dir),
+                "--gh-bin",
+                str(self.gh_bin),
+            ],
+            check=False,
+        )
+        self.assertNotEqual(prop.returncode, 0)
+        self.assertFalse((failed_dir / "runtime-601-meta.json").exists())
+        self.assertTrue((failed_dir / "runtime-602-meta.json").exists())
+
+        with FakeDiscordWebhookServer() as server:
+            run_cmd(
+                [
+                    "bash",
+                    str(INTAKE_SCRIPT),
+                    "--notify-failure-from",
+                    str(failed_dir),
+                ],
+                env={"RUNTIME_SYNC_WEBHOOK": server.url, "DISCORD_WEBHOOK": ""},
+            )
+            self.assertEqual(len(server.requests), 1)
+            content = server.requests[0]["json"]["content"]
+            self.assertIn("runtime 602", content)
+            self.assertNotIn("runtime 601", content)
+
     def test_discord_alert_truncates_overlong_content_and_redacts_webhook_on_error(self):
         meta_dir = self.tmp / "meta-edge"
         meta_dir.mkdir()

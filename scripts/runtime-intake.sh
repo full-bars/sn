@@ -502,6 +502,32 @@ if [ -n "$PROPOSE_FROM" ]; then
     exit 2
   fi
 
+  record_propose_failure() {
+    local rt_id="$1"
+    local reason="$2"
+    [ -n "$OUTPUT_DIR" ] || return 0
+    local src_meta="${PROPOSE_FROM}/runtime-${rt_id}-meta.json"
+    local dst_meta="${OUTPUT_DIR}/runtime-${rt_id}-meta.json"
+    if [ -f "$src_meta" ]; then
+      python3 -I - "$src_meta" "$dst_meta" "$reason" <<'PY'
+import json
+import sys
+
+src, dst, reason = sys.argv[1:4]
+with open(src, "r", encoding="utf-8") as f:
+    data = json.load(f)
+data["status"] = "failed"
+data["failure_reason"] = reason
+with open(dst, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2, sort_keys=True)
+    f.write("\n")
+PY
+    else
+      write_runtime_meta "$dst_meta" "$rt_id" "unavailable" "unknown" "unknown" \
+        "0" "not_run" "failed" "$reason" "" "0"
+    fi
+  }
+
   failures=0
   processed=0
   skipped=0
@@ -528,6 +554,7 @@ if [ -n "$PROPOSE_FROM" ]; then
 
     if [ ! -f "$pr_body_file" ]; then
       echo "ERROR: missing PR body file ${pr_body_file} for runtime ${rt}" >&2
+      record_propose_failure "$rt" "missing PR body file for prepared bundle"
       failures=$((failures + 1))
       continue
     fi
@@ -540,6 +567,7 @@ if [ -n "$PROPOSE_FROM" ]; then
       continue
     elif [ "$pr_rc" -ne 1 ]; then
       echo "ERROR: open PR lookup failed for runtime ${rt}; refusing to push." >&2
+      record_propose_failure "$rt" "open PR lookup failed before push"
       failures=$((failures + 1))
       continue
     fi
@@ -551,6 +579,7 @@ if [ -n "$PROPOSE_FROM" ]; then
 
     if ! git -C "$wt_dir" fetch --no-tags "$bundle" "refs/heads/${branch}:refs/runtime-intake/bundle-${rt}" >/dev/null 2>&1; then
       echo "ERROR: failed to load bundle ${bundle} for runtime ${rt}" >&2
+      record_propose_failure "$rt" "failed to load prepared git bundle"
       failures=$((failures + 1))
       continue
     fi
@@ -559,11 +588,13 @@ if [ -n "$PROPOSE_FROM" ]; then
     # Re-verify go.mod/go.sum untouched and sync-tripwire clean before pushing.
     if [ -n "$(git -C "$wt_dir" diff --name-only "${BASE_REF}..HEAD" -- go.mod go.sum)" ]; then
       echo "ERROR: prepared bundle for runtime ${rt} modified go.mod or go.sum; refusing." >&2
+      record_propose_failure "$rt" "prepared bundle modified go.mod or go.sum"
       failures=$((failures + 1))
       continue
     fi
     if ! bash "$TRIPWIRE_SCRIPT" "$wt_dir" HEAD --base "$BASE_REF"; then
       echo "ERROR: sync-tripwire failed for prepared runtime ${rt}; refusing." >&2
+      record_propose_failure "$rt" "sync-tripwire check failed in propose stage"
       failures=$((failures + 1))
       continue
     fi
@@ -575,6 +606,7 @@ if [ -n "$PROPOSE_FROM" ]; then
     fi
 
     if ! push_and_open_pr "$wt_dir" "$rt" "$branch" "$pr_body_file"; then
+      record_propose_failure "$rt" "failed to push intake branch or open pull request"
       failures=$((failures + 1))
       continue
     fi
@@ -745,17 +777,17 @@ try:
     doc = json.loads(raw.decode("utf-8"))
 except Exception as exc:
     print(f"ERROR: {doc_name} is not valid JSON: {exc}", file=sys.stderr)
-    sys.exit(1)
+    sys.exit(3)
 
 spec_ver = doc.get("runtime_version", {}).get("specVersion")
 if spec_ver != int(rt):
     print(f"ERROR: {doc_name} specVersion={spec_ver!r} does not match filename runtime {rt}", file=sys.stderr)
-    sys.exit(1)
+    sys.exit(3)
 
 review_sha = str(doc.get("runtime_review_sha256", "")).strip().lower()
 if not re.fullmatch(r"[0-9a-f]{64}", review_sha):
     print(f"ERROR: {doc_name} runtime_review_sha256 is not a finalized 64-char hex digest: {review_sha!r}", file=sys.stderr)
-    sys.exit(1)
+    sys.exit(3)
 
 print(f"{actual_sha} {review_sha}")
 PY
@@ -912,10 +944,19 @@ for rt in "${MISSING_RUNTIMES[@]}"; do
     "0" "not_run" "detected" "" "" "$DRY_RUN"
 
   # Step 3b: Verify SHA-256 of upstream runtime-<n>.json against upstream README.md.
-  if ! verify_out="$(verify_runtime_doc "$rt")"; then
+  # Exit code 3 means the README SHA-256 matched, but later JSON/review_sha256 validation failed.
+  verify_rc=0
+  verify_out="$(verify_runtime_doc "$rt")" || verify_rc=$?
+  if [ "$verify_rc" -ne 0 ]; then
     echo "ERROR: authority document verification failed for runtime ${rt}; refusing." >&2
+    readme_matched="0"
+    verify_fail_reason="authority document SHA-256 verification failed"
+    if [ "$verify_rc" -eq 3 ]; then
+      readme_matched="1"
+      verify_fail_reason="authority document JSON or runtime_review_sha256 validation failed"
+    fi
     write_runtime_meta "$meta_file" "$rt" "$upstream_doc_sha" "$UPSTREAM_HEAD" "$UPSTREAM_HEAD_SHORT" \
-      "0" "not_run" "failed" "authority document SHA-256 verification failed" "" "$DRY_RUN"
+      "$readme_matched" "not_run" "failed" "$verify_fail_reason" "" "$DRY_RUN"
     if [ "$ALERT" -eq 1 ]; then
       send_discord_alert "$meta_file" "detected" || true
     fi

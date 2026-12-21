@@ -165,10 +165,23 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          failed_dir="${RUNNER_TEMP}/runtime-intake-failed"
+          rm -rf "$failed_dir"
+          mkdir -p "$failed_dir"
           bash scripts/runtime-intake.sh \
             --base-ref origin/main \
             --base-branch main \
-            --propose-from "${RUNNER_TEMP}/runtime-intake-in"
+            --propose-from "${RUNNER_TEMP}/runtime-intake-in" \
+            --output-dir "$failed_dir"
+
+      - name: Upload failed proposal metadata
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-intake-propose-failed
+          path: ${{ runner.temp }}/runtime-intake-failed
+          retention-days: 1
+          if-no-files-found: ignore
 
   notify-propose-failure:
     needs:
@@ -184,7 +197,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Download intake metadata
+      - name: Download failed proposal metadata
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: runtime-intake-propose-failed
+          path: ${{ runner.temp }}/runtime-intake-failed
+
+      - name: Download fallback intake metadata
         uses: actions/download-artifact@v4
         with:
           name: runtime-intake-bundles
@@ -197,6 +217,13 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          target_dir="${RUNNER_TEMP}/runtime-intake-in"
+          shopt -s nullglob
+          failed_metas=("${RUNNER_TEMP}/runtime-intake-failed"/runtime-*-meta.json)
+          shopt -u nullglob
+          if [ "${#failed_metas[@]}" -gt 0 ]; then
+            target_dir="${RUNNER_TEMP}/runtime-intake-failed"
+          fi
           bash scripts/runtime-intake.sh \
-            --notify-failure-from "${RUNNER_TEMP}/runtime-intake-in" \
+            --notify-failure-from "${target_dir}" \
             --run-url "${RUN_URL}"
