@@ -204,6 +204,11 @@ type v6Entry struct {
 	TCPExit  string        `json:"tcp_exit,omitempty"`
 	UDPExit  string        `json:"udp_exit,omitempty"`
 	Interval time.Duration `json:"interval,omitempty"`
+	// RetryAt is the next bounded retry for an inconclusive measured attempt
+	// that kept a live verdict; UnknownRetry is its current backoff. They are
+	// persisted so a restart and the scheduler do not retry in a tight loop.
+	RetryAt      time.Time     `json:"retry_at,omitempty"`
+	UnknownRetry time.Duration `json:"unknown_retry,omitempty"`
 	// tcpExitAt is when TCPExit was observed rather than reused from cache.
 	// In memory only: a persisted exit is never reused as fresh evidence.
 	tcpExitAt time.Time
@@ -352,8 +357,24 @@ func (l *v6Ledger) Record(addr string, v v6Verdict) {
 func (l *v6Ledger) RecordMeasured(addr string, entry v6Entry) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	now := l.now()
 	if entry.CheckedAt.IsZero() {
-		entry.CheckedAt = l.now()
+		entry.CheckedAt = now
+	}
+	// An inconclusive measured result is no new information, like Record's
+	// unknown: keep a live yes (or no) until its original expiry and record
+	// only a bounded retry so the scheduler does not probe in a tight loop.
+	if entry.Verdict == v6Unknown {
+		if previous, ok := l.entries[addr]; ok && previous.live(now) {
+			delay := v6UnknownRetryMin
+			if previous.UnknownRetry > 0 {
+				delay = min(previous.UnknownRetry*2, v6UnknownRetryMax)
+			}
+			previous.UnknownRetry = delay
+			previous.RetryAt = now.Add(delay)
+			l.entries[addr] = previous
+			return
+		}
 	}
 	if entry.Verdict == v6Yes {
 		if previous, ok := l.entries[addr]; ok && previous.Verdict == v6Yes {

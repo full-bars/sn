@@ -251,6 +251,14 @@ func (self *v6PinController) scheduleFromLedgerWithLock(slot *v6PinSlot) {
 	if !ok {
 		return
 	}
+	// An inconclusive measured attempt kept a live verdict and recorded a
+	// bounded retry; never turn its past measured due time into an immediate
+	// retry loop.
+	if entry.RetryAt.After(now) {
+		slot.unknownRetry = entry.UnknownRetry
+		slot.nextProbe = entry.RetryAt
+		return
+	}
 	if entry.Interval > 0 {
 		slot.unknownRetry = 0
 		if due := entry.CheckedAt.Add(entry.Interval); due.After(now) {

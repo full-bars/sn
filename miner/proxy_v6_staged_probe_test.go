@@ -240,3 +240,51 @@ func TestV6PinSchedulerUsesMeasuredInterval(t *testing.T) {
 		t.Fatalf("verdict at interval end = %s, want unknown", got)
 	}
 }
+
+// An inconclusive measured result must not replace a live yes; it records a
+// bounded retry so a past interval due time cannot trigger an immediate loop.
+func TestV6LedgerRecordMeasuredUnknownKeepsLiveYesAndSchedulesRetry(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	ledger := newV6Ledger(clock)
+	ledger.RecordMeasured("proxy", v6Entry{
+		Verdict: v6Yes, CheckedAt: now, UDP: "yes",
+		TCPExit: "2001:db8::1", UDPExit: "2001:db8::1", Interval: 2 * time.Hour,
+	})
+	// Probe comes due at the measured interval (2h), still inside the live
+	// yes window, and returns an inconclusive measured unknown.
+	now = now.Add(2 * time.Hour)
+	ledger.RecordMeasured("proxy", v6EntryFromProxyResult(proxyIPv6Result{
+		Status: proxyIPv6Unknown, UDP: "unknown", At: now, Interval: time.Hour,
+	}))
+	entry, ok := ledger.entry("proxy")
+	if !ok || ledger.Verdict("proxy") != v6Yes {
+		t.Fatalf("live yes was replaced by inconclusive measurement: %+v ok=%t", entry, ok)
+	}
+	if !entry.CheckedAt.Equal(now.Add(-2*time.Hour)) || !entry.RetryAt.After(now) || entry.UnknownRetry != v6UnknownRetryMin {
+		t.Fatalf("kept entry = %+v, want original CheckedAt and bounded retry after now", entry)
+	}
+	controller := &v6PinController{ledger: ledger, now: func() time.Time { return now }}
+	slot := &v6PinSlot{key: "proxy"}
+	controller.scheduleFromLedgerWithLock(slot)
+	if slot.nextProbe.Equal(now) || slot.nextProbe.Before(entry.RetryAt) {
+		t.Fatalf("nextProbe = %s, want bounded retry at %s, not immediate", slot.nextProbe, entry.RetryAt)
+	}
+	// A second inconclusive attempt grows the backoff instead of spinning.
+	now = slot.nextProbe
+	ledger.RecordMeasured("proxy", v6EntryFromProxyResult(proxyIPv6Result{
+		Status: proxyIPv6Unknown, UDP: "unknown", At: now, Interval: time.Hour,
+	}))
+	entry, _ = ledger.entry("proxy")
+	if entry.UnknownRetry != 2*v6UnknownRetryMin || !entry.RetryAt.Equal(now.Add(2*v6UnknownRetryMin)) {
+		t.Fatalf("second retry = %+v, want doubled 10m backoff", entry)
+	}
+	// Once the original yes expires, an unknown measurement is recorded.
+	now = entry.CheckedAt.Add(entry.ttl() + time.Minute)
+	ledger.RecordMeasured("proxy", v6EntryFromProxyResult(proxyIPv6Result{
+		Status: proxyIPv6Unknown, UDP: "unknown", At: now, Interval: time.Hour,
+	}))
+	if got := ledger.Verdict("proxy"); got != v6Unknown {
+		t.Fatalf("expired yes after unknown measurement = %s, want unknown", got)
+	}
+}
