@@ -136,14 +136,6 @@ func cmdTop(args []string) error {
 	m := newTopModel(providers, cur, interval, tui.ThemeFromEnv(os.Getenv), time.Now)
 	m.colorDepth = tui.DepthFromEnv(os.Getenv)
 
-	if styleFlag != "" {
-		if id, ok := topStyleByName(styleFlag); ok {
-			m.viewStyle = id
-		} else {
-			return fmt.Errorf("unknown style %q (try one of: %s)", styleFlag, strings.Join(topStyleNames(), ", "))
-		}
-	}
-
 	m.copyOnQuit, m.copyPlain = copyOnQuit, plain
 	m.enableLogo(plain, copyOnQuit)
 	if !demo && systemdDiscoveryCutShort {
@@ -168,6 +160,15 @@ func cmdTop(args []string) error {
 		// Wire the saved menu settings into a real run. The demo deliberately
 		// stays out of it — it is a sample, not the user's box.
 		applySavedTopSettings(m)
+	}
+	// The explicit --style choice comes after the saved settings so a saved
+	// style never overrides it; without the flag the saved style stays.
+	if styleFlag != "" {
+		if id, ok := topStyleByName(styleFlag); ok {
+			m.viewStyle = id
+		} else {
+			return fmt.Errorf("unknown style %q (try one of: %s)", styleFlag, strings.Join(topStyleNames(), ", "))
+		}
 	}
 	if err := runTop(ctx, scr, m, src, topTick); err != nil {
 		return err

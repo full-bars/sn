@@ -805,6 +805,45 @@ func TestBlendStatsExpireWithSampleClock(t *testing.T) {
 	}
 }
 
+// An explicit --style must win over the saved top.conf style, while a run
+// without --style keeps the saved style.
+func TestCmdTopStyleFlagWinsOverSavedSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		saved string
+		args  []string
+	}{
+		{"explicit blend over saved split", "split", []string{"--style", "blend"}},
+		{"saved blend kept without flag", "blend", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scr := newFrameScreenAt(80, 24)
+			stubTopDiscovery(t, scr, func() []Provider {
+				return []Provider{{Unit: "urnetwork.service", Running: true, PID: 42}}
+			})
+			dir := t.TempDir()
+			t.Setenv("HOME", dir)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
+			confDir := filepath.Join(dir, ".config", "urnet-tools")
+			if err := os.MkdirAll(confDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(confDir, "top.conf"), []byte("style = "+tc.saved+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			topSourceFn = func() topSource {
+				return topSourceFunc(func(Provider) (*NodeSnapshot, error) {
+					return topFlowing(t), nil
+				})
+			}
+			result := make(chan error, 1)
+			go func() { result <- cmdTop(tc.args) }()
+			scr.waitForFrame(t, "style: blend")
+			finishTop(t, scr, result)
+		})
+	}
+}
+
 // Blend graph buckets follow sample time, not the array's right edge: a
 // stalled provider's newest sample moves left as now advances and leaves the
 // unsampled interval empty.
