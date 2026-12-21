@@ -485,22 +485,28 @@ func resolveProxyIPv6UDPAddrWith(ctx context.Context, server string, resolve fun
 // Tests can replace it to verify independent stage budgets without sleeping.
 var proxyIPv6StageNow = time.Now
 
-// proxyIPv6StageBaseKey carries the sweep time the stage actually starts at,
-// including any wait for a worker slot. runProxyIPv6Stage keeps its now
-// argument as the sweep timestamp it records, while freshness decisions use
-// this base plus elapsed stage clock time so a cached proof cannot outlive its
-// limit behind a queue delay.
-type proxyIPv6StageBaseKey struct{}
-
-func withProxyIPv6StageBase(ctx context.Context, base time.Time) context.Context {
-	return context.WithValue(ctx, proxyIPv6StageBaseKey{}, base)
+// proxyIPv6StageBase carries the sweep time the stage starts from and the
+// clock reading taken with that base at dispatch. runProxyIPv6Stage keeps its
+// now argument as the sweep timestamp it records, while freshness decisions
+// use this base plus the delay from the reading to the stage start and the
+// elapsed stage clock, so a cached proof cannot outlive its limit behind a
+// queue delay, a store lock wait or probe setup.
+type proxyIPv6StageBase struct {
+	base      time.Time
+	sampledAt time.Time
 }
 
-func proxyIPv6StageBaseFrom(ctx context.Context, fallback time.Time) time.Time {
-	if base, ok := ctx.Value(proxyIPv6StageBaseKey{}).(time.Time); ok && !base.IsZero() {
-		return base
+type proxyIPv6StageBaseKey struct{}
+
+func withProxyIPv6StageBase(ctx context.Context, base, sampledAt time.Time) context.Context {
+	return context.WithValue(ctx, proxyIPv6StageBaseKey{}, proxyIPv6StageBase{base: base, sampledAt: sampledAt})
+}
+
+func proxyIPv6StageBaseFrom(ctx context.Context, fallback time.Time) (time.Time, time.Time) {
+	if v, ok := ctx.Value(proxyIPv6StageBaseKey{}).(proxyIPv6StageBase); ok && !v.base.IsZero() {
+		return v.base, v.sampledAt
 	}
-	return fallback
+	return fallback, time.Time{}
 }
 
 // proxyIPv6StageClockKey carries the stage's logical clock into Stage 3 so a
@@ -534,7 +540,12 @@ func runProxyIPv6Stage(ctx context.Context, settings *connect.ProxySettings, pre
 	// clock elapsed since the stage started, so a cached proof that expires
 	// during Stage 1, 2 or 3 is rechecked before it can produce a negative.
 	stageStart := proxyIPv6StageNow()
-	stageBase := proxyIPv6StageBaseFrom(ctx, now)
+	stageBase, dispatchRef := proxyIPv6StageBaseFrom(ctx, now)
+	if !dispatchRef.IsZero() {
+		if delay := stageStart.Sub(dispatchRef); delay > 0 {
+			stageBase = stageBase.Add(delay)
+		}
+	}
 	currentTime := func() time.Time {
 		elapsed := proxyIPv6StageNow().Sub(stageStart)
 		if elapsed < 0 {

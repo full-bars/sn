@@ -398,6 +398,7 @@ func (self *v6PinController) probeOneWithContext(ctx context.Context, slot *v6Pi
 			probeSettings.previous = previous.proxyResult()
 		}
 		probeSettings.now = self.now()
+		probeSettings.nowRef = proxyIPv6StageNow()
 		round = self.runProbe(ctx, probeSettings)
 	}()
 	self.mu.Lock()

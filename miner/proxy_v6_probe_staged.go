@@ -162,7 +162,10 @@ type v6ProbeSettings struct {
 	proxy    *connect.ProxySettings
 	previous proxyIPv6Result
 	now      time.Time
-	dials    *proxyIPv6Dials
+	// nowRef is the stage clock reading sampled with now at dispatch, so the
+	// stage can include time spent before it starts.
+	nowRef time.Time
+	dials  *proxyIPv6Dials
 }
 
 // newV6ProbeProxyDialer dials the proxy the way connect does for this

@@ -45,6 +45,48 @@ func TestV6StagedProbeRunsStagesAndReturnsMeasuredResult(t *testing.T) {
 	}
 }
 
+// A cached IPv4 proof that expires between dispatch and the stage start must
+// not decide Stage 3 through the shortcut.
+func TestV6StagedProbeDispatchDelayExpiresIPv4Proof(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	oldGlobal := globalProxyUDPCheck
+	store := newProxyUDPCheckStore(nil)
+	store.entries[settings.Key()] = &proxyUDPCheckEntry{
+		result: proxyUDPResult{Status: proxyUDPNoRelay, relayUnavailable: true},
+		at:     now.Add(-(proxyIPv4UDPProofMaxAge - time.Second)),
+	}
+	globalProxyUDPCheck = store
+	t.Cleanup(func() { globalProxyUDPCheck = oldGlobal })
+
+	dispatch := time.Now()
+	oldStageNow := proxyIPv6StageNow
+	proxyIPv6StageNow = func() time.Time { return dispatch.Add(2 * time.Second) }
+	t.Cleanup(func() { proxyIPv6StageNow = oldStageNow })
+
+	var udpCalls atomic.Int32
+	dials := proxyIPv6Dials{
+		connect: func(context.Context, *connect.ProxySettings, string) (byte, error) { return 0x00, nil },
+		tcpExit: func(context.Context, *connect.ProxySettings) (string, error) { return "2001:db8::10", nil },
+		udpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+			udpCalls.Add(1)
+			return "2001:db8::10", nil
+		},
+	}
+	round := runV6StagedProbe(context.Background(), v6ProbeSettings{
+		proxy:  settings,
+		now:    now,
+		nowRef: dispatch,
+		dials:  &dials,
+	})
+	if !round.measured || round.result == nil || round.result.Status != proxyIPv6Yes || round.result.UDP != "yes" {
+		t.Fatalf("round = %+v, want a measured yes/yes result", round)
+	}
+	if udpCalls.Load() != 1 {
+		t.Fatalf("Stage 3 udpExit called %d times, want 1: the proof expired before the stage started", udpCalls.Load())
+	}
+}
+
 func TestV6StagedProbeWithoutProxyStaysUnknown(t *testing.T) {
 	round := runV6StagedProbe(context.Background(), v6ProbeSettings{})
 	if round.verdict != v6Unknown || round.measured {

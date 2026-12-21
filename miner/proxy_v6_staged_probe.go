@@ -23,6 +23,10 @@ func runV6StagedProbe(ctx context.Context, settings v6ProbeSettings) v6ProbeRoun
 	if now.IsZero() {
 		now = time.Now()
 	}
+	dispatchRef := settings.nowRef
+	if dispatchRef.IsZero() {
+		dispatchRef = proxyIPv6StageNow()
+	}
 	// Stages 1, 2 and 3 each get their own 15 second budget inside
 	// runProxyIPv6Stage, bounded here by a 45 second cap and the parent
 	// context.
@@ -31,7 +35,9 @@ func runV6StagedProbe(ctx context.Context, settings v6ProbeSettings) v6ProbeRoun
 	if evidence, ok := globalProxyUDPCheck.ipv4UDPEvidenceFor(settings.proxy.Key(), now); ok {
 		stageCtx = withIPv4UDPEvidence(stageCtx, evidence)
 	}
-	stageCtx = withProxyIPv6StageBase(stageCtx, now)
+	// Include the wait from dispatch, including store lock waits and probe
+	// setup, in the stage's freshness clock.
+	stageCtx = withProxyIPv6StageBase(stageCtx, now, dispatchRef)
 	dials := defaultProxyIPv6Dials()
 	if settings.dials != nil {
 		dials = *settings.dials
