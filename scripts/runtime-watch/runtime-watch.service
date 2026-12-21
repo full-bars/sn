@@ -1,0 +1,13 @@
+[Unit]
+Description=Check Bittensor runtime version and upstream authority documents
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Adjust the path to runtime_watch.py to match where you installed it.
+# Optionally add: --config %h/.config/runtime-watch/config.json
+ExecStart=/usr/bin/python3 -I %h/.local/bin/runtime_watch.py --once
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
