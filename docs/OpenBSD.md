@@ -159,4 +159,11 @@ doas rm /etc/rc.d/urnetwork
 doas rm -r /usr/local/libexec/urnetwork-provider
 ```
 
+If `/usr/local/bin/provider` or `/usr/local/bin/urnet-tools` is a symlink into `/usr/local/libexec/urnetwork-provider`, remove those symlinks as well (leaving any real file or symlink to another target alone):
+
+```sh
+[ "$(readlink /usr/local/bin/provider 2>/dev/null)" = /usr/local/libexec/urnetwork-provider/bin/urnetwork ] && doas rm -f /usr/local/bin/provider
+[ "$(readlink /usr/local/bin/urnet-tools 2>/dev/null)" = /usr/local/libexec/urnetwork-provider/bin/urnet-tools ] && doas rm -f /usr/local/bin/urnet-tools
+```
+
 `urnet-tools uninstall` also removes the discovered provider's state directory after confirmation, including login and proxy state. The service account's `~/.urnetwork` holds that data, so remove it only when you no longer need it.
