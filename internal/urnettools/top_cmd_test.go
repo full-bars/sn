@@ -94,6 +94,20 @@ func TestCmdTopDemoSkipsDiscoveryAndNeedsNoProvider(t *testing.T) {
 	}
 }
 
+// The top command help must not promise the Resources popup key in split
+// style, where S starts a capability scan.
+func TestTopCobraHelpQualifiesBlendPopupKeys(t *testing.T) {
+	long := newTopCmd().Long
+	for _, want := range []string{
+		"in blend style N X I E S open the Now, Extender, Internals, Events and Resources popups",
+		"in split style N X I E open their popups and S starts a UDP and IPv6 capability scan",
+	} {
+		if !strings.Contains(long, want) {
+			t.Fatalf("top help missing %q:\n%s", want, long)
+		}
+	}
+}
+
 func TestStripDemoFlag(t *testing.T) {
 	cases := []struct {
 		in       []string
