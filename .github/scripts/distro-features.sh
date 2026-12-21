@@ -1192,15 +1192,19 @@ b1_ramlogs() {
     fi
 }
 
-# A fresh bare provide must refuse registration without creating a key or
-# contacting the registration endpoint. Adoption on a fresh dir must not allocate.
+# A signed-in fresh device registers its own provider key and makes exactly one
+# registration call on bare provide. A fresh dir with no sign-in refuses without
+# creating a key or contacting the registration endpoint. Adoption on a fresh dir
+# must not allocate.
 b1_identity_gate() {
     gate_home="$WORK/gate-home"
     rm -rf "$gate_home"; mkdir -p "$gate_home/.urnetwork" "$gate_home/bin"
     ln -sf "$MINER_BIN" "$gate_home/bin/provider"
-    gate_reset() {
+    gate_reset() { # $1=with-jwt (default) | no-jwt
         rm -rf "$gate_home/.urnetwork"; mkdir -p "$gate_home/.urnetwork"
-        if [ -r "$JWT_FILE" ]; then cp "$JWT_FILE" "$gate_home/.urnetwork/jwt" && chmod 600 "$gate_home/.urnetwork/jwt"; fi
+        if [ "${1:-with-jwt}" = with-jwt ] && [ -r "$JWT_FILE" ]; then
+            cp "$JWT_FILE" "$gate_home/.urnetwork/jwt" && chmod 600 "$gate_home/.urnetwork/jwt"
+        fi
     }
     gate_probe() { # $1=extra flag  $2=log  $3=optional file the running provider must write
         gate_reset
@@ -1243,6 +1247,26 @@ b1_identity_gate() {
             record FAIL "$1-no-side-effects" "refused start left identity artifacts:${made:- none} registration log lines=$(as_num "$regcalls")"
         fi
     }
+    # gate_bare <log>: run a bare provide against the gate API and wait for a
+    # natural exit. Sets GATE_RC, GATE_TIMEOUT, GATE_KEY, GATE_CALLS, GATE_HINT.
+    gate_bare() {
+        : >"$1"
+        HOME="$gate_home" "$gate_home/bin/provider" provide --port=0 "--api_url=$gate_api" >"$1" 2>&1 &
+        gp=$!
+        i=0
+        while kill -0 "$gp" 2>/dev/null && [ "$i" -lt 25 ]; do
+            sleep 1; i=$((i + 1))
+        done
+        GATE_TIMEOUT=no
+        if kill -0 "$gp" 2>/dev/null; then
+            GATE_TIMEOUT=yes
+            kill -KILL "$gp" 2>/dev/null || true
+        fi
+        GATE_RC=0; wait "$gp" 2>/dev/null || GATE_RC=$?
+        GATE_CALLS="$(curl -fsS --max-time 3 "$gate_api/__calls" 2>/dev/null)" || GATE_CALLS=unavailable
+        GATE_KEY=no; { [ -e "$gate_home/.urnetwork/.provider.key" ] || [ -L "$gate_home/.urnetwork/.provider.key" ]; } && GATE_KEY=yes
+        GATE_HINT=no; grep -F -q -- '--allow-client-registration' "$1" && GATE_HINT=yes
+    }
     # The control socket can precede the gate. Wait for a natural process exit,
     # and count registration requests at a local endpoint rather than inferring
     # them from files, logs or socket readiness.
@@ -1271,28 +1295,34 @@ b1_identity_gate() {
     fi
     if [ "$gate_skip" = 1 ]; then
         record SKIP-UNSUPPORTED identity-gate-fresh "curl not available; the registration counter cannot be queried"
+        record SKIP-UNSUPPORTED identity-gate-signed-in "curl not available; the registration counter cannot be queried"
     elif [ "$gate_control" != 1 ] || [ "$(curl -fsS --max-time 3 -X DELETE "$gate_api/__calls" 2>/dev/null)" != 0 ]; then
         record FAIL identity-gate-fresh "registration counter did not pass its positive control"
+        record FAIL identity-gate-signed-in "registration counter did not pass its positive control"
     else
-        HOME="$gate_home" "$gate_home/bin/provider" provide --port=0 "--api_url=$gate_api" >"$WORK/gate-fresh.log" 2>&1 &
-        gp=$!
-        i=0
-        while kill -0 "$gp" 2>/dev/null && [ "$i" -lt 25 ]; do
-            sleep 1; i=$((i + 1))
-        done
-        gate_timeout=no
-        if kill -0 "$gp" 2>/dev/null; then
-            gate_timeout=yes
-            kill -KILL "$gp" 2>/dev/null || true
-        fi
-        gate_rc=0; wait "$gp" 2>/dev/null || gate_rc=$?
-        gate_calls="$(curl -fsS --max-time 3 "$gate_api/__calls" 2>/dev/null)" || gate_calls=unavailable
-        gate_key=no; { [ -e "$gate_home/.urnetwork/.provider.key" ] || [ -L "$gate_home/.urnetwork/.provider.key" ]; } && gate_key=yes
-        gate_hint=no; grep -F -q -- '--allow-client-registration' "$WORK/gate-fresh.log" && gate_hint=yes
-        if [ "$gate_timeout" = no ] && [ "$gate_rc" -ne 0 ] && [ "$gate_key" = no ] && [ "$gate_calls" = 0 ] && [ "$gate_hint" = yes ]; then
-            record PASS identity-gate-fresh "bare provide exited nonzero without creating a key or calling registration (rc=$gate_rc)"
+        # Signed-in fresh dir: bare provide creates the key and registers once.
+        # The fixture rejects the registration, so the provider must exit
+        # nonzero instead of hanging or reporting success.
+        if [ -r "$JWT_FILE" ]; then
+            gate_reset with-jwt
+            curl -fsS --max-time 3 -X DELETE "$gate_api/__calls" >/dev/null 2>&1 || true
+            gate_bare "$WORK/gate-signed-in.log"
+            if [ "$GATE_TIMEOUT" = no ] && [ "$GATE_RC" -ne 0 ] && [ "$GATE_KEY" = yes ] && [ "$GATE_CALLS" = 1 ]; then
+                record PASS identity-gate-signed-in "signed-in fresh dir created .provider.key and made one registration call (fixture rejected it, rc=$GATE_RC)"
+            else
+                record FAIL identity-gate-signed-in "signed-in fresh dir: rc=$GATE_RC timeout=$GATE_TIMEOUT key=$GATE_KEY registration-calls=$GATE_CALLS"
+            fi
         else
-            record FAIL identity-gate-fresh "bare provide: rc=$gate_rc timeout=$gate_timeout key=$gate_key registration-calls=$gate_calls gate-hint=$gate_hint"
+            record SKIP-UNSUPPORTED identity-gate-signed-in "no disposable JWT_FILE; a signed-in fresh dir cannot be exercised"
+        fi
+        # Fresh dir with no sign-in: bare provide refuses without a key or call.
+        gate_reset no-jwt
+        curl -fsS --max-time 3 -X DELETE "$gate_api/__calls" >/dev/null 2>&1 || true
+        gate_bare "$WORK/gate-fresh.log"
+        if [ "$GATE_TIMEOUT" = no ] && [ "$GATE_RC" -ne 0 ] && [ "$GATE_KEY" = no ] && [ "$GATE_CALLS" = 0 ] && [ "$GATE_HINT" = yes ]; then
+            record PASS identity-gate-fresh "bare provide without sign-in exited nonzero without creating a key or calling registration (rc=$GATE_RC)"
+        else
+            record FAIL identity-gate-fresh "bare provide without sign-in: rc=$GATE_RC timeout=$GATE_TIMEOUT key=$GATE_KEY registration-calls=$GATE_CALLS gate-hint=$GATE_HINT"
         fi
     fi
     kill "$gate_server" 2>/dev/null || true
