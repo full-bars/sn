@@ -77,6 +77,7 @@ type v6PinSlot struct {
 	removed            bool
 	probing            bool
 	nextProbe          time.Time
+	expireAt           time.Time
 	unknownRetry       time.Duration
 	lastCountedFailure time.Time
 }
@@ -249,8 +250,10 @@ func (self *v6PinController) scheduleFromLedgerWithLock(slot *v6PinSlot) {
 	slot.nextProbe = now
 	entry, ok := self.ledger.entry(slot.key)
 	if !ok {
+		slot.expireAt = time.Time{}
 		return
 	}
+	slot.setExpiryFromEntry(entry, now)
 	// An inconclusive measured attempt kept a live verdict and recorded a
 	// bounded retry; never turn its past measured due time into an immediate
 	// retry loop.
@@ -276,6 +279,22 @@ func (self *v6PinController) scheduleFromLedgerWithLock(slot *v6PinSlot) {
 		slot.nextProbe = entry.CheckedAt.Add(v6NoTTL)
 	}
 	slot.unknownRetry = 0
+}
+
+// setExpiryFromEntry schedules the pin-off transition at the retained yes's
+// verdict expiry, independently of the next probe time. Caller holds mu.
+func (slot *v6PinSlot) setExpiryFromEntry(entry v6Entry, now time.Time) {
+	slot.expireAt = time.Time{}
+	if entry.Verdict != v6Yes {
+		return
+	}
+	ttl := entry.ttl()
+	if ttl <= 0 {
+		return
+	}
+	if due := entry.CheckedAt.Add(ttl); due.After(now) {
+		slot.expireAt = due
+	}
 }
 
 // wantedWithLock is whether the slot should run the pin now.
@@ -341,6 +360,7 @@ func (self *v6PinController) serviceDial(slot *v6PinSlot, success bool) {
 			return false
 		}
 		slot.nextProbe = now.Add(v6NoTTL)
+		slot.expireAt = time.Time{}
 		slot.unknownRetry = 0
 		return true
 	}()
@@ -373,6 +393,11 @@ func (self *v6PinController) recordWithLock(slot *v6PinSlot, round v6ProbeRound)
 		self.scheduleFromLedgerWithLock(slot)
 	default:
 		self.ledger.Record(slot.key, v6Unknown)
+		if entry, ok := self.ledger.entry(slot.key); ok {
+			slot.setExpiryFromEntry(entry, now)
+		} else {
+			slot.expireAt = time.Time{}
+		}
 		if slot.unknownRetry == 0 {
 			slot.unknownRetry = v6UnknownRetryMin
 		} else {
@@ -492,6 +517,7 @@ func (self *v6PinController) run(ctx context.Context) {
 	defer flush.Stop()
 	for {
 		var next time.Time
+		var expired []*v6PinSlot
 		func() {
 			self.mu.Lock()
 			defer self.mu.Unlock()
@@ -500,25 +526,31 @@ func (self *v6PinController) run(ctx context.Context) {
 			}
 			now := self.now()
 			for slot := range self.slots {
-				if slot.probing {
-					continue
+				if !slot.expireAt.IsZero() && !slot.expireAt.After(now) {
+					slot.expireAt = time.Time{}
+					expired = append(expired, slot)
 				}
-				if !slot.nextProbe.After(now) {
-					if self.running < v6ProbeConcurrency {
-						slot.probing = true
-						self.running++
-						self.workers.Add(1)
-						go self.probeOne(slot)
-						continue
+				if !slot.probing {
+					if !slot.nextProbe.After(now) {
+						if self.running < v6ProbeConcurrency {
+							slot.probing = true
+							self.running++
+							self.workers.Add(1)
+							go self.probeOne(slot)
+						}
+						// a worker's finish signals the next pass
+					} else if next.IsZero() || slot.nextProbe.Before(next) {
+						next = slot.nextProbe
 					}
-					// a worker's finish signals the next pass
-					continue
 				}
-				if next.IsZero() || slot.nextProbe.Before(next) {
-					next = slot.nextProbe
+				if !slot.expireAt.IsZero() && (next.IsZero() || slot.expireAt.Before(next)) {
+					next = slot.expireAt
 				}
 			}
 		}()
+		for _, slot := range expired {
+			self.applyAsync(slot)
+		}
 		var timer *time.Timer
 		var timerC <-chan time.Time
 		if !next.IsZero() {

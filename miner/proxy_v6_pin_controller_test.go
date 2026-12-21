@@ -312,6 +312,35 @@ func TestV6PinTakeOverMergesTheParent(t *testing.T) {
 	waitForPin(t, "the merged yes to turn the pin on", device.pinOn)
 }
 
+// An expired retained yes must turn the pin off at the verdict expiry even
+// while a bounded retry pushes the next probe later.
+func TestV6PinExpiresAtVerdictExpiryWhileRetryIsPending(t *testing.T) {
+	fixture := newPinFixture(t, testV6Path(t), v6No)
+	proxySettings := testProxy("198.51.100.17:1080")
+	checkedAt := fixture.clock.Now()
+	retryAt := checkedAt.Add(v6YesTTL + 4*time.Minute)
+	fixture.controller.ledger.RecordMeasured(proxySettings.Key(), v6Entry{
+		Verdict:      v6Yes,
+		CheckedAt:    checkedAt,
+		UDP:          "yes",
+		Interval:     2 * time.Hour,
+		RetryAt:      retryAt,
+		UnknownRetry: v6UnknownRetryMin,
+	})
+	fixture.clock.Advance(v6YesTTL - time.Minute)
+	device := &fakePinDevice{}
+	defer fixture.register(t, proxySettings, device)()
+	waitForPin(t, "the retained yes to turn the pin on", device.pinOn)
+
+	fixture.advance(time.Minute)
+	waitForPin(t, "the pin to turn off at the verdict expiry", func() bool { return !device.pinOn() })
+	if fixture.probe.count() != 0 {
+		t.Fatalf("probe ran %d times before the bounded retry was due", fixture.probe.count())
+	}
+	fixture.advance(4 * time.Minute)
+	waitForPin(t, "the bounded retry probe", func() bool { return fixture.probe.count() == 1 })
+}
+
 // TestRunRegistersV6PinController checks the wiring, as
 // TestRunSetsDisableFamilyTransports does for Step 1: a deleted call site
 // fails here, not on a box.
