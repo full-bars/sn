@@ -14,7 +14,7 @@
 #    update-tag/self-update. Everything that restarts the provider.
 #  - Phase 2 (20-100m): final restart, seed blackhole, uninterrupted
 #    observation with resource sampling every 5m, 10m refresh, remove-dead
-#    --yes at the end (~125-135m total). Inner watchdog 10800s in the workflow.
+#    --yes at the end (~125-135m total). Inner watchdog 7200s in the workflow.
 #  - No billable traffic: mainnet provider with free proxies, but no real
 #    clients. Accepted explicitly. Checks use logs/state/CLI only.
 set -u
@@ -73,7 +73,7 @@ j_full() { runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) jour
 
 # The provider writes to the journal normally, but with URNETWORK_RAMLOGS=1 or
 # URNETWORK_PROFILE=lowmem/eco it redirects stdout/stderr to /dev/shm
-# (provider/main.go initSHMLogger), so a journal-only poll never sees a
+# (miner/main.go initSHMLogger), so a journal-only poll never sees a
 # client_id and false-fails the restart checks under those settings (sections
 # R, S and X all hit this). The RAM log is O_APPEND and carries a
 # "--- provider restarted at" delimiter at each start, so the CURRENT start's
@@ -87,10 +87,10 @@ ramlog_since_last_start() {
 # ramlog_mark: the timestamp of the newest "--- provider restarted at" line in
 # the RAM log (empty when the log has no delimiter yet). Identity, not count:
 # the provider trims the log down to its newest two-thirds once it passes 5MB
-# (provider/shmlog_linux.go), so the count can go DOWN mid-run and a
+# (miner/shmlog_linux.go), so the count can go DOWN mid-run and a
 # count-based mark would then never be exceeded again -- every later wait in
 # RAM-log mode would false-fail. The RFC3339 timestamp (format:
-# provider/shmlog_linux.go) has second granularity but is unique per start in
+# miner/shmlog_linux.go) has second granularity but is unique per start in
 # practice: every snapshot site is separated from the prior delimiter write by
 # at least one wait/assert cycle. A fractional-second stamp (RFC3339Nano) is
 # tolerated too, and either way the value survives trims of the oldest content.
@@ -900,7 +900,7 @@ section "H. Hot-restart + identity"
 # "last client_id after" compares two UNRELATED proxies: it fails even when
 # hot-restart works perfectly, and can even report an "after" id OLDER than
 # the "before" one, because a reused id encodes its ORIGINAL mint time
-# (observed on the v3.23.0-fix.30.9 run: before=01a06fd0-0e5
+# (observed on an earlier release run: before=01a06fd0-0e5
 # after=01a06fcf-d39, a standing FAIL against a working product).
 #
 # Compare the SETS instead, and assert the provider's own per-proxy
@@ -1484,19 +1484,19 @@ fi
 
 # --- Old-tool coverage (kept as a separate, non-gating assertion) ----------
 # The original T re-pin ran under the tool the BARE update just installed
-# (the latest published stable), and that leg is how the pre-33 silent
+# (the latest published stable), and that leg is how the old-tool silent
 # verification gap was found: the HotSwap takeover lands and the disk binary
 # is swapped, but the old tool cannot confirm the -rc target within its 120s
 # window and exits 1 ("verification could not confirm the new process is
 # running ... within 120s"). Keep the leg visible and classify its outcome
 # instead of failing on it, then refresh the tool below so the GATED re-pin
-# runs with the tool users actually get (the gap is fixed in the 33.0 tool).
+# runs with the tool users actually get (the gap is fixed in current tools).
 T_OLD_TOOL_VER=$(urnet-tools version 2>&1 || true)
 echo "  tool version before re-pin refresh: $T_OLD_TOOL_VER" | tee -a "$REPORT"
 # When the latest published stable is the release under test, the tool the bare
 # update installed IS this release's tool. The leg then repeats the gated
 # re-pin below under the same tool and no longer covers an old tool, so it is
-# skipped. (It failed 37.0 and 36.0 for that reason: a same-version re-pin could
+# skipped. (It failed on earlier releases for that reason: a same-version re-pin could
 # not confirm the handoff within its window while the gated one passed.)
 if echo "$T_OLD_TOOL_VER" | grep -qF "$EXPECTED_BASE"; then
   skip "T: (old-tool coverage) the pre-refresh tool is already $EXPECTED_BASE, so this leg would repeat the gated re-pin below"
@@ -1535,7 +1535,7 @@ rm -f /tmp/urnet-tools-t
 # Re-pin to the release under test. Every later section assumes
 # EXPECTED_VERSION is what is actually installed. The tool was refreshed to
 # this release just above, so this check runs with the tool users actually
-# get; the old-tool leg above documents the pre-33 verification gap it
+# get; the old-tool leg above documents the old-tool verification gap it
 # replaces.
 run_check "T: re-pin to $EXPECTED_VERSION after fetchLatestRelease exercise" timeout 300 urnet-tools update --tag "$EXPECTED_VERSION" -f 2>&1
 BIN_VER_REPINNED=$(bin_version)
@@ -1773,8 +1773,8 @@ if [ -z "$V_TAG_A" ] || [ -z "$V_BASE_A" ]; then
   skip "V: no earlier published release to update from, the hotswap battery needs a real version change"
 else
 
-# V1: the version gate only rejects v3.23.0-fix.N below 31. Every v20xx release
-# passes it (isHotSwapSupportedVersion), so it cannot be exercised here.
+# V1: the version gate only rejects legacy pre-release versions. Every current
+# release passes it (isHotSwapSupportedVersion), so it cannot be exercised here.
 skip "V1: version gate only rejects legacy pre-release versions; every current sn release passes it"
 
 # V2: >=31 provider under a Type=simple drop-in override. The installer writes
@@ -1789,7 +1789,7 @@ skip "V1: version gate only rejects legacy pre-release versions; every current s
 # un-migratable note contains both "migrated" and "Type=notify", and a
 # wildcard match would misreport the note as a successful migration. The
 # regression guard that matters in all three: the provider journal shows NO
-# signal-then-abort trace (provider/hotswap.go's internal "Running under
+# signal-then-abort trace (miner/hotswap.go's internal "Running under
 # systemd without Type=notify (NOTIFY_SOCKET unset)" line only fires if the
 # provider WAS signalled and then aborted the handoff; urnet-tools must never
 # get there).
@@ -1914,7 +1914,7 @@ while [ "$(date +%s)" -lt "$V3_POLL_END" ]; do
   V3_PID_AFTER=$(runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user show -p MainPID --value urnetwork.service 2>/dev/null)
   if [ -n "$V3_PID_AFTER" ] && [ "$V3_PID_AFTER" != "0" ] && [ "$V3_PID_AFTER" != "$V3_PID_BEFORE" ]; then break; fi
   # The takeover ACK is logged BEFORE the parent sends MAINPID= to systemd
-  # (provider/hotswap.go), so its presence must NOT end this poll: breaking on
+  # (miner/hotswap.go), so its presence must NOT end this poll: breaking on
   # it can leave V3_PID_AFTER at the old pid and false-fail a real handoff.
   # The ACK itself is asserted separately after this loop.
   sleep 2
@@ -2319,7 +2319,7 @@ EOF
 chown -R urnet:urnet /home/urnet/.config
 runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user daemon-reload
 # The lowmem profile REDIRECTS the provider's stdout/stderr to the RAM log
-# (provider/main.go: lowmem, eco and ramlogs all call initSHMLogger), so the
+# (miner/main.go: lowmem, eco and ramlogs all call initSHMLogger), so the
 # journal never receives a client_id line under it. The old check waited for a
 # journal client_id and therefore failed a perfectly healthy provider. Read the
 # RAM log for the positive identity signal and a log-free liveness signal
@@ -2561,7 +2561,7 @@ P2_OOM_BEFORE=$(journalctl -k --no-pager 2>/dev/null | grep -ci "out of memory" 
 # remove-dead call at the end (~110m in). Seed the blackhole NOW so the
 # reaper has the whole window to accumulate failed cycles.
 # `proxy remove --all` also clears the URL cache AND the registered URL sources
-# (provider/main.go, the state reset in the remove-all path), and section Y's
+# (miner/main.go, the state reset in the remove-all path), and section Y's
 # cleanup just ran it. Without a source the background fetcher has nothing to
 # fetch, so the cache stays empty for the whole window and the end-of-window
 # gate fails whatever the product does. Re-register the source first; the
