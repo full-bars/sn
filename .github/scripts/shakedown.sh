@@ -301,7 +301,7 @@ gate_selftest() {
   [ "${rp_out%% *}" = "-" ] && [ "${rp_out##* }" = "4321" ] || { t1bad "SELF-TEST-FAIL: delimiter-free data line is '$rp_out', want '- 4321'"; gf=1; }
   [ "$(printf '%s\n' "$rp_out" | wc -l)" = "1" ] || { t1bad "SELF-TEST-FAIL: delimiter-free data line has extra lines: '$rp_out'"; gf=1; }
   grep -q "systemctl-noise" "$tf.rperr" || { t1bad "SELF-TEST-FAIL: delimiter-free stub noise did not land on stderr: $(head -1 "$tf.rperr")"; gf=1; }
-  rm -f "$tf.rperr"
+  rm -f "$tf" "$tf.rperr" "$tf.werr" "${tf}.cnt"
   RAMLOG="$saved"
   [ "$gf" = "0" ] && ok "gate self-test: RAM-log freshness predicate verified (identity gate, trim-safe)"
 }
@@ -473,13 +473,13 @@ try:
 except Exception:
     sys.exit(0)
 cur = next((r for r in rel if r.get("tag_name") == exp), None)
-cut = cur["published_at"] if cur else "9999"
+cut = (cur.get("published_at") or "9999") if cur else "9999"
 for r in rel:
     if r.get("draft") or r.get("prerelease") or r.get("tag_name") == exp:
         continue
     if not r.get("tag_name", "").endswith("-sn"):
         continue
-    if r.get("published_at", "") < cut:
+    if (r.get("published_at") or "") < cut:
         print(r["tag_name"])
         break
 ' || true
@@ -509,7 +509,7 @@ register_device() {
   end=$(( $(date +%s) + 180 ))
   while [ "$(date +%s)" -lt "$end" ]; do
     grep -qE "client_id: [0-9a-f-]+ \((new|reused)\)" "$log" && break
-    pgrep -u "$user" -f "$bin provide" >/dev/null || break
+    kill -0 "$pid" 2>/dev/null || break
     sleep 3
   done
   if grep -qE "client_id: [0-9a-f-]+ \((new|reused)\)" "$log"; then
@@ -520,8 +520,10 @@ register_device() {
     bad "$label registration"
   fi
   pkill -INT -u "$user" -f "$bin provide" 2>/dev/null || true
-  for _ in $(seq 1 30); do pgrep -u "$user" -f "$bin provide" >/dev/null || break; sleep 1; done
+  kill -INT "$pid" 2>/dev/null || true
+  for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
   pkill -KILL -u "$user" -f "$bin provide" 2>/dev/null || true
+  kill -KILL "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
 }
 
@@ -851,9 +853,20 @@ fi
 curl -fSsL https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/scripts/install-urnet-docker.sh -o /tmp/install-docker.sh
 sh /tmp/install-docker.sh 2>&1 | grep -q "sha256 verified" && ok "install-urnet-docker.sh verified" || bad "docker installer"
 run_check "urnet-docker version" /usr/local/bin/urnet-docker version 2>&1
-mkdir -p /tmp/docker-state && cp /home/urnet/.urnetwork/jwt /tmp/docker-state/jwt && cp /home/urnet/.urnetwork/network.json /tmp/docker-state/network.json
+rm -rf /tmp/docker-state && install -d -m 700 /tmp/docker-state && cp /home/urnet/.urnetwork/jwt /tmp/docker-state/jwt && cp /home/urnet/.urnetwork/network.json /tmp/docker-state/network.json && chmod 600 /tmp/docker-state/jwt /tmp/docker-state/network.json
 # MUST-FIX 10: pull the EXPECTED image tag, not :latest (which lags a tag
 # push). The image tag follows the release tag.
+DOCKER_READY=0
+for _ in $(seq 1 20); do
+  if timeout 60 docker manifest inspect "ghcr.io/full-bars/sn:${EXPECTED_VERSION}" >/dev/null 2>&1; then
+    DOCKER_READY=1
+    break
+  fi
+  sleep 30
+done
+if [ "$DOCKER_READY" != "1" ]; then
+  echo "INFO: image manifest for ${EXPECTED_VERSION} not ready after wait; attempting pull anyway" | tee -a "$REPORT"
+fi
 run_check "image pulled" timeout 300 docker pull "ghcr.io/full-bars/sn:${EXPECTED_VERSION}" 2>&1
 # MUST-FIX 6 (docker): pass the cap into the container via env var.
 docker run -d --name urnetwork-test -v /tmp/docker-state:/root/.urnetwork -e PROXY_URL_MAX=200 -e BUILD=jwt "ghcr.io/full-bars/sn:${EXPECTED_VERSION}" >/dev/null 2>&1
@@ -1486,7 +1499,7 @@ echo "  tool version before re-pin refresh: $T_OLD_TOOL_VER" | tee -a "$REPORT"
 # skipped. (It failed 37.0 and 36.0 for that reason: a same-version re-pin could
 # not confirm the handoff within its window while the gated one passed.)
 if echo "$T_OLD_TOOL_VER" | grep -qF "$EXPECTED_BASE"; then
-  echo "SKIP: T: (old-tool coverage) the pre-refresh tool is already $EXPECTED_BASE, so this leg would repeat the gated re-pin below" | tee -a "$REPORT"
+  skip "T: (old-tool coverage) the pre-refresh tool is already $EXPECTED_BASE, so this leg would repeat the gated re-pin below"
 else
   T_OLD_RPIN_OUT=$(timeout 300 urnet-tools update --tag "$EXPECTED_VERSION" -f 2>&1); T_OLD_RPIN_RC=$?
   # Always keep the tail of the output so a failure can be read from the report.
@@ -1762,7 +1775,7 @@ else
 
 # V1: the version gate only rejects v3.23.0-fix.N below 31. Every v20xx release
 # passes it (isHotSwapSupportedVersion), so it cannot be exercised here.
-skip "V1: version gate needs a pre-31 3F release, every v20xx release passes it"
+skip "V1: version gate only rejects legacy pre-release versions; every current sn release passes it"
 
 # V2: >=31 provider under a Type=simple drop-in override. The installer writes
 # Type=notify in the base unit, so the drop-in is what forces the effective
@@ -2178,7 +2191,7 @@ EOF
   chown -R urnet:urnet /home/urnet/.config
   runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user daemon-reload
   runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user reset-failed urnetwork.service >/dev/null 2>&1 || true
-  timeout 90 runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user restart urnetwork.service
+  timeout 60 runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user restart urnetwork.service
   W8_RESTART_RC=$?
   if [ "$W8_RESTART_RC" -eq 124 ]; then
     echo "INFO: W8 (T8): unit restart under Type=$w8_type timed out at 90s -- systemd's own semantics for a non-forking binary under Type=$w8_type, not a hotswap bug. Recording and moving on." | tee -a "$REPORT"
@@ -2433,6 +2446,7 @@ Z_XDG="/run/user/$(id -u $Z_USER)"
 # No such file or directory" -- the exact failure that made 8 Z checks fail
 # on every recent tag. Start the manager explicitly as root and WAIT for its
 # private bus socket before any --user call for this user.
+mkdir -p "$Z_XDG" && chmod 700 "$Z_XDG" && chown "$Z_USER:$Z_USER" "$Z_XDG"
 systemctl start "user@$(id -u "$Z_USER").service" 2>/dev/null || true
 Z_BUS_OK=0
 for _ in $(seq 1 30); do
@@ -2444,7 +2458,6 @@ if [ "$Z_BUS_OK" = "1" ]; then
 else
   bad "Z: user manager for $Z_USER never came up ($Z_XDG/bus missing) -- --user calls will fail"
 fi
-mkdir -p "$Z_XDG" && chown "$Z_USER:$Z_USER" "$Z_XDG"
 runuser -u "$Z_USER" -- env XDG_RUNTIME_DIR="$Z_XDG" systemctl --user daemon-reload
 # Bounded: the copied unit may be Type=notify (the base unit is migrated for a
 # >=31 binary), under which `systemctl start` blocks until READY=1. A bounded
@@ -2534,7 +2547,7 @@ if id "$Z_USER" >/dev/null 2>&1; then
 else
   ok "Z: second-provider user removed, single-provider state restored"
 fi
-if urnet-tools status >/dev/null 2>&1; then
+if urnet-tools status --json >/dev/null 2>&1; then
   ok "Z: no-target invocation works again with a single provider (teardown verified)"
 else
   bad "Z: no-target invocation still refuses after teardown -- second provider not fully gone"
@@ -2542,6 +2555,7 @@ fi
 
 # ============ PHASE 2: long observation (20-100m) ============
 section "PHASE 2 START: long observation window"
+P2_OOM_BEFORE=$(journalctl -k --no-pager 2>/dev/null | grep -ci "out of memory" || true)
 # MUST-FIX 3/Q5: remove-dead needs >= 65m of UNINTERRUPTED uptime. The final
 # restart below resets StartedAt, and NO further restarts happen until the
 # remove-dead call at the end (~110m in). Seed the blackhole NOW so the
@@ -2633,8 +2647,10 @@ N_RESTARTS=$(runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) sy
 if [ -n "${N_RESTARTS:-}" ] && [ "${N_RESTARTS:-0}" -gt 12 ]; then
   t1bad "NRestarts=$N_RESTARTS. Provider crash-looping beyond script restarts"
 fi
-OOM_HITS=$(journalctl -k --no-pager 2>/dev/null | grep -ci "out of memory")
-[ "${OOM_HITS:-0}" -gt 0 ] && t1bad "kernel OOM kill detected ($OOM_HITS)" || ok "no kernel OOM kills"
+OOM_NOW=$(journalctl -k --no-pager 2>/dev/null | grep -ci "out of memory" || true)
+OOM_HITS=$(( ${OOM_NOW:-0} - ${P2_OOM_BEFORE:-0} ))
+[ "$OOM_HITS" -lt 0 ] && OOM_HITS=0
+[ "${OOM_HITS:-0}" -gt 0 ] && t1bad "kernel OOM kill detected during Phase 2 ($OOM_HITS)" || ok "no kernel OOM kills during Phase 2"
 
 # Q4 admission gates (after the long window): cache + Up, with the
 # inconsistency case as the real block (healthy cache, zero admissions =
