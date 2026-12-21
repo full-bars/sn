@@ -170,7 +170,7 @@ func (m *topModel) drawFrame(b *tui.Buffer) {
 	}
 	m.drawFooter(b.Sub(footer))
 	// The footer hints are clickable: record one region per hint.
-	for _, hint := range footerHintRects(footer, m.footerHints()) {
+	for _, hint := range footerHintRects(footer, m.footerHintsForWidth(footer.W)) {
 		if hint.Rect.W > 0 {
 			m.record(hint.Name, hint.Rect)
 		}
@@ -410,7 +410,7 @@ func (m *topModel) drawFooter(f *tui.Buffer) {
 		}
 		return
 	}
-	hints := m.footerHints()
+	hints := m.footerHintsForWidth(f.Width())
 	// The drawn line and the hit map come from the same list, so a click lands
 	// where the operator sees the label.
 	x := 1

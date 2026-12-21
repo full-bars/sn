@@ -791,3 +791,28 @@ func TestBucketBlendSeriesPlacesSamplesByTime(t *testing.T) {
 		}
 	}
 }
+
+// At 80 columns the blend footer keeps page, mouse, menu and quit hints
+// visible instead of spending the row on panel and style hints.
+func TestTopBlendFooterKeepsEssentialHintsAt80(t *testing.T) {
+	m, _ := newBlendTestModel(t, true)
+	m.selectPageID("overview")
+	b := tui.New(80, 24)
+	renderFresh(m, b)
+	out := b.String()
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	footer := lines[len(lines)-1]
+	for _, want := range []string{"[/] page", "M mouse ", "m menu", "q quit"} {
+		if !strings.Contains(footer, want) {
+			t.Fatalf("80-col blend footer missing %q: %q", want, footer)
+		}
+	}
+	for _, region := range []string{"footer:pages", "footer:mouse", "footer:menu", "footer:quit"} {
+		if regionByName(m.regions, region) == nil {
+			t.Fatalf("80-col blend footer recorded no hit region %q", region)
+		}
+	}
+	if strings.Contains(footer, "X extender") {
+		t.Fatalf("80-col blend footer kept panel hints ahead of essentials: %q", footer)
+	}
+}

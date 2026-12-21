@@ -21,4 +21,4 @@
 ╰──────────────────────────────────────╯╰──────────────────────────────────────╯
  X EXTENDER  serving 37 clients  912/24h 5820/7d 41032/all DNS 4053 DOWN
  tcp443 ↓800.0M ↑200.0M  udp443 ↓320.0M ↑80.0M  udp4053 ↓48.0M ↑12.0M
- N now   X extender   I internals   E events   S resources   V style blend   [/]
+ [/] page   M mouse on   m menu   q quit
