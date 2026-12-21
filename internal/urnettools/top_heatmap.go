@@ -1272,14 +1272,13 @@ func (m *topModel) proxyCellAt(x, y int) []int {
 			}
 			sort.SliceStable(indices, func(i, j int) bool {
 				left, right := cellsByIndex[indices[i]], cellsByIndex[indices[j]]
-				leftSeverity, rightSeverity := proxyCellSeverity(left.state), proxyCellSeverity(right.state)
-				if leftSeverity != rightSeverity {
-					return leftSeverity > rightSeverity
-				}
 				if m.proxyHeatmapIPv6 {
-					return m.proxyIPv6ClassFor(left) > m.proxyIPv6ClassFor(right)
+					leftV6, rightV6 := m.proxyIPv6ClassFor(left), m.proxyIPv6ClassFor(right)
+					if leftV6 != rightV6 {
+						return leftV6 > rightV6
+					}
 				}
-				return false
+				return proxyCellSeverity(left.state) > proxyCellSeverity(right.state)
 			})
 		}
 		return indices
