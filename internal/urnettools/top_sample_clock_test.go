@@ -474,3 +474,41 @@ func TestTopSampleClockForwardWallJump(t *testing.T) {
 		t.Fatalf("date = %v, want %v", got, base)
 	}
 }
+
+// A repeated periodic history at two-second polls must not freeze the
+// unindexed newest time; the ambiguous shift falls back to arrival time.
+func TestUnindexedPeriodicHistoryAdvancesNewest(t *testing.T) {
+	base := time.Unix(1_790_000_000, 0)
+	var c topSampleClock
+	hist := []float64{1, 2, 1, 2}
+	c.observeUnindexed(base, hist, time.Second)
+	if !c.unindexedNewest.Equal(base) {
+		t.Fatalf("initial unindexed newest = %v, want %v", c.unindexedNewest, base)
+	}
+	for i := 1; i <= 3; i++ {
+		at := base.Add(time.Duration(2*i) * time.Second)
+		c.observeUnindexed(at, hist, time.Second)
+		if !c.unindexedNewest.Equal(at) {
+			t.Fatalf("poll %d unindexed newest = %v, want %v (periodic history must not freeze)", i, c.unindexedNewest, at)
+		}
+	}
+}
+
+// An identifiable duplicate non-periodic snapshot still reports zero
+// progress, keeping the unindexed newest time where it was.
+func TestUnindexedDuplicateSnapshotKeepsZeroProgress(t *testing.T) {
+	base := time.Unix(1_790_000_000, 0)
+	var c topSampleClock
+	hist := []float64{1, 2, 3, 4, 5}
+	c.observeUnindexed(base, hist, time.Second)
+	c.observeUnindexed(base.Add(2*time.Second), hist, time.Second)
+	if !c.unindexedNewest.Equal(base) {
+		t.Fatalf("duplicate snapshot advanced newest to %v, want %v", c.unindexedNewest, base)
+	}
+	// A genuine shift of one sample still advances by one interval, not the
+	// full elapsed poll.
+	c.observeUnindexed(base.Add(4*time.Second), []float64{2, 3, 4, 5, 6}, time.Second)
+	if want := base.Add(time.Second); !c.unindexedNewest.Equal(want) {
+		t.Fatalf("shifted snapshot newest = %v, want %v", c.unindexedNewest, want)
+	}
+}

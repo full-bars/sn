@@ -138,7 +138,8 @@ func (c *topSampleClock) observeUnindexed(arrival time.Time, hist []float64, int
 
 // unindexedHistoryShift finds the smallest non-negative shift k such that prev
 // aligns with cur shifted left by k samples. It returns ok=false when the
-// overlapping region is constant (for example all zeros) or no shift matches.
+// overlapping region is constant (for example all zeros), periodic (ambiguous
+// shift), or no shift matches.
 func unindexedHistoryShift(prev, cur []float64) (int, bool) {
 	if len(prev) == 0 || len(cur) == 0 {
 		return 0, false
@@ -168,10 +169,36 @@ func unindexedHistoryShift(prev, cur []float64) (int, bool) {
 			if constant {
 				return 0, false
 			}
+			// A periodic sequence (for example [1,2,1,2]) matches itself at
+			// more than one shift, so a repeated snapshot cannot prove zero
+			// progress. Treat it as ambiguous and let the arrival time
+			// advance the clock; an identifiable duplicate still returns 0.
+			if unindexedSequencePeriodic(prev[pStart : pStart+overlap]) {
+				return 0, false
+			}
 			return k, true
 		}
 	}
 	return 0, false
+}
+
+// unindexedSequencePeriodic reports whether seq repeats with some period
+// shorter than its length, so matching shifts are not unique.
+func unindexedSequencePeriodic(seq []float64) bool {
+	for p := 1; 2*p <= len(seq); p++ {
+		periodic := true
+		for i := 0; i+p < len(seq); i++ {
+			a, b := seq[i], seq[i+p]
+			if a != b && !(math.IsNaN(a) && math.IsNaN(b)) {
+				periodic = false
+				break
+			}
+		}
+		if periodic {
+			return true
+		}
+	}
+	return false
 }
 
 // historyNewest is the local time of the newest sample of the current snapshot's
