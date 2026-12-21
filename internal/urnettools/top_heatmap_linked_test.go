@@ -137,7 +137,7 @@ func TestHeatmapLinked60ColLegendsFit(t *testing.T) {
 	for _, want := range []string{
 		"* udp6 ! udp6 fail", "6 yes - no",
 		"1-9 fail * v6 !", "udp6 fail ? unk",
-		"1-9 dead o conn +", "up",
+		"1-9 dead ! drop o", "conn + up p parked",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("60-col linked legends missing %q:\n%s", want, out)
@@ -542,6 +542,25 @@ func TestLinkedMapLegendsExplainIPv6UDPFailure(t *testing.T) {
 	for _, kind := range []linkedMapKind{linkedMapIPv6, linkedMapUDP} {
 		if w := tui.StringWidth(linkedMapLegendShort(kind)); w > 31 {
 			t.Errorf("%v short legend width = %d, want <= 31 for three side-by-side panes", kind, w)
+		}
+	}
+}
+
+// The health legend must explain every glyph linkedHealthCell draws:
+// dead counts, degraded drop, connecting, up, and parked.
+func TestLinkedMapHealthLegendExplainsAllGlyphs(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		legend string
+	}{
+		{"health full", linkedMapLegend(linkedMapHealth, false)},
+		{"health full ascii", linkedMapLegend(linkedMapHealth, true)},
+		{"health short", linkedMapLegendShort(linkedMapHealth)},
+	} {
+		for _, want := range []string{"1-9 dead", "! drop", "o conn", "+ up", "p parked"} {
+			if !strings.Contains(tc.legend, want) {
+				t.Errorf("%s legend %q does not explain %q", tc.name, tc.legend, want)
+			}
 		}
 	}
 }
