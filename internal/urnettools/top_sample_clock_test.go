@@ -494,6 +494,44 @@ func TestUnindexedPeriodicHistoryAdvancesNewest(t *testing.T) {
 	}
 }
 
+// A period-3 history sampled every three intervals is periodic even though
+// two full copies of the period do not fit, so the newest time keeps moving.
+func TestUnindexedPeriodThreeHistoryAdvancesNewest(t *testing.T) {
+	base := time.Unix(1_790_000_000, 0)
+	var c topSampleClock
+	hist := []float64{1, 2, 3, 1, 2}
+	c.observeUnindexed(base, hist, time.Second)
+	if !c.unindexedNewest.Equal(base) {
+		t.Fatalf("initial unindexed newest = %v, want %v", c.unindexedNewest, base)
+	}
+	for i := 1; i <= 3; i++ {
+		at := base.Add(time.Duration(3*i) * time.Second)
+		c.observeUnindexed(at, hist, time.Second)
+		if !c.unindexedNewest.Equal(at) {
+			t.Fatalf("poll %d unindexed newest = %v, want %v (period-3 history must not freeze)", i, c.unindexedNewest, at)
+		}
+	}
+}
+
+// Long candidate periods that compare only equal edges around a mostly
+// constant history are not periodic.
+func TestUnindexedSequencePeriodicRejectsLongEdgeMatch(t *testing.T) {
+	seq := make([]float64, 60)
+	for i := range seq {
+		seq[i] = 1
+	}
+	seq[5] = 100 // a spike in the middle; p=58 and p=59 match only their edges
+	if unindexedSequencePeriodic(seq) {
+		t.Fatal("mostly constant 60-sample spike history was treated as periodic")
+	}
+	if !unindexedSequencePeriodic([]float64{1, 2, 3, 1, 2}) {
+		t.Fatal("period-3 sequence of length 5 was not treated as periodic")
+	}
+	if unindexedSequencePeriodic([]float64{1, 2, 3, 4, 5}) {
+		t.Fatal("non-periodic duplicate was treated as periodic")
+	}
+}
+
 // An identifiable duplicate non-periodic snapshot still reports zero
 // progress, keeping the unindexed newest time where it was.
 func TestUnindexedDuplicateSnapshotKeepsZeroProgress(t *testing.T) {
