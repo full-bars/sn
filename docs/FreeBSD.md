@@ -71,6 +71,7 @@ The installer does not create the account. Create it first, once, with `pw usera
 | What | Where |
 |---|---|
 | Provider binary | `/usr/local/libexec/urnetwork-provider/bin/urnetwork` (root-owned) |
+| `provider` command | `/usr/local/libexec/urnetwork-provider/bin/provider` (symlink to `urnetwork`) |
 | Installed version tag | `/usr/local/libexec/urnetwork-provider/version` |
 | `urnet-tools` | `/usr/local/libexec/urnetwork-provider/bin/urnet-tools` |
 | State, including the login token | `~/.urnetwork` (service user's home, owned by that user) |

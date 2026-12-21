@@ -407,6 +407,42 @@ rc_cmd \$1
 RCSCRIPT
 }
 
+# link_tool puts urnet-tools and provider on the default PATH. The binaries
+# stay in the root-owned install tree and /usr/local/bin only holds symlinks
+# to them, so `doas urnet-tools ...` and `provider ...` resolve without any
+# shell configuration.
+link_tool() {
+    _dir="${1:-/usr/local/bin}"
+    for _pair in "urnet-tools:urnet-tools" "provider:urnetwork"; do
+        _name="${_pair%%:*}"
+        _target="${_pair#*:}"
+        _src="$install_path/bin/$_target"
+        [ -e "$_src" ] || continue
+        _link="$_dir/$_name"
+        if [ -e "$_link" ] && [ ! -L "$_link" ]; then
+            pr_warn "%s exists and is not a symlink; leaving it alone" "$_link"
+            continue
+        fi
+        priv ln -sfn "$_src" "$_link" || {
+            pr_err "Could not link %s; provider binary was not replaced" "$_link"
+            return 1
+        }
+    done
+}
+
+remove_tool_links() {
+    _dir="${1:-/usr/local/bin}"
+    for _pair in "urnet-tools:urnet-tools" "provider:urnetwork"; do
+        _name="${_pair%%:*}"
+        _target="${_pair#*:}"
+        _link="$_dir/$_name"
+        [ -L "$_link" ] || continue
+        if [ "$(priv readlink "$_link" 2>/dev/null)" = "$install_path/bin/$_target" ]; then
+            priv rm -f "$_link"
+        fi
+    done
+}
+
 # assert_state_path_safe runs BEFORE anything is installed. A symlink anywhere
 # in the service user's own path sends root's mkdir and chmod somewhere else,
 # and checking only the leaf misses a symlinked parent. It must happen early:
@@ -665,21 +701,16 @@ do_install() {
         install_wrapper_tool "$tmpdir" || true
     fi
 
-    if [ ! -e /usr/local/bin/urnet-tools ] || [ -L /usr/local/bin/urnet-tools ]; then
-        priv ln -sf "$install_path/bin/urnet-tools" /usr/local/bin/urnet-tools || {
-            pr_err "Could not link urnet-tools into /usr/local/bin"
-            if [ "$had_old_binary" -eq 1 ] && [ -f "$provider_backup" ]; then
-                if ! priv mv -f "$provider_backup" "$provider_bin"; then
-                    pr_err "Could not restore the previous binary from %s; restore it manually to %s" "$provider_backup" "$provider_bin"
-                fi
-            else
-                priv rm -f "$provider_bin" || pr_err "Could not remove the newly installed binary %s" "$provider_bin"
+    if ! link_tool /usr/local/bin; then
+        if [ "$had_old_binary" -eq 1 ] && [ -f "$provider_backup" ]; then
+            if ! priv mv -f "$provider_backup" "$provider_bin"; then
+                pr_err "Could not restore the previous binary from %s; restore it manually to %s" "$provider_backup" "$provider_bin"
             fi
-            rm -rf "$tmpdir"
-            exit 1
-        }
-    else
-        pr_warn "/usr/local/bin/urnet-tools already exists; leaving it unchanged"
+        else
+            priv rm -f "$provider_bin" || pr_err "Could not remove the newly installed binary %s" "$provider_bin"
+        fi
+        rm -rf "$tmpdir"
+        exit 1
     fi
 
     # The install tree stays ROOT-OWNED and group/other-writable-never. The
