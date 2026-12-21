@@ -17,6 +17,21 @@ import (
 	"github.com/urnetwork/connect"
 )
 
+func stagedPlatformSuccess(t *testing.T, settings v6ProbeSettings) v6ProbeSettings {
+	t.Helper()
+	certificate, roots := newTestCertificate(t, testV6Host)
+	server := &fakeSocksServer{
+		t:           t,
+		byHost:      map[string]fakeSocksBehaviour{testV6Host: {serveTls: true}},
+		certificate: certificate,
+	}
+	t.Cleanup(server.wg.Wait)
+	settings.v6Target = v6ProbeTarget{host: testV6Host, port: 443}
+	settings.rootCAs = roots
+	settings.dialProxy = server.dial
+	return settings
+}
+
 func TestV6StagedProbeRunsStagesAndReturnsMeasuredResult(t *testing.T) {
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
@@ -30,11 +45,11 @@ func TestV6StagedProbeRunsStagesAndReturnsMeasuredResult(t *testing.T) {
 			return "2001:db8::10", nil
 		},
 	}
-	round := runV6StagedProbe(context.Background(), v6ProbeSettings{
+	round := runV6StagedProbe(context.Background(), stagedPlatformSuccess(t, v6ProbeSettings{
 		proxy: settings,
 		now:   now,
 		dials: &dials,
-	})
+	}))
 	if !round.measured || round.result == nil {
 		t.Fatalf("round = %+v, want a measured staged result", round)
 	}
@@ -85,12 +100,12 @@ func TestV6StagedProbeDispatchDelayExpiresIPv4Proof(t *testing.T) {
 			return "2001:db8::10", nil
 		},
 	}
-	round := runV6StagedProbe(context.Background(), v6ProbeSettings{
+	round := runV6StagedProbe(context.Background(), stagedPlatformSuccess(t, v6ProbeSettings{
 		proxy:  settings,
 		now:    now,
 		nowRef: dispatch,
 		dials:  &dials,
-	})
+	}))
 	if !round.measured || round.result == nil || round.result.Status != proxyIPv6Yes || round.result.UDP != "yes" {
 		t.Fatalf("round = %+v, want a measured yes/yes result", round)
 	}
@@ -103,6 +118,50 @@ func TestV6StagedProbeWithoutProxyStaysUnknown(t *testing.T) {
 	round := runV6StagedProbe(context.Background(), v6ProbeSettings{})
 	if round.verdict != v6Unknown || round.measured {
 		t.Fatalf("round = %+v, want an unmeasured unknown", round)
+	}
+}
+
+// A staged result over public resolver targets cannot return yes when the
+// platform IPv6 target itself fails the TLS check.
+func TestV6StagedProbeRequiresPlatformTargetTLS(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	proxySettings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	dials := proxyIPv6Dials{
+		connect: func(context.Context, *connect.ProxySettings, string) (byte, error) { return 0, nil },
+		tcpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+			return "2001:db8::10", nil
+		},
+		udpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+			return "2001:db8::10", nil
+		},
+	}
+	for _, tc := range []struct {
+		name      string
+		behaviour fakeSocksBehaviour
+	}{
+		{"proxy refuses platform target", fakeSocksBehaviour{reply: socksRepNotAllowed}},
+		{"platform target TLS handshake fails", fakeSocksBehaviour{serveTls: false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			certificate, roots := newTestCertificate(t, testV6Host)
+			server := &fakeSocksServer{
+				t:           t,
+				byHost:      map[string]fakeSocksBehaviour{testV6Host: tc.behaviour},
+				certificate: certificate,
+			}
+			t.Cleanup(server.wg.Wait)
+			round := runV6StagedProbe(context.Background(), v6ProbeSettings{
+				proxy:     proxySettings,
+				now:       now,
+				dials:     &dials,
+				v6Target:  v6ProbeTarget{host: testV6Host, port: 443},
+				rootCAs:   roots,
+				dialProxy: server.dial,
+			})
+			if round.verdict != v6Unknown || round.measured || round.result != nil {
+				t.Fatalf("round = %+v, want unknown and unmeasured when the platform target TLS check fails", round)
+			}
+		})
 	}
 }
 

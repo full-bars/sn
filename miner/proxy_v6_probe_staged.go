@@ -191,6 +191,23 @@ func newV6ProbeProxyDialer(network string, address string) func(ctx context.Cont
 	}
 }
 
+// runV6PlatformTLSAttempt checks the platform IPv6 target the same way the
+// legacy single round does: a SOCKS5 CONNECT to the platform hostname followed
+// by a TLS handshake. A staged yes depends on this check.
+func runV6PlatformTLSAttempt(ctx context.Context, settings v6ProbeSettings) socksAttempt {
+	timeout := settings.timeout
+	if timeout <= 0 {
+		timeout = v6ProbeAttemptTimeout
+	}
+	attemptCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return runSocksAttempt(attemptCtx, settings.dialProxy, settings.auth, settings.v6Target, &tls.Config{
+		ServerName: settings.v6Target.host,
+		RootCAs:    settings.rootCAs,
+		MinVersion: tls.VersionTLS12,
+	})
+}
+
 // runV6ProbeRound runs the v4 control and the v6 attempt through the proxy
 // and decides. The attempts run one after the other, never in parallel, so a
 // round holds at most one connection to the proxy.

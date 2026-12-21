@@ -46,6 +46,17 @@ func runV6StagedProbe(ctx context.Context, settings v6ProbeSettings) v6ProbeRoun
 	if !ok {
 		return v6ProbeRound{verdict: v6Unknown}
 	}
+	if result.Status == proxyIPv6Yes {
+		if settings.v6Target.host == "" || settings.dialProxy == nil {
+			return v6ProbeRound{verdict: v6Unknown}
+		}
+		if attempt := runV6PlatformTLSAttempt(ctx, settings); attempt.stage != socksStageDone {
+			// Public resolver targets alone do not prove the proxy reaches the
+			// registered platform host, so a failed platform check cannot enable
+			// the pin.
+			return v6ProbeRound{verdict: v6Unknown}
+		}
+	}
 	return v6ProbeRound{
 		verdict:  v6VerdictFromProxyStatus(result.Status),
 		measured: true,
