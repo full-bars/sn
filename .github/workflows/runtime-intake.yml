@@ -20,18 +20,21 @@ concurrency:
   group: runtime-intake
   cancel-in-progress: false
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 jobs:
-  intake:
+  prepare-and-test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      prepared_count: ${{ steps.prepare.outputs.prepared_count }}
     steps:
-      - name: Checkout repository
+      - name: Checkout repository (read-only, no persisted credentials)
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -44,14 +47,16 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - name: Run runtime intake
+      - name: Detect, verify, apply, and test new runtimes
+        id: prepare
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_RUNTIME: ${{ inputs.runtime }}
         run: |
           set -euo pipefail
-          out_dir="$(mktemp -d)"
+          out_dir="${RUNNER_TEMP}/runtime-intake-out"
+          rm -rf "$out_dir"
+          mkdir -p "$out_dir"
           args=(
             --base-ref origin/main
             --base-branch main
@@ -61,11 +66,19 @@ jobs:
           )
           if [ "${INPUT_DRY_RUN:-false}" = "true" ]; then
             args+=(--dry-run)
+          else
+            args+=(--prepare-only)
           fi
           if [ -n "${INPUT_RUNTIME:-}" ]; then
             args+=(--runtime "$INPUT_RUNTIME")
           fi
           bash scripts/runtime-intake.sh "${args[@]}"
+          count=0
+          for bundle in "$out_dir"/runtime-*.bundle; do
+            [ -f "$bundle" ] || continue
+            count=$((count + 1))
+          done
+          echo "prepared_count=${count}" >> "$GITHUB_OUTPUT"
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
             for body in "$out_dir"/pr-body-runtime-*.md; do
               [ -f "$body" ] || continue
@@ -73,3 +86,41 @@ jobs:
               printf '\n---\n\n' >> "$GITHUB_STEP_SUMMARY"
             done
           fi
+
+      - name: Upload verified intake bundles
+        if: ${{ !inputs.dry_run && steps.prepare.outputs.prepared_count != '0' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-intake-bundles
+          path: ${{ runner.temp }}/runtime-intake-out
+          retention-days: 1
+          if-no-files-found: error
+
+  propose-prs:
+    needs: prepare-and-test
+    if: ${{ !inputs.dry_run && needs.prepare-and-test.outputs.prepared_count != '0' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download verified intake bundles
+        uses: actions/download-artifact@v4
+        with:
+          name: runtime-intake-bundles
+          path: ${{ runner.temp }}/runtime-intake-in
+
+      - name: Push intake branches and open pull requests
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          bash scripts/runtime-intake.sh \
+            --base-ref origin/main \
+            --base-branch main \
+            --propose-from "${RUNNER_TEMP}/runtime-intake-in"

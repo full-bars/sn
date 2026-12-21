@@ -7,6 +7,7 @@ Runs completely offline using temporary local git repositories and a mock gh bin
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -137,20 +138,26 @@ class RuntimeIntakeFixtureTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def _write_mock_gh(self, existing_pr_branches):
+    def _write_mock_gh(self, existing_pr_branches, fail_list=False, fail_create_heads=None):
         branches_json = json.dumps(sorted(existing_pr_branches))
+        fail_create_json = json.dumps(sorted(fail_create_heads or []))
         script = f"""#!/usr/bin/env python3
 import json
 import sys
 
 log_path = {str(self.gh_log)!r}
 existing = set({branches_json})
+fail_list = {bool(fail_list)!r}
+fail_create = set({fail_create_json})
 
 with open(log_path, "a", encoding="utf-8") as f:
     f.write(json.dumps(sys.argv[1:]) + "\\n")
 
 args = sys.argv[1:]
 if len(args) >= 2 and args[0] == "pr" and args[1] == "list":
+    if fail_list:
+        print("simulated GitHub API outage", file=sys.stderr)
+        sys.exit(1)
     head = ""
     if "--head" in args:
         head = args[args.index("--head") + 1]
@@ -160,6 +167,10 @@ if len(args) >= 2 and args[0] == "pr" and args[1] == "list":
         print("[]")
     sys.exit(0)
 if len(args) >= 2 and args[0] == "pr" and args[1] == "create":
+    head = args[args.index("--head") + 1] if "--head" in args else ""
+    if head in fail_create:
+        print("simulated gh pr create failure", file=sys.stderr)
+        sys.exit(1)
     print("https://example.invalid/pr/99")
     sys.exit(0)
 sys.exit(1)
@@ -628,19 +639,137 @@ sys.exit(1)
         self.assertEqual(bad_ext.returncode, 1)
         self.assertIn("f1f7ed05c6", bad_ext.stdout)
 
+    def test_two_stage_prepare_and_propose_without_running_upstream_code(self):
+        sha601 = self._add_upstream_runtime(601)
+        bundle_dir = self.tmp / "bundles"
+
+        # Stage 1: prepare-only (no gh calls, no push)
+        prep = run_cmd(
+            [
+                "bash",
+                str(INTAKE_SCRIPT),
+                "--repo-dir",
+                str(self.work_repo),
+                "--base-ref",
+                "origin/main",
+                "--upstream-url",
+                str(self.upstream_bare),
+                "--prepare-only",
+                "--output-dir",
+                str(bundle_dir),
+                "--test-cmd",
+                "test -f mainnet/fleet-runtime-authority/runtime-601.json",
+            ]
+        )
+        self.assertIn("Prepared bundle", prep.stdout)
+        self.assertTrue((bundle_dir / "runtime-601.bundle").exists())
+        self.assertTrue((bundle_dir / "pr-body-runtime-601.md").exists())
+        self.assertFalse(self.gh_log.exists())
+        heads_after_prep = git(self.origin_bare, "for-each-ref", "--format=%(refname)", "refs/heads/").stdout.splitlines()
+        self.assertEqual(heads_after_prep, ["refs/heads/main"])
+
+        # Stage 2: propose-from (pushes chore/runtime-601-intake and opens PR)
+        prop = run_cmd(
+            [
+                "bash",
+                str(INTAKE_SCRIPT),
+                "--repo-dir",
+                str(self.work_repo),
+                "--base-ref",
+                "origin/main",
+                "--propose-from",
+                str(bundle_dir),
+                "--gh-bin",
+                str(self.gh_bin),
+            ]
+        )
+        self.assertIn("Runtime intake propose finished: processed=1 skipped=0 failures=0", prop.stdout)
+        branch_doc = git(
+            self.origin_bare, "show", "refs/heads/chore/runtime-601-intake:mainnet/fleet-runtime-authority/runtime-601.json"
+        ).stdout.encode("utf-8")
+        self.assertEqual(hashlib.sha256(branch_doc).hexdigest(), sha601)
+
+    def test_live_run_fails_closed_when_pr_list_errors(self):
+        self._add_upstream_runtime(601)
+        self._write_mock_gh(existing_pr_branches=set(), fail_list=True)
+
+        res = run_cmd(
+            [
+                "bash",
+                str(INTAKE_SCRIPT),
+                "--repo-dir",
+                str(self.work_repo),
+                "--base-ref",
+                "origin/main",
+                "--upstream-url",
+                str(self.upstream_bare),
+                "--test-cmd",
+                "true",
+                "--gh-bin",
+                str(self.gh_bin),
+            ],
+            check=False,
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("open PR lookup failed", res.stderr)
+        self.assertIn("processed=0 skipped=0 failures=1", res.stdout)
+        heads = git(self.origin_bare, "for-each-ref", "--format=%(refname)", "refs/heads/").stdout.splitlines()
+        self.assertEqual(heads, ["refs/heads/main"])
+
+    def test_pr_create_failure_records_failure_and_prints_summary(self):
+        self._add_upstream_runtime(601)
+        self._write_mock_gh(existing_pr_branches=set(), fail_create_heads={"chore/runtime-601-intake"})
+
+        res = run_cmd(
+            [
+                "bash",
+                str(INTAKE_SCRIPT),
+                "--repo-dir",
+                str(self.work_repo),
+                "--base-ref",
+                "origin/main",
+                "--upstream-url",
+                str(self.upstream_bare),
+                "--test-cmd",
+                "true",
+                "--gh-bin",
+                str(self.gh_bin),
+            ],
+            check=False,
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("gh pr create failed for runtime 601", res.stderr)
+        self.assertIn("processed=0 skipped=0 failures=1", res.stdout)
+
     def test_workflow_file_meets_safety_constraints(self):
         text = WORKFLOW_FILE.read_text(encoding="utf-8")
         self.assertIn("schedule:", text)
         self.assertIn("workflow_dispatch:", text)
-        self.assertIn("contents: write", text)
-        self.assertIn("pull-requests: write", text)
-        self.assertIn("secrets.GITHUB_TOKEN", text)
-        # Ensure no other secrets are referenced.
-        self.assertNotIn("GPG_RELEASE_KEY", text)
-        self.assertNotIn("DISCORD_WEBHOOK", text)
-        self.assertNotIn("OPENROUTER_API_KEY", text)
-        # Ensure workflow never pushes to main directly.
-        self.assertNotIn("push origin main", text)
+
+        # Allowlist check: ONLY GITHUB_TOKEN may be referenced under secrets.*.
+        referenced_secrets = set(re.findall(r"secrets\.([A-Za-z0-9_]+)", text))
+        self.assertEqual(referenced_secrets, {"GITHUB_TOKEN"})
+
+        # Top-level permissions must be empty ({}).
+        self.assertRegex(text, r"(?m)^permissions:\s*\{\s*\}\s*$")
+
+        # Split job blocks and verify privilege separation.
+        prep_match = re.search(r"(?ms)^  prepare-and-test:\n(.*?)^  propose-prs:\n", text)
+        self.assertIsNotNone(prep_match, "prepare-and-test job missing")
+        prep_block = prep_match.group(1)
+        self.assertIn("persist-credentials: false", prep_block)
+        self.assertNotIn("GITHUB_TOKEN", prep_block)
+        self.assertNotIn("GH_TOKEN", prep_block)
+        prep_perms = dict(re.findall(r"(?m)^      ([a-z-]+):\s*([a-z]+)\s*$", prep_block.split("    outputs:")[0]))
+        self.assertEqual(prep_perms, {"contents": "read"})
+
+        propose_block = text.split("  propose-prs:\n", 1)[1]
+        propose_perms = dict(re.findall(r"(?m)^      ([a-z-]+):\s*([a-z]+)\s*$", propose_block.split("    steps:")[0]))
+        self.assertEqual(propose_perms, {"contents": "write", "pull-requests": "write"})
+        self.assertIn("--propose-from", propose_block)
+
+        # Workflow must never invoke git push directly (all pushes go through runtime-intake.sh guards).
+        self.assertNotRegex(text, r"\bgit\s+push\b")
 
 
 if __name__ == "__main__":

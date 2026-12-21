@@ -5,6 +5,13 @@
 # branch chore/runtime-<n>-intake, run sync-tripwire and tests, and open one
 # pull request per runtime for human review.
 #
+# Supports two-stage privilege separation for CI:
+#   Stage 1 (--prepare-only --output-dir <dir>): runs with read-only credentials
+#     and no GH_TOKEN; builds, tests, and writes git bundles + PR bodies.
+#   Stage 2 (--propose-from <dir>): runs with write credentials and GH_TOKEN
+#     without executing any upstream code; re-checks sync-tripwire, checks open
+#     PRs (fail-closed), pushes chore/runtime-<n>-intake, and opens one PR each.
+#
 # Never commits to main, never pushes to main, never creates tags, and never
 # applies needs-fleet-deploy or security labels automatically.
 
@@ -21,6 +28,8 @@ UPSTREAM_BRANCH="main"
 UPSTREAM_REF=""
 TARGET_RUNTIME=""
 DRY_RUN=0
+PREPARE_ONLY=0
+PROPOSE_FROM=""
 SKIP_TESTS=0
 TEST_CMD=""
 OUTPUT_DIR=""
@@ -41,9 +50,11 @@ Options:
   --upstream-ref <ref>     Use an existing git ref as upstream instead of fetching
   --runtime <n>            Only process a single numeric runtime spec version
   --dry-run                Verify, apply, test, and render PR body without pushing or opening PRs
+  --prepare-only           Verify, apply, test, and write git bundles + PR bodies to --output-dir (no push, no PR)
+  --propose-from <dir>     Push prepared bundles from <dir> and open PRs without running upstream code
   --skip-tests             Skip running the Go/Python test suite
   --test-cmd <cmd>         Custom shell command to run inside the intake worktree instead of default Go tests
-  --output-dir <dir>       Directory to write rendered PR bodies and summary JSON
+  --output-dir <dir>       Directory to write rendered PR bodies and prepared bundles
   --gh-bin <path>          Path to gh CLI binary (default: gh or $GH_BIN)
   -h, --help               Show this help message
 EOF
@@ -60,6 +71,8 @@ while [ "$#" -gt 0 ]; do
     --upstream-ref)    UPSTREAM_REF="$2"; shift 2 ;;
     --runtime)         TARGET_RUNTIME="$2"; shift 2 ;;
     --dry-run)         DRY_RUN=1; shift ;;
+    --prepare-only)    PREPARE_ONLY=1; shift ;;
+    --propose-from)    PROPOSE_FROM="$2"; shift 2 ;;
     --skip-tests)      SKIP_TESTS=1; shift ;;
     --test-cmd)        TEST_CMD="$2"; shift 2 ;;
     --output-dir)      OUTPUT_DIR="$2"; shift 2 ;;
@@ -77,6 +90,16 @@ if [ -z "$REPO_DIR" ]; then
   REPO_DIR="$(git rev-parse --show-toplevel)"
 fi
 REPO_DIR="$(cd "$REPO_DIR" && pwd)"
+
+if [ "$PREPARE_ONLY" -eq 1 ] && [ -n "$PROPOSE_FROM" ]; then
+  echo "ERROR: --prepare-only and --propose-from cannot be combined" >&2
+  exit 2
+fi
+
+if [ "$PREPARE_ONLY" -eq 1 ] && [ -z "$OUTPUT_DIR" ]; then
+  echo "ERROR: --prepare-only requires --output-dir <dir>" >&2
+  exit 2
+fi
 
 if [ -n "$TARGET_RUNTIME" ] && ! [[ "$TARGET_RUNTIME" =~ ^[0-9]+$ ]]; then
   echo "ERROR: --runtime must be a positive integer, got '$TARGET_RUNTIME'" >&2
@@ -115,6 +138,191 @@ cleanup() {
   done
 }
 trap cleanup EXIT
+
+# Helper: check whether an open PR already exists for the intake branch.
+# Returns:
+#   0 -> an open PR already exists (prints PR summary to stdout)
+#   1 -> confirmed no open PR exists (or offline dry-run without token/mock)
+#   2 -> lookup failed (caller must fail closed on live runs)
+pr_already_exists() {
+  local branch="$1"
+  if [ "$DRY_RUN" -eq 1 ] && [ -z "${GH_TOKEN:-}" ] && [ "$GH_BIN" = "gh" ]; then
+    return 1
+  fi
+  if [ "$PREPARE_ONLY" -eq 1 ]; then
+    return 1
+  fi
+  if ! command -v "$GH_BIN" >/dev/null 2>&1; then
+    echo "ERROR: gh CLI '${GH_BIN}' not found" >&2
+    return 2
+  fi
+  local out
+  if ! out="$("$GH_BIN" pr list --head "$branch" --state open --json number,url 2>&1)"; then
+    echo "ERROR: gh pr list failed for branch '${branch}': ${out}" >&2
+    return 2
+  fi
+  local rc=0
+  python3 -I - "$out" <<'PY' || rc=$?
+import json
+import sys
+
+try:
+    data = json.loads(sys.argv[1])
+except Exception as exc:
+    print(f"ERROR: invalid JSON from gh pr list: {exc}", file=sys.stderr)
+    sys.exit(2)
+
+if not isinstance(data, list):
+    print("ERROR: unexpected non-list JSON from gh pr list", file=sys.stderr)
+    sys.exit(2)
+
+if len(data) > 0:
+    first = data[0]
+    print(f"PR #{first.get('number', '?')} ({first.get('url', '')})")
+    sys.exit(0)
+sys.exit(1)
+PY
+  return "$rc"
+}
+
+# Helper: push a commit ref to chore/runtime-<rt>-intake and open one PR.
+# Never pushes to main, master, or BASE_BRANCH. Never applies auto labels.
+push_and_open_pr() {
+  local wt="$1"
+  local rt="$2"
+  local branch="$3"
+  local pr_body_file="$4"
+
+  if [ "$branch" = "main" ] || [ "$branch" = "master" ] || [ "$branch" = "$BASE_BRANCH" ]; then
+    echo "ERROR: refusing to target protected branch '${branch}'" >&2
+    return 1
+  fi
+
+  echo "Pushing branch ${branch} to ${REMOTE_NAME}..."
+  if git -C "$wt" ls-remote --exit-code --heads "$REMOTE_NAME" "$branch" >/dev/null 2>&1; then
+    local old_remote_sha
+    old_remote_sha="$(git -C "$wt" ls-remote --heads "$REMOTE_NAME" "$branch" | awk '{print $1}')"
+    if ! git -C "$wt" push --force-with-lease="refs/heads/${branch}:${old_remote_sha}" "$REMOTE_NAME" "HEAD:refs/heads/${branch}"; then
+      echo "ERROR: failed to push branch ${branch} to ${REMOTE_NAME}" >&2
+      return 1
+    fi
+  else
+    if ! git -C "$wt" push "$REMOTE_NAME" "HEAD:refs/heads/${branch}"; then
+      echo "ERROR: failed to push branch ${branch} to ${REMOTE_NAME}" >&2
+      return 1
+    fi
+  fi
+
+  echo "Opening pull request for runtime ${rt}..."
+  if ! "$GH_BIN" pr create \
+    --base "$BASE_BRANCH" \
+    --head "$branch" \
+    --title "chore(runtime): intake runtime ${rt} admission and fleet authority" \
+    --body-file "$pr_body_file"; then
+    echo "ERROR: gh pr create failed for runtime ${rt} (branch ${branch} was pushed)" >&2
+    return 1
+  fi
+  return 0
+}
+
+# Stage 2 mode: propose PRs from previously prepared bundles without running upstream code.
+if [ -n "$PROPOSE_FROM" ]; then
+  if [ ! -d "$PROPOSE_FROM" ]; then
+    echo "ERROR: --propose-from directory not found: $PROPOSE_FROM" >&2
+    exit 2
+  fi
+
+  failures=0
+  processed=0
+  skipped=0
+  found_any=0
+
+  shopt -s nullglob
+  bundles=("${PROPOSE_FROM}"/runtime-*.bundle)
+  shopt -u nullglob
+
+  for bundle in "${bundles[@]}"; do
+    found_any=1
+    base_name="$(basename "$bundle")"
+    if ! [[ "$base_name" =~ ^runtime-([0-9]+)\.bundle$ ]]; then
+      echo "ERROR: unexpected bundle filename '${base_name}'" >&2
+      failures=$((failures + 1))
+      continue
+    fi
+    rt="${BASH_REMATCH[1]}"
+    branch="chore/runtime-${rt}-intake"
+    pr_body_file="${PROPOSE_FROM}/pr-body-runtime-${rt}.md"
+
+    echo "============================================================"
+    echo "Proposing prepared runtime ${rt}"
+
+    if [ ! -f "$pr_body_file" ]; then
+      echo "ERROR: missing PR body file ${pr_body_file} for runtime ${rt}" >&2
+      failures=$((failures + 1))
+      continue
+    fi
+
+    pr_rc=0
+    existing_pr="$(pr_already_exists "$branch")" || pr_rc=$?
+    if [ "$pr_rc" -eq 0 ]; then
+      echo "Skipping runtime ${rt}: open pull request already exists (${existing_pr})."
+      skipped=$((skipped + 1))
+      continue
+    elif [ "$pr_rc" -ne 1 ]; then
+      echo "ERROR: open PR lookup failed for runtime ${rt}; refusing to push." >&2
+      failures=$((failures + 1))
+      continue
+    fi
+
+    wt_dir="$(mktemp -d)"
+    rm -rf "$wt_dir"
+    TEMP_WORKTREES+=("$wt_dir")
+    git -C "$REPO_DIR" worktree add --detach "$wt_dir" "$BASE_REF" >/dev/null
+
+    if ! git -C "$wt_dir" fetch --no-tags "$bundle" "refs/heads/${branch}:refs/runtime-intake/bundle-${rt}" >/dev/null 2>&1; then
+      echo "ERROR: failed to load bundle ${bundle} for runtime ${rt}" >&2
+      failures=$((failures + 1))
+      continue
+    fi
+    git -C "$wt_dir" checkout --detach "refs/runtime-intake/bundle-${rt}" >/dev/null 2>&1
+
+    # Re-verify go.mod/go.sum untouched and sync-tripwire clean before pushing.
+    if [ -n "$(git -C "$wt_dir" diff --name-only "${BASE_REF}..HEAD" -- go.mod go.sum)" ]; then
+      echo "ERROR: prepared bundle for runtime ${rt} modified go.mod or go.sum; refusing." >&2
+      failures=$((failures + 1))
+      continue
+    fi
+    if ! bash "$TRIPWIRE_SCRIPT" "$wt_dir" HEAD --base "$BASE_REF"; then
+      echo "ERROR: sync-tripwire failed for prepared runtime ${rt}; refusing." >&2
+      failures=$((failures + 1))
+      continue
+    fi
+
+    if [ "$DRY_RUN" -eq 1 ]; then
+      echo "DRY-RUN: would push prepared branch '${branch}' to '${REMOTE_NAME}' and open PR against '${BASE_BRANCH}'."
+      processed=$((processed + 1))
+      continue
+    fi
+
+    if ! push_and_open_pr "$wt_dir" "$rt" "$branch" "$pr_body_file"; then
+      failures=$((failures + 1))
+      continue
+    fi
+    processed=$((processed + 1))
+  done
+
+  if [ "$found_any" -eq 0 ]; then
+    echo "No prepared runtime bundles found in ${PROPOSE_FROM}."
+    exit 0
+  fi
+
+  echo "============================================================"
+  echo "Runtime intake propose finished: processed=${processed} skipped=${skipped} failures=${failures}"
+  if [ "$failures" -gt 0 ]; then
+    exit 1
+  fi
+  exit 0
+fi
 
 # Step 1: Resolve upstream ref (fetch unless --upstream-ref was supplied).
 if [ -z "$UPSTREAM_REF" ]; then
@@ -367,37 +575,6 @@ for sha in selected:
 PY
 }
 
-# Helper: check whether an open PR already exists for the intake branch.
-pr_already_exists() {
-  local branch="$1"
-  if [ "$DRY_RUN" -eq 1 ] && [ -z "${GH_TOKEN:-}" ] && [ "$GH_BIN" = "gh" ]; then
-    # Offline dry-run without token or mock gh binary: cannot query GitHub API.
-    return 1
-  fi
-  if ! command -v "$GH_BIN" >/dev/null 2>&1; then
-    return 1
-  fi
-  local out
-  if ! out="$("$GH_BIN" pr list --head "$branch" --state open --json number,url 2>/dev/null)"; then
-    return 1
-  fi
-  python3 -I - "$out" <<'PY'
-import json
-import sys
-
-try:
-    data = json.loads(sys.argv[1])
-except Exception:
-    sys.exit(1)
-
-if isinstance(data, list) and len(data) > 0:
-    first = data[0]
-    print(f"PR #{first.get('number', '?')} ({first.get('url', '')})")
-    sys.exit(0)
-sys.exit(1)
-PY
-}
-
 # Helper: run default build and test suite inside a worktree.
 run_default_tests() {
   local wt="$1"
@@ -413,8 +590,8 @@ run_default_tests() {
     echo "Running: go test -count=1 ./miner -run 'TestDirectSlot|TestProviderExtenderSlot|TestFleetMainnet|TestFleetRuntime'"
     go test -count=1 ./miner -run 'TestDirectSlot|TestProviderExtenderSlot|TestFleetMainnet|TestFleetRuntime'
     if [ -f mainnet/fleet-runtime-authority/check_test.py ]; then
-      echo "Running: python3 -I -m unittest mainnet/fleet-runtime-authority/check_test.py"
-      python3 -I -m unittest mainnet/fleet-runtime-authority/check_test.py
+      echo "Running: python3 -E -s -m unittest mainnet/fleet-runtime-authority/check_test.py"
+      python3 -E -s -m unittest mainnet/fleet-runtime-authority/check_test.py
     fi
   )
 }
@@ -435,10 +612,16 @@ for rt in "${MISSING_RUNTIMES[@]}"; do
     continue
   fi
 
-  # Step 3a: Skip if an open PR already exists for this runtime.
-  if existing_pr="$(pr_already_exists "$branch")"; then
+  # Step 3a: Skip if an open PR already exists for this runtime (fail-closed on live runs).
+  pr_rc=0
+  existing_pr="$(pr_already_exists "$branch")" || pr_rc=$?
+  if [ "$pr_rc" -eq 0 ]; then
     echo "Skipping runtime ${rt}: open pull request already exists (${existing_pr})."
     skipped=$((skipped + 1))
+    continue
+  elif [ "$pr_rc" -ne 1 ]; then
+    echo "ERROR: open PR lookup failed for runtime ${rt}; refusing to continue." >&2
+    failures=$((failures + 1))
     continue
   fi
 
@@ -579,6 +762,14 @@ for rt in "${MISSING_RUNTIMES[@]}"; do
     cp "$pr_body_file" "${OUTPUT_DIR}/pr-body-runtime-${rt}.md"
   fi
 
+  if [ "$PREPARE_ONLY" -eq 1 ]; then
+    git -C "$wt_dir" branch -f "$branch" HEAD >/dev/null
+    git -C "$wt_dir" bundle create "${OUTPUT_DIR}/runtime-${rt}.bundle" "${BASE_REF}..refs/heads/${branch}" >/dev/null
+    echo "Prepared bundle ${OUTPUT_DIR}/runtime-${rt}.bundle for branch '${branch}'."
+    processed=$((processed + 1))
+    continue
+  fi
+
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "DRY-RUN: would push branch '${branch}' to '${REMOTE_NAME}' and open PR against '${BASE_BRANCH}'."
     echo "--- Rendered PR Body (${branch}) ---"
@@ -588,21 +779,10 @@ for rt in "${MISSING_RUNTIMES[@]}"; do
     continue
   fi
 
-  # Step 3h: Push branch and open ONE PR (never push to main, never tag, no auto labels).
-  echo "Pushing branch ${branch} to ${REMOTE_NAME}..."
-  if git -C "$wt_dir" ls-remote --exit-code --heads "$REMOTE_NAME" "$branch" >/dev/null 2>&1; then
-    old_remote_sha="$(git -C "$wt_dir" ls-remote --heads "$REMOTE_NAME" "$branch" | awk '{print $1}')"
-    git -C "$wt_dir" push --force-with-lease="refs/heads/${branch}:${old_remote_sha}" "$REMOTE_NAME" "HEAD:refs/heads/${branch}"
-  else
-    git -C "$wt_dir" push "$REMOTE_NAME" "HEAD:refs/heads/${branch}"
+  if ! push_and_open_pr "$wt_dir" "$rt" "$branch" "$pr_body_file"; then
+    failures=$((failures + 1))
+    continue
   fi
-
-  echo "Opening pull request for runtime ${rt}..."
-  "$GH_BIN" pr create \
-    --base "$BASE_BRANCH" \
-    --head "$branch" \
-    --title "chore(runtime): intake runtime ${rt} admission and fleet authority" \
-    --body-file "$pr_body_file"
 
   processed=$((processed + 1))
 done
