@@ -505,6 +505,84 @@ func TestIPv6ReviewPolicyRefusalNeedsUnrelatedDestinations(t *testing.T) {
 	}
 }
 
+// A pass mixing a ruleset refusal with a host-unreachable result must also be
+// confirmed against unrelated IPv6 destinations before recording a hard no.
+func TestIPv6ReviewMixedRulesetAndHostUnreachableNeedsConfirmation(t *testing.T) {
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name        string
+		probeCodes  [2]byte
+		confirmCode byte
+		wantStatus  proxyIPv6Status
+		wantConnect int32
+		wantControl int32
+		wantExits   int32
+	}{
+		{
+			name:        "mixed refusal confirmed reachable yields yes",
+			probeCodes:  [2]byte{0x02, 0x04},
+			confirmCode: 0x05,
+			wantStatus:  proxyIPv6Yes,
+			wantConnect: 3,
+			wantExits:   2,
+		},
+		{
+			name:        "mixed refusal confirmed refused yields no",
+			probeCodes:  [2]byte{0x04, 0x02},
+			confirmCode: 0x02,
+			wantStatus:  proxyIPv6No,
+			wantConnect: 4,
+		},
+		{
+			name:        "pure host unreachable skips confirmation",
+			probeCodes:  [2]byte{0x04, 0x04},
+			confirmCode: 0x05,
+			wantStatus:  proxyIPv6No,
+			wantConnect: 2,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var connectCalls, controlCalls, exitCalls atomic.Int32
+			probeTargets := map[string]byte{}
+			for i, target := range proxyIPv6Targets {
+				probeTargets[target] = tc.probeCodes[i]
+			}
+			dials := proxyIPv6Dials{
+				connect: func(_ context.Context, _ *connect.ProxySettings, target string) (byte, error) {
+					connectCalls.Add(1)
+					if code, ok := probeTargets[target]; ok {
+						return code, nil
+					}
+					return tc.confirmCode, nil
+				},
+				control: func(context.Context, *connect.ProxySettings, string) (byte, error) {
+					controlCalls.Add(1)
+					return 0x00, nil
+				},
+				tcpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+					exitCalls.Add(1)
+					return "2001:db8::1", nil
+				},
+				udpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+					exitCalls.Add(1)
+					return "2001:db8::1", nil
+				},
+			}
+			res, ok := runProxyIPv6Stage(context.Background(), settings, proxyIPv6Result{}, now, dials)
+			if !ok {
+				t.Fatal("stage reported no measurement")
+			}
+			if res.Status != tc.wantStatus {
+				t.Fatalf("status = %s, want %s", res.Status, tc.wantStatus)
+			}
+			if connectCalls.Load() != tc.wantConnect || controlCalls.Load() != tc.wantControl || exitCalls.Load() != tc.wantExits {
+				t.Fatalf("calls connect=%d control=%d exits=%d, want %d,%d,%d", connectCalls.Load(), controlCalls.Load(), exitCalls.Load(), tc.wantConnect, tc.wantControl, tc.wantExits)
+			}
+		})
+	}
+}
+
 func TestIPv6ReviewStage2ResolvesHostsLazily(t *testing.T) {
 	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
 	hosts := []string{"api6.example", "ipv6.example"}
