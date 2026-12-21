@@ -152,7 +152,7 @@ func extenderPopupRows(r ExtenderReading, maxRows int) []extenderPopupRow {
 	if !r.Running {
 		rows := []extenderPopupRow{{"state", "OFF", topWarn}}
 		rows = append(rows, extenderPopupRow{"turn on", "urnet-tools extender on", topInfo})
-		if r.Served.Lifetime > 0 {
+		if r.Served.ProcessServed > 0 {
 			rows = append(rows, extenderPopupRow{"served", extenderServedText(r.Served), topInfo})
 		}
 		return rows

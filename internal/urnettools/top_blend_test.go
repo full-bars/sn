@@ -119,7 +119,7 @@ func blendTestExtender() ExtenderReading {
 		Running:     true,
 		RoleState:   "serving",
 		LiveClients: 37,
-		Served:      ExtenderServed{Last24h: 912, Last7d: 5820, Lifetime: 41032},
+		Served:      ExtenderServed{Last24h: 912, Last7d: 5820, ProcessServed: 41032},
 		Discovery: &ExtenderDiscovery{
 			State:            "running",
 			Peers:            9,
@@ -500,7 +500,7 @@ func TestTopBlendPopupsContainAllFields(t *testing.T) {
 		"tcp 443", "udp 443", "dns 4053", "DOWN: address already in use", "dns 53", "off by setting",
 		"ACTIVE 203.0.113.5", "dns 4053: left out", "not active: no route", "tcp 443: probe failed",
 		"clients", "37 now", "tcp443", "udp443", "udp4053", "udp53", "ipv4", "ipv6",
-		"912 24h 5820 7d 41032 all",
+		"912 24h 5820 7d 41032 process",
 	} {
 		if !strings.Contains(extTxt, want) {
 			t.Errorf("Extender popup missing %q:\n%s", want, extTxt)

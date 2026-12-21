@@ -527,7 +527,7 @@ func (m *topModel) drawBlendExtenderRibbon(b *tui.Buffer, absRect tui.Rect) {
 	x = b.Put("X EXTENDER  ", x, 0, th.Accent)
 	if !r.Running {
 		x = b.Put("OFF", x, 0, th.Warn)
-		if r.Served.Lifetime > 0 {
+		if r.Served.ProcessServed > 0 {
 			b.Put(tui.Truncate("  served "+extenderServedText(r.Served), max(0, w-x), th.ASCII), x, 0, th.Dim)
 		}
 		b.Put(tui.Truncate(" turn on: urnet-tools extender on", w, th.ASCII), 0, 1, th.Dim)
@@ -547,9 +547,9 @@ func (m *topModel) drawBlendExtenderRibbon(b *tui.Buffer, absRect tui.Rect) {
 	last24h := extenderServedWindowText(r.Served.Last24h, r.Served.WindowsUnavailable)
 	last7d := extenderServedWindowText(r.Served.Last7d, r.Served.WindowsUnavailable)
 	if w >= 100 {
-		x = b.Put(fmt.Sprintf("%s / 24h   %s / 7d   %d / all  ", last24h, last7d, r.Served.Lifetime), x, 0, th.Dim)
+		x = b.Put(fmt.Sprintf("%s / 24h   %s / 7d   %d / process  ", last24h, last7d, r.Served.ProcessServed), x, 0, th.Dim)
 	} else {
-		x = b.Put(fmt.Sprintf("%s/24h %s/7d %d/all ", last24h, last7d, r.Served.Lifetime), x, 0, th.Dim)
+		x = b.Put(fmt.Sprintf("%s/24h %s/7d %d/process ", last24h, last7d, r.Served.ProcessServed), x, 0, th.Dim)
 	}
 
 	// Surface DOWN ports and non-active families on line 1.

@@ -97,13 +97,15 @@ type ExtenderFamily struct {
 	ExpireUnixMs      int64                `json:"expire_unix_ms,omitempty"`
 }
 
-// ExtenderServed is requests served for clients over three windows. The miner
-// reports cumulative served counts per carrier only, so Lifetime is their sum
-// and the 24h and 7d windows are unavailable rather than a numeric zero.
+// ExtenderServed is requests served for clients. ProcessServed counts the
+// current provider process from its carrier counters, so it starts over when
+// the provider restarts; the 24h and 7d windows are unavailable rather than a
+// numeric zero for a provider that keeps no windowed tally. The JSON tag
+// keeps the wire key a provider reply uses for its lifetime field.
 type ExtenderServed struct {
 	Last24h            uint64 `json:"last_24h"`
 	Last7d             uint64 `json:"last_7d"`
-	Lifetime           uint64 `json:"lifetime"`
+	ProcessServed      uint64 `json:"lifetime"`
 	WindowsUnavailable bool   `json:"-"`
 }
 
@@ -144,7 +146,7 @@ func extenderFamilyName(ipVersion int) string {
 
 // extenderServedText formats the three served windows for the blend ribbon.
 func extenderServedText(s ExtenderServed) string {
-	return fmt.Sprintf("%s 24h %s 7d %d all", extenderServedWindowText(s.Last24h, s.WindowsUnavailable), extenderServedWindowText(s.Last7d, s.WindowsUnavailable), s.Lifetime)
+	return fmt.Sprintf("%s 24h %s 7d %d process", extenderServedWindowText(s.Last24h, s.WindowsUnavailable), extenderServedWindowText(s.Last7d, s.WindowsUnavailable), s.ProcessServed)
 }
 
 // extenderPortReasonText is the plain-words form of a port's Reason. The
@@ -194,8 +196,8 @@ type ExtenderReading struct {
 	// LiveClients is the provider's connection count, the closest real miner
 	// figure to clients connected now.
 	LiveClients int
-	// Served holds cumulative requests served per carrier; the miner keeps no
-	// 24h or 7d windows.
+	// Served holds cumulative requests served per carrier since the provider
+	// process started; the miner keeps no 24h or 7d windows.
 	Served ExtenderServed
 	// Families is the address-family activation state derived from the
 	// provider's ActivatedV4/ActivatedV6 flags and bound addresses.
@@ -314,7 +316,7 @@ func queryExtenderFromSocket(p Provider) (*ExtenderReading, error) {
 		ActivatedV4: ex.ActivatedV4, ActivatedV6: ex.ActivatedV6,
 		Ipv4: ex.Ipv4, Ipv6: ex.Ipv6, LastRefusal: ex.LastActivationError,
 		DnsPorts: ex.DnsPorts, ConnectionCount: ex.ConnectionCount, LiveClients: ex.ConnectionCount,
-		Served: ExtenderServed{Lifetime: servedTotal, WindowsUnavailable: true}, Families: families,
+		Served: ExtenderServed{ProcessServed: servedTotal, WindowsUnavailable: true}, Families: families,
 		PeerPingCount: ex.PeerPingCount, PeerPingCosignedCount: ex.PeerPingCosignedCount,
 		PeerPingRejectedCount: ex.PeerPingRejectedCount, PeerPingUnknownCount: ex.PeerPingUnknownCount,
 		LastPeerPingTime: ex.LastPeerPingTime, LimitedBySubnetsCount: ex.LimitedBySubnetsCount,

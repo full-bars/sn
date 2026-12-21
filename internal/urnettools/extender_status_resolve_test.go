@@ -63,10 +63,10 @@ func TestExtenderSocketMarksWindowedServedUnavailable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !r.Served.WindowsUnavailable || r.Served.Lifetime != 7 || r.Served.Last24h != 0 || r.Served.Last7d != 0 {
+	if !r.Served.WindowsUnavailable || r.Served.ProcessServed != 7 || r.Served.Last24h != 0 || r.Served.Last7d != 0 {
 		t.Fatalf("served = %+v, want unavailable windows with lifetime 7", r.Served)
 	}
-	if got := extenderServedText(r.Served); got != "n/a 24h n/a 7d 7 all" {
+	if got := extenderServedText(r.Served); got != "n/a 24h n/a 7d 7 process" {
 		t.Fatalf("served text = %q, want n/a windows", got)
 	}
 }
