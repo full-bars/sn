@@ -73,7 +73,7 @@ for case_name in ok missing foreign repin_fail same_version old_gap; do
     foreign) [ "$rc" -eq 0 ] && grep -q 'bare update did not advance' "$tmp/out" && grep -q LATER_SECTIONS "$tmp/out" && [ "$(cat "$tmp/version")" = "$EXPECTED_VERSION" ] ;;
     repin_fail) [ "$rc" -eq 0 ] && grep -q 're-pin to .* failed' "$tmp/out" && grep -q LATER_SECTIONS "$tmp/out" ;;
     same_version) [ "$rc" -eq 0 ] && grep -q LATER_SECTIONS "$tmp/out" && grep -q 'same-version no-op' "$tmp/out" && grep -q 'update path not exercised' "$tmp/out" && [ "$(cat "$tmp/version")" = "$EXPECTED_VERSION" ] ;;
-    old_gap) [ "$rc" -eq 0 ] && grep -q LATER_SECTIONS "$tmp/out" && grep -q 're-pinned to .* after fetchLatestRelease exercise' "$tmp/out" && [ "$(cat "$tmp/version")" = "$EXPECTED_VERSION" ] ;;
+    old_gap) [ "$rc" -eq 0 ] && grep -q LATER_SECTIONS "$tmp/out" && grep -q 're-pinned to .* after fetchLatestRelease exercise' "$tmp/out" && grep -q 'pre-refresh re-pin reproduced the known verification gap' "$tmp/out" && ! grep -q 'pre-refresh re-pin failed unexpectedly' "$tmp/out" && [ "$(cat "$tmp/version")" = "$EXPECTED_VERSION" ] ;;
   esac || { cat "$tmp/out"; echo "case $case_name failed" >&2; exit 1; }
 done
 printf '%s\n' 'section T stub cases passed'

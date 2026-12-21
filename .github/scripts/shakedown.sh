@@ -1574,7 +1574,7 @@ rm -f /tmp/urnet-tools-t
 # get; the old-tool leg above documents the old-tool verification gap it
 # replaces.
 T_BIN_VER_BEFORE_REPIN=$(bin_version)
-if echo "$T_BIN_VER_BEFORE_REPIN" | grep -qF "$EXPECTED_BASE"; then
+if [ -n "$T_BIN_VER_BEFORE_REPIN" ] && [ "$T_BIN_VER_BEFORE_REPIN" = "$EXPECTED_VERSION" ]; then
   # cmdUpdate skips with reportAlreadyCurrent when the target is already
   # installed; -f does not bypass that. Run the command and verify it stays on
   # the target, but record that the update path was not exercised.
