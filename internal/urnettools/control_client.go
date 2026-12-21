@@ -938,11 +938,12 @@ func providerVersionFromSocket(p Provider) (string, bool) {
 // handoff, and when. A provider that predates the fields answers with
 // them empty.
 type takeoverProof struct {
-	BuildVersion    string
-	InstanceID      string
-	PID             int
-	TookOverHotSwap bool
-	TakeoverAt      time.Time
+	snapshotAnswered bool
+	BuildVersion     string
+	InstanceID       string
+	PID              int
+	TookOverHotSwap  bool
+	TakeoverAt       time.Time
 }
 
 // providerTakeoverProofFromSocket asks the provider at p's control
