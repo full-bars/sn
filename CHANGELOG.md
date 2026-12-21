@@ -6,6 +6,8 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Added
 
+- **The Linux installer and `urnet-tools update` link `provider` next to `urnetwork`.** The docs and the release download call the program `provider`, but a machine set up by the installer only had `urnetwork`, so `provider sn-status` printed `command not found`. `provider` is now a second name for `urnetwork`, linked into `~/.local/bin` and `/usr/local/bin` with the other tools. A real file named `provider` is left alone. The uninstall step removes only links that point into the install, and now also removes the `urtop` and `urlogs` links, which it missed before.
+
 - **The extender asks the router to forward its ports by default.** The miner asks the router, by UPnP, NAT-PMP or PCP, to forward TCP 443, UDP 443 and UDP 4053 to this device, so a miner behind a home router can be an extender. A device with a public IPv4 address maps nothing. `URNETWORK_PORT_MAPPING=0` turns it off for a run and for the service it installs, and `provide --no-port-mapping` turns it off for one run, including the operator children of `provide --all-operators`. `provider status` and `provider doctor` show a `Port mapping` row. A failed mapping is a warning and the miner keeps providing.
 
 - **A Linux system service can run as a user and bind TCP 443.** `provider service install --system --as=<user>` installs a system unit that runs the miner as that user with only the right to bind ports below 1024, so the extender can listen on TCP 443 without root. An update restarts the service through a restart file that a root path unit watches. `--as` without `--system` is refused, and a user service and a system service never run for one identity. Plain `--system` is unchanged.
