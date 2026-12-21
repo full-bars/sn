@@ -1383,6 +1383,7 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			}
 		case 'a':
 			m.panel = "alerts"
+			m.panelScroll = 0
 		case 'c':
 			// The loop holds the frame, so the key only asks for the copy.
 			if m.clip == nil {
@@ -1399,12 +1400,14 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			m.about, m.help = true, false
 		case 'i':
 			m.panel = "gauges"
+			m.panelScroll = 0
 		case 'l', 'L':
 			// The banner is the only thing that offers the fix, so the key
 			// does nothing when lingering is on.
 			m.openLingerDialog()
 		case 'v':
 			m.panel = "carriers"
+			m.panelScroll = 0
 		// Like btop: + lengthens the update interval (slower), - shortens it.
 		case '+', '=':
 			m.stepInterval(1)

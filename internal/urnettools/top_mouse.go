@@ -34,6 +34,7 @@ func (m *topModel) mouseHandle(ev tcellui.Event) topEffect {
 		if ev.Action == tcellui.MousePress {
 			m.help = false
 			m.panel = ""
+			m.panelScroll = 0
 		}
 		return topNone
 	}

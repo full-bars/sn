@@ -394,6 +394,40 @@ func TestTopBlendNarrowTrafficBandsKeepBothRates(t *testing.T) {
 	}
 }
 
+// TestPanelScrollResetsWhenAnotherPanelOpens checks every path that changes
+// the active panel starts the new panel at the top instead of the previous
+// panel's scroll offset.
+func TestPanelScrollResetsWhenAnotherPanelOpens(t *testing.T) {
+	m, _ := newBlendTestModel(t, true)
+	for _, tc := range []struct {
+		name  string
+		key   rune
+		panel string
+	}{
+		{"alerts", 'a', "alerts"},
+		{"gauges", 'i', "gauges"},
+		{"carriers", 'v', "carriers"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m.panel = "extender"
+			m.panelScroll = 4
+			m.handle(tcellui.Event{Kind: tcellui.EventRune, Rune: tc.key})
+			if m.panel != tc.panel || m.panelScroll != 0 {
+				t.Fatalf("key %c: panel=%q scroll=%d, want %q at 0", tc.key, m.panel, m.panelScroll, tc.panel)
+			}
+		})
+	}
+
+	t.Run("mouse dismiss", func(t *testing.T) {
+		m.panel = "extender"
+		m.panelScroll = 2
+		m.handle(tcellui.Event{Kind: tcellui.EventMouse, Action: tcellui.MousePress, Button: tcellui.MouseLeft})
+		if m.panel != "" || m.panelScroll != 0 {
+			t.Fatalf("mouse dismiss: panel=%q scroll=%d, want empty at 0", m.panel, m.panelScroll)
+		}
+	})
+}
+
 func TestTopBlendNilV6Fallback(t *testing.T) {
 	m, _ := newBlendTestModel(t, false)
 	b := tui.New(140, 40)
