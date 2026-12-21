@@ -88,6 +88,32 @@ func TestMinerSnapshotReportsRealState(t *testing.T) {
 	}
 }
 
+// The direct connection lives in slot 0 of the proxy grid, so the snapshot's
+// proxy counters must not include a direct state entry either; the probe
+// coverage totals on both paths then agree on the same proxy pool.
+func TestSnapshotProxyCountsExcludesDirect(t *testing.T) {
+	withTempHome(t)
+	resetProxyLiveHealthRegistryForTest()
+	t.Cleanup(resetProxyLiveHealthRegistryForTest)
+	if err := writeProxyState(&ProxyState{
+		Version: 2,
+		Proxies: map[string]ProxyEntry{
+			directProxyKey:   {ID: 0, Health: "up"},
+			"a.example:1080": {ID: 1, Health: "up"},
+			"b.example:1080": {ID: 2, Health: "dead"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	counts, note := snapshotProxyCounts()
+	if note != "" {
+		t.Fatalf("unexpected note: %s", note)
+	}
+	if counts.Up != 1 || counts.Dead != 1 || counts.Degraded != 0 || counts.Connecting != 0 || counts.total() != 2 {
+		t.Fatalf("counts = %+v, want one up and one dead proxy with direct excluded", counts)
+	}
+}
+
 func TestMinerSnapshotRestartReasonFromMarker(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("URNETWORK_STATE_DIR", dir)
