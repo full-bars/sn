@@ -750,12 +750,28 @@ func TestTopBlendTrafficFirstBandWithLingerBanner(t *testing.T) {
 		if i+1 >= len(lines) {
 			t.Fatalf("first band label on last row:\n%s", out)
 		}
-		if strings.Contains(lines[i+1], "│") && tui.StringWidth(strings.TrimSpace(lines[i+1])) > 2 {
+		series, _, _ := m.blendSeriesSet()
+		wantRate := blendFormatRate(series[0].nowTotal)
+		if strings.Contains(lines[i+1], wantRate) {
 			found = true
 		}
 	}
 	if !found {
 		t.Fatalf("first Traffic band did not render its rate row with the linger banner at 80x24:\n%s", out)
+	}
+}
+
+func TestBlendPeakAgeAdvancesWhenSnapshotStalls(t *testing.T) {
+	now := time.Unix(1_790_000_000, 0)
+	s := blendSeriesData{intervalSec: 1, histTotal: []float64{1, 5, 2, 3}, newest: now.Add(-30 * time.Second)}
+	computeBlendStats(&s, 180, now)
+	if s.peak != 5 || s.peakAgeSec != 32 {
+		t.Fatalf("stalled peak = %v age %ds, want 5 age 32s (two sample steps plus 30s stall)", s.peak, s.peakAgeSec)
+	}
+	fresh := blendSeriesData{intervalSec: 1, histTotal: []float64{1, 5, 2, 3}, newest: now}
+	computeBlendStats(&fresh, 180, now)
+	if fresh.peakAgeSec != 2 {
+		t.Fatalf("fresh peak age = %d, want 2s", fresh.peakAgeSec)
 	}
 }
 
