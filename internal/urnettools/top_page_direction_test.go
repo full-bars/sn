@@ -114,6 +114,49 @@ func TestTopDirectionPagesHiddenForOldProvider(t *testing.T) {
 	}
 }
 
+// In blend style the Billable and Total pages offer the combined fallback
+// series when a provider sends combined history without Traffic.Directions,
+// and stay hidden when there is no history at all.
+func TestTopBlendDirectionPagesUseCombinedHistory(t *testing.T) {
+	clock := &fakeClock{t: topBase}
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+	m.viewStyle = topStyleBlend
+	m.apply(0, topFlowing(t), nil)
+	if m.directionAvailable() {
+		t.Fatal("fixture unexpectedly has a direction block")
+	}
+	if !m.billablePageAvailable(tui.Rect{}) || !m.totalPageAvailable(tui.Rect{}) {
+		t.Fatal("blend pages are hidden despite combined history")
+	}
+	idx, _ := m.pageStrip(m.pageArea())
+	if !slices.Contains(idx, pageByID("billable")) || !slices.Contains(idx, pageByID("total")) {
+		t.Fatalf("blend strip offers %v, want Billable and Total pages", idx)
+	}
+	for _, tc := range []struct{ id, want string }{
+		{"billable", "COMBINED BILLABLE"},
+		{"total", "COMBINED TOTAL"},
+	} {
+		m.selectPageID(tc.id)
+		b := tui.New(140, 40)
+		renderFresh(m, b)
+		if got := b.String(); !strings.Contains(got, tc.want) {
+			t.Fatalf("blend %s page missing %q:\n%s", tc.id, tc.want, got)
+		}
+	}
+
+	// No direction block and no combined history keeps both pages hidden.
+	empty := topFlowing(t)
+	empty.Traffic.Directions = nil
+	empty.Traffic.TotalHistoryBps = nil
+	empty.Rate.HistoryBps = nil
+	m2 := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+	m2.viewStyle = topStyleBlend
+	m2.apply(0, empty, nil)
+	if m2.billablePageAvailable(tui.Rect{}) || m2.totalPageAvailable(tui.Rect{}) {
+		t.Fatal("blend pages offered without any history")
+	}
+}
+
 // With the block present both pages join the strip in table order.
 func TestTopDirectionPagesJoinTheStrip(t *testing.T) {
 	clock := &fakeClock{t: topBase}
