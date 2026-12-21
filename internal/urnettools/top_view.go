@@ -1337,19 +1337,22 @@ func (m *topModel) drawInternals(b *tui.Buffer) {
 
 // topBytePair renders "one/all" in one unit, e.g. "12.3/57.0 GiB". The h3/all
 // row reads it as how much of all outbound payload one mode carried. The unit
-// follows the larger side so a long-running node stays inside the panel at TiB
-// scale instead of truncating the unit off the end of the value.
+// follows the larger side and the binary or decimal choice of the u key, so a
+// long-running node stays inside the panel at TiB scale instead of truncating
+// the unit off the end of the value.
 func topBytePair(one, all uint64) string {
-	unit, scale := "B", float64(1)
-	switch {
-	case all >= 1<<40:
-		unit, scale = "TiB", 1<<40
-	case all >= 1<<30:
-		unit, scale = "GiB", 1<<30
-	case all >= 1<<20:
-		unit, scale = "MiB", 1<<20
-	case all >= 1<<10:
-		unit, scale = "KiB", 1<<10
+	units := []string{"B", "KiB", "MiB", "GiB", "TiB"}
+	if tui.DecimalUnits() {
+		units = []string{"B", "kB", "MB", "GB", "TB"}
+	}
+	base := tui.UnitBase()
+	unit, scale := units[0], float64(1)
+	for i := 1; i < len(units); i++ {
+		next := scale * base
+		if float64(all) < next {
+			break
+		}
+		scale, unit = next, units[i]
 	}
 	return fmt.Sprintf("%.1f/%.1f %s", float64(one)/scale, float64(all)/scale, unit)
 }
