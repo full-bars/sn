@@ -123,6 +123,16 @@ type v6ProbeRound struct {
 	result   *proxyIPv6Result
 }
 
+// diagnostic describes one round for the pin controller's change log. A
+// measured round reports its staged status and UDP result; legacy rounds keep
+// the SOCKS attempt diagnostics.
+func (r v6ProbeRound) diagnostic() string {
+	if r.measured && r.result != nil {
+		return fmt.Sprintf("measured status %s, udp %s", r.result.Status, r.result.UDP)
+	}
+	return fmt.Sprintf("v4 control %s, v6 %s", r.v4, r.v6)
+}
+
 // decideV6Probe is the verdict table in the file comment.
 func decideV6Probe(v4 socksAttempt, v6 socksAttempt) v6Verdict {
 	if v6.stage == socksStageDone {

@@ -430,7 +430,7 @@ func (self *v6PinController) probeOneWithContext(ctx context.Context, slot *v6Pi
 	if changed {
 		// one line per change of answer, never per round: most proxies
 		// answer no every 15 minutes for the life of the run
-		tlog("[ipv6] %s: probe %s (v4 control %s, v6 %s)\n", slot.label, round.verdict, round.v4, round.v6)
+		tlog("[ipv6] %s: probe %s (%s)\n", slot.label, round.verdict, round.diagnostic())
 	}
 	self.apply(slot)
 	self.signal()

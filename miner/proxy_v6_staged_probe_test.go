@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -42,6 +43,17 @@ func TestV6StagedProbeRunsStagesAndReturnsMeasuredResult(t *testing.T) {
 	}
 	if round.result.UDP != "yes" || round.result.TCPExit != "2001:db8::10" || round.result.Interval != 12*time.Hour {
 		t.Fatalf("result = %+v, want yes UDP at the measured exit with the 12h base interval", round.result)
+	}
+	diag := round.diagnostic()
+	if !strings.Contains(diag, "measured status yes") || !strings.Contains(diag, "udp yes") || strings.Contains(diag, "proxy-dial") {
+		t.Fatalf("measured diagnostic = %q, want measured status and UDP result", diag)
+	}
+	legacy := v6ProbeRound{
+		v4: socksAttempt{stage: socksStageDone, reply: socksNoReply},
+		v6: socksAttempt{stage: socksStageConnectReply, reply: socksRepHostUnreachable},
+	}
+	if got := legacy.diagnostic(); !strings.Contains(got, "v4 control done") || !strings.Contains(got, "stopped=connect-reply reply=0x04") {
+		t.Fatalf("legacy diagnostic = %q, want the attempt details preserved", got)
 	}
 }
 
