@@ -241,13 +241,24 @@ func (self *v6PinController) register(
 }
 
 // scheduleFromLedgerWithLock sets the slot's next probe from its ledger
-// entry: a live yes is re-probed shortly before it expires, a live no when it
-// expires, anything else now. Must be called with mu.
+// entry: a measured result waits for its measured interval, a live yes is
+// re-probed shortly before it expires, a live no when it expires, anything
+// else now. Must be called with mu.
 func (self *v6PinController) scheduleFromLedgerWithLock(slot *v6PinSlot) {
 	now := self.now()
 	slot.nextProbe = now
 	entry, ok := self.ledger.entry(slot.key)
-	if !ok || !entry.live(now) {
+	if !ok {
+		return
+	}
+	if entry.Interval > 0 {
+		slot.unknownRetry = 0
+		if due := entry.CheckedAt.Add(entry.Interval); due.After(now) {
+			slot.nextProbe = due
+		}
+		return
+	}
+	if !entry.live(now) {
 		return
 	}
 	switch entry.Verdict {
@@ -344,15 +355,6 @@ func (self *v6PinController) recordWithLock(slot *v6PinSlot, round v6ProbeRound)
 		}
 		self.ledger.RecordMeasured(slot.key, entry)
 		self.persister.MarkDirty()
-		if entry.Verdict == v6Unknown {
-			if slot.unknownRetry == 0 {
-				slot.unknownRetry = v6UnknownRetryMin
-			} else {
-				slot.unknownRetry = min(slot.unknownRetry*2, v6UnknownRetryMax)
-			}
-			slot.nextProbe = now.Add(slot.unknownRetry)
-			return
-		}
 		self.scheduleFromLedgerWithLock(slot)
 		return
 	}

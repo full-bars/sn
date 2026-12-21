@@ -176,3 +176,25 @@ func TestV6LedgerRecordMeasuredPersistsAndLoadsOldFormat(t *testing.T) {
 		t.Fatalf("reloaded entry = %+v ok=%t", entry, ok)
 	}
 }
+
+func TestV6PinSchedulerUsesMeasuredInterval(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	ledger := newV6Ledger(func() time.Time { return now })
+	ledger.RecordMeasured("proxy", v6Entry{Verdict: v6Yes, CheckedAt: now, UDP: "unknown", Interval: 2 * time.Hour})
+	controller := &v6PinController{ledger: ledger, now: func() time.Time { return now }}
+	slot := &v6PinSlot{key: "proxy"}
+	controller.scheduleFromLedgerWithLock(slot)
+	if !slot.nextProbe.Equal(now.Add(2 * time.Hour)) {
+		t.Fatalf("nextProbe = %s, want measured interval end %s", slot.nextProbe, now.Add(2*time.Hour))
+	}
+	// A measured entry stays trusted through its interval even when that is
+	// longer than the old fixed yes window.
+	ledger.RecordMeasured("long", v6Entry{Verdict: v6Yes, CheckedAt: now, UDP: "unknown", Interval: 12 * time.Hour})
+	if got := ledger.Verdict("long"); got != v6Yes {
+		t.Fatalf("verdict inside the measured interval = %s, want yes", got)
+	}
+	ledger.now = func() time.Time { return now.Add(12 * time.Hour) }
+	if got := ledger.Verdict("long"); got != v6Unknown {
+		t.Fatalf("verdict at interval end = %s, want unknown", got)
+	}
+}

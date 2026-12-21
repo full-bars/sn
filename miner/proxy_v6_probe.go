@@ -261,13 +261,17 @@ func v6EntryFromProxyResult(result proxyIPv6Result) v6Entry {
 // ttl returns the trust window of the entry's verdict; zero means "never
 // trusted" (unknown).
 func (e v6Entry) ttl() time.Duration {
+	var ttl time.Duration
 	switch e.Verdict {
 	case v6Yes:
-		return v6YesTTL
+		ttl = v6YesTTL
 	case v6No:
-		return v6NoTTL
+		ttl = v6NoTTL
 	}
-	return 0
+	if e.Interval > ttl {
+		ttl = e.Interval
+	}
+	return ttl
 }
 
 // v6Ledger records one v6Verdict per proxy address. The zero value is not
