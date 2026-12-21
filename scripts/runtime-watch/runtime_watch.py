@@ -908,11 +908,7 @@ def run_once(
             "docs", str(exc), cfg, state, webhook_url, redactor, dry_run, sleep_fn, now_fn, out, err
         )
     else:
-        if not _handle_check_recovery(
-            "docs", cfg, state, webhook_url, redactor, dry_run, sleep_fn, now_fn, out, err
-        ):
-            had_error = True
-
+        doc_fetch_error = None  # type: Optional[str]
         if not state["docs_initialized"]:
             state["docs_initialized"] = True
             state["seen_docs"] = [name for _, name in docs]
@@ -931,7 +927,15 @@ def run_once(
                         github_token=github_token,
                         redactor=redactor,
                     )
-                    msg = format_doc_published_message(cfg, runtime_num, filename, sha256_hex)
+                except CheckError as exc:
+                    had_error = True
+                    all_delivered = False
+                    doc_fetch_error = str(exc)
+                    err.write("error fetching runtime doc {}: {}\n".format(filename, exc))
+                    continue
+
+                msg = format_doc_published_message(cfg, runtime_num, filename, sha256_hex)
+                try:
                     post_discord(
                         webhook_url=webhook_url,
                         content=msg,
@@ -946,7 +950,7 @@ def run_once(
                 except CheckError as exc:
                     had_error = True
                     all_delivered = False
-                    err.write("error processing runtime doc {}: {}\n".format(filename, exc))
+                    err.write("error posting alert for runtime doc {}: {}\n".format(filename, exc))
                 else:
                     seen_set.add(filename)
                     state["seen_docs"].append(filename)
@@ -955,6 +959,16 @@ def run_once(
             if all_delivered and new_etag != state["docs_etag"]:
                 state["docs_etag"] = new_etag
                 _persist(cfg["state_file"], state, dry_run, now_fn)
+
+        if doc_fetch_error is not None:
+            _handle_check_failure(
+                "docs", doc_fetch_error, cfg, state, webhook_url, redactor, dry_run, sleep_fn, now_fn, out, err
+            )
+        else:
+            if not _handle_check_recovery(
+                "docs", cfg, state, webhook_url, redactor, dry_run, sleep_fn, now_fn, out, err
+            ):
+                had_error = True
 
     return EXIT_RUNTIME_ERROR if had_error else EXIT_OK
 

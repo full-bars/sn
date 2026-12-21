@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -69,6 +70,28 @@ class _MockServer:
 
 class RuntimeWatchTests(unittest.TestCase):
     def setUp(self) -> None:
+        env_patch = unittest.mock.patch.dict(
+            os.environ,
+            {
+                "no_proxy": "127.0.0.1,localhost",
+                "NO_PROXY": "127.0.0.1,localhost",
+            },
+            clear=False,
+        )
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        for var in (
+            "RUNTIME_WATCH_WEBHOOK_FILE",
+            "XDG_STATE_HOME",
+            "http_proxy",
+            "https_proxy",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "all_proxy",
+            "ALL_PROXY",
+        ):
+            os.environ.pop(var, None)
+
         self.tmpdir = tempfile.TemporaryDirectory()
         self.root = self.tmpdir.name
         self.state_file = os.path.join(self.root, "state", "state.json")
@@ -88,6 +111,7 @@ class RuntimeWatchTests(unittest.TestCase):
                 "README.md": b"# docs\n",
             },
             "fail_list": False,
+            "fail_fetch": False,
             "base64_mode": False,
             "requests": [],
             "last_auth": None,
@@ -96,6 +120,7 @@ class RuntimeWatchTests(unittest.TestCase):
             "mode": "ok",
             "responses": [],
             "messages": [],
+            "paths": [],
             "raw_payloads": [],
         }  # type: Dict[str, Any]
 
@@ -198,6 +223,8 @@ class RuntimeWatchTests(unittest.TestCase):
 
         prefix = base + "/"
         if parsed.path.startswith(prefix):
+            if self.gh_state["fail_fetch"]:
+                return 503, {"Content-Type": "application/json"}, b'{"message":"fetch error"}'
             name = urllib.parse.unquote(parsed.path[len(prefix) :])
             if name not in self.gh_state["files"]:
                 return 404, {"Content-Type": "application/json"}, b'{"message":"not found"}'
@@ -226,6 +253,7 @@ class RuntimeWatchTests(unittest.TestCase):
                 payload = json.loads(body.decode("utf-8"))
                 self.discord_state["raw_payloads"].append(payload)
                 self.discord_state["messages"].append(payload["content"])
+                self.discord_state["paths"].append(path)
             return status, resp_headers, resp_body
 
         if self.discord_state["mode"] == "http500":
@@ -234,6 +262,7 @@ class RuntimeWatchTests(unittest.TestCase):
         payload = json.loads(body.decode("utf-8"))
         self.discord_state["raw_payloads"].append(payload)
         self.discord_state["messages"].append(payload["content"])
+        self.discord_state["paths"].append(path)
         return 204, {}, b""
 
     def _run(self, extra_args: Optional[List[str]] = None) -> Tuple[int, str, str]:
@@ -406,6 +435,35 @@ class RuntimeWatchTests(unittest.TestCase):
         self.assertEqual(len(self.discord_state["messages"]), 2)
         self.assertIn("chain check succeeded after 4 consecutive failures", self.discord_state["messages"][1])
 
+    def test_doc_fetch_failure_counts_toward_docs_failure_streak(self) -> None:
+        rc, _, err = self._run()
+        self.assertEqual(rc, rw.EXIT_OK, err)
+        self.discord_state["messages"].clear()
+
+        self.gh_state["files"]["runtime-508.json"] = b'{"spec":508}\n'
+        self.gh_state["etag"] = '"etag-v2"'
+        self.gh_state["fail_fetch"] = True
+
+        # Failures 1 and 2: below threshold (3).
+        for _ in range(2):
+            rc, _, _ = self._run()
+            self.assertEqual(rc, rw.EXIT_RUNTIME_ERROR)
+        self.assertEqual(len(self.discord_state["messages"]), 0)
+
+        # Failure 3: hits threshold, sends docs failure alert.
+        rc, _, _ = self._run()
+        self.assertEqual(rc, rw.EXIT_RUNTIME_ERROR)
+        self.assertEqual(len(self.discord_state["messages"]), 1)
+        self.assertIn("docs check has failed 3 times in a row", self.discord_state["messages"][0])
+
+        # Fetch recovers: delivers the new document alert AND recovery alert.
+        self.gh_state["fail_fetch"] = False
+        rc, _, err = self._run()
+        self.assertEqual(rc, rw.EXIT_OK, err)
+        self.assertEqual(len(self.discord_state["messages"]), 3)
+        self.assertIn("runtime-508.json", self.discord_state["messages"][1])
+        self.assertIn("docs check succeeded after 3 consecutive failures", self.discord_state["messages"][2])
+
     def test_webhook_file_mode_enforced_and_self_test(self) -> None:
         # Bad mode 0644 must be rejected with exit code 2.
         os.chmod(self.webhook_file, 0o644)
@@ -460,16 +518,11 @@ class RuntimeWatchTests(unittest.TestCase):
         alt_url = "{}/api/webhooks/999/{}".format(self.discord_server.url, alt_token)
         self._write_secret(alt_webhook, alt_url, 0o600)
 
-        old_env = os.environ.get("RUNTIME_WATCH_WEBHOOK_FILE")
-        os.environ["RUNTIME_WATCH_WEBHOOK_FILE"] = alt_webhook
-        try:
+        with unittest.mock.patch.dict(os.environ, {"RUNTIME_WATCH_WEBHOOK_FILE": alt_webhook}):
             rc, _, err = self._run()
             self.assertEqual(rc, rw.EXIT_OK, err)
-        finally:
-            if old_env is None:
-                os.environ.pop("RUNTIME_WATCH_WEBHOOK_FILE", None)
-            else:
-                os.environ["RUNTIME_WATCH_WEBHOOK_FILE"] = old_env
+        self.assertTrue(self.discord_state["paths"])
+        self.assertIn("/api/webhooks/999/", self.discord_state["paths"][-1])
 
         redactor = rw.SecretRedactor([alt_url])
         leaked = "failed calling https://discord.com/api/webhooks/111/secretabc and " + alt_url
