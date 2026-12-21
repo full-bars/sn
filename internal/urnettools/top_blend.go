@@ -65,7 +65,7 @@ func (m *topModel) hasBlendV6Data() bool {
 
 // blendSeriesSet builds the four directional series for the Scoreboard:
 // [0] ↑ TOTAL, [1] ↓ TOTAL, [2] ↑ BILLABLE, [3] ↓ BILLABLE.
-func (m *topModel) blendSeriesSet() (series [4]blendSeriesData, hasV6 bool) {
+func (m *topModel) blendSeriesSet() (series [4]blendSeriesData, hasV6, combined bool) {
 	upSym, downSym := "↑", "↓"
 	if m.theme.ASCII {
 		upSym, downSym = "^", "v"
@@ -76,7 +76,7 @@ func (m *topModel) blendSeriesSet() (series [4]blendSeriesData, hasV6 bool) {
 	series[3].label = downSym + " BILLABLE"
 
 	if m.snap == nil {
-		return series, false
+		return series, false, false
 	}
 	interval := 1.0
 	if m.snap.Rate.HistoryIntervalSeconds > 0 {
@@ -114,24 +114,29 @@ func (m *topModel) blendSeriesSet() (series [4]blendSeriesData, hasV6 bool) {
 			fill(&series[2], d.BillableTx, nil)
 			fill(&series[3], d.BillableRx, nil)
 		}
-		return series, hasV6 && f != nil
+		return series, hasV6 && f != nil, false
 	}
 
-	// Fallback for snapshots without per-direction blocks: populate total and
-	// billable with combined rates.
+	// Fallback for snapshots without per-direction blocks: render explicitly
+	// combined total and billable series, never upload/download lookalikes.
 	rates := m.rates()
-	series[0].intervalSec, series[1].intervalSec = interval, interval
-	series[2].intervalSec, series[3].intervalSec = interval, interval
-	series[1].nowTotal = rates.total
+	series[0] = blendSeriesData{
+		label:       "COMBINED TOTAL",
+		nowTotal:    rates.total,
+		intervalSec: interval,
+	}
 	if m.snap.Traffic != nil {
-		series[1].histTotal = m.snap.Traffic.TotalHistoryBps
+		series[0].histTotal = m.snap.Traffic.TotalHistoryBps
 	}
-	series[3].nowTotal = rates.billable
-	series[3].histTotal = m.history()
-	for i := range series {
-		computeBlendStats(&series[i], blendStatsWindowSec)
+	series[1] = blendSeriesData{
+		label:       "COMBINED BILLABLE",
+		nowTotal:    rates.billable,
+		histTotal:   m.history(),
+		intervalSec: interval,
 	}
-	return series, false
+	computeBlendStats(&series[0], blendStatsWindowSec)
+	computeBlendStats(&series[1], blendStatsWindowSec)
+	return series, false, true
 }
 
 // drawBlendLegendBar paints the 1-row legend bar at the top of pages 1, 4, 5, 6.
@@ -174,7 +179,7 @@ func (m *topModel) drawBlendDashboard(b *tui.Buffer, content tui.Rect) {
 	if content.Empty() {
 		return
 	}
-	series, hasV6 := m.blendSeriesSet()
+	series, hasV6, combined := m.blendSeriesSet()
 	wide := content.W >= blendWideMinWidth
 	windowSec := 36
 	if wide {
@@ -214,7 +219,17 @@ func (m *topModel) drawBlendDashboard(b *tui.Buffer, content tui.Rect) {
 		rem.H -= blendSummaryCardRows
 	}
 
-	if wide {
+	if combined {
+		if wide {
+			cols := tui.SplitCols(rem, tui.Flex(1), tui.Flex(1))
+			m.drawBlendCard(b.Sub(cols[0]), series[0], windowSec, true)
+			m.drawBlendCard(b.Sub(cols[1]), series[1], windowSec, true)
+		} else {
+			rows := tui.SplitRows(rem, tui.Flex(1), tui.Flex(1))
+			m.drawBlendCard(b.Sub(rows[0]), series[0], windowSec, false)
+			m.drawBlendCard(b.Sub(rows[1]), series[1], windowSec, false)
+		}
+	} else if wide {
 		cols := tui.SplitCols(rem, tui.Flex(1), tui.Flex(1), tui.Flex(1), tui.Flex(1))
 		for i := 0; i < 4; i++ {
 			m.drawBlendCard(b.Sub(cols[i]), series[i], windowSec, true)
@@ -637,12 +652,18 @@ func (m *topModel) drawBlendTrafficPage(b *tui.Buffer, content tui.Rect) {
 	if content.Empty() {
 		return
 	}
-	series, hasV6 := m.blendSeriesSet()
+	series, hasV6, combined := m.blendSeriesSet()
 	legendR := tui.Rect{X: content.X, Y: content.Y, W: content.W, H: 1}
 	m.drawBlendLegendBar(b.Sub(legendR), hasV6, blendStatsWindowSec)
 
 	rem := tui.Rect{X: content.X, Y: content.Y + 1, W: content.W, H: max(0, content.H-1)}
 	if rem.H <= 0 {
+		return
+	}
+	if combined {
+		rows := tui.SplitRows(rem, tui.Flex(1), tui.Flex(1))
+		m.drawBlendBand(b.Sub(rows[0]), series[0], false)
+		m.drawBlendBand(b.Sub(rows[1]), series[1], false)
 		return
 	}
 	rows := tui.SplitRows(rem, tui.Flex(1), tui.Flex(1), tui.Flex(1), tui.Flex(1))
@@ -657,12 +678,20 @@ func (m *topModel) drawBlendDirectionPage(b *tui.Buffer, content tui.Rect, billa
 	if content.Empty() {
 		return
 	}
-	series, hasV6 := m.blendSeriesSet()
+	series, hasV6, combined := m.blendSeriesSet()
 	legendR := tui.Rect{X: content.X, Y: content.Y, W: content.W, H: 1}
 	m.drawBlendLegendBar(b.Sub(legendR), hasV6, blendStatsWindowSec)
 
 	rem := tui.Rect{X: content.X, Y: content.Y + 1, W: content.W, H: max(0, content.H-1)}
 	if rem.H <= 0 {
+		return
+	}
+	if combined {
+		idx := 0
+		if billable {
+			idx = 1
+		}
+		m.drawBlendBand(b.Sub(rem), series[idx], true)
 		return
 	}
 	rows := tui.SplitRows(rem, tui.Flex(1), tui.Flex(1))

@@ -682,3 +682,46 @@ func TestTopBlendPopupGoroutinesScroll(t *testing.T) {
 		t.Fatalf("expected Up to return to offset 0, got %d", m.gorScroll)
 	}
 }
+
+// A provider without per-direction blocks has only combined total and
+// billable rates. The blend style must label those as combined and not hang
+// combined rates on upload/download series leaving the other side zero.
+func TestTopBlendFallbackLabelsCombinedSeries(t *testing.T) {
+	m, _ := newBlendTestModel(t, false)
+	m.snap.Traffic.Directions = nil
+	m.selectPageID("overview")
+	b := tui.New(140, 40)
+	m.render(b)
+	out := b.String()
+	for _, want := range []string{"COMBINED TOTAL", "COMBINED BILLABLE"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("combined fallback missing %q:\n%s", want, out)
+		}
+	}
+	for _, unwanted := range []string{"↑ TOTAL", "↓ TOTAL", "↑ BILLABLE", "↓ BILLABLE"} {
+		if strings.Contains(out, unwanted) {
+			t.Fatalf("combined fallback still labels a directional series %q:\n%s", unwanted, out)
+		}
+	}
+	series, _, combined := m.blendSeriesSet()
+	if !combined || series[0].label != "COMBINED TOTAL" || series[1].label != "COMBINED BILLABLE" {
+		t.Fatalf("fallback series = %+v combined=%t", series[:2], combined)
+	}
+	if series[0].nowTotal <= 0 || series[1].nowTotal <= 0 {
+		t.Fatalf("combined fallback lost rates: total=%v billable=%v", series[0].nowTotal, series[1].nowTotal)
+	}
+	// The Traffic, Billable and Total pages draw two combined bands and one
+	// combined band instead of directional zeros.
+	for _, tc := range []struct{ id, want string }{
+		{"remote", "COMBINED BILLABLE"},
+		{"billable", "COMBINED BILLABLE"},
+		{"total", "COMBINED TOTAL"},
+	} {
+		m.selectPageID(tc.id)
+		b := tui.New(140, 40)
+		m.render(b)
+		if got := b.String(); !strings.Contains(got, tc.want) {
+			t.Fatalf("page %s fallback missing %q:\n%s", tc.id, tc.want, got)
+		}
+	}
+}
