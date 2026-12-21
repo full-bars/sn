@@ -102,6 +102,12 @@ type topExtenderSource interface {
 	FetchExtender(p Provider) ExtenderReading
 }
 
+// topProxyGridSource is the optional proxy grid and per-proxy detail feed.
+type topProxyGridSource interface {
+	FetchProxyCells(p Provider) ([]proxyCell, error)
+	FetchProxyCellDetail(p Provider) (map[int]ProxyCellDetail, error)
+}
+
 // topSourceFunc adapts a function to topSource.
 type topSourceFunc func(Provider) (*NodeSnapshot, error)
 
@@ -152,6 +158,14 @@ func (socketTopSource) FetchInternals(p Provider) (*NodeInternals, error) {
 
 func (socketTopSource) FetchGoroutines(p Provider) (*GoroutineGroups, error) {
 	return fetchGoroutines(p)
+}
+
+func (socketTopSource) FetchProxyCells(p Provider) ([]proxyCell, error) {
+	return fetchProxyCells(p)
+}
+
+func (socketTopSource) FetchProxyCellDetail(p Provider) (map[int]ProxyCellDetail, error) {
+	return fetchProxyCellDetail(p)
 }
 
 type topConn int
@@ -332,6 +346,10 @@ type topModel struct {
 	proxyFlashes          map[int]time.Time
 	proxyAfterglowSeconds int
 	proxyMotion           string
+	proxyHeatmapLinked    bool
+	proxyLinkedCurX       int
+	proxyLinkedCurY       int
+	proxyLinkedState      linkedMapsState
 	// proxyHeatmapStyle picks the Proxies heatmap renderer; the zero value is
 	// Glow, the grid with the state legend.
 	proxyHeatmapStyle heatmapStyle
@@ -1144,11 +1162,10 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 	if eff, done := m.aboutHandle(ev); done {
 		return eff
 	}
-	// Whether this event may switch pages is decided before the event closes
-	// anything: the key that dismisses a popup must not also jump to another
-	// page.
 	pageKeys := m.pageKeysActive()
+	popupWasOpen := false
 	if ev.Kind == tcellui.EventKey || ev.Kind == tcellui.EventRune {
+		popupWasOpen = m.proxyPopup
 		m.proxyPopup = false
 	}
 	if (m.menu || m.help || m.panel != "") && ev.Kind == tcellui.EventMouse && ev.Action == tcellui.MouseRelease {
@@ -1192,6 +1209,9 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			m.quit = true
 			return topQuit
 		case tcellui.KeyEsc:
+			if popupWasOpen {
+				return topNone
+			}
 			if m.panel != "" {
 				m.panel = ""
 				return topNone
@@ -1202,8 +1222,33 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 				m.help = false
 				return topNone
 			}
+			if m.proxyHeatmapLinked {
+				m.proxyHeatmapLinked = false
+				m.proxyLinkedState = linkedMapsState{}
+				return topNone
+			}
 			m.quit = true
 			return topQuit
+		case tcellui.KeyLeft:
+			if pageKeys && m.proxyHeatmapLinked {
+				m.moveLinkedCursor(-1, 0)
+			}
+		case tcellui.KeyRight:
+			if pageKeys && m.proxyHeatmapLinked {
+				m.moveLinkedCursor(1, 0)
+			}
+		case tcellui.KeyUp:
+			if pageKeys && m.proxyHeatmapLinked {
+				m.moveLinkedCursor(0, -1)
+			}
+		case tcellui.KeyDown:
+			if pageKeys && m.proxyHeatmapLinked {
+				m.moveLinkedCursor(0, 1)
+			}
+		case tcellui.KeyEnter:
+			if pageKeys && m.proxyHeatmapLinked && !popupWasOpen {
+				m.openLinkedPopupAt(m.proxyPopupRect.X, m.proxyPopupRect.Y)
+			}
 		case tcellui.KeyTab:
 			return m.selectProvider(1)
 		case tcellui.KeyBacktab:
@@ -1341,6 +1386,15 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			if m.proxyHeatmapIPv6 {
 				m.proxyLayerFetch = true
 			}
+		case 'x', 'X':
+			if pageKeys {
+				m.proxyHeatmapLinked = !m.proxyHeatmapLinked
+				if m.proxyHeatmapLinked {
+					m.proxyLayerFetch = true
+				} else {
+					m.proxyLinkedState = linkedMapsState{}
+				}
+			}
 		default:
 			// 1 to 9 and 0 jump straight to a page, numbered as the strip
 			// numbers them.
@@ -1403,6 +1457,8 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.proxyCells, m.proxyCellsAt = nil, time.Time{}
 	m.proxyHeatmapHits = nil
 	m.proxyTimeline, m.proxyTimelineGroups, m.proxyTimelineIndices = nil, 0, nil
+	m.proxyLinkedState = linkedMapsState{}
+	m.proxyLinkedCurX, m.proxyLinkedCurY = 0, 0
 	m.proxyGlow = nil
 	m.proxyDetail = nil
 	m.proxyDetailAt = time.Time{}

@@ -6,6 +6,8 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Added
 
+- **Three linked maps view in `urnet-tools top` Proxies heatmap.** Press `x` on the Overview page to toggle three linked maps (Health, IPv6 capability and UDP) that share one column-major group layout and one linked cursor across keyboard arrows and mouse hover. Digits `1` through `9` count affected members (`9` means nine or more), the detail line and `Enter`/click popup give exact counts and the proxy ID range, probe coverage shows decided vs unknown vs not-probed counts, dot motion and afterglow are disabled in the linked view so glyphs stay steady, narrow terminals fall back to a compact stacked or single-map layout with a note, older providers without IPv6 or UDP detail show the Health map with a one-line note, and `urnet-tools top --demo` now supplies synthetic proxy grid and detail data so the view can be previewed offline.
+
 - **The Windows installer creates a `provider.cmd` shim next to `urnetwork.exe`.** Typing `provider` in PowerShell or cmd now invokes `urnetwork.exe` in the same directory without needing admin rights, and survives updates. Existing non-urnetwork `provider.exe` or `provider.cmd` files are left untouched by both install and uninstall.
 
 - **The macOS installer links `provider` to `urnetwork` inside `$install_path/bin`.** Created as a relative symlink on install and update so `provider` resolves on PATH alongside `urnetwork`, leaving any real `provider` file untouched.
