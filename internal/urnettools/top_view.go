@@ -69,6 +69,7 @@ const (
 func (m *topModel) render(b *tui.Buffer) {
 	m.sonarVisible = false
 	m.heatmapVisible = false
+	m.proxyLinkedState = linkedMapsState{}
 	m.regions = m.regions[:0]
 	m.proxyGridW, m.proxyGridH = 0, 0
 	m.proxyHeatmapHits = nil
@@ -105,7 +106,11 @@ func (m *topModel) render(b *tui.Buffer) {
 	}
 	m.drawFrame(b)
 	if m.proxyPopup {
-		m.drawProxyPopup(b)
+		if m.proxyHeatmapLinked && len(m.proxyLinkedState.panes) > 0 {
+			m.drawLinkedProxyPopup(b)
+		} else {
+			m.drawProxyPopup(b)
+		}
 	}
 	if m.panel != "" {
 		m.drawDetails(b)
@@ -272,8 +277,14 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 		m.recordBox("remote", remoteArea)
 	}
 	proxiesTitle := "Proxies"
-	if _, _, gridOK := m.proxiesGridLayout(max(0, left[1].W-2), max(0, left[1].H-2)); m.proxyHeatmapIPv6 && gridOK {
-		proxiesTitle = "Proxies [IPv6]"
+	if _, _, gridOK := m.proxiesGridLayout(max(0, left[1].W-2), max(0, left[1].H-2)); gridOK {
+		if m.proxyHeatmapLinked {
+			proxiesTitle = "Proxies [Linked]"
+		} else if m.proxyHeatmapProbeCoverage {
+			proxiesTitle = "Proxies [Probe coverage]"
+		} else if m.proxyHeatmapIPv6 {
+			proxiesTitle = "Proxies [IPv6]"
+		}
 	}
 	m.drawProxies(box(left[1], "proxies", proxiesTitle))
 	m.proxyPopupRect = tui.Rect{X: left[1].X + 1, Y: left[1].Y + 1, W: max(0, left[1].W-2), H: max(0, left[1].H-2)}
@@ -771,12 +782,26 @@ func (m *topModel) drawProxies(b *tui.Buffer) {
 	// Grid mode: the provider feeds proxy_cells and the box is tall enough.
 	if gridH, footerRows, ok := m.proxiesGridLayout(b.Width(), b.Height()); ok {
 		m.heatmapVisible = true
+		scanRunning := m.snap != nil && m.snap.Proxies.Scan != nil && m.snap.Proxies.Scan.Running
+		if m.proxyHeatmapLinked && !scanRunning {
+			m.drawProxyLinkedMaps(b)
+			return
+		}
+		if m.proxyHeatmapProbeCoverage && !scanRunning {
+			m.drawProbeCoverage(b, true)
+			return
+		}
 		if footerRows == 0 {
 			m.drawProxyHeatmap(b)
 		} else {
 			m.drawProxyHeatmap(b.Sub(tui.Rect{W: b.Width(), H: gridH - footerRows}))
 			m.drawIPv6LayerFooter(b, gridH-footerRows)
 		}
+		return
+	}
+	if m.proxyHeatmapProbeCoverage {
+		m.heatmapVisible = false
+		m.drawProbeCoverage(b, false)
 		return
 	}
 	p := m.snap.Proxies
@@ -1557,7 +1582,7 @@ var helpLines = []string{
 	"+  -             change refresh interval, down to 100ms",
 	"w  W             graph time scale: 10s, 1m, 5m, 15m   z  live zoom 15s",
 	"u                switch units between GiB (binary) and GB (decimal)",
-	"m                menu: color theme and graph style",
+	"m                menu: theme, graph style, heatmap style, view (health/IPv6/linked/coverage)",
 	"S                start a UDP and IPv6 capability scan on the selected provider",
 	"M                mouse on/off (Shift+drag selects text in most terminals)",
 	"t                cycle graph history: 10m, 1h, 24h",
@@ -1570,6 +1595,7 @@ var helpLines = []string{
 	"a / i / v        alerts / resource gauges / carriers",
 	"g                list where goroutines are parked",
 	"h                toggle Proxies heatmap between health and IPv6",
+	"x                toggle three linked maps (health, IPv6, UDP; arrows move, Enter popup)",
 	"Transports page  share of the window's traffic by transport (H3, H1, H1+, WhoDis)",
 	"b                bytes page: session, lifetime, proxy counter sums, moved counts socket bytes",
 	"billable, moved  billable bytes versus every socket byte moved",
@@ -1577,10 +1603,11 @@ var helpLines = []string{
 	"The page tabs need a 20 row terminal. Smaller screens keep the compact view.",
 	"Grid state: up green (UDP ok bright, unch mid, no UDP lime), dead slate.",
 	"Connecting/dropped blue, parked dim. Green brightness is throughput.",
-	"IPv6 layer (h): yes+UDP blue, unch mid blue, no UDP lime, no gray, unk navy.",
+	"IPv6 layer (h): yes+UDP leaf green, unch green, no UDP amber, no blue, unk slate.",
 	"A bright dot fades after recent traffic. proxy.afterglow_seconds sets the time.",
 	"One dot is one proxy. A cell has upper and lower dots.",
 	"Groups show the worst state. Hover or click for addresses.",
+	"Linked maps (x): 1-9+ counts, steady cells. Shared location does not prove shared identity.",
 	"Mono uses blocks. Colorblind uses blocks and the worst state style.",
 	"Colorblind uses bold and dim. Hover for each state.",
 	"ASCII uses symbols for state and activity.",
