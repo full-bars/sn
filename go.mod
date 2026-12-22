@@ -220,7 +220,7 @@ require (
 // validator (and miner) import connect; connect imports glog. Replaces in a
 // dependency's go.mod are ignored, so the main module declares both.
 
-replace github.com/urnetwork/server => github.com/full-bars/server v0.0.0-20261222023910-1a509c087f10
+replace github.com/urnetwork/server => github.com/full-bars/server v0.0.0-20261222040247-df3784a56578
 
 // The server module also imports Warp; dependency replaces are not inherited.
 replace github.com/urnetwork/warp => github.com/urnetwork/warp v0.0.0-20260926170351-89a47cb6561d
@@ -231,7 +231,7 @@ replace github.com/urnetwork/proxy => github.com/urnetwork/proxy v0.0.0-20261213
 
 replace github.com/urnetwork/userwireguard => github.com/urnetwork/userwireguard v0.0.3-0.20261114081016-342f0aa66546
 
-replace github.com/urnetwork/sdk => github.com/full-bars/sdk v0.0.0-20261222035542-cd09576f17c8
+replace github.com/urnetwork/sdk => github.com/full-bars/sdk v0.0.0-20261222040331-950299585bfd
 
 replace github.com/urnetwork/glog => github.com/urnetwork/glog v1.2.10-0.20260921102920-80a11b434ae9
 
@@ -249,11 +249,11 @@ replace github.com/centrifuge/go-substrate-rpc-client/v4 => ./third_party/go-sub
 // behind an arm64-capable go-winio adapter until the upstream import is fixed.
 replace gopkg.in/natefinch/npipe.v2 => ./third_party/npipe
 
-replace github.com/urnetwork/connect => github.com/full-bars/connect v0.0.0-20261222035509-c5a090d0bdae
+replace github.com/urnetwork/connect => github.com/full-bars/connect v0.0.0-20261222040024-c128d143fda0
 
 // Replaces in a dependency are ignored, so pin the SCTP fork that connect builds
 // and tests with, at the same commit as the connect pin.
-replace github.com/pion/sctp => github.com/full-bars/connect/sctp v0.0.0-20261222035509-c5a090d0bdae
+replace github.com/pion/sctp => github.com/full-bars/connect/sctp v0.0.0-20261222040024-c128d143fda0
 
 replace github.com/urnetwork/quic-go => github.com/urnetwork/quic-go v0.0.0-20261123174147-dea870c3e5e6
 
