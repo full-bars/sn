@@ -437,13 +437,11 @@ func demoProxyCells() []proxyCell {
 }
 
 // demoProxyCounts derives the snapshot proxy counters from the same pool the
-// grid and detail views show, excluding the direct connection at index 0.
+// grid and detail views show, including the direct connection at index 0 as
+// the provider health counters do.
 func demoProxyCounts(cells []proxyCell) SnapshotProxies {
 	var p SnapshotProxies
 	for _, c := range cells {
-		if c.index == 0 {
-			continue
-		}
 		switch c.state {
 		case ProxyCellUp:
 			p.Up++
