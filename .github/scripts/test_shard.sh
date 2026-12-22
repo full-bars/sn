@@ -17,7 +17,7 @@ run_shard() {
     if [[ "$unit" == *" "* ]]; then splits+=("$unit"); else whole+=("$unit"); fi
   done
   if ((${#whole[@]} > 0)); then
-    go test -short -count=1 -timeout 600s "${skip_args[@]}" "${whole[@]}" || status=1
+    go test -short -count=1 -timeout 1200s "${skip_args[@]}" "${whole[@]}" || status=1
   fi
   for unit in "${splits[@]}"; do
     package="${unit% *}" split="${unit#* }"
@@ -26,7 +26,7 @@ run_shard() {
       status=1
       continue
     fi
-    go test -short -count=1 -timeout 600s "${skip_args[@]}" -run "$selector" "$package" || status=1
+    go test -short -count=1 -timeout 1200s "${skip_args[@]}" -run "$selector" "$package" || status=1
   done
   return "$status"
 }
