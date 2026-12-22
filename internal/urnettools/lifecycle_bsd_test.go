@@ -496,8 +496,16 @@ func TestBSDInstallerHTTPFetchShape(t *testing.T) {
 	}
 
 	// Comments may explain curl; executable lines may not run it. The helper
-	// itself is the one place allowed to call it directly.
+	// itself and the shared release preflight block are the only places allowed
+	// to call it directly; the preflight block falls back to fetch then wget.
+	preflightStart := strings.Index(script, "release_bytes() {")
+	preflightEnd := strings.Index(script, "# End release preflight")
+	if preflightStart < 0 || preflightEnd < preflightStart {
+		t.Fatal("release preflight block is missing from the FreeBSD installer")
+	}
+	preflight := script[preflightStart:preflightEnd]
 	withoutHelper := strings.Replace(script, helper, "", 1)
+	withoutHelper = strings.Replace(withoutHelper, preflight, "", 1)
 	for i, line := range strings.Split(withoutHelper, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
