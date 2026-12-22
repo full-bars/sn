@@ -192,8 +192,8 @@ sudo() {
         self.assertEqual(installer.count('ensure_extender_cap "$install_path/bin/urnetwork"'), 4)
         self.assertIn('chmod 0755 "$install_path"', installer)
         self.assertIn('ensure_extender_cap "$staged_provider"', (ROOT / SCRIPTS[2]).read_text())
-        self.assertIn('ensure_extender_cap "$APP_DIR/urnetwork_${A_SYS_ARCH}_${PROVIDER_FLAVOR}"',
-                      (ROOT / SCRIPTS[1]).read_text())
+        for script in (SCRIPTS[1], SCRIPTS[3]):
+            self.assertEqual((ROOT / script).read_text().count('    ensure_extender_cap "'), 1)
 
 
 if __name__ == "__main__":
