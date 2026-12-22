@@ -1039,20 +1039,18 @@ func TestProbeCoverageTotalsExcludesDirectFromSnapshot(t *testing.T) {
 	}
 }
 
-// With a populated snapshot but no proxy cells yet, the direct slot's state
-// cannot be read. The provider enables and brings up direct by default, so
-// the view assumes it is up and removes one from Up, Online and Total. Once
-// cells arrive without an index 0 entry, direct is disabled and the snapshot
-// counts stay unchanged.
-func TestProbeCoverageTotalsExcludesDirectWithoutCells(t *testing.T) {
+// With a populated snapshot but no proxy cells yet, direct inclusion and state
+// are unknown, so the view must not assume direct is up or subtract from Up.
+// Once cells arrive without index 0, direct is disabled and counts stay as-is.
+func TestProbeCoverageTotalsDoesNotGuessDirectWithoutCells(t *testing.T) {
 	clock := &fakeClock{t: topBase}
 	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
 	snap := topFlowing(t)
 	snap.Proxies = SnapshotProxies{Up: 2, Degraded: 1, Connecting: 1, Dead: 1}
 	m.apply(0, snap, nil)
 	got := m.probeCoverageTotals()
-	if got.total != 4 || got.online != 2 || got.up != 1 || got.degraded != 1 || got.connecting != 1 || got.dead != 1 {
-		t.Fatalf("no-cell totals = %+v, want total=4 online=2 up=1 degraded=1 connecting=1 dead=1", got)
+	if got.total != 5 || got.online != 3 || got.up != 2 || got.degraded != 1 || got.connecting != 1 || got.dead != 1 {
+		t.Fatalf("no-cell totals = %+v, want total=5 online=3 up=2 degraded=1 connecting=1 dead=1", got)
 	}
 
 	m.applyProxyCells(0, []proxyCell{
@@ -1065,5 +1063,42 @@ func TestProbeCoverageTotalsExcludesDirectWithoutCells(t *testing.T) {
 	got = m.probeCoverageTotals()
 	if got.total != 5 || got.online != 3 || got.up != 2 || got.degraded != 1 || got.connecting != 1 || got.dead != 1 {
 		t.Fatalf("direct-disabled totals = %+v, want total=5 online=3 up=2 degraded=1 connecting=1 dead=1", got)
+	}
+}
+
+// Head miner snapshots set DirectExcluded because their counters already omit
+// direct index 0. Presence of index 0 in the cell grid must not subtract a
+// real proxy from any counter.
+func TestProbeCoverageTotalsPreservesHeadDirectExcludedSnapshot(t *testing.T) {
+	clock := &fakeClock{t: topBase}
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+	snap := topFlowing(t)
+	snap.Proxies = SnapshotProxies{
+		Up:             2,
+		Degraded:       1,
+		Connecting:     1,
+		Dead:           1,
+		DirectExcluded: true,
+	}
+	m.apply(0, snap, nil)
+
+	// Before cells arrive: counters stay intact.
+	got := m.probeCoverageTotals()
+	if got.total != 5 || got.online != 3 || got.up != 2 || got.degraded != 1 || got.connecting != 1 || got.dead != 1 {
+		t.Fatalf("head no-cell totals = %+v, want total=5 online=3 up=2 degraded=1 connecting=1 dead=1", got)
+	}
+
+	// After cells arrive including direct at index 0: counters still stay intact.
+	m.applyProxyCells(0, []proxyCell{
+		{index: 0, state: ProxyCellUp},
+		{index: 1, state: ProxyCellUp},
+		{index: 2, state: ProxyCellUp},
+		{index: 3, state: ProxyCellDegraded},
+		{index: 4, state: ProxyCellConnecting},
+		{index: 5, state: ProxyCellDead},
+	}, nil)
+	got = m.probeCoverageTotals()
+	if got.total != 5 || got.online != 3 || got.up != 2 || got.degraded != 1 || got.connecting != 1 || got.dead != 1 {
+		t.Fatalf("head with-direct-cell totals = %+v, want total=5 online=3 up=2 degraded=1 connecting=1 dead=1", got)
 	}
 }

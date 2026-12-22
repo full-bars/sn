@@ -210,35 +210,35 @@ func (m *topModel) probeIPv6UDPCounts() (ok, failed, unknown, notProbed int) {
 }
 
 // directProxyCellState returns the direct connection's health state when the
-// grid or a detail record describes it. cellsKnown is true when a grid or
-// detail snapshot has arrived: if it has no index 0 entry, direct is disabled
-// and the snapshot counters do not include it.
-func (m *topModel) directProxyCellState() (state uint8, stateKnown, cellsKnown bool) {
+// grid or a detail record describes it. If no index 0 entry is present in the
+// received cells or details, or no cell data has arrived yet, stateKnown is
+// false.
+func (m *topModel) directProxyCellState() (state uint8, stateKnown bool) {
 	if len(m.proxyCells) > 0 {
 		for _, c := range m.proxyCells {
 			if c.index == 0 {
-				return c.state, true, true
+				return c.state, true
 			}
 		}
-		return 0, false, true
+		return 0, false
 	}
 	if len(m.proxyDetail) > 0 {
 		if d, ok := m.proxyDetail[0]; ok {
-			return d.State, true, true
+			return d.State, true
 		}
-		return 0, false, true
+		return 0, false
 	}
-	return 0, false, false
+	return 0, false
 }
 
 // probeCoverageTotals reads the pool totals from the snapshot, excluding the
-// direct connection. The provider's snapshot counters include the direct slot
-// at index 0 when direct is enabled, so its decoded state is removed the same
-// way the cell fallback skips index 0. When no cell data has arrived its state
-// cannot be read; the provider enables and brings up the direct slot by
-// default, so assume it is up and remove one from the up count. A model
-// without snapshot counts still counts the decoded cells so a direct fixture
-// renders something true.
+// direct connection. Head providers set DirectExcluded because their snapshot
+// counters already omit index 0. Older or inclusive providers count the direct
+// slot alongside proxies; when DirectExcluded is false and cell or detail data
+// confirms index 0's state, that single state is subtracted. Before cell data
+// arrives, inclusion and direct's state are unknown, so no counter is guessed
+// or subtracted. A model without snapshot counts still counts the decoded
+// cells so a direct fixture renders something true.
 func (m *topModel) probeCoverageTotals() probeCoverageTotals {
 	var t probeCoverageTotals
 	if m.snap == nil {
@@ -247,20 +247,19 @@ func (m *topModel) probeCoverageTotals() probeCoverageTotals {
 	p := m.snap.Proxies
 	t.up, t.degraded, t.connecting, t.dead = p.Up, p.Degraded, p.Connecting, p.Dead
 	t.held = p.Held
-	directState, directStateKnown, directCellsKnown := m.directProxyCellState()
-	if directStateKnown {
-		switch directState {
-		case ProxyCellUp:
-			t.up = max(0, t.up-1)
-		case ProxyCellDegraded:
-			t.degraded = max(0, t.degraded-1)
-		case ProxyCellConnecting:
-			t.connecting = max(0, t.connecting-1)
-		case ProxyCellDead:
-			t.dead = max(0, t.dead-1)
+	if !p.DirectExcluded {
+		if directState, directStateKnown := m.directProxyCellState(); directStateKnown {
+			switch directState {
+			case ProxyCellUp:
+				t.up = max(0, t.up-1)
+			case ProxyCellDegraded:
+				t.degraded = max(0, t.degraded-1)
+			case ProxyCellConnecting:
+				t.connecting = max(0, t.connecting-1)
+			case ProxyCellDead:
+				t.dead = max(0, t.dead-1)
+			}
 		}
-	} else if !directCellsKnown {
-		t.up = max(0, t.up-1)
 	}
 	// Choose the fallback from the snapshot's own counters, before any
 	// parked count derived from the cells: one parked cell must not make a

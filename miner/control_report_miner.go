@@ -260,7 +260,7 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 // snapshotProxyCounts maps the proxy manager's desired set plus the live
 // health registry onto the snapshot's counters.
 func snapshotProxyCounts() (snapshotProxies, string) {
-	var counts snapshotProxies
+	counts := snapshotProxies{DirectExcluded: true}
 	state, err := readProxyState()
 	if err != nil {
 		return counts, fmt.Sprintf("proxy state is unreadable: %v", err)

@@ -109,6 +109,9 @@ func TestSnapshotProxyCountsExcludesDirect(t *testing.T) {
 	if note != "" {
 		t.Fatalf("unexpected note: %s", note)
 	}
+	if !counts.DirectExcluded {
+		t.Fatalf("DirectExcluded = false, want true")
+	}
 	if counts.Up != 1 || counts.Dead != 1 || counts.Degraded != 0 || counts.Connecting != 0 || counts.total() != 2 {
 		t.Fatalf("counts = %+v, want one up and one dead proxy with direct excluded", counts)
 	}

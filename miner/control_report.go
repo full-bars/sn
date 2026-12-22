@@ -233,6 +233,9 @@ type snapshotProxies struct {
 	Degraded   int `json:"degraded"`
 	Connecting int `json:"connecting"`
 	Dead       int `json:"dead"`
+	// DirectExcluded is true when the counters above already exclude the
+	// direct connection at index 0. Older and inclusive providers omit it.
+	DirectExcluded bool `json:"direct_excluded,omitempty"`
 	// Parked is the proxies the trim cap holds back on purpose. They are not
 	// running and not down, so they stay out of the four counts above and out
 	// of total(), which is the pool the state derivation judges. Zero means
