@@ -13,9 +13,9 @@ import (
 // These public module identities are the independently promoted release inputs.
 func buildFixturePromotedApiModules() []goModule {
 	return []goModule{
-		{Path: "github.com/urnetwork/sdk", Replace: &goModule{Path: "github.com/full-bars/sdk", Version: "v0.0.0-20261222040331-950299585bfd", Sum: "h1:c1eXyjmvrjD+juV+ynnbh47FX1qx3PXQkr7uzL+PD64=", GoModSum: "h1:9qg6DVuUyX+7Mr5wVujsZSJB52FXnZgUQjy0ThSfvbQ="}},
-		{Path: "github.com/urnetwork/connect", Replace: &goModule{Path: "github.com/full-bars/connect", Version: "v0.0.0-20261222040024-c128d143fda0", Sum: "h1:hJW7p0FwqdUKmAGpeHjOFnXWJ9/1FQOFgp8+ukKYsS4=", GoModSum: "h1:JCxS9IGHpC2ebz0V7cGK3fC6dHFysNDUcoqcv0Jcuv0="}},
-		{Path: "github.com/pion/sctp", Replace: &goModule{Path: "github.com/full-bars/connect/sctp", Version: "v0.0.0-20261222040024-c128d143fda0", Sum: "h1:AYKhWMMqbV4MOh42TFv4qGIF0WNo6o+pvb/ifmYZQRQ=", GoModSum: "h1:MSzBgr5S6RCjNunlEx/aTnQmA4V6aMwXXYuXqYBtRgc="}},
+		{Path: "github.com/urnetwork/sdk", Replace: &goModule{Path: "github.com/full-bars/sdk", Version: "v0.0.0-20261222045539-1fff714dec64", Sum: "h1:4xRPhN891jDYFmoEz6pHZkzx/TGEqKtLtEKFH/UeMRY=", GoModSum: "h1:ghsyBtdhUdjtXuT683JdU02mVmSD8mR8nd08ZK2qhk4="}},
+		{Path: "github.com/urnetwork/connect", Replace: &goModule{Path: "github.com/full-bars/connect", Version: "v0.0.0-20261222045454-d1d05e3c9149", Sum: "h1:C0PJbO/vkjJ1+FfRe2PnLw/KRa5G80bnaH4AFt3rp34=", GoModSum: "h1:JCxS9IGHpC2ebz0V7cGK3fC6dHFysNDUcoqcv0Jcuv0="}},
+		{Path: "github.com/pion/sctp", Replace: &goModule{Path: "github.com/full-bars/connect/sctp", Version: "v0.0.0-20261222045454-d1d05e3c9149", Sum: "h1:HKZixevBIHydN5FVtJb0dPOORE97rCXrPoQSvibmBIU=", GoModSum: "h1:MSzBgr5S6RCjNunlEx/aTnQmA4V6aMwXXYuXqYBtRgc="}},
 	}
 }
 
