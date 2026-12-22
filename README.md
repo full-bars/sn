@@ -49,10 +49,10 @@ Windows Defender sometimes flags the Windows one-liner and the unsigned binaries
 
 </details>
 
+On FreeBSD, run `pkg install -y sudo jq` before the installer. The base system has neither, and the installer refuses to install a binary that it cannot verify.
+
 <details>
 <summary>FreeBSD (rc.d)</summary>
-
-Install `sudo` and `jq` (or `python3`) first: `pkg install -y sudo jq`. The base system has neither, and the installer refuses to install a binary that it cannot verify.
 
 ```sh
 fetch -qo urnet-install.sh https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/scripts/Provider_Install_FreeBSD.sh && \
@@ -98,7 +98,7 @@ urnet-tools status
 <details>
 <summary>Docker image and urnet-docker</summary>
 
-There is one image, `ghcr.io/full-bars/sn:latest`. `urnet-docker` finds a container by its image, so you can use any container name. If you build the image yourself, add its repository to `URNET_DOCKER_IMAGE_REPOS`. Get an auth code from the [web app](https://ur.io/app), then run:
+There is one image, `ghcr.io/full-bars/sn:latest`. Name the container with `urnet` in it so `urnet-docker` can find it. Get an auth code from [ur.io](https://ur.io), then run:
 
 ```bash
 docker run -d \
@@ -132,6 +132,8 @@ urnet-docker update --unit urnet-miner
 ```
 
 </details>
+
+`urnet-docker` finds a container by its image, not by its name. If you build the image yourself, add its repository to `URNET_DOCKER_IMAGE_REPOS`.
 
 ### Extender setup
 
