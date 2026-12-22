@@ -215,7 +215,13 @@ if ($Override) {
     $Candidates = @($env:ProgramData, (Split-Path -Parent $Destination), [IO.Path]::GetTempPath()) |
         Where-Object { $_ } | Select-Object -Unique
 }
-$Cache = if ($Override) { Join-Path $Override $FileName }
+$Cache = if ($Override) {
+    Join-Path $Override $FileName
+} else {
+    $Candidates | ForEach-Object { Join-Path $_ $FileName } |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+        Select-Object -First 1
+}
 $Reuse = $NoRestartDownload -and $Cache -and (Test-Path -LiteralPath $Cache -PathType Leaf)
 if (-not $Reuse) { $Compressed = Get-DownloadBytes }
 $ExtractPath = $null
@@ -301,7 +307,18 @@ try {
                 $BinaryPath = Join-Path $ExtractPath $Members["provider$BinarySuffix"]
                 if (-not (Test-Path -LiteralPath $BinaryPath -PathType Leaf) -or
                     (Get-Item -LiteralPath $BinaryPath).Length -eq 0) { throw "Invalid provider at $BinaryPath" }
-                if (-not $NoCleanup -and -not $Reuse) { Remove-Item -LiteralPath $FilePath -Force }
+                if (-not $Reuse) {
+                    if ($NoCleanup) {
+                        $RetainPath = if ($Cache) { $Cache } else { Join-Path $Base $FileName }
+                        try {
+                            Move-Item -LiteralPath $FilePath -Destination $RetainPath -Force -ErrorAction Stop
+                        } catch {
+                            Write-Warning "Could not retain archive at ${RetainPath}: $_"
+                        }
+                    } else {
+                        Remove-Item -LiteralPath $FilePath -Force
+                    }
+                }
                 $Selected = $true
                 break passes
             } finally {
