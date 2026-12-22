@@ -69,6 +69,7 @@ const (
 func (m *topModel) render(b *tui.Buffer) {
 	m.sonarVisible = false
 	m.heatmapVisible = false
+	m.proxyLinkedState = linkedMapsState{}
 	m.regions = m.regions[:0]
 	m.proxyGridW, m.proxyGridH = 0, 0
 	m.proxyHeatmapHits = nil
@@ -105,7 +106,11 @@ func (m *topModel) render(b *tui.Buffer) {
 	}
 	m.drawFrame(b)
 	if m.proxyPopup {
-		m.drawProxyPopup(b)
+		if m.proxyHeatmapLinked && len(m.proxyLinkedState.panes) > 0 {
+			m.drawLinkedProxyPopup(b)
+		} else {
+			m.drawProxyPopup(b)
+		}
 	}
 	if m.panel != "" {
 		m.drawDetails(b)
@@ -165,7 +170,7 @@ func (m *topModel) drawFrame(b *tui.Buffer) {
 	}
 	m.drawFooter(b.Sub(footer))
 	// The footer hints are clickable: record one region per hint.
-	for _, hint := range footerHintRects(footer, m.footerHints()) {
+	for _, hint := range footerHintRects(footer, m.footerHintsForWidth(footer.W)) {
 		if hint.Rect.W > 0 {
 			m.record(hint.Name, hint.Rect)
 		}
@@ -176,6 +181,10 @@ func (m *topModel) drawFrame(b *tui.Buffer) {
 
 // drawDashboard is page 1: the layout every earlier version of top drew.
 func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
+	if m.isBlendStyle() {
+		m.drawBlendDashboard(b, content)
+		return
+	}
 	th := m.theme
 
 	sideW := m.sideCols(content.W)
@@ -272,8 +281,14 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 		m.recordBox("remote", remoteArea)
 	}
 	proxiesTitle := "Proxies"
-	if _, _, gridOK := m.proxiesGridLayout(max(0, left[1].W-2), max(0, left[1].H-2)); m.proxyHeatmapIPv6 && gridOK {
-		proxiesTitle = "Proxies [IPv6]"
+	if _, _, gridOK := m.proxiesGridLayout(max(0, left[1].W-2), max(0, left[1].H-2)); gridOK {
+		if m.proxyHeatmapLinked {
+			proxiesTitle = "Proxies [Linked]"
+		} else if m.proxyHeatmapProbeCoverage {
+			proxiesTitle = "Proxies [Probe coverage]"
+		} else if m.proxyHeatmapIPv6 {
+			proxiesTitle = "Proxies [IPv6]"
+		}
 	}
 	m.drawProxies(box(left[1], "proxies", proxiesTitle))
 	m.proxyPopupRect = tui.Rect{X: left[1].X + 1, Y: left[1].Y + 1, W: max(0, left[1].W-2), H: max(0, left[1].H-2)}
@@ -395,7 +410,7 @@ func (m *topModel) drawFooter(f *tui.Buffer) {
 		}
 		return
 	}
-	hints := m.footerHints()
+	hints := m.footerHintsForWidth(f.Width())
 	// The drawn line and the hit map come from the same list, so a click lands
 	// where the operator sees the label.
 	x := 1
@@ -771,12 +786,26 @@ func (m *topModel) drawProxies(b *tui.Buffer) {
 	// Grid mode: the provider feeds proxy_cells and the box is tall enough.
 	if gridH, footerRows, ok := m.proxiesGridLayout(b.Width(), b.Height()); ok {
 		m.heatmapVisible = true
+		scanRunning := m.snap != nil && m.snap.Proxies.Scan != nil && m.snap.Proxies.Scan.Running
+		if m.proxyHeatmapLinked && !scanRunning {
+			m.drawProxyLinkedMaps(b)
+			return
+		}
+		if m.proxyHeatmapProbeCoverage && !scanRunning {
+			m.drawProbeCoverage(b, true)
+			return
+		}
 		if footerRows == 0 {
 			m.drawProxyHeatmap(b)
 		} else {
 			m.drawProxyHeatmap(b.Sub(tui.Rect{W: b.Width(), H: gridH - footerRows}))
 			m.drawIPv6LayerFooter(b, gridH-footerRows)
 		}
+		return
+	}
+	if m.proxyHeatmapProbeCoverage {
+		m.heatmapVisible = false
+		m.drawProbeCoverage(b, false)
 		return
 	}
 	p := m.snap.Proxies
@@ -1284,6 +1313,48 @@ func (m *topModel) drawInternals(b *tui.Buffer) {
 		sched = topMillis(in.SchedLatP99Ms)
 	}
 	row("sched", "p99 "+sched, m.style(topLevelFor(in.SchedLatP99Ms, 10, 50)))
+	// The transport split, once the provider has run H3. Both rows are drawn
+	// only when the box that is left can hold them: on a terminal where the
+	// panel fits its runtime figures but not these two, the panel keeps the
+	// figures instead of vanishing whole.
+	if t := in.Transport; t != nil && y+2 <= b.Height() {
+		share := "--"
+		if t.H3TxSharePercent >= 0 {
+			share = fmt.Sprintf("%d%%", t.H3TxSharePercent)
+		}
+		// Colour on the state an operator can act on. Drops are cumulative for
+		// the life of the process, so thresholding them would latch this row
+		// yellow after a single drop ever while H3 sat connected, and would show
+		// nothing for H3 sitting down with a clean drop count.
+		level := topInfo
+		if t.H3Up <= 0 {
+			level = topWarn
+		}
+		row("h3", fmt.Sprintf("up %d tx %s drops %d", t.H3Up, share, t.H3Drops), m.style(level))
+		row("h3/all", topBytePair(t.H3BytesTx, t.TxBytesTotal()), th.Dim)
+	}
+}
+
+// topBytePair renders "one/all" in one unit, e.g. "12.3/57.0 GiB". The h3/all
+// row reads it as how much of all outbound payload one mode carried. The unit
+// follows the larger side and the binary or decimal choice of the u key, so a
+// long-running node stays inside the panel at TiB scale instead of truncating
+// the unit off the end of the value.
+func topBytePair(one, all uint64) string {
+	units := []string{"B", "KiB", "MiB", "GiB", "TiB"}
+	if tui.DecimalUnits() {
+		units = []string{"B", "kB", "MB", "GB", "TB"}
+	}
+	base := tui.UnitBase()
+	unit, scale := units[0], float64(1)
+	for i := 1; i < len(units); i++ {
+		next := scale * base
+		if float64(all) < next {
+			break
+		}
+		scale, unit = next, units[i]
+	}
+	return fmt.Sprintf("%.1f/%.1f %s", float64(one)/scale, float64(all)/scale, unit)
 }
 
 // topLevelFor is topWarn past warn and topBad past bad, else no color.
@@ -1426,6 +1497,9 @@ func (m *topModel) extenderLinesFor(maxRows int) []extenderLine {
 						value = "DOWN: " + text
 						style = th.Warn
 					}
+				} else if port.Error != "" {
+					value = "DOWN: " + port.Error
+					style = th.Warn
 				}
 			}
 			lines = append(lines, extenderLine{"dns 53", value, style})
@@ -1557,7 +1631,7 @@ var helpLines = []string{
 	"+  -             change refresh interval, down to 100ms",
 	"w  W             graph time scale: 10s, 1m, 5m, 15m   z  live zoom 15s",
 	"u                switch units between GiB (binary) and GB (decimal)",
-	"m                menu: color theme and graph style",
+	"m                menu: theme, graph style, heatmap style, view (health/IPv6/linked/coverage)",
 	"S                start a UDP and IPv6 capability scan on the selected provider",
 	"M                mouse on/off (Shift+drag selects text in most terminals)",
 	"t                cycle graph history: 10m, 1h, 24h",
@@ -1570,6 +1644,7 @@ var helpLines = []string{
 	"a / i / v        alerts / resource gauges / carriers",
 	"g                list where goroutines are parked",
 	"h                toggle Proxies heatmap between health and IPv6",
+	"x                toggle three linked maps (health, IPv6, UDP; arrows move, Enter popup)",
 	"Transports page  share of the window's traffic by transport (H3, H1, H1+, WhoDis)",
 	"b                bytes page: session, lifetime, proxy counter sums, moved counts socket bytes",
 	"billable, moved  billable bytes versus every socket byte moved",
@@ -1577,25 +1652,28 @@ var helpLines = []string{
 	"The page tabs need a 20 row terminal. Smaller screens keep the compact view.",
 	"Grid state: up green (UDP ok bright, unch mid, no UDP lime), dead slate.",
 	"Connecting/dropped blue, parked dim. Green brightness is throughput.",
-	"IPv6 layer (h): yes+UDP blue, unch mid blue, no UDP lime, no gray, unk navy.",
+	"IPv6 layer (h): yes+UDP leaf green, unch green, no UDP amber, no blue, unk slate.",
 	"A bright dot fades after recent traffic. proxy.afterglow_seconds sets the time.",
 	"One dot is one proxy. A cell has upper and lower dots.",
 	"Groups show the worst state. Hover or click for addresses.",
+	"Linked maps (x): 1-9+ counts, steady cells. Shared location does not prove shared identity.",
 	"Mono uses blocks. Colorblind uses blocks and the worst state style.",
 	"Colorblind uses bold and dim. Hover for each state.",
 	"ASCII uses symbols for state and activity.",
 }
 
 // helpText is the key reference the ? overlay shows, less the copy line when
-// this run has no clipboard to copy to.
+// this run has no clipboard to copy to. In blend style S opens the Resources
+// popup, so the scan moves to lowercase s there.
 func (m *topModel) helpText() []string {
-	if m.clip != nil {
-		return helpLines
-	}
+	blend := m.isBlendStyle()
 	out := make([]string, 0, len(helpLines))
 	for _, l := range helpLines {
-		if strings.HasPrefix(l, "c ") {
+		if m.clip == nil && strings.HasPrefix(l, "c ") {
 			continue
+		}
+		if blend && strings.HasPrefix(l, "S ") {
+			l = "S                open the Resources popup; s starts a capability scan off the IPv4/IPv6 page"
 		}
 		out = append(out, l)
 	}

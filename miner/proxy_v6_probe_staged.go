@@ -37,6 +37,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"golang.org/x/net/proxy"
 )
 
@@ -115,6 +116,21 @@ type v6ProbeRound struct {
 	v4      socksAttempt
 	v6      socksAttempt
 	verdict v6Verdict
+	// measured marks a staged IPv6/UDP measurement whose result carries the
+	// UDP verdict, exits and next-probe interval. Nil keeps the legacy
+	// single-round result path.
+	measured bool
+	result   *proxyIPv6Result
+}
+
+// diagnostic describes one round for the pin controller's change log. A
+// measured round reports its staged status and UDP result; legacy rounds keep
+// the SOCKS attempt diagnostics.
+func (r v6ProbeRound) diagnostic() string {
+	if r.measured && r.result != nil {
+		return fmt.Sprintf("measured status %s, udp %s", r.result.Status, r.result.UDP)
+	}
+	return fmt.Sprintf("v4 control %s, v6 %s", r.v4, r.v6)
 }
 
 // decideV6Probe is the verdict table in the file comment.
@@ -151,6 +167,15 @@ type v6ProbeSettings struct {
 	// rootCAs verifies the v6 host's certificate; nil is the system pool
 	rootCAs *x509.CertPool
 	timeout time.Duration
+	// proxy runs the staged IPv6 and IPv6 UDP measurement for the slot's
+	// proxy identity. Nil keeps the legacy TLS round used by older tests.
+	proxy    *connect.ProxySettings
+	previous proxyIPv6Result
+	now      time.Time
+	// nowRef is the stage clock reading sampled with now at dispatch, so the
+	// stage can include time spent before it starts.
+	nowRef time.Time
+	dials  *proxyIPv6Dials
 }
 
 // newV6ProbeProxyDialer dials the proxy the way connect does for this
@@ -166,10 +191,30 @@ func newV6ProbeProxyDialer(network string, address string) func(ctx context.Cont
 	}
 }
 
+// runV6PlatformTLSAttempt checks the platform IPv6 target the same way the
+// legacy single round does: a SOCKS5 CONNECT to the platform hostname followed
+// by a TLS handshake. A staged yes depends on this check.
+func runV6PlatformTLSAttempt(ctx context.Context, settings v6ProbeSettings) socksAttempt {
+	timeout := settings.timeout
+	if timeout <= 0 {
+		timeout = v6ProbeAttemptTimeout
+	}
+	attemptCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return runSocksAttempt(attemptCtx, settings.dialProxy, settings.auth, settings.v6Target, &tls.Config{
+		ServerName: settings.v6Target.host,
+		RootCAs:    settings.rootCAs,
+		MinVersion: tls.VersionTLS12,
+	})
+}
+
 // runV6ProbeRound runs the v4 control and the v6 attempt through the proxy
 // and decides. The attempts run one after the other, never in parallel, so a
 // round holds at most one connection to the proxy.
 func runV6ProbeRound(ctx context.Context, settings v6ProbeSettings) v6ProbeRound {
+	if settings.proxy != nil {
+		return runV6StagedProbe(ctx, settings)
+	}
 	timeout := settings.timeout
 	if timeout <= 0 {
 		timeout = v6ProbeAttemptTimeout

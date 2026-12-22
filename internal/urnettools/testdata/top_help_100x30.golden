@@ -6,7 +6,7 @@
 ││ +  -             change refresh interval, down to 100ms                                       │ │
 ││ w  W             graph time scale: 10s, 1m, 5m, 15m   z  live zoom 15s                        │ │
 ││ u                switch units between GiB (binary) and GB (decimal)                           │ │
-││ m                menu: color theme and graph style                                            │ │
+││ m                menu: theme, graph style, heatmap style, view (health/IPv6/linked/coverage)  │ │
 ││ S                start a UDP and IPv6 capability scan on the selected provider                │ │
 ╰│ M                mouse on/off (Shift+drag selects text in most terminals)                     │ │
 ╭│ t                cycle graph history: 10m, 1h, 24h                                            │ │
@@ -18,13 +18,13 @@
 ││ a / i / v        alerts / resource gauges / carriers                                          │─╯
 ││ g                list where goroutines are parked                                             │─╮
 ╰│ h                toggle Proxies heatmap between health and IPv6                               │B│
-╭│ Transports page  share of the window's traffic by transport (H3, H1, H1+, WhoDis)             │6│
+╭│ x                toggle three linked maps (health, IPv6, UDP; arrows move, Enter popup)       │6│
+││ Transports page  share of the window's traffic by transport (H3, H1, H1+, WhoDis)             │ │
 ││ b                bytes page: session, lifetime, proxy counter sums, moved counts socket bytes │ │
-││ billable, moved  billable bytes versus every socket byte moved                                │ │
-││ ?                show or hide this help                                                       │─╯
-││ The page tabs need a 20 row terminal. Smaller screens keep the compact view.                  │
-╰│ Grid state: up green (UDP ok bright, unch mid, no UDP lime), dead slate.                      │
-╭│ Connecting/dropped blue, parked dim. Green brightness is throughput.                          │
-││ IPv6 layer (h): yes+UDP blue, unch mid blue, no UDP lime, no gray, unk navy.                  │
-╰│ A bright dot fades after recent traffic. proxy.afterglow_seconds sets the time.               │
+││ billable, moved  billable bytes versus every socket byte moved                                │─╯
+││ ?                show or hide this help                                                       │
+╰│ The page tabs need a 20 row terminal. Smaller screens keep the compact view.                  │
+╭│ Grid state: up green (UDP ok bright, unch mid, no UDP lime), dead slate.                      │
+││ Connecting/dropped blue, parked dim. Green brightness is throughput.                          │
+╰│ IPv6 layer (h): yes+UDP leaf green, unch green, no UDP amber, no blue, unk slate.             │
  ╰───────────────────────────────────────────────────────────────────────────────────────────────╯

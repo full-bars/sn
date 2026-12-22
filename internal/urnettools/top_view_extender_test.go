@@ -24,6 +24,7 @@ func TestTopExtenderPort53Rows(t *testing.T) {
 		{"disabled", []ExtenderPort{{Name: "dns 53", Disabled: true}}, "", "off by setting"},
 		{"from dns53_state bound", nil, "bound", "bound"},
 		{"from dns53_state in use", nil, "address_in_use", "DOWN: address already in use"},
+		{"legacy port error only", []ExtenderPort{{Name: "dns 53", Error: "address already in use"}}, "", "DOWN: address already in use"},
 		{"omitted with other ports", []ExtenderPort{{Name: "tcp 443", Up: true}}, "", "not reported"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

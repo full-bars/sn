@@ -1,15 +1,19 @@
 # Egress Security Policy
 
 The egress security (DPI) policy ships inside the **connect library** this
-provider links (`github.com/full-bars/connect`, at the commit pinned in `go.mod`). There
+provider links (`github.com/full-bars/connect`, pinned at `d1d05e3c9149` in `go.mod`). There
 is no forked copy in this repo. Layered checks run in order on egress (and the
 CFAA source check on ingress); the first layer that decides wins. Verdicts
 (`ip_security.go`): **allow**, **drop**, or **incident** (drop + reported).
 
 **0. SMTP policy (`ip_smtp_policy.go`)**: runs ahead of the destination rules. Port 25 is
 local-only; 465 must open with a TLS ClientHello; 587 allows only bounded
-negotiation until STARTTLS → ClientHello. Per-flow state bounded at 1024 flows
-(`smtpMaxFlowCount`); violations reset and count.
+negotiation until STARTTLS → ClientHello. Alternate submission ports 2465,
+2525, 2587 and 3535 take the same rules and share the connection count. Each
+owner is limited to 60 mail connections per hour, counted when a SYN opens a
+connection and retained across a reset. Per-flow state is bounded at 1024
+flows and expired markers are swept before a new flow is refused; violations
+reset and count.
 
 **1. Destination rules (`ip_security_public.go`, `ip_security_local.go`)**: only
 public unicast destinations pass. In the provider role the destination must also
@@ -38,8 +42,9 @@ at a non-public address is refused before a socket connects.
 
 **2. CFAA endpoint reputation (`ip_security_cfaa.go`)**: packed, sorted,
 non-overlapping blocklist of abused IP ranges, generated at build time from
-threat feeds (pinned build: 42,808 IPv4 + 617 IPv6 prefixes). Blocked
-destinations are refused on the egress hot path and on ingress.
+threat feeds (pinned build: 46,407 IPv4 + 637 IPv6 prefixes). Telegram call
+endpoints and resolvers are subtracted from every feed. Blocked destinations
+are refused on the egress hot path and on ingress.
 
 **3. DMCA stateful inspection (`ip_security_dmca.go`)**: drops BitTorrent on
 all ports: BEP 3 peer-wire/HTTP tracker, BEP 5 DHT (KRPC), BEP 15 UDP tracker,

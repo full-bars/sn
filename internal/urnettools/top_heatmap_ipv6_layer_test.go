@@ -374,6 +374,46 @@ func TestHeatmapIPv6LayerLegendSwitchesAndMatchesColors(t *testing.T) {
 	}
 }
 
+// The IPv6 UDP footer and legend must account for every IPv6 yes proxy as ok,
+// unchecked or no UDP. A never-tried UDP result (empty IPv6UDP) is unchecked
+// alongside explicit unknown results.
+func TestHeatmapIPv6UDPUncheckedIncludesNeverTried(t *testing.T) {
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	m.colorDepth = tui.DepthTrue
+	m.proxyCells = []proxyCell{
+		{index: 0, state: ProxyCellUp, bucket: 1},
+		{index: 1, state: ProxyCellUp, bucket: 1},
+		{index: 2, state: ProxyCellUp, bucket: 1},
+		{index: 3, state: ProxyCellUp, bucket: 1},
+		{index: 4, state: ProxyCellUp, bucket: 1},
+		{index: 5, state: ProxyCellUp, bucket: 1},
+	}
+	m.proxyDetail = map[int]ProxyCellDetail{
+		0: {Index: 0, State: ProxyCellUp, UDP: "direct"},
+		1: {Index: 1, State: ProxyCellUp, IPv6: "yes", IPv6UDP: "yes"},
+		2: {Index: 2, State: ProxyCellUp, IPv6: "yes", IPv6UDP: "unknown"},
+		3: {Index: 3, State: ProxyCellUp, IPv6: "yes", IPv6UDP: ""},
+		4: {Index: 4, State: ProxyCellUp, IPv6: "yes", IPv6UDP: "no"},
+		5: {Index: 5, State: ProxyCellUp, IPv6: "no"},
+	}
+	fb := tui.New(120, 2)
+	m.drawIPv6LayerFooter(fb, 0)
+	footer := fb.String()
+	for _, want := range []string{"1 ok  2 unchecked  1 no UDP"} {
+		if !strings.Contains(footer, want) {
+			t.Errorf("IPv6 footer missing %q:\n%s", want, footer)
+		}
+	}
+	lb := tui.New(88, 2)
+	m.drawProxyIPv6Legend(lb, 0)
+	legend := lb.String()
+	for _, want := range []string{"4 yes", "(udp: 1 ok, 2 unch, 1 no)"} {
+		if !strings.Contains(legend, want) {
+			t.Errorf("IPv6 legend missing %q:\n%s", want, legend)
+		}
+	}
+}
+
 func TestHeatmapIPv6LayerHitTestingMatchesHealthLayer(t *testing.T) {
 	m := heatDetailModel(t, tui.DefaultTheme(), 900)
 	m.proxyDetail = map[int]ProxyCellDetail{
@@ -444,7 +484,7 @@ func TestHeatmapIPv6LayerDoesNotInventUDPFromTheIPv4Relay(t *testing.T) {
 
 	legend := tui.New(100, 1)
 	m.drawProxyIPv6Legend(legend, 0)
-	if text := legend.String(); strings.Contains(text, "(udp:") || !strings.Contains(text, "IPv6: 1 yes") {
+	if text := legend.String(); strings.Contains(text, "(udp:") || !strings.Contains(text, "1 yes") {
 		t.Fatalf("legend with no IPv6 UDP measurement = %q, want the yes count and no UDP split", text)
 	}
 
@@ -496,7 +536,7 @@ func TestHeatmapIPv6LayerFooterFillsTwoRowsOnTallPanel(t *testing.T) {
 	b := tui.New(70, minProxyIPv6FooterRows)
 	m.drawProxies(b)
 	text := b.String()
-	for _, want := range []string{"IPv6 UDP:", "1 ok", "1 unchecked", "0 no UDP", "h health layer"} {
+	for _, want := range []string{"IPv6 UDP:", "1 ok", "1 unchecked", "0 no UDP", "h health"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("IPv6 footer missing %q:\n%s", want, text)
 		}
@@ -560,6 +600,29 @@ func TestFitPopupLinesKeepsTitleAndExits(t *testing.T) {
 	short := fitPopupLines(lines, 1, 2)
 	if len(short) != 1 || short[0] != lines[len(lines)-1] {
 		t.Fatalf("fitPopupLines with one row = %v, want only the last exit", short)
+	}
+}
+
+func TestProxyPopupKeepsBothExitLinesOnThreeRowInner(t *testing.T) {
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	m.proxyPopup = true
+	m.proxyPopupX, m.proxyPopupY = 0, 0
+	m.proxyPopupIndices = []int{1}
+	m.proxyPopupRect = tui.Rect{X: 0, Y: 0, W: 60, H: 5} // frame leaves 3 inner rows
+	m.proxyCells = []proxyCell{{index: 1, state: ProxyCellUp}}
+	m.proxyDetail = map[int]ProxyCellDetail{
+		1: {
+			Index: 1, Addr: "198.51.100.1:1080", UDP: "ok", IPv6: "yes", IPv6UDP: "yes",
+			TCPExit: "2001:db8::1", UDPExit: "2001:db8::2",
+		},
+	}
+	b := tui.New(60, 5)
+	m.drawProxyPopup(b)
+	out := b.String()
+	for _, want := range []string{"TCP exit (IPv6) 2001:db8::1", "UDP exit (IPv6) 2001:db8::2"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("three-row popup lost %q:\n%s", want, out)
+		}
 	}
 }
 

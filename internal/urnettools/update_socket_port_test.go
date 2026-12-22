@@ -29,7 +29,7 @@ func TestUpdateSocketVerification(t *testing.T) {
 				}
 				return tc.version, tc.ok
 			}
-			err := verifyRestartLoop(p, testConfig("wanted"), true, "")
+			err := verifyRestartLoopWithProof(p, testConfig("wanted"), true, "", takeoverProof{snapshotAnswered: true})
 			if (err == nil) != tc.wantSuccess {
 				t.Fatalf("error=%v", err)
 			}

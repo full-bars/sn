@@ -126,7 +126,7 @@ The dashboard uses the writable `/root/.urnetwork` mount for its settings when t
 [1 Overview] [2 Lanes] [3 Gauges] [4 Traffic] [5 Billable] [6 Total] [7 Transports] [8 IPv4 / IPv6] [9 Bytes] [0 Host]
 ```
 
-Press `]` or `[`, or `PageDown` and `PageUp`, to move between pages. Number keys `1` through `9` and `0` go straight to their pages. The number is the position of the page among the pages on offer, so a page that is left out of the strip shifts the numbers after it, and the tenth page is `0`. A click on a strip tab does the same, and `b` opens the Bytes page directly. The strip is on by default and `p` hides it or shows it again. A hidden strip gives its row back to the page. Page 1 keeps the dashboard that earlier versions drew. The Remote page is now called Traffic and the System page is now called Host. Their page ids and settings keep the old names.
+Press `]` or `[`, or `PageDown` and `PageUp`, to move between pages. Number keys `1` through `9` and `0` go straight to their pages. The number is the position of the page among the pages on offer, so a page that is left out of the strip shifts the numbers after it, and the tenth page is `0`. A click on a strip tab does the same, and `b` opens the Bytes page directly. Press `h` to toggle the Proxies heatmap between the health layer and the IPv6 layer, and `x` to toggle the three linked maps view (health, IPv6 capability and UDP side by side). The `m` menu's `Heatmap view` row picks health, IPv6 layer, linked maps or probe coverage and saves that choice. The strip is on by default and `p` hides it or shows it again. A hidden strip gives its row back to the page. Page 1 keeps the dashboard that earlier versions drew. The Remote page is now called Traffic and the System page is now called Host. Their page ids and settings keep the old names.
 
 The Lanes page and the Gauges page are described in their own sections below.
 
@@ -189,6 +189,29 @@ The page appears only when the provider reports the split. A provider that preda
 ## The logo, splash and About window
 
 `urnet-tools top` draws the URnetwork artwork in three places: as a splash for the first 1.5 seconds (any key or click skips it), as a dim watermark behind a graph or page that has no data yet, and in the About window on `A`. The About window names the tool version, the commit the binary was built from when the build recorded one, the repository and the switches that turn the logo off. The artwork is chosen for the terminal size: the wide wordmark on a wide screen, the icon on a standard one, and nothing when the terminal cannot show it. `--no-logo`, `URNET_NO_LOGO=1` or `ui.logo = off` in `top.conf` turns all three off, and `--copy`, `--plain`, a non-terminal stdout and the ASCII theme keep the art out as well.
+
+## Dashboard style
+
+`urnet-tools top` keeps the classic `split` layout as the default and adds an extensible style selector for page 1 (Overview) and pages 4, 5 and 6 (Traffic, Billable and Total). Pages 2, 3, 7, 8, 9 and 0 stay unchanged in every style.
+
+Press `V` to cycle the style, pass `--style <name>` on the command line, or set `style = <name>` in `~/.config/urnet-tools/top.conf`. The active style name is shown in the legend bar and footer.
+
+```bash
+urnet-tools top --style blend
+```
+
+The available styles are:
+
+- `split` (default): classic side-by-side dashboard layout.
+- `blend` (alias `scoreboard`): Scoreboard layout with Stacks-style two-colour graphs.
+
+In `blend` mode:
+
+- Page 1 draws four Scoreboard cards (`↑ TOTAL`, `↓ TOTAL`, `↑ BILLABLE`, `↓ BILLABLE`) in four columns on wide terminals (120+ columns) or a 2x2 grid on narrow terminals (80 columns), with a two-line Extender ribbon at the bottom showing role state, clients, served counts, DOWN port warnings and a compact IPv4/IPv6 carrier split.
+- Pages 4, 5 and 6 draw three-minute stacked horizontal bands with rate summaries.
+- Stacked graphs draw IPv4 in `#508CEE` below IPv6 in `#C1F28C` (leaf). Whenever IPv6 traffic is non-zero, IPv6 always occupies at least one visible cell on top of IPv4, accompanied by a separate one-row IPv6 strip on its own scale and the live `v4 / v6` figures beside the headline rate.
+- When a provider snapshot has nil IPv6 counters, the graphs fall back to single-colour combined bars with no IPv6 columns and display `no IPv6 counters / combined rates only`.
+- Side panels open as toggleable popups: `N` (Now), `X` (Extender), `I` (Internals), `E` (Events) and `S` (Resources). Press the same key or `Esc` to close; use Up/Down arrows to scroll long popups. `R` remains the Traffic chart toggle.
 
 ## Lingering for systemd user units
 
@@ -260,7 +283,17 @@ Press `h` to switch the Proxies heatmap from the health layer to the IPv6 layer,
 
 The legend under the grid switches to `yes`, `no`, `unknown` and `not probed` counts. The IPv6 UDP split is drawn only when a proxy carries an IPv6 UDP verdict, so a pool with no such measurement shows the counts alone. On a panel 12 rows or taller, two rows under the grid carry the IPv6 UDP row, which reads `not probed` when nothing was measured, beside the dead count. Hit testing, the per-proxy popup and the `m` menu keep working in both layers.
 
-The provider answers per proxy from state it already keeps: the IPv6 verdict is the pin ledger's trusted answer for the proxy's IPv6 TCP route, taken with a SOCKS5 CONNECT, and the UDP row is the last completed relay check with its TCP and UDP exits. That relay check sends STUN to an IPv4 address, so no field claims IPv6 UDP and an IPv6 proxy reads as `yes` with UDP unchecked. The provider starts no check and no probe to fill the panel. A proxy with no live verdict reads `unknown`, and its popup reads `IPv6 unknown`.
+The provider answers per proxy from state it already keeps: the IPv6 verdict is the pin ledger's trusted answer for the proxy's IPv6 TCP route, taken with a SOCKS5 CONNECT, and the UDP row is the last completed relay check with its TCP and UDP exits. That relay check sends STUN to an IPv4 address, so its UDP result describes the IPv4 relay and is separate from the IPv6 pin probe, which measures IPv6 UDP over the proxy and supplies the per-proxy IPv6 UDP verdict. A proxy that carries an IPv6 UDP verdict shows that result; a provider that reports no IPv6 UDP result leaves an IPv6 proxy reading as `yes` with UDP unchecked. The provider starts no check and no probe to fill the panel. A proxy with no live verdict reads `unknown`, and its popup reads `IPv6 unknown`.
+
+### The linked maps view on key `x`
+
+Press `x` to toggle the three linked maps view in the Proxies panel (session only; the single-map view stays the default and is not saved in `top.conf`). It draws Health, IPv6 capability and UDP side by side using the same column-major contiguous index groups so position `(x, y)` always refers to the same proxies in all three maps. One linked cursor (arrow keys or mouse hover over any map) highlights the same position in every map and updates the detail line with exact counts and the proxy ID range. Press `Enter` or click a cell to open a group popup with exact counts across all three dimensions; press `Esc` to close the popup, and `Esc` again (or `x`) to return to the single-map view. Digits `1` through `9` count affected members in a group (`9` means nine or more): dead proxies in Health and UDP failures in UDP. IPv6 uses leaf green (`#C1F28C`) for IPv6 yes (`6`) and IPv6 UDP pass (`*`), amber (`#F5C451`) for IPv6 UDP failure (`!`), IPv4 blue (`#508CEE`) for IPv6 no (`-`), and dim slate for unknown/not probed (`·`). The UDP map distinguishes IPv4/general UDP (`·` in blue for ok, `1`-`9` in amber for failure, `?` for unresolved) from IPv6 UDP (`*` in leaf green for ok, `!` in amber for failure). Probe coverage sits below the maps so the decided, unknown and not-probed counts stay visible. Shared location does not prove shared identity: a group can hold one proxy that passes IPv6 and a different proxy that fails UDP. Dot motion and afterglow are disabled in the linked view so capability and count glyphs stay steady. On narrow panes (such as an 80-column terminal), the linked view switches to a compact stacked layout (or a single map with a note when too short). With an older provider that sends no IPv6 or UDP detail, only the Health map is drawn with a one-line note explaining why. Run `urnet-tools top --demo` and press `x` to preview it without a live provider.
+
+### Probe coverage view
+
+Press `m` to open the menu. The `Heatmap view` row (`proxy.heatmap_view` in `top.conf`, values `health`, `ipv6`, `linked_maps` and `probe_coverage`) picks what the Proxies panel draws: Health (the default heatmap), IPv6 layer (the same view as key `h`), Linked maps (the three linked maps of key `x`) or Probe coverage. Left and right step the row, the screen behind the menu previews the choice as it changes, and the choice is saved at once and restored on the next start. The `h` and `x` keys still toggle their own layers for the session only and do not change the saved view. The key hint in the help overlay (`?`) lists the same views under `m`.
+
+Probe coverage shows how much of the online proxy pool has a decided answer before a scan or a diagnosis. It draws three stacked horizontal bars over the online proxies: IPv6 decided (yes + no), UDP decided (OK + no UDP) and UDP over IPv6 decided (OK + failed among the IPv6 yes proxies). Each bar splits from left to right into yes, no, unknown and not probed (unchecked for UDP; unresolved or not probed for UDP over IPv6, where an IPv6 yes proxy without a UDP record counts as not probed). A category with a non-zero count keeps at least one cell, so a single confirmed proxy stays visible. The colours follow the family palette: leaf green `#C1F28C` for IPv6 yes and UDP over IPv6 OK, IPv4 blue `#508CEE` for general UDP OK, amber `#F5C451` for no, dark slate `#333A44` for unknown and slate `#4B5563` for not probed. The colorblind theme uses its own roles, and mono and ASCII draw distinct block glyphs (`█ ▓ ▒ ░`, or `# + : .` in ASCII) so no state depends on color alone. Each bar prints its title, the decided count over its denominator (all online proxies for IPv6 and UDP, the IPv6 yes count for UDP over IPv6) and a percentage rounded to two decimals; a non-zero share below one percent prints `<1%` and never `0%`. The line under each bar keeps all four counts, a totals line gives proxies, online, dead and connecting (and up, degraded, parked and direct excluded when a row is free), and a note says that unknown means probed without an answer and not probed means never tried. When the Proxies panel is at least 86 columns wide, the heatmap stays visible beside the bars with a short `map: ...` caption; at 80 columns the view falls back to the bars only. With an older provider that sends no IPv6 or UDP detail, the view shows the totals and any bar it can fill, with a line explaining why the missing bars are absent. The map beside the bars does not open the per-proxy popup. Run `urnet-tools top --demo` and choose Probe coverage in the `m` menu to preview it without a live provider.
 
 ### Heatmap styles
 

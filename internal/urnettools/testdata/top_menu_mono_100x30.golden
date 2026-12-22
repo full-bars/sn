@@ -5,13 +5,13 @@
 |            |********     ****************      ****************    || billable 38.2 MiB/s 41M    |
 |            |                                                       || total    64.1 MiB/s 82M    |
 |       0 B/s+                                                       ||                            |
-|            |                                                       ||BYTES     session lifetime  |
-|            |*********   *+ Menu --------------------------------------+illable     45G     256T  |
-|    40 MiB/s+        *****|> Theme             < mono >                |oved        90G        -  |
-+ Cube-root scale  ^ peak -|  Graph style       < braille >             |                          |
-+ Total traffic, 10m ------|  Proxy afterglow   < 5 s >                 |ients   212               |
-|    60 MiB/s+      *******|  Dot motion        < pulse >               |ssions  200 pqe / 12 cl   |
-|            |*******      |  Heatmap style     < Glow >                |essure  ###---------- 0.21|
+|            |             + Menu --------------------------------------+TES     session lifetime  |
+|            |*********   *|> Theme             < mono >                |illable     45G     256T  |
+|    40 MiB/s+        *****|  Graph style       < braille >             |oved        90G        -  |
++ Cube-root scale  ^ peak -|  Proxy afterglow   < 5 s >                 |                          |
++ Total traffic, 10m ------|  Dot motion        < pulse >               |ients   212               |
+|    60 MiB/s+      *******|  Heatmap style     < Glow >                |ssions  200 pqe / 12 cl   |
+|            |*******      |  Heatmap view      < Health >              |essure  ###---------- 0.21|
 |            |             |  Capability scan   < press Enter >         |                          |
 |       0 B/s+             |  Reset lifetime traffic < confirm >        |                          |
 |            |             |  Reset unique clients < confirm >          |                          |

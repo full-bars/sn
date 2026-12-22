@@ -260,7 +260,7 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 // snapshotProxyCounts maps the proxy manager's desired set plus the live
 // health registry onto the snapshot's counters.
 func snapshotProxyCounts() (snapshotProxies, string) {
-	var counts snapshotProxies
+	counts := snapshotProxies{DirectExcluded: true}
 	state, err := readProxyState()
 	if err != nil {
 		return counts, fmt.Sprintf("proxy state is unreadable: %v", err)
@@ -279,6 +279,12 @@ func snapshotProxyCounts() (snapshotProxies, string) {
 	}
 	now := time.Now()
 	for key, entry := range state.Proxies {
+		// The native direct connection is reported separately in Direct and is
+		// never a proxy; its slot has index 0 in the grid, which the probe
+		// coverage view excludes from the pool totals too.
+		if key == directProxyKey {
+			continue
+		}
 		if 0 < len(running) {
 			if _, isRunning := running[key]; !isRunning {
 				counts.Parked++

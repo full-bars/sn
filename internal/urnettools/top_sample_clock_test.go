@@ -474,3 +474,91 @@ func TestTopSampleClockForwardWallJump(t *testing.T) {
 		t.Fatalf("date = %v, want %v", got, base)
 	}
 }
+
+// A repeated periodic history at two-second polls must not freeze the
+// unindexed newest time; the ambiguous shift falls back to arrival time.
+func TestUnindexedPeriodicHistoryAdvancesNewest(t *testing.T) {
+	base := time.Unix(1_790_000_000, 0)
+	var c topSampleClock
+	hist := []float64{1, 2, 1, 2}
+	c.observeUnindexed(base, hist, time.Second)
+	if !c.unindexedNewest.Equal(base) {
+		t.Fatalf("initial unindexed newest = %v, want %v", c.unindexedNewest, base)
+	}
+	for i := 1; i <= 3; i++ {
+		at := base.Add(time.Duration(2*i) * time.Second)
+		c.observeUnindexed(at, hist, time.Second)
+		if !c.unindexedNewest.Equal(at) {
+			t.Fatalf("poll %d unindexed newest = %v, want %v (periodic history must not freeze)", i, c.unindexedNewest, at)
+		}
+	}
+}
+
+// A period-3 history sampled every three intervals is periodic even though
+// two full copies of the period do not fit, so the newest time keeps moving.
+func TestUnindexedPeriodThreeHistoryAdvancesNewest(t *testing.T) {
+	base := time.Unix(1_790_000_000, 0)
+	var c topSampleClock
+	hist := []float64{1, 2, 3, 1, 2}
+	c.observeUnindexed(base, hist, time.Second)
+	if !c.unindexedNewest.Equal(base) {
+		t.Fatalf("initial unindexed newest = %v, want %v", c.unindexedNewest, base)
+	}
+	for i := 1; i <= 3; i++ {
+		at := base.Add(time.Duration(3*i) * time.Second)
+		c.observeUnindexed(at, hist, time.Second)
+		if !c.unindexedNewest.Equal(at) {
+			t.Fatalf("poll %d unindexed newest = %v, want %v (period-3 history must not freeze)", i, c.unindexedNewest, at)
+		}
+	}
+}
+
+// Long candidate periods that compare only equal edges around a mostly
+// constant history are not periodic.
+func TestUnindexedSequencePeriodicRejectsLongEdgeMatch(t *testing.T) {
+	seq := make([]float64, 60)
+	for i := range seq {
+		seq[i] = 1
+	}
+	seq[5] = 100 // a spike in the middle; p=58 and p=59 match only their edges
+	if unindexedSequencePeriodic(seq) {
+		t.Fatal("mostly constant 60-sample spike history was treated as periodic")
+	}
+	if !unindexedSequencePeriodic([]float64{1, 2, 3, 1, 2}) {
+		t.Fatal("period-3 sequence of length 5 was not treated as periodic")
+	}
+	if unindexedSequencePeriodic([]float64{1, 2, 3, 4, 5}) {
+		t.Fatal("non-periodic duplicate was treated as periodic")
+	}
+}
+
+// A positive periodic overlap with no competing candidate inside the search
+// still applies the one-sample cap instead of jumping newest to arrival time.
+func TestUnindexedPeriodicOverlapWithoutCompetingShiftKeepsCap(t *testing.T) {
+	base := time.Unix(1_790_000_000, 0)
+	var c topSampleClock
+	c.observeUnindexed(base, []float64{0, 5, 0, 0, 5, 0}, time.Second)
+	c.observeUnindexed(base.Add(4*time.Second), []float64{5, 0, 0, 5, 0, 7}, time.Second)
+	if want := base.Add(time.Second); !c.unindexedNewest.Equal(want) {
+		t.Fatalf("shifted periodic overlap newest = %v, want %v", c.unindexedNewest, want)
+	}
+}
+
+// An identifiable duplicate non-periodic snapshot still reports zero
+// progress, keeping the unindexed newest time where it was.
+func TestUnindexedDuplicateSnapshotKeepsZeroProgress(t *testing.T) {
+	base := time.Unix(1_790_000_000, 0)
+	var c topSampleClock
+	hist := []float64{1, 2, 3, 4, 5}
+	c.observeUnindexed(base, hist, time.Second)
+	c.observeUnindexed(base.Add(2*time.Second), hist, time.Second)
+	if !c.unindexedNewest.Equal(base) {
+		t.Fatalf("duplicate snapshot advanced newest to %v, want %v", c.unindexedNewest, base)
+	}
+	// A genuine shift of one sample still advances by one interval, not the
+	// full elapsed poll.
+	c.observeUnindexed(base.Add(4*time.Second), []float64{2, 3, 4, 5, 6}, time.Second)
+	if want := base.Add(time.Second); !c.unindexedNewest.Equal(want) {
+		t.Fatalf("shifted snapshot newest = %v, want %v", c.unindexedNewest, want)
+	}
+}

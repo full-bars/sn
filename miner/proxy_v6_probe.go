@@ -196,18 +196,87 @@ type v6Entry struct {
 	// yes. It is persisted so a restart does not hand a failing proxy a
 	// fresh budget.
 	Failures int `json:"failures,omitempty"`
+	// UDP is the IPv6 UDP verdict measured with the IPv6 path: "yes" when the
+	// UDP relay exits at the measured IPv6 TCP exit, "no" when the probe proved
+	// the proxy refuses UDP ASSOCIATE or cannot reach IPv6 UDP, and "unknown"
+	// otherwise. Optional fields keep older state files loading.
+	UDP      string        `json:"udp,omitempty"`
+	TCPExit  string        `json:"tcp_exit,omitempty"`
+	UDPExit  string        `json:"udp_exit,omitempty"`
+	Interval time.Duration `json:"interval,omitempty"`
+	// RetryAt is the next bounded retry for an inconclusive measured attempt
+	// that kept a live verdict; UnknownRetry is its current backoff. They are
+	// persisted so a restart and the scheduler do not retry in a tight loop.
+	RetryAt      time.Time     `json:"retry_at,omitempty"`
+	UnknownRetry time.Duration `json:"unknown_retry,omitempty"`
+	// tcpExitAt is when TCPExit was observed rather than reused from cache.
+	// In memory only: a persisted exit is never reused as fresh evidence.
+	tcpExitAt time.Time
+}
+
+func v6VerdictFromProxyStatus(status proxyIPv6Status) v6Verdict {
+	switch status {
+	case proxyIPv6Yes:
+		return v6Yes
+	case proxyIPv6No:
+		return v6No
+	default:
+		return v6Unknown
+	}
+}
+
+func proxyStatusFromV6Verdict(verdict v6Verdict) proxyIPv6Status {
+	switch verdict {
+	case v6Yes:
+		return proxyIPv6Yes
+	case v6No:
+		return proxyIPv6No
+	default:
+		return proxyIPv6Unknown
+	}
+}
+
+// proxyResult converts a persisted entry to the probe result shape used by
+// the staged IPv6 measurement.
+func (e v6Entry) proxyResult() proxyIPv6Result {
+	return proxyIPv6Result{
+		Status:    proxyStatusFromV6Verdict(e.Verdict),
+		Source:    "measured",
+		UDP:       e.UDP,
+		TCPExit:   e.TCPExit,
+		UDPExit:   e.UDPExit,
+		At:        e.CheckedAt,
+		Interval:  e.Interval,
+		tcpExitAt: e.tcpExitAt,
+	}
+}
+
+func v6EntryFromProxyResult(result proxyIPv6Result) v6Entry {
+	return v6Entry{
+		Verdict:   v6VerdictFromProxyStatus(result.Status),
+		CheckedAt: result.At,
+		UDP:       result.UDP,
+		TCPExit:   result.TCPExit,
+		UDPExit:   result.UDPExit,
+		Interval:  result.Interval,
+		tcpExitAt: result.tcpExitAt,
+	}
 }
 
 // ttl returns the trust window of the entry's verdict; zero means "never
 // trusted" (unknown).
 func (e v6Entry) ttl() time.Duration {
+	var ttl time.Duration
 	switch e.Verdict {
 	case v6Yes:
-		return v6YesTTL
+		ttl = v6YesTTL
 	case v6No:
-		return v6NoTTL
+		ttl = v6NoTTL
 	}
-	return 0
+	if e.Interval > ttl {
+		ttl = e.Interval
+	}
+	return ttl
 }
 
 // v6Ledger records one v6Verdict per proxy address. The zero value is not
@@ -280,6 +349,39 @@ func (l *v6Ledger) Record(addr string, v v6Verdict) {
 		}
 	}
 	l.entries[addr] = v6Entry{Verdict: v, CheckedAt: t}
+}
+
+// RecordMeasured stores a full IPv6 measurement for addr, including the UDP
+// verdict, exits and next-probe interval. An older entry's failure count is
+// kept while the verdict stays yes, matching Record's failure semantics.
+func (l *v6Ledger) RecordMeasured(addr string, entry v6Entry) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	if entry.CheckedAt.IsZero() {
+		entry.CheckedAt = now
+	}
+	// An inconclusive measured result is no new information, like Record's
+	// unknown: keep a live yes (or no) until its original expiry and record
+	// only a bounded retry so the scheduler does not probe in a tight loop.
+	if entry.Verdict == v6Unknown {
+		if previous, ok := l.entries[addr]; ok && previous.live(now) {
+			delay := v6UnknownRetryMin
+			if previous.UnknownRetry > 0 {
+				delay = min(previous.UnknownRetry*2, v6UnknownRetryMax)
+			}
+			previous.UnknownRetry = delay
+			previous.RetryAt = now.Add(delay)
+			l.entries[addr] = previous
+			return
+		}
+	}
+	if entry.Verdict == v6Yes {
+		if previous, ok := l.entries[addr]; ok && previous.Verdict == v6Yes {
+			entry.Failures = previous.Failures
+		}
+	}
+	l.entries[addr] = entry
 }
 
 // ServiceFailure reports a failed IPv6 use of a proxy that is in service. It

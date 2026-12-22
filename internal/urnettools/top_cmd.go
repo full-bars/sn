@@ -33,9 +33,37 @@ func cmdTop(args []string) error {
 	// on a box with no provider. It is peeled off before the real parsers.
 	demo, args := stripDemoFlag(args)
 	showAll, args := stripAllFlag(args)
-	interval, copyOnQuit, plain, targetArgs, err := parseTopFlags(args)
+	var styleFlag string
+	styleSupplied := false
+	filteredArgs := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--style":
+			if i+1 >= len(args) {
+				return errors.New("--style needs a value, for example --style blend")
+			}
+			i++
+			styleSupplied = true
+			styleFlag = args[i]
+		case strings.HasPrefix(a, "--style="):
+			styleSupplied = true
+			styleFlag = strings.TrimPrefix(a, "--style=")
+		default:
+			filteredArgs = append(filteredArgs, a)
+		}
+	}
+	interval, copyOnQuit, plain, targetArgs, err := parseTopFlags(filteredArgs)
 	if err != nil {
 		return err
+	}
+	var styleID topStyleID
+	if styleSupplied {
+		var ok bool
+		styleID, ok = topStyleByName(styleFlag)
+		if !ok {
+			return fmt.Errorf("unknown style %q (try one of: %s)", styleFlag, strings.Join(topStyleNames(), ", "))
+		}
 	}
 	// Checked first: with no terminal there is nothing to draw on, and the
 	// question of which provider to show has no bearing on that.
@@ -118,6 +146,7 @@ func cmdTop(args []string) error {
 	}
 	m := newTopModel(providers, cur, interval, tui.ThemeFromEnv(os.Getenv), time.Now)
 	m.colorDepth = tui.DepthFromEnv(os.Getenv)
+
 	m.copyOnQuit, m.copyPlain = copyOnQuit, plain
 	m.enableLogo(plain, copyOnQuit)
 	if !demo && systemdDiscoveryCutShort {
@@ -133,15 +162,16 @@ func cmdTop(args []string) error {
 		src = newDemoTopSource(time.Now)
 		// Fill the demo heatmap at typical terminal sizes so the visualization
 		// shows how a large proxy pool uses the available panel space.
-		cells := make([]proxyCell, 4400)
-		for i := range cells {
-			cells[i] = proxyCell{index: i, state: uint8(i % 5), bucket: uint8(i % 8), clients: uint8(i % 4)}
-		}
-		m.applyProxyCells(m.gen, cells, nil)
+		m.applyProxyCells(m.gen, demoProxyCells(), nil)
 	} else {
 		// Wire the saved menu settings into a real run. The demo deliberately
 		// stays out of it — it is a sample, not the user's box.
 		applySavedTopSettings(m)
+	}
+	// The explicit --style choice comes after the saved settings so a saved
+	// style never overrides it; without the flag the saved style stays.
+	if styleSupplied {
+		m.viewStyle = styleID
 	}
 	if err := runTop(ctx, scr, m, src, topTick); err != nil {
 		return err
@@ -368,4 +398,24 @@ func parseTopFlags(args []string) (interval time.Duration, copyOnQuit, plain boo
 		interval = d
 	}
 	return interval, copyOnQuit, plain, rest, nil
+}
+
+// stripStyleFlag pulls --style <name> or --style=<name> out of args.
+func stripStyleFlag(args []string) (style string, rest []string, err error) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--style":
+			if i+1 >= len(args) {
+				return "", nil, errors.New("--style needs a value, for example --style blend")
+			}
+			i++
+			style = args[i]
+		case strings.HasPrefix(a, "--style="):
+			style = strings.TrimPrefix(a, "--style=")
+		default:
+			rest = append(rest, a)
+		}
+	}
+	return style, rest, nil
 }

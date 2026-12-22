@@ -1,6 +1,7 @@
 package urnettools
 
 import (
+	"fmt"
 	"math"
 	"sync"
 	"time"
@@ -13,8 +14,9 @@ import (
 // assert on it. It never discovers providers and never touches real state.
 
 const (
-	demoHistoryLen = 600
-	demoMiB        = 1 << 20
+	demoHistoryLen     = 600
+	demoMiB            = 1 << 20
+	demoProxyCellCount = 4400
 )
 
 // demoAnchor is the fixed instant demo uptime counts from, so uptime advances
@@ -297,6 +299,7 @@ func (d demoTopSource) Fetch(Provider) (*NodeSnapshot, error) {
 			Avg1mBps:               math.Round(sum1 / 60),
 			Avg5mBps:               math.Round(sum5 / 300),
 			HistoryIntervalSeconds: 1,
+			HistorySeq:             uint64(max(now.Unix(), 1)),
 			HistoryBps:             hist,
 		},
 		Clients: 150 + int(60*math.Sin(s/90)),
@@ -312,7 +315,7 @@ func (d demoTopSource) Fetch(Provider) (*NodeSnapshot, error) {
 				},
 			},
 		},
-		Proxies:  SnapshotProxies{Up: 58, Degraded: 2},
+		Proxies:  demoProxyCounts(demoProxyCells()),
 		Pressure: math.Round((0.21+0.1*math.Sin(s/120))*100) / 100,
 		Restart:  SnapshotRestart{Reason: "update", CleanShutdown: true},
 		Resources: SnapshotResources{
@@ -398,4 +401,119 @@ func (d demoTopSource) FetchExtender(Provider) ExtenderReading {
 		{Carrier: "udp-4053", RateInBps: 30000, RateOutBps: 12000, LiveConns: 2},
 		{Carrier: "udp-53", RateInBps: 8000, RateOutBps: 4000, LiveConns: 1},
 	}}
+}
+
+// demoProxyBase folds a pool index onto the 64-proxy demo pattern so the
+// large synthetic pool keeps the same state and verdict mix at every scale.
+func demoProxyBase(index int) int {
+	return (index-1)%64 + 1
+}
+
+// demoProxyCells returns the deterministic large synthetic pool used by
+// --demo: direct index 0 plus 4,399 proxies. It is shared by startup seeding
+// and the grid fetch so the pool never shrinks after the first fetch.
+func demoProxyCells() []proxyCell {
+	cells := make([]proxyCell, demoProxyCellCount)
+	cells[0] = proxyCell{index: 0, state: ProxyCellUp, bucket: 4, clients: 12}
+	for i := 1; i < len(cells); i++ {
+		base := demoProxyBase(i)
+		state := uint8(ProxyCellUp)
+		bucket := uint8((base*3 + 1) % 7)
+		clients := uint8(1 + base%6)
+		switch {
+		case base == 59 || base == 60:
+			state = ProxyCellDegraded
+			bucket = 1
+		case base == 61:
+			state = ProxyCellConnecting
+			bucket, clients = 0, 0
+		case base >= 62:
+			state = ProxyCellDead
+			bucket, clients = 0, 0
+		}
+		cells[i] = proxyCell{index: i, state: state, bucket: bucket, clients: clients}
+	}
+	return cells
+}
+
+// demoProxyCounts derives the snapshot proxy counters from the same pool the
+// grid and detail views show, including the direct connection at index 0 as
+// the provider health counters do.
+func demoProxyCounts(cells []proxyCell) SnapshotProxies {
+	var p SnapshotProxies
+	for _, c := range cells {
+		switch c.state {
+		case ProxyCellUp:
+			p.Up++
+		case ProxyCellDegraded:
+			p.Degraded++
+		case ProxyCellConnecting:
+			p.Connecting++
+		case ProxyCellDead:
+			p.Dead++
+		case ProxyCellParked:
+			p.Parked++
+		}
+	}
+	return p
+}
+
+// FetchProxyCells returns the deterministic large synthetic pool used by
+// --demo so a grid fetch never replaces the seeded pool with a small one.
+func (d demoTopSource) FetchProxyCells(Provider) ([]proxyCell, error) {
+	return demoProxyCells(), nil
+}
+
+// FetchProxyCellDetail returns synthetic per-proxy UDP and IPv6 verdicts for
+// every cell of the same demo pool, with clients matching the grid.
+func (d demoTopSource) FetchProxyCellDetail(Provider) (map[int]ProxyCellDetail, error) {
+	cells := demoProxyCells()
+	detail := make(map[int]ProxyCellDetail, len(cells))
+	for _, c := range cells {
+		if c.index == 0 {
+			detail[0] = ProxyCellDetail{Index: 0, State: ProxyCellUp, UDP: "direct", Clients: int64(c.clients)}
+			continue
+		}
+		base := demoProxyBase(c.index)
+		rec := ProxyCellDetail{
+			Index:      c.index,
+			Addr:       fmt.Sprintf("198.51.100.%d:%d", (c.index%250)+1, 10000+(c.index%1000)),
+			State:      c.state,
+			Clients:    int64(c.clients),
+			AgeSeconds: int64(3600 + c.index*120),
+		}
+		if base <= 60 {
+			switch {
+			case base <= 46:
+				rec.UDP = "ok"
+			case base <= 54:
+				rec.UDP = "no_relay"
+			case base <= 56:
+				rec.UDP = "mismatch"
+			case base <= 59:
+				rec.UDP = "unknown"
+			default:
+				rec.UDP = "unchecked"
+			}
+			switch {
+			case base <= 3:
+				rec.IPv6 = "yes"
+				rec.IPv6UDP = "yes"
+			case base == 4:
+				rec.IPv6 = "yes"
+				rec.IPv6UDP = "no"
+			case base <= 12:
+				rec.IPv6 = "yes"
+				rec.IPv6UDP = "unknown"
+			case base <= 20:
+				rec.IPv6 = "no"
+			case base <= 58:
+				rec.IPv6 = "unknown"
+			default:
+				// 59, 60: not probed (empty IPv6 field)
+			}
+		}
+		detail[c.index] = rec
+	}
+	return detail, nil
 }

@@ -36,6 +36,26 @@ type topFooterHint struct {
 // footerHints returns the clickable hints at the bottom of the screen, in
 // draw order.
 func (m *topModel) footerHints() []topFooterHint {
+	if m.isBlendStyle() && m.blendStyleAppliesToPage() {
+		hints := []topFooterHint{
+			{"footer:now", "N now"},
+			{"footer:extender", "X extender"},
+			{"footer:internals", "I internals"},
+			{"footer:events", "E events"},
+			{"footer:resources", "S resources"},
+			{"footer:style", "V style " + m.styleName()},
+		}
+		if pages, _ := m.pageStrip(m.pageArea()); len(pages) > 1 {
+			hints = append(hints, topFooterHint{"footer:pages", "[/] page"})
+		}
+		mouse := "mouse off"
+		if m.mouse {
+			mouse = "mouse on"
+		}
+		hints = append(hints, topFooterHint{"footer:mouse", "M " + mouse})
+		hints = append(hints, topFooterHint{"footer:menu", "m menu"}, topFooterHint{"footer:quit", "q quit"})
+		return hints
+	}
 	hints := []topFooterHint{{"footer:quit", "q quit"}}
 	if len(m.providers) > 1 {
 		hints = append(hints, topFooterHint{"footer:provider", "tab provider"})
@@ -70,6 +90,35 @@ func (m *topModel) footerHints() []topFooterHint {
 	return hints
 }
 
+// footerHintsForWidth picks the hint list that fits the footer row. The blend
+// page style's six panel and style hints otherwise crowd out navigation, mouse,
+// menu and quit at 80 columns, so a narrow row keeps only the essential hints
+// and the drawn row and hit rectangles come from this same selection.
+func (m *topModel) footerHintsForWidth(width int) []topFooterHint {
+	hints := m.footerHints()
+	if !m.isBlendStyle() || !m.blendStyleAppliesToPage() {
+		return hints
+	}
+	total := 0
+	for i, h := range hints {
+		if i > 0 {
+			total += 3
+		}
+		total += tui.StringWidth(h.label)
+	}
+	if total <= width-1 {
+		return hints
+	}
+	compact := make([]topFooterHint, 0, 4)
+	for _, h := range hints {
+		switch h.name {
+		case "footer:pages", "footer:mouse", "footer:menu", "footer:quit":
+			compact = append(compact, h)
+		}
+	}
+	return compact
+}
+
 // footerHintRects returns the rect of each footer hint in absolute terminal
 // cells. The hints start at column 1 with three spaces between them.
 func footerHintRects(f tui.Rect, hints []topFooterHint) []topRegion {
@@ -84,4 +133,15 @@ func footerHintRects(f tui.Rect, hints []topFooterHint) []topRegion {
 		x += w + 3
 	}
 	return out
+}
+
+// blendStyleAppliesToPage reports whether the active page is one of the pages
+// that the style selector controls (page 1 Overview, pages 4/5/6 Traffic,
+// Billable, Total). Pages 2, 3, 7, 8, 9, 0 are always unchanged.
+func (m *topModel) blendStyleAppliesToPage() bool {
+	switch m.selectedPage().id {
+	case "overview", "remote", "billable", "total":
+		return true
+	}
+	return false
 }

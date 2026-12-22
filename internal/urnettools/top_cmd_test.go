@@ -57,6 +57,18 @@ func TestCmdTopRejectsABadIntervalBeforeTheTerminalCheck(t *testing.T) {
 	}
 }
 
+// An explicitly empty --style value is rejected instead of falling back to
+// the saved or default style, while omitting the flag keeps the saved style.
+func TestCmdTopRejectsEmptyStyleFlag(t *testing.T) {
+	for _, args := range [][]string{{"--style="}, {"--style", ""}} {
+		stubTopCmd(t, false, nil, nil)
+		err := cmdTop(args)
+		if err == nil || !strings.Contains(err.Error(), `unknown style ""`) {
+			t.Fatalf("cmdTop(%v) = %v, want unknown style error", args, err)
+		}
+	}
+}
+
 // If the terminal cannot be opened (a dumb terminal, a broken TERM), the error
 // names the alternative rather than dumping a tcell error alone.
 func TestCmdTopReportsAScreenThatCannotOpen(t *testing.T) {
@@ -91,6 +103,20 @@ func TestCmdTopDemoSkipsDiscoveryAndNeedsNoProvider(t *testing.T) {
 	}
 	if *opened != 1 {
 		t.Fatalf("the screen should be opened once, got %d", *opened)
+	}
+}
+
+// The top command help must not promise the Resources popup key in split
+// style, where S starts a capability scan.
+func TestTopCobraHelpQualifiesBlendPopupKeys(t *testing.T) {
+	long := newTopCmd().Long
+	for _, want := range []string{
+		"in blend style N X I E S open the Now, Extender, Internals, Events and Resources popups",
+		"in split style N X I E open their popups and S starts a UDP and IPv6 capability scan",
+	} {
+		if !strings.Contains(long, want) {
+			t.Fatalf("top help missing %q:\n%s", want, long)
+		}
 	}
 }
 

@@ -118,3 +118,66 @@ func TestTopRemotePage(t *testing.T) {
 		}
 	}
 }
+
+// The blend Traffic page must keep the chart's waiting/disconnected message
+// when no transfer history is available instead of drawing zero bands.
+func TestTopBlendTrafficPageShowsEmptyState(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		conn   topConn
+		errMsg string
+		want   string
+	}{
+		{"waiting", topConnecting, "", "waiting for the provider"},
+		{"disconnected", topDisconnected, "connection refused", "no data: connection refused"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := &fakeClock{t: topBase}
+			m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+			m.viewStyle = topStyleBlend
+			m.conn = tc.conn
+			m.lastErr = tc.errMsg
+			m.page = pageByID("remote")
+			b := tui.New(120, 40)
+			renderFresh(m, b)
+			out := b.String()
+			if !strings.Contains(out, "Traffic") || !strings.Contains(out, tc.want) {
+				t.Fatalf("blend Traffic empty state missing %q:\n%s", tc.want, out)
+			}
+			if strings.Contains(out, "3 MINUTES") {
+				t.Fatalf("blend Traffic empty state drew zero-valued bands:\n%s", out)
+			}
+		})
+	}
+}
+
+// A snapshot with empty Rate.HistoryBps but nonempty per-direction histories
+// still has traffic for the blend page; the guard must not show the waiting
+// message and hide it.
+func TestTopBlendTrafficPageShowsDirectionsWithoutRateHistory(t *testing.T) {
+	clock := &fakeClock{t: topBase}
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+	m.viewStyle = topStyleBlend
+	snap := blendTestSnapshot(true)
+	snap.Rate.HistoryBps = nil
+	snap.Traffic.TotalHistoryBps = nil
+	m.apply(0, snap, nil)
+	if _, _, _, _, _, ok := m.remoteChartData(); ok {
+		t.Fatal("test setup: remoteChartData should reject the empty rate history")
+	}
+	m.selectPageID("remote")
+	b := tui.New(140, 40)
+	renderFresh(m, b)
+	out := b.String()
+	if strings.Contains(out, "waiting for the provider") {
+		t.Fatalf("blend Traffic hid direction histories behind the waiting message:\n%s", out)
+	}
+	for _, want := range []string{"3 MINUTES", "↑ TOTAL", "↓ TOTAL"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("blend Traffic missing %q for a directions-only snapshot:\n%s", want, out)
+		}
+	}
+	if !m.remotePageAvailable(m.pageArea()) {
+		t.Fatal("remote page was not offered in blend style with direction histories")
+	}
+}

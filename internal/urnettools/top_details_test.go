@@ -48,3 +48,40 @@ func TestTopMissingThreadCountIsNotZero(t *testing.T) {
 		t.Fatalf("missing threads shown: %s", b.String())
 	}
 }
+
+// At 80x20 the Now popup has room for the state reason or the optional peaks
+// block, never both when the reason wraps. The reason must stay visible, and
+// a tall terminal keeps every optional section.
+func TestNowPopupKeepsStateReasonAtConstrainedHeight(t *testing.T) {
+	clock := &fakeClock{t: topBase}
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+	snap, _ := topFlowingWithFamily(t)
+	snap.State = "degraded"
+	reason := "all proxies down: no route to host and no uplink available for the configured proxy list"
+	snap.StateReason = &reason
+	m.apply(0, snap, nil)
+	m.peaks.billable.live = snap.Rate.NowBps
+	m.peaks.total.live = snap.Traffic.TotalNowBps
+	m.handle(tcellui.Event{Kind: tcellui.EventRune, Rune: 'N'})
+
+	short := tui.New(80, 20)
+	m.render(short)
+	out := short.String()
+	for _, want := range []string{"no route to host", "configured proxy list"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("80x20 Now popup hid the state reason %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "peak/s") {
+		t.Fatalf("80x20 Now popup kept peaks that crowd out the reason:\n%s", out)
+	}
+
+	tall := tui.New(120, 40)
+	m.render(tall)
+	tallOut := tall.String()
+	for _, want := range []string{"family", "peak/s", "no route to host", "configured proxy list"} {
+		if !strings.Contains(tallOut, want) {
+			t.Fatalf("120x40 Now popup dropped optional section %q:\n%s", want, tallOut)
+		}
+	}
+}

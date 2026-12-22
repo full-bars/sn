@@ -72,6 +72,12 @@ type proxyUDPResult struct {
 	// CheckedAt is display-only metadata for the persisted direct result. It
 	// is never set by the check itself.
 	CheckedAt time.Time
+	// relayUnavailable is true only when the proxy refused UDP ASSOCIATE
+	// with a typed reply that holds for its settings (0x02, 0x07 or 0x08).
+	// A dial error, handshake error, local socket error, stale check or a
+	// relay that opened but answered no IPv4 STUN leaves it false, because
+	// it may pass later or still carry IPv6 UDP. In memory only.
+	relayUnavailable bool
 }
 
 // proxyUDPAllowsH3 is the H3 consequence of a verdict. ok is a relay that works
@@ -353,7 +359,11 @@ func checkProxyUDPWith(deps proxyUDPCheckDeps, ctx context.Context, settings *co
 	}
 	udpExit, err := udpExitViaProxy(deps, ctx, settings)
 	if err != nil {
-		return proxyUDPResult{Status: proxyUDPNoRelay, Err: err}
+		// Only a typed UDP ASSOCIATE refusal is a property of the proxy that
+		// also rules out IPv6 UDP. A dial error, handshake error, local socket
+		// error, cut-short check or a relay that opened and answered no IPv4
+		// STUN may pass later and must not skip Stage 3.
+		return proxyUDPResult{Status: proxyUDPNoRelay, relayUnavailable: isSocks5UDPAssociateRefused(err), Err: err}
 	}
 	tcpExit, err := tcpExitViaProxy(deps, ctx, settings)
 	if err != nil {

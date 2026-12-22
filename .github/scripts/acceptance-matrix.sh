@@ -537,8 +537,12 @@ wait_marker() {
     return 1
 }
 
-run_id_new()    { sed -n 's/.*\[new\] client_id: *\([0-9a-fA-F][0-9a-fA-F-]*\).*/\1/p' "$LOGDIR/$1.err" 2>/dev/null | head -n 1; }
-run_id_reuse()  { sed -n 's/.*\[reuse\] client_id: *\([0-9a-fA-F][0-9a-fA-F-]*\).*/\1/p' "$LOGDIR/$1.err" 2>/dev/null | head -n 1; }
+# Current providers print "client_id: <id> (new|reused)"; older ones printed
+# "[new] client_id: <id>" and "[reuse] client_id: <id>". Accept both.
+new_marker_re='(\[new\] client_id: [0-9a-fA-F-]+|client_id: [0-9a-fA-F-]+ \(new\))'
+reuse_marker_re='(\[reuse\] client_id: [0-9a-fA-F-]+|client_id: [0-9a-fA-F-]+ \(reused\))'
+run_id_new()    { grep -E "$new_marker_re" "$LOGDIR/$1.err" 2>/dev/null | sed -n 's/.*client_id: *\([0-9a-fA-F][0-9a-fA-F-]*\).*/\1/p' | head -n 1; }
+run_id_reuse()  { grep -E "$reuse_marker_re" "$LOGDIR/$1.err" 2>/dev/null | sed -n 's/.*client_id: *\([0-9a-fA-F][0-9a-fA-F-]*\).*/\1/p' | head -n 1; }
 run_id_renew()  { sed -n 's/.*renewed identity *\([0-9a-fA-F][0-9a-fA-F-]*\).*/\1/p' "$LOGDIR/$1.err" 2>/dev/null | head -n 1; }
 
 # identity_failure_kind <name>: classify a run that produced no identity
@@ -549,7 +553,7 @@ identity_failure_kind() {
     if [ -f "$STATE/.provider.jwt.rejected" ] ||
        grep -qE 'renewal rejected|sign-in rejected|sign in rejected|network_sign_in_rejected' "$_f" 2>/dev/null; then
         printf 'refused\n'
-    elif ! grep -qE '\[new\] client_id|\[reuse\] client_id|renewed identity' "$_f" 2>/dev/null &&
+    elif ! grep -qE "($new_marker_re|$reuse_marker_re|renewed identity)" "$_f" 2>/dev/null &&
          tail -n 60 "$_f" 2>/dev/null | grep -qE 'no such host|SERVFAIL|network is unreachable|i/o timeout|connection refused'; then
         printf 'network\n'
     else
@@ -589,7 +593,7 @@ say "hot-restart identity matrix (a)"
 # h1: a fresh state mints an identity.
 start_run h1
 MINT_SEEN=0
-if wait_marker h1 '\[new\] client_id: [0-9a-fA-F-]+' "$IDENTITY_TIMEOUT_S"; then
+if wait_marker h1 "$new_marker_re" "$IDENTITY_TIMEOUT_S"; then
     MINT_SEEN=1
 else
     # The live platform sometimes hands out no identity inside the window. Print what the run
@@ -600,7 +604,7 @@ else
     stop_current >/dev/null 2>&1 || true
     rm -f "$STORE"
     start_run h1
-    if wait_marker h1 '\[new\] client_id: [0-9a-fA-F-]+' "$IDENTITY_TIMEOUT_S"; then
+    if wait_marker h1 "$new_marker_re" "$IDENTITY_TIMEOUT_S"; then
         MINT_SEEN=1
         record "hr-fresh-mint: identity minted on attempt 2"
     fi
@@ -635,13 +639,13 @@ redacted_store_copy "$OUT_DIR/h1.client_jwts.redacted.json"
 if [ "$MINT_OK" = "1" ]; then
     TOK1="$(store_token_sha "$STORE")"
     start_run h2
-    if wait_marker h2 '\[reuse\] client_id: [0-9a-fA-F-]+' "$IDENTITY_TIMEOUT_S"; then
+    if wait_marker h2 "$reuse_marker_re" "$IDENTITY_TIMEOUT_S"; then
         ID2="$(run_id_reuse h2)"
         TOK2="$(store_token_sha "$STORE")"
         PROBLEM=""
         [ "$ID2" = "$ID1" ] || PROBLEM="reuse id $ID2 != minted id $ID1"
         [ "$TOK2" = "$TOK1" ] || PROBLEM="$PROBLEM; stored token changed (no re-mint expected)"
-        if grep -qE '\[new\] client_id' "$LOGDIR/h2.err" 2>/dev/null; then
+        if grep -qE "$new_marker_re" "$LOGDIR/h2.err" 2>/dev/null; then
             PROBLEM="$PROBLEM; [new] line present (a fresh mint happened despite reuse)"
         fi
         if [ -z "$PROBLEM" ]; then
@@ -669,11 +673,11 @@ fi
 # h3: URNETWORK_HOT_RESTART=0 mints a new identity.
 if [ "$MINT_OK" = "1" ]; then
     start_run h3 URNETWORK_HOT_RESTART=0
-    if wait_marker h3 '\[new\] client_id: [0-9a-fA-F-]+' "$IDENTITY_TIMEOUT_S"; then
+    if wait_marker h3 "$new_marker_re" "$IDENTITY_TIMEOUT_S"; then
         ID3="$(run_id_new h3)"
         PROBLEM=""
         [ "$ID3" != "$ID1" ] || PROBLEM="id $ID3 equals the reused identity (hot restart did not disable reuse)"
-        if grep -qE '\[reuse\] client_id' "$LOGDIR/h3.err" 2>/dev/null; then
+        if grep -qE "$reuse_marker_re" "$LOGDIR/h3.err" 2>/dev/null; then
             PROBLEM="$PROBLEM; [reuse] line present with URNETWORK_HOT_RESTART=0"
         fi
         if [ "$(store_id "$STORE")" != "$ID3" ]; then
@@ -700,7 +704,7 @@ fi
 # h4: back on the default, the h3 identity is reused again.
 if [ -n "$ID3" ]; then
     start_run h4
-    if wait_marker h4 '\[reuse\] client_id: [0-9a-fA-F-]+' "$IDENTITY_TIMEOUT_S"; then
+    if wait_marker h4 "$reuse_marker_re" "$IDENTITY_TIMEOUT_S"; then
         ID4="$(run_id_reuse h4)"
         if [ "$ID4" = "$ID3" ]; then
             pass "hr-default-reuse-again" "default run reused the HOT_RESTART=0 identity ($ID4)"
@@ -754,7 +758,7 @@ if [ -n "$ID3" ] && [ -f "$STORE" ] && command -v base64 >/dev/null 2>&1; then
             PROBLEM=""
             [ "$ID5" = "$ID3" ] || PROBLEM="renewal changed the id: $ID3 -> $ID5"
             [ "$TOK5" != "$TOK_CRAFTED" ] || PROBLEM="$PROBLEM; store still holds the crafted token (no renewed token persisted)"
-            if grep -qE '\[new\] client_id' "$LOGDIR/h5.err" 2>/dev/null; then
+            if grep -qE "$new_marker_re" "$LOGDIR/h5.err" 2>/dev/null; then
                 PROBLEM="$PROBLEM; a fresh mint happened instead of a renewal"
             fi
             if [ "$(store_id "$STORE")" != "$ID3" ]; then
@@ -791,7 +795,7 @@ SURFACE_RUN="surface"
 if [ "$MINT_OK" = "1" ]; then
     SURFACE_RUN="h6"
     start_run h6
-    if wait_marker h6 '\[reuse\] client_id: [0-9a-fA-F-]+' "$IDENTITY_TIMEOUT_S"; then
+    if wait_marker h6 "$reuse_marker_re" "$IDENTITY_TIMEOUT_S"; then
         ID6="$(run_id_reuse h6)"
         PROBLEM=""
         [ "$ID6" = "$ID3" ] || PROBLEM="reused $ID6, expected the renewed identity $ID3"

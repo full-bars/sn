@@ -1382,6 +1382,13 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			output.observe(providerStatusFailed, 0, false, err, 0, nil)
 			return err
 		}
+		// A Docker in-place execve successor completed its takeover
+		// at exec; stamp it now that this image bound the socket so
+		// the version reply can prove the handoff to update
+		// verification.
+		if os.Getenv(EnvHotSwapExec) == "1" {
+			markHotSwapTakeover()
+		}
 		// The window urnet-tools queues into: a set that finds no socket yet
 		// waits for the next restart unless the provider reads the queue again
 		// once it is listening (hotSwapControlSocketOwner.start does). Log the

@@ -312,6 +312,96 @@ func TestV6PinTakeOverMergesTheParent(t *testing.T) {
 	waitForPin(t, "the merged yes to turn the pin on", device.pinOn)
 }
 
+// An expired retained yes must turn the pin off at the verdict expiry even
+// while a bounded retry pushes the next probe later.
+func TestV6PinExpiresAtVerdictExpiryWhileRetryIsPending(t *testing.T) {
+	fixture := newPinFixture(t, testV6Path(t), v6No)
+	proxySettings := testProxy("198.51.100.17:1080")
+	checkedAt := fixture.clock.Now()
+	retryAt := checkedAt.Add(v6YesTTL + 4*time.Minute)
+	fixture.controller.ledger.RecordMeasured(proxySettings.Key(), v6Entry{
+		Verdict:      v6Yes,
+		CheckedAt:    checkedAt,
+		UDP:          "yes",
+		Interval:     2 * time.Hour,
+		RetryAt:      retryAt,
+		UnknownRetry: v6UnknownRetryMin,
+	})
+	fixture.clock.Advance(v6YesTTL - time.Minute)
+	device := &fakePinDevice{}
+	defer fixture.register(t, proxySettings, device)()
+	waitForPin(t, "the retained yes to turn the pin on", device.pinOn)
+
+	fixture.advance(time.Minute)
+	waitForPin(t, "the pin to turn off at the verdict expiry", func() bool { return !device.pinOn() })
+	if fixture.probe.count() != 0 {
+		t.Fatalf("probe ran %d times before the bounded retry was due", fixture.probe.count())
+	}
+	fixture.advance(4 * time.Minute)
+	waitForPin(t, "the bounded retry probe", func() bool { return fixture.probe.count() == 1 })
+}
+
+// A measured v6Yes entry whose interval reaches or exceeds v6YesTTL must still
+// schedule its next probe v6YesRefreshLead before expiry so the pin refreshes
+// while still live, while shorter measured intervals and non-yes verdicts keep
+// their own intervals.
+func TestV6PinMeasuredYesRefreshesBeforeExpiry(t *testing.T) {
+	cases := []struct {
+		name      string
+		verdict   v6Verdict
+		interval  time.Duration
+		wantDelay time.Duration
+	}{
+		{
+			name:      "yes at TTL refreshes early",
+			verdict:   v6Yes,
+			interval:  v6YesTTL,
+			wantDelay: v6YesTTL - v6YesRefreshLead,
+		},
+		{
+			name:      "yes above TTL refreshes early",
+			verdict:   v6Yes,
+			interval:  24 * time.Hour,
+			wantDelay: 24*time.Hour - v6YesRefreshLead,
+		},
+		{
+			name:      "yes shorter than refresh lead keeps interval",
+			verdict:   v6Yes,
+			interval:  time.Hour,
+			wantDelay: time.Hour,
+		},
+		{
+			name:      "no keeps measured interval",
+			verdict:   v6No,
+			interval:  24 * time.Hour,
+			wantDelay: 24 * time.Hour,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newPinFixture(t, testV6Path(t), tc.verdict)
+			proxySettings := testProxy("198.51.100.18:1080")
+			checkedAt := fixture.clock.Now()
+			fixture.controller.ledger.RecordMeasured(proxySettings.Key(), v6Entry{
+				Verdict:   tc.verdict,
+				CheckedAt: checkedAt,
+				Interval:  tc.interval,
+			})
+			slot := &v6PinSlot{key: proxySettings.Key()}
+			fixture.controller.mu.Lock()
+			fixture.controller.scheduleFromLedgerWithLock(slot)
+			fixture.controller.mu.Unlock()
+
+			wantNext := checkedAt.Add(tc.wantDelay)
+			if !slot.nextProbe.Equal(wantNext) {
+				t.Fatalf("nextProbe = %v, want %v (delay %v, want %v)",
+					slot.nextProbe, wantNext, slot.nextProbe.Sub(checkedAt), tc.wantDelay)
+			}
+		})
+	}
+}
+
 // TestRunRegistersV6PinController checks the wiring, as
 // TestRunSetsDisableFamilyTransports does for Step 1: a deleted call site
 // fails here, not on a box.

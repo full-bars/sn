@@ -53,3 +53,20 @@ func TestExtenderStatusProvidersAndExitCodes(t *testing.T) {
 		t.Fatalf("err=%v out=%s", err, out.String())
 	}
 }
+
+func TestExtenderSocketMarksWindowedServedUnavailable(t *testing.T) {
+	dir := shortSocketDir(t)
+	startAuditSocket(t, dir+"/provider.sock", func(controlRequest) string {
+		return `{"ok":true,"extender":{"known":true,"enabled":true,"listening":true,"carriers":[{"carrier":"udp-443","served":7}]}}`
+	})
+	r, err := queryExtenderFromSocket(Provider{StateDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Served.WindowsUnavailable || r.Served.ProcessServed != 7 || r.Served.Last24h != 0 || r.Served.Last7d != 0 {
+		t.Fatalf("served = %+v, want unavailable windows with lifetime 7", r.Served)
+	}
+	if got := extenderServedText(r.Served); got != "n/a 24h n/a 7d 7 process" {
+		t.Fatalf("served text = %q, want n/a windows", got)
+	}
+}

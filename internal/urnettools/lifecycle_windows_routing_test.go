@@ -40,7 +40,10 @@ func stubWindowsLifecycle(t *testing.T, state serviceOwnership, serviceErr error
 	up, wait, poll := providerServiceUpFn, providerUpWait, providerUpPoll
 	t.Cleanup(func() { providerServiceUpFn, providerUpWait, providerUpPoll = up, wait, poll })
 	providerServiceUpFn = func(providerServiceOwnership) providerUpState { return providerUpState{Up: true, ServiceRunning: true} }
-	providerUpWait, providerUpPoll = 50*time.Millisecond, time.Millisecond
+	// Generous wall-clock budget: the stub answers in milliseconds, so the
+	// success rows do not wait, while a scheduling stall on a loaded macOS
+	// runner cannot turn two stub checks into a spurious timeout.
+	providerUpWait, providerUpPoll = time.Second, time.Millisecond
 	return c
 }
 

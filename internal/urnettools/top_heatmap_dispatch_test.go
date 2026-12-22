@@ -126,9 +126,9 @@ func TestNonGlowGroupedPopupListsWorstFirstInIPv6Layer(t *testing.T) {
 	}
 
 	got := m.proxyCellAt(0, 0)
-	want := []int{3, 4, 1, 2}
+	want := []int{1, 4, 2, 3}
 	if !slices.Equal(got, want) {
-		t.Fatalf("IPv6 grouped popup order = %v, want worst state first with IPv6 class as tie-breaker %v", got, want)
+		t.Fatalf("IPv6 grouped popup order = %v, want IPv6 class first with health severity as tie-breaker %v", got, want)
 	}
 }
 
