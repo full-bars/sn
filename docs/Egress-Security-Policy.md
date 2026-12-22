@@ -1,7 +1,7 @@
 # Egress Security Policy
 
 The egress security (DPI) policy ships inside the **connect library** this
-provider links (`github.com/full-bars/connect`, at the commit pinned in `go.mod`). There
+provider links (`github.com/full-bars/connect`, pinned at `c5d4b435be5c` in `go.mod`). There
 is no forked copy in this repo. Layered checks run in order on egress (and the
 CFAA source check on ingress); the first layer that decides wins. Verdicts
 (`ip_security.go`): **allow**, **drop**, or **incident** (drop + reported).
@@ -38,7 +38,7 @@ at a non-public address is refused before a socket connects.
 
 **2. CFAA endpoint reputation (`ip_security_cfaa.go`)**: packed, sorted,
 non-overlapping blocklist of abused IP ranges, generated at build time from
-threat feeds (pinned build: 42,808 IPv4 + 617 IPv6 prefixes). Blocked
+threat feeds (pinned build: 45,253 IPv4 + 673 IPv6 prefixes). Blocked
 destinations are refused on the egress hot path and on ingress.
 
 **3. DMCA stateful inspection (`ip_security_dmca.go`)**: drops BitTorrent on

@@ -4,7 +4,7 @@ This page describes the automated checks and the release flow for the SN provide
 
 ## Workflows
 
-The repository ships 24 workflows in `.github/workflows/`.
+The repository ships 29 workflows in `.github/workflows/`.
 
 ### Push and pull request gates
 
@@ -12,7 +12,7 @@ The repository ships 24 workflows in `.github/workflows/`.
 |----------|--------------|--------------|
 | Build and Push Docker Image (`build.yml`) | main push, pull requests, version tags | Go unit tests with the race detector, go vet, gofmt check, pelican egg validation, shellcheck, the ClamAV verdict harness (`.github/scripts/test-clamav-scan.sh`, ten cases against a mock `clamscan`), then a multi-arch Docker build for amd64 and arm64. The builder stage asserts the machine type of `provider`, `urnet-tools` and `urnet-docker` for the target architecture (`docker/check-elf-arch.sh`) and fails the build on a mismatch. Images push to `ghcr.io/full-bars/sn` and `3cape/sn` on GitHub Container Registry and Docker Hub |
 | Dash/POSIX Compatibility (`dash-compat.yml`) | main push, pull requests | Validates the installers run under `dash`, not just bash |
-| Unix lifecycle verification (`unix-lifecycle.yml`) | main push, pull requests | start/stop/restart/status against a fake provider on systemd |
+| Unix lifecycle verification (`unix-lifecycle.yml`) | main push, pull requests | start/stop/restart/status against a fake provider on systemd (Linux) and launchd (`macos-15-intel`) |
 | Windows lifecycle verification (`windows-lifecycle.yml`) | main push, pull requests | Same lifecycle set against a fake provider under schtasks |
 | OpenBSD verification (`openbsd.yml`) | main push, pull requests | Cross-compiles the miner, `urnet-tools` and two test binaries on the runner, then runs them in a VM on OpenBSD 7.9 and 8.0. It installs the generated rc.d script, drives it through `rcctl`, checks process discovery in both directions and runs the tests tagged `openbsd` in `internal/urnettools` and the host memory tests in `internal/connectx`. `portable-core.yml` also builds and vets `openbsd/amd64` and `openbsd/arm64` |
 | Tool functional smoke (`tool-functional-smoke.yml`) | main push, pull requests | Builds the real binaries and mints a JWT with the gauntlet account |
@@ -40,6 +40,7 @@ When the goroutine bound fails, the log lists the stack groups that grew. The jo
 | CodeQL (`codeql.yml`) | weekly schedule | Security analysis |
 | Upstream monitor (`upstream_monitor.yml`) | schedule | Watches upstream commits and PRs for files shared with this fork |
 | Wiki sync (`wiki-sync.yml`) | docs push | Copies `docs/*.md` into the wiki |
+| macOS arm64 optional (`macos-arm-optional.yml`) | weekly schedule, manual | Non-gating native macOS arm64 tests and lifecycle checks (`continue-on-error`) |
 | Shakedown (`shakedown.yml`) | `v2026.*` tags, manual | Full pre-release shakedown on a clean runner |
 | Docker shakedown (`docker-shakedown.yml`) | `v2026.*` tags, manual | Deep Docker test matrix |
 | Docker PR build (`docker-pr-build.yml`) | pull requests touching `docker/` or the Dockerfile | Builds the image from the checkout and runs the credential-free checks, including a `linux/arm64` build of the builder stage so the architecture assertion runs on every image change |

@@ -14,6 +14,21 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 
 ---
 
+## Provider ports, cryptographic checks, runtime 601, pins, and installer preflight
+
+**Purpose**: Integrate the December provider ports (urtop blend style, linked maps, probe coverage, staged IPv6 UDP probing, HotSwap takeover proof), upstream SN cryptographic and runtime 601 fixes, updated connect/sdk/server pins, and installer temporary-space preflight with selective extraction.
+
+**Files changed**: `go.mod`, `go.sum`, `crv4/runtime_profile.go`, `crv4/runtime_transaction_version.go`, `crv4/tlock.go`, `crv4/runtime601_metadata_test.go`, `crv4/testdata/runtime601-metadata.scale.gz.base64`, `validator/production_runtime_successor601_test.go`, `protocol/binding.go`, `protocol/validator_*.go`, `demand/solana/tx.go`, `ss58/ss58.go`, `miner/sn_wallet.go`, `scripts/Provider_Install_*.sh`, `scripts/Provider_Install_Win32.ps1`, `.github/workflows/macos-arm-optional.yml`, `.github/workflows/portable-core.yml`, `.github/workflows/unix-lifecycle.yml`.
+
+**Behavior**:
+- **Finney runtime 601.** `crv4` admits Finney runtime 601 beside 509 and 600 at `SubnetInfoRuntimeApi` version 5 and transaction version 3, backed by the runtime 601 metadata fixture and validator successor test.
+- **Cryptographic validation and legacy wallet challenge.** `protocol` and `demand/solana` route Ed25519 verification through `protocol.VerifyEd25519` to reject small-order and non-canonical signer keys; `crv4.Decrypt` enforces a 48-byte round signature; `ss58` decode enforces canonical two-byte prefixes (lead bytes 64..127, prefix >= 64); legacy wallet set and challenge print attach the network JWT before requesting a connect-purpose challenge.
+- **Dependency pins.** Connect (and its SCTP fork) moves from `535704e37ba2` to `c5d4b435be5c`, sdk from `eb9a9b6d0088` to `fd937ed5360a`, and server from `8f1159f8444f` to `74414e8e9293`. All pins sit on the fork mains.
+- **Installer preflight and selective extraction.** The Linux, macOS, FreeBSD, OpenBSD, and Windows installers check temporary space for only the host binaries before stopping the service and extract only the host's files from the release archive.
+- **macOS CI.** Required macOS jobs in `portable-core.yml` and `unix-lifecycle.yml` run on `macos-15-intel`, with `macos-arm-optional.yml` providing non-gating arm64 coverage.
+
+---
+
 ## `provider` command on PATH on Linux, macOS, and Windows
 
 **Purpose**: Docs and release tarballs call the binary `provider`, while installer setups exposed only `urnetwork` on PATH.

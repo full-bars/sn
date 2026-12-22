@@ -13,7 +13,7 @@ nightly schedule. The per-PR quality gate remains `build.yml`.
 | `.github/workflows/distro-matrix.yml` | `v*` tags, `workflow_dispatch`, installer-path pull requests (four cells) | The matrix: the real installer, container smoke, systemd, Windows, macOS, FreeBSD, summary |
 | `.github/workflows/freebsd.yml` | `v*` tags, `workflow_dispatch` | Real FreeBSD kernel verification (restored, adapted to the miner/tools line) |
 | `.github/workflows/openrc-smoke.yml` | `v*` tags, `workflow_dispatch` | Alpine/OpenRC service smoke + cross-OS vet (restored) |
-| `.github/workflows/portable-core.yml` | `v*` tags, `workflow_dispatch` | Cross-OS build/vet matrix + native Windows/macOS tests (restored) |
+| `.github/workflows/portable-core.yml` | `v*` tags, `workflow_dispatch` | Cross-OS build/vet matrix + native Windows and Intel macOS (`macos-15-intel`) tests (restored); optional arm64 macOS runs in `macos-arm-optional.yml` |
 
 ## The matrix cells
 
