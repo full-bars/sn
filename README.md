@@ -8,7 +8,7 @@ Besides the subnet code it inherits from upstream, this fork ships a provider th
 
 - **Container image:** `ghcr.io/full-bars/sn:latest`, with a Docker Hub mirror at `3cape/sn:latest`, built from `Dockerfile` for linux/amd64 and linux/arm64. The image includes the subnet miner as `provider`, plus `urnet-tools` and `urnet-docker`. `:miner` is kept as an alias of the same packaging and entrypoint for one release. The image has no vnStat dashboard. The legacy `BUILD=stable|jwt` variable still works (mapped to `AUTH=userpass|authcode`, with a deprecation warning). See [Miner Image](docs/Miner-Image.md) and [Docker Deployment](docs/Docker-Deployment.md).
 - **Provider binaries:** `urnetwork-provider-<tag>-<os>-<arch>.tar.gz` on the [releases page](https://github.com/full-bars/sn/releases), for Linux, macOS, Windows, FreeBSD and OpenBSD on amd64 and arm64. The installer scripts in `scripts/` download these for you; the Linux, macOS, and Windows installers also put `provider` on PATH alongside `urnetwork` (leaving any existing real `provider` file untouched).
-- **`urnet-tools`:** the command line tool that starts, stops, checks and updates a provider on a host. Released as `urnet-tools-<os>-<arch>`. Its `top` (or `urtop`) dashboard has an Overview page with mirrored throughput graphs at a fixed time scale (`w` and `W` step through 10s, 1m, 5m and 15m, saved as `graph.window`) and a live/1m/5m rate peak block, a Lanes page that draws billable traffic as OUT and BACK lanes, a Gauges page with dials, lamps and a CPU split from the provider's `cpu_window` request, a Traffic page with the mirrored transfer chart (`r` folds it into page 1), Billable and Total pages split by upload and download, a Transports page that shows the share of the last minute each transport carried, an IPv4 / IPv6 page with combined and split charts (`s`), a Bytes page and a Host page; `]` and `[` switch pages, and the keys `1` to `9` and `0` go to a page by its place in the strip. On Linux it warns in a banner when a systemd user unit's lingering is off and offers the fix on `L`. `c` copies the screen to the clipboard, through a local tool, OSC 52 or a state-dir copy file. A short splash and an `A` About window draw the URnetwork logo, and `--no-logo`, `URNET_NO_LOGO=1` or `ui.logo = off` turns it off.
+- **`urnet-tools`:** the command line tool that starts, stops, checks and updates a provider on a host. Released as `urnet-tools-<os>-<arch>`. Its live dashboard, `urnet-tools top` (or `urtop` on Linux), has ten pages: throughput, transports, IPv4 and IPv6, billable and total traffic, and host load. The keys, the pages and the settings are in the [urnet-tools reference](docs/urnet-tools-go.md).
 - **`urnet-docker`:** the same kind of tool for providers that run in Docker containers. It runs on the Docker host. Released as `urnet-docker-<os>-<arch>` for Linux, macOS and Windows.
 - **Monitoring bundle:** `urnetwork-monitoring-<tag>.tar.gz` on each release, with Prometheus and Grafana for watching a fleet. See [Monitoring](docs/Monitoring.md).
 
@@ -52,6 +52,8 @@ Windows Defender sometimes flags the Windows one-liner and the unsigned binaries
 <details>
 <summary>FreeBSD (rc.d)</summary>
 
+Install `sudo` and `jq` (or `python3`) first: `pkg install -y sudo jq`. The base system has neither, and the installer refuses to install a binary that it cannot verify.
+
 ```sh
 fetch -qo urnet-install.sh https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/scripts/Provider_Install_FreeBSD.sh && \
   sudo sh urnet-install.sh install
@@ -78,20 +80,25 @@ The installer installs the provider and an `rc.d` service managed by `rcctl`. Se
 
 </details>
 
-After installing, authenticate and load a proxy list:
+After installing, open a new terminal. Get an auth code from the [web app](https://ur.io/app) or the URnetwork mobile app. Then log in and start:
 
 ```sh
-urnetwork auth
-urnet-tools proxy add ~/proxies.txt
-urnet-tools proxy refresh
-urnet-tools proxy scan
+urnetwork auth                        # paste your auth code
+urnet-tools proxy add ~/proxies.txt   # optional: skip this if you have no proxies
+urnet-tools start                     # macOS and BSD: urnet-tools restart
 urnet-tools status
 ```
+
+- A new Linux (systemd) install does not start the provider by itself, so run `urnet-tools start` once. The macOS, FreeBSD and OpenBSD installers do start it, so run `urnet-tools restart` there to load the new login.
+- The Linux installer also sets up a weekly automatic update. `urnet-tools auto-update off` turns it off.
+- `proxy add` also works while the provider runs. The provider loads the new proxies within seconds. After you edit the list by hand, run `urnet-tools proxy refresh`. It refuses in the first 8 hours after a start unless you pass `--force`.
+- `urnet-tools proxy scan` checks again which proxies carry UDP and IPv6.
+- The provider only dials out, so it also works behind a home router or on a mobile (CGNAT) connection. Only the optional extender role needs inbound ports.
 
 <details>
 <summary>Docker image and urnet-docker</summary>
 
-There is one image, `ghcr.io/full-bars/sn:latest`. Name the container with `urnet` in it so `urnet-docker` can find it. Get an auth code from [ur.io](https://ur.io), then run:
+There is one image, `ghcr.io/full-bars/sn:latest`. `urnet-docker` finds a container by its image, so you can use any container name. If you build the image yourself, add its repository to `URNET_DOCKER_IMAGE_REPOS`. Get an auth code from the [web app](https://ur.io/app), then run:
 
 ```bash
 docker run -d \
@@ -135,13 +142,21 @@ On supported hosts, `urnet-tools extender setup` previews the proposed changes a
 <details>
 <summary>Uninstall commands by platform</summary>
 
+Linux:
+
 ```sh
 curl -fSsL https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/scripts/Provider_Uninstall_Linux.sh | sh
 ```
 
+Windows (PowerShell):
+
 ```powershell
 irm https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/scripts/Provider_Uninstall_Win32.ps1 | iex
 ```
+
+Docker: `docker rm -f <container>`. The volume keeps the identity until you delete it.
+
+macOS, FreeBSD and OpenBSD have no uninstall script. Follow the steps in [Installation](docs/Installation.md), [FreeBSD](docs/FreeBSD.md#uninstall) or [OpenBSD](docs/OpenBSD.md#uninstall).
 
 </details>
 
@@ -179,18 +194,18 @@ Provider, miner and tooling:
 | `cli/` | Command line programs: `miner`, `validator`, `snclaim`, `payoutroster`, `commitment-oracle`, `trail-probe`. |
 | `miner/` | The subnet miner library. |
 | `Dockerfile`, `docker/` | The container image and its start scripts. |
-| `scripts/` | Installers and uninstallers for each platform, plus build, release and test scripts. |
+| `scripts/` | Installers and uninstallers for each platform, plus build, release and test scripts. `scripts/ci/fake-release-server/` serves release files to the installer tests. |
 | `deploy/` | The systemd unit for the provider, and mainnet and testnet deployment files. |
 | `monitoring/` | Prometheus and Grafana bundle. |
 | `pelican/` | Egg file for the Pelican panel. |
 | `releases/` | Release notes, one file per release. |
-| `fake-release-server/` | A fake release server for testing the installers. |
 | `docs/` | The documentation pages listed above, plus design notes and specs. |
 
 Subnet code:
 
 | Path | What it is |
 |---|---|
+| `amendment/`, `ctf/`, `demand/` | Signed settlement amendments, capture-the-flag scoring and the operator's demand deposits. |
 | `evm/` | Solidity contracts (coordinator, settlement vault, reserve sink) and their tests. |
 | `stabi/` | Go bindings for the contracts. |
 | `validator/` | The validator and its scoring. |

@@ -1,37 +1,38 @@
 # BringYour Provider Binary
 
-This package implements a provider binary.
+This package is the miner library. The `provider` program that uses it is in `cli/miner/`. To install a miner, use the [main README](../README.md).
 
 Production claim daemon and swarm recovery require exclusive retained
 [claim queue ownership](CLAIM-QUEUE-OWNERSHIP.md).
 
 ```
 Usage:
-    provider provide [--port=<port>] --user_auth=<user_auth> [--password=<password>]
+    provider auth ([<auth_code>] | --user_auth=<user_auth> [--password=<password>])
+    provider provide [--port=<port>]
         [--api_url=<api_url>]
         [--connect_url=<connect_url>]
 ```
 
-It is set up to be build with `warpctl build` and push to the community build.
+`provider help all` prints every command and flag.
 
 ## Build and Run Locally
 
-To build and run locally:
+From the repository root:
 
 ```
-go build
-./provider
+go build -o provider ./cli/miner
+./provider setup
 ```
 
 ## Community Build
 
 BringYour hosts a build on DockerHub ([bringyour/community-provider](https://hub.docker.com/repository/docker/bringyour/community-provider/general)). You can set up Warp to follow this image so that when an image is pushed to block `g4`, your hosts will update to the new image and run the new code. Using the community build with Warp is completely optional, but it can be an easy way to keep your provider up to date with the latest. BringYour tests the builds on blocks `beta`, `g1`, `g2`, and `g3`. Of course you can follow those blocks also if you want to run more cutting edge code.
 
-See [community-provider-warp-example/anyhost](community-provider-warp-example/anyhost) for example Warp systemd units. You will need to build and install `warpctl` on the target host.
+The community build is the stock provider. It does not contain the changes in this repository. You will need to build and install `warpctl` on the target host.
 
 ## Pre-built binaries
 
-Currently we do not sign the provider binaries on the [releases page](https://github.com/urnetwork/build/releases). You will need to add a signing exemption for various platforms, to allow the binary to be run.
+The provider binaries on the [releases page](https://github.com/full-bars/sn/releases) are not signed. You will need to add a signing exemption for various platforms, to allow the binary to be run.
 
 **macOS**
 
@@ -85,8 +86,7 @@ provider provide --all-operators --auto-register --hotkey_seed_file=<path>
 
 The seed file holds the hotkey's 32-byte sr25519 seed, raw or as 64 hex
 characters, in a private file that the miner never creates. In auto mode every
-provider may register its new provider client: `--allow-client-registration`
-is implied.
+provider registers its new provider client by itself.
 
 Or authenticate operators yourself, with an auth code, a user and password, or
 the hotkey:
@@ -96,12 +96,12 @@ provider operators                                    # the list, and which oper
 provider auth --operator=<domain> <auth_code>
 provider auth --operator=<domain> --user_auth=<user_auth>
 provider auth --operator=<domain> --hotkey_seed_file=<path>
-provider provide --all-operators --allow-client-registration
+provider provide --all-operators
 ```
 
 An operator authenticated with `provider auth --operator` has no provider
-client yet, so its first run needs `--allow-client-registration`. Later runs
-don't. An operator without a jwt gets no provider: the miner logs
+client yet. Its first run registers one, with no flag. The old
+`--allow-client-registration` flag is still accepted. An operator without a jwt gets no provider: the miner logs
 `operator <domain> is awaiting auth: provider auth --operator=<domain>` and
 checks again every five minutes.
 
