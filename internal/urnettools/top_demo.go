@@ -313,7 +313,7 @@ func (d demoTopSource) Fetch(Provider) (*NodeSnapshot, error) {
 				},
 			},
 		},
-		Proxies:  SnapshotProxies{Up: 58, Degraded: 2, Connecting: 1, Dead: 3},
+		Proxies:  SnapshotProxies{Up: 59, Degraded: 2, Connecting: 1, Dead: 3},
 		Pressure: math.Round((0.21+0.1*math.Sin(s/120))*100) / 100,
 		Restart:  SnapshotRestart{Reason: "update", CleanShutdown: true},
 		Resources: SnapshotResources{
