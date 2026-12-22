@@ -711,6 +711,9 @@ do_install() {
     prepare_release "openbsd/$goarch" 1 "$tarball_url" ""
 
     provider_src="$tmpdir/openbsd/$goarch/provider"
+    if [ ! -f "$provider_src" ] && [ -f "$tmpdir/provider" ]; then
+        provider_src="$tmpdir/provider"
+    fi
     if [ ! -f "$provider_src" ]; then
         pr_err "OpenBSD/%s binary not found in release tarball" "$goarch"
         rm -rf "$tmpdir"

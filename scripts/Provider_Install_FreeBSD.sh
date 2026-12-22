@@ -812,6 +812,9 @@ do_install() {
     prepare_release "freebsd/$goarch" 1 "$tarball_url" ""
 
     provider_src="$tmpdir/freebsd/$goarch/provider"
+    if [ ! -f "$provider_src" ] && [ -f "$tmpdir/provider" ]; then
+        provider_src="$tmpdir/provider"
+    fi
     if [ ! -f "$provider_src" ]; then
         pr_err "FreeBSD/%s binary not found in release tarball" "$goarch"
         rm -rf "$tmpdir"

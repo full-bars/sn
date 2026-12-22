@@ -1335,12 +1335,6 @@ func verifyRestartLoopWithProof(p Provider, cfg updateConfig, hotSwapTriggered b
 		// the installed binary underneath a possible successor. This also covers
 		// a failed pre-trigger snapshot where no parent instance anchor exists.
 		// Report not confirmed, leave the installed binary alone, and point at
-		// urnet-tools status.		// A proof-capable provider can complete the handoff at any point between
-		// the last proof poll and this rollback decision (a durable same-PID
-		// execve or a baton handoff whose parent is draining), so never replace
-		// the installed binary underneath a possible successor. This also covers
-		// a failed pre-trigger snapshot where no parent instance anchor exists.
-		// Report not confirmed, leave the installed binary alone, and point at
 		// urnet-tools status.
 		if proofSnapshotFailed || proofCapable {
 			return fmt.Errorf("update %s: HotSwap takeover is not confirmed: %s; the installed binary was not rolled back because the takeover could not be confirmed over the control socket. Check `urnet-tools status` and the provider logs to see whether the handoff landed", providerLabel(p), observation)
