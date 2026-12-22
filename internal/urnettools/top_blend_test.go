@@ -917,11 +917,11 @@ func TestCmdTopStyleFlagWinsOverSavedSettings(t *testing.T) {
 			t.Setenv("APPDATA", filepath.Join(dir, ".config"))
 			t.Setenv("LOCALAPPDATA", filepath.Join(dir, ".config"))
 			t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
-			confDir := filepath.Join(dir, ".config", "urnet-tools")
-			if err := os.MkdirAll(confDir, 0o755); err != nil {
+			confPath := topSettingsPath()
+			if err := os.MkdirAll(filepath.Dir(confPath), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(confDir, "top.conf"), []byte("style = "+tc.saved+"\n"), 0o644); err != nil {
+			if err := os.WriteFile(confPath, []byte("style = "+tc.saved+"\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			topSourceFn = func() topSource {
