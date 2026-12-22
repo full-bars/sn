@@ -660,8 +660,14 @@ prepare_release() {
 }
 # End release preflight
 
+install_cleanup() {
+    if [ -n "${tmpdir:-}" ]; then
+        rm -rf "$tmpdir"
+    fi
+}
+
 do_install() {
-    # Every exit from here on removes a staged file that priv created, so the
+    # Every exit from here on removes $tmpdir if it was created, so the
     # cleanup runs on all of them. The signal traps exit normally (130 = SIGINT,
     # 143 = SIGTERM, 129 = SIGHUP) so the EXIT trap runs and the status still
     # says the install was interrupted rather than reporting success.
