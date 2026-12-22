@@ -1489,33 +1489,43 @@ t_version() {
 if ! curl -fsS "$T_RELEASE_API" >/dev/null 2>&1; then
   echo "KNOWN-GAP: T: baseline release $OLD_STABLE_VERSION is unavailable or cannot be checked" | tee -a "$REPORT"
 else
-run_check "T: install known-older stable $OLD_STABLE_VERSION" timeout 300 urnet-tools update --tag "$OLD_STABLE_VERSION" -f 2>&1
-BIN_VER_OLD=$(t_version)
-echo "  binary after install of known-older stable: $BIN_VER_OLD" | tee -a "$REPORT"
-if [ "$BIN_VER_OLD" = "$OLD_STABLE_VERSION" ]; then
-  ok "T: installed $OLD_STABLE_VERSION as the older-stable baseline"
+T_BASELINE_OK=0
+if run_check "T: install known-older stable $OLD_STABLE_VERSION" timeout 300 urnet-tools update --tag "$OLD_STABLE_VERSION" -f 2>&1; then
+  BIN_VER_OLD=$(t_version)
+  echo "  binary after install of known-older stable: $BIN_VER_OLD" | tee -a "$REPORT"
+  if [ "$BIN_VER_OLD" = "$OLD_STABLE_VERSION" ]; then
+    ok "T: installed $OLD_STABLE_VERSION as the older-stable baseline"
+    T_BASELINE_OK=1
+  else
+    t1bad "T: baseline version is $BIN_VER_OLD, expected $OLD_STABLE_VERSION"
+  fi
 else
-  t1bad "T: baseline version is $BIN_VER_OLD, expected $OLD_STABLE_VERSION"
+  BIN_VER_OLD=$(t_version)
+  echo "  binary after install of known-older stable: $BIN_VER_OLD" | tee -a "$REPORT"
 fi
 
-# GUARD: this bare update must never run FROM a pre-release, since
-# /releases/latest excludes pre-releases and would DOWNGRADE. It runs from
-# OLD_STABLE_VERSION (a real published stable), never from
-# EXPECTED_VERSION -- assert that construction rather than trust it
-# silently.
-if echo "$OLD_STABLE_VERSION" | grep -qE -- "-rc|-alpha|-beta"; then
-  bad "T: OLD_STABLE_VERSION ($OLD_STABLE_VERSION) is a pre-release -- the bare-update downgrade guard would be violated"
-else
-  ok "T: bare update runs from a real stable, not a pre-release (downgrade guard satisfied by construction)"
-fi
+if [ "$T_BASELINE_OK" -eq 1 ]; then
+  # GUARD: this bare update must never run FROM a pre-release, since
+  # /releases/latest excludes pre-releases and would DOWNGRADE. It runs from
+  # OLD_STABLE_VERSION (a real published stable), never from
+  # EXPECTED_VERSION -- assert that construction rather than trust it
+  # silently.
+  if echo "$OLD_STABLE_VERSION" | grep -qE -- "-rc|-alpha|-beta"; then
+    bad "T: OLD_STABLE_VERSION ($OLD_STABLE_VERSION) is a pre-release -- the bare-update downgrade guard would be violated"
+  else
+    ok "T: bare update runs from a real stable, not a pre-release (downgrade guard satisfied by construction)"
+  fi
 
-run_check "T: bare update (fetchLatestRelease leg)" timeout 300 urnet-tools update -f 2>&1
-BIN_VER_LATEST=$(t_version)
-echo "  binary after bare update: $BIN_VER_LATEST" | tee -a "$REPORT"
-if [ -n "$BIN_VER_LATEST" ] && [ "$BIN_VER_LATEST" != "$OLD_STABLE_VERSION" ]; then
-  ok "T: bare update resolved /releases/latest and moved forward ($OLD_STABLE_VERSION -> $BIN_VER_LATEST)"
+  run_check "T: bare update (fetchLatestRelease leg)" timeout 300 urnet-tools update -f 2>&1
+  BIN_VER_LATEST=$(t_version)
+  echo "  binary after bare update: $BIN_VER_LATEST" | tee -a "$REPORT"
+  if [ -n "$BIN_VER_LATEST" ] && [ "$BIN_VER_LATEST" != "$OLD_STABLE_VERSION" ]; then
+    ok "T: bare update resolved /releases/latest and moved forward ($OLD_STABLE_VERSION -> $BIN_VER_LATEST)"
+  else
+    bad "T: bare update did not advance the version (still $BIN_VER_LATEST)"
+  fi
 else
-  bad "T: bare update did not advance the version (still $BIN_VER_LATEST)"
+  skip "T: bare update skipped because baseline $OLD_STABLE_VERSION was not installed exactly"
 fi
 
 # --- Old-tool coverage (kept as a separate, non-gating assertion) ----------
@@ -1527,15 +1537,15 @@ fi
 # running ... within 120s"). Keep the leg visible and classify its outcome
 # instead of failing on it, then refresh the tool below so the GATED re-pin
 # runs with the tool users actually get (the gap is fixed in current tools).
-T_OLD_TOOL_VER=$(urnet-tools version 2>&1 || true)
+T_OLD_TOOL_VER=$(urnet-tools -v 2>&1 || true)
 echo "  tool version before re-pin refresh: $T_OLD_TOOL_VER" | tee -a "$REPORT"
 # When the latest published stable is the release under test, the tool the bare
 # update installed IS this release's tool. The leg then repeats the gated
 # re-pin below under the same tool and no longer covers an old tool, so it is
 # skipped. (It failed on earlier releases for that reason: a same-version re-pin could
 # not confirm the handoff within its window while the gated one passed.)
-if echo "$T_OLD_TOOL_VER" | grep -qF "$EXPECTED_BASE"; then
-  skip "T: (old-tool coverage) the pre-refresh tool is already $EXPECTED_BASE, so this leg would repeat the gated re-pin below"
+if [ "$T_OLD_TOOL_VER" = "$EXPECTED_VERSION" ]; then
+  skip "T: (old-tool coverage) the pre-refresh tool is already $EXPECTED_VERSION, so this leg would repeat the gated re-pin below"
 else
   T_OLD_RPIN_OUT=$(timeout 300 urnet-tools update --tag "$EXPECTED_VERSION" -f 2>&1); T_OLD_RPIN_RC=$?
   # Always keep the tail of the output so a failure can be read from the report.
@@ -1557,8 +1567,8 @@ fi
 T_TOOL_DST=/home/urnet/.local/share/urnetwork-provider/bin/urnet-tools
 if curl -fsSL "https://github.com/full-bars/sn/releases/download/${EXPECTED_VERSION}/urnet-tools-linux-amd64" -o /tmp/urnet-tools-t \
    && install -o urnet -g urnet -m 0755 /tmp/urnet-tools-t "$T_TOOL_DST"; then
-  T_TOOL_VER=$(urnet-tools version 2>&1 || true)
-  if echo "$T_TOOL_VER" | grep -qF "$EXPECTED_BASE"; then
+  T_TOOL_VER=$(urnet-tools -v 2>&1 || true)
+  if [ "$T_TOOL_VER" = "$EXPECTED_VERSION" ]; then
     ok "T: placed $EXPECTED_VERSION's urnet-tools ahead of the re-pin ($T_TOOL_VER)"
   else
     bad "T: placed $EXPECTED_VERSION's urnet-tools but 'urnet-tools version' reports '$T_TOOL_VER' (want $EXPECTED_BASE) -- PATH may not resolve to $T_TOOL_DST"
