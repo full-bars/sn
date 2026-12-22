@@ -98,7 +98,7 @@ urnet-tools status
 <details>
 <summary>Docker image and urnet-docker</summary>
 
-There is one image, `ghcr.io/full-bars/sn:latest`. Name the container with `urnet` in it so `urnet-docker` can find it. Get an auth code from [ur.io](https://ur.io), then run:
+There is one image, `ghcr.io/full-bars/sn:latest`. Get an auth code from [ur.io](https://ur.io), then run:
 
 ```bash
 docker run -d \
