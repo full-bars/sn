@@ -264,7 +264,13 @@ func (self *v6PinController) scheduleFromLedgerWithLock(slot *v6PinSlot) {
 	}
 	if entry.Interval > 0 {
 		slot.unknownRetry = 0
-		if due := entry.CheckedAt.Add(entry.Interval); due.After(now) {
+		delay := entry.Interval
+		if entry.Verdict == v6Yes {
+			if refresh := entry.ttl() - v6YesRefreshLead; refresh > 0 && refresh < delay {
+				delay = refresh
+			}
+		}
+		if due := entry.CheckedAt.Add(delay); due.After(now) {
 			slot.nextProbe = due
 		}
 		return

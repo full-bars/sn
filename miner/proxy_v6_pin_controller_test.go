@@ -341,6 +341,67 @@ func TestV6PinExpiresAtVerdictExpiryWhileRetryIsPending(t *testing.T) {
 	waitForPin(t, "the bounded retry probe", func() bool { return fixture.probe.count() == 1 })
 }
 
+// A measured v6Yes entry whose interval reaches or exceeds v6YesTTL must still
+// schedule its next probe v6YesRefreshLead before expiry so the pin refreshes
+// while still live, while shorter measured intervals and non-yes verdicts keep
+// their own intervals.
+func TestV6PinMeasuredYesRefreshesBeforeExpiry(t *testing.T) {
+	cases := []struct {
+		name      string
+		verdict   v6Verdict
+		interval  time.Duration
+		wantDelay time.Duration
+	}{
+		{
+			name:      "yes at TTL refreshes early",
+			verdict:   v6Yes,
+			interval:  v6YesTTL,
+			wantDelay: v6YesTTL - v6YesRefreshLead,
+		},
+		{
+			name:      "yes above TTL refreshes early",
+			verdict:   v6Yes,
+			interval:  24 * time.Hour,
+			wantDelay: 24*time.Hour - v6YesRefreshLead,
+		},
+		{
+			name:      "yes shorter than refresh lead keeps interval",
+			verdict:   v6Yes,
+			interval:  time.Hour,
+			wantDelay: time.Hour,
+		},
+		{
+			name:      "no keeps measured interval",
+			verdict:   v6No,
+			interval:  24 * time.Hour,
+			wantDelay: 24 * time.Hour,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newPinFixture(t, testV6Path(t), tc.verdict)
+			proxySettings := testProxy("198.51.100.18:1080")
+			checkedAt := fixture.clock.Now()
+			fixture.controller.ledger.RecordMeasured(proxySettings.Key(), v6Entry{
+				Verdict:   tc.verdict,
+				CheckedAt: checkedAt,
+				Interval:  tc.interval,
+			})
+			slot := &v6PinSlot{key: proxySettings.Key()}
+			fixture.controller.mu.Lock()
+			fixture.controller.scheduleFromLedgerWithLock(slot)
+			fixture.controller.mu.Unlock()
+
+			wantNext := checkedAt.Add(tc.wantDelay)
+			if !slot.nextProbe.Equal(wantNext) {
+				t.Fatalf("nextProbe = %v, want %v (delay %v, want %v)",
+					slot.nextProbe, wantNext, slot.nextProbe.Sub(checkedAt), tc.wantDelay)
+			}
+		})
+	}
+}
+
 // TestRunRegistersV6PinController checks the wiring, as
 // TestRunSetsDisableFamilyTransports does for Step 1: a deleted call site
 // fails here, not on a box.
