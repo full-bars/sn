@@ -62,7 +62,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 - **Installers check temporary space and extract only host binaries.** The Linux, macOS, FreeBSD, OpenBSD, and Windows installers verify available temporary disk space for the selected host binaries while the archive is on disk, fail before stopping a running service when space is short, and extract only the host's files instead of unpacking every platform.
 
-- **HotSwap takeover proof verification in `urnet-tools`.** `urnet-tools` confirms HotSwap takeover from the control socket reply (takeover flag and changed instance) before reporting success or rolling back, handles legacy target downgrades cleanly, and restarts when the control socket does not answer.
+- **HotSwap takeover proof verification in `urnet-tools`.** For providers that report takeover-proof fields on the control socket reply, `urnet-tools` confirms HotSwap takeover (takeover flag and changed instance) before reporting success or rolling back. Legacy providers without proof fields keep the existing verification and rollback path, including clean legacy target downgrades, and `urnet-tools` restarts when the control socket does not answer.
 
 - **Small-order Ed25519 signer keys are refused in `protocol` and `demand/solana`.** Binding and revocation client checks, validator class, upload, and evidence headers, activation VPK checks, and Solana `SignedBy` now verify through `protocol.VerifyEd25519` so small-order and non-canonical keys never verify.
 
