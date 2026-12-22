@@ -1649,7 +1649,7 @@ jobs:
           check() {
             # check <cell> <result> <notes> <conditional?>
             if [ "$2" = "failure" ] || [ "$2" = "cancelled" ]; then
-              if [ "$4" = "conditional" ]; then row "$1" "$2" "$3 [conditional cell: recorded, not gating]"
+              if [ "${4:-}" = "conditional" ]; then row "$1" "$2" "$3 [conditional cell: recorded, not gating]"
               else row "$1" "$2" "$3"; fail=1; fi
             elif [ "$2" = "skipped" ]; then
               row "$1" "$2" "$3 [skipped: a failed dependency upstream?]"

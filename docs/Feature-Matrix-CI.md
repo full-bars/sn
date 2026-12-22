@@ -59,7 +59,8 @@ release blocker in them is not masked by proxy churn.
 | `logging-events` | at default verbosity, `events.log` records `STARTUP: version=…`, and a clean SIGTERM records `SIGNAL: context cancelled` + `PROVIDER EXIT: normal shutdown` |
 | `ramlog-routing` | `URNETWORK_RAMLOGS=1` and `URNETWORK_PROFILE=lowmem` each redirect the long-running provide's stdio to `/dev/shm/urnetwork.log` with the `[ramlogs] Active at …` banner |
 | `key-ramlogs` | `set ramlogs on` reports the restart-required semantics and, on the NEXT start, the persisted key beats an explicit `URNETWORK_RAMLOGS=0`: the banner appears and the important buffer (`important.log`) exists |
-| `identity-gate-fresh` | a bare `provide` on a fresh state dir exits nonzero without creating `.provider.key` or calling the registration endpoint; the harness waits for process exit and counts calls at a local fixture |
+| `identity-gate-signed-in` | a bare `provide` on a fresh state dir with a signed-in `jwt` creates `.provider.key` and makes exactly one registration call; the fixture rejects it, so the process exits nonzero without timing out; skipped when no disposable JWT is available |
+| `identity-gate-fresh` | a bare `provide` on a fresh state dir with no sign-in exits nonzero without creating `.provider.key` or calling the registration endpoint and prints the sign-in guidance (`This device isn't signed in yet` / `provider setup`); the harness waits for process exit and counts calls at a local fixture |
 | `identity-gate-adopt` | `--adopt-legacy-provider-key` against a fresh dir must not allocate (refresh only, no new client) |
 | `identity-gate-adopt-no-side-effects` | the refused adopt start leaves no `.provider.key`, `.provider.jwt` or `.client_jwts.json` and logs no registration call (the harness cannot see the wire; this is artifact and log evidence) |
 | `control-key-live-runtime` | after `set gogc 250` the runtime's own `urnet_gc_gogc` reads 250, and not 250 after the clear |
