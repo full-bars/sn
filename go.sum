@@ -136,6 +136,8 @@ github.com/full-bars/sdk v0.0.0-20261218044302-eb9a9b6d0088 h1:bAl9YWvK2v1hnQvwV
 github.com/full-bars/sdk v0.0.0-20261218044302-eb9a9b6d0088/go.mod h1:nGrHYARvUwoij0Q6e+KBRF+C2pMEyfCLo0P4JcB2AGs=
 github.com/full-bars/server v0.0.0-20261216231747-8f1159f8444f h1:IG1O2jEZWR5KnKlZxWcNjZN/NRYObK5KhWnSwpUC1ow=
 github.com/full-bars/server v0.0.0-20261216231747-8f1159f8444f/go.mod h1:OrlSfsIrFW7Lf4yZoyNKhiGvrQVuAYnX4rAugXSi80U=
+github.com/full-bars/server v0.0.0-20261222013345-74414e8e9293 h1:JMeD0ddWY3Dbby5VLyx472uPUzY46WWXvl3sZraOrb8=
+github.com/full-bars/server v0.0.0-20261222013345-74414e8e9293/go.mod h1:OrlSfsIrFW7Lf4yZoyNKhiGvrQVuAYnX4rAugXSi80U=
 github.com/gagliardetto/binary v0.8.0 h1:U9ahc45v9HW0d15LoN++vIXSJyqR/pWw8DDlhd7zvxg=
 github.com/gagliardetto/binary v0.8.0/go.mod h1:2tfj51g5o9dnvsc+fL3Jxr22MuWzYXwx9wEoN0XQ7/c=
 github.com/gagliardetto/treeout v0.1.4 h1:ozeYerrLCmCubo1TcIjFiOWTTGteOOHND1twdFpgwaw=

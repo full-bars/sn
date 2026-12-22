@@ -220,7 +220,7 @@ require (
 // validator (and miner) import connect; connect imports glog. Replaces in a
 // dependency's go.mod are ignored, so the main module declares both.
 
-replace github.com/urnetwork/server => github.com/full-bars/server v0.0.0-20261216231747-8f1159f8444f
+replace github.com/urnetwork/server => github.com/full-bars/server v0.0.0-20261222013345-74414e8e9293
 
 // The server module also imports Warp; dependency replaces are not inherited.
 replace github.com/urnetwork/warp => github.com/urnetwork/warp v0.0.0-20260926170351-89a47cb6561d
