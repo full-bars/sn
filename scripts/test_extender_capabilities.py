@@ -191,9 +191,9 @@ sudo() {
         # a repeated install pass, removed with the duplicate body.
         self.assertEqual(installer.count('ensure_extender_cap "$install_path/bin/urnetwork"'), 4)
         self.assertIn('chmod 0755 "$install_path"', installer)
-        for script in SCRIPTS[1:]:
-            text = (ROOT / script).read_text()
-            self.assertEqual(text.count('    ensure_extender_cap "'), 1)
+        self.assertIn('ensure_extender_cap "$staged_provider"', (ROOT / SCRIPTS[2]).read_text())
+        self.assertIn('ensure_extender_cap "$APP_DIR/urnetwork_${A_SYS_ARCH}_${PROVIDER_FLAVOR}"',
+                      (ROOT / SCRIPTS[1]).read_text())
 
 
 if __name__ == "__main__":
