@@ -1016,6 +1016,7 @@ func verifyRestartLoopWithProof(p Provider, cfg updateConfig, hotSwapTriggered b
 	}
 	var lastProof takeoverProof
 	lastProofSeen := false
+	lastPollAnswered := false
 	proofObservation := ""
 	// Give the old process time to exit before the first check: during CI
 	// or slow systemd restarts the old process is often still alive when
@@ -1042,6 +1043,7 @@ func verifyRestartLoopWithProof(p Provider, cfg updateConfig, hotSwapTriggered b
 		swapTime = fi.ModTime()
 	}
 	recordProofAnswer := func(proof takeoverProof, ok bool) bool {
+		lastPollAnswered = ok
 		if !ok {
 			proofObservation = "control socket did not answer during the verification window"
 			return false
@@ -1336,7 +1338,12 @@ func verifyRestartLoopWithProof(p Provider, cfg updateConfig, hotSwapTriggered b
 		// a failed pre-trigger snapshot where no parent instance anchor exists.
 		// Report not confirmed, leave the installed binary alone, and point at
 		// urnet-tools status.
-		if proofSnapshotFailed || proofCapable {
+		// The exception is a socket that, on the last poll, still answered
+		// with the pre-trigger instance: the old provider is serving, so
+		// the candidate failed and must not stay on disk for the next
+		// restart to run. A silent socket stays on the no-rollback path.
+		parentStillServing := lastPollAnswered && proofAnchor.InstanceID != "" && lastProof.InstanceID == proofAnchor.InstanceID
+		if (proofSnapshotFailed || proofCapable) && !parentStillServing {
 			return fmt.Errorf("update %s: HotSwap takeover is not confirmed: %s; the installed binary was not rolled back because the takeover could not be confirmed over the control socket. Check `urnet-tools status` and the provider logs to see whether the handoff landed", providerLabel(p), observation)
 		}
 		// A failed liveness probe does not prove an exit: on Unix even a
