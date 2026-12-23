@@ -4,6 +4,8 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ## [Unreleased]
 
+## [v2026.12.23-1132313400-sn] - 2026-12-23
+
 ### Added
 
 - **Finney runtime 601 admission in `crv4`.** `crv4` now admits Finney enacted runtime 601 beside 509 and 600 at `SubnetInfoRuntimeApi` version 5 and transaction version 3, with metadata fixture and validator successor tests.
