@@ -4,10 +4,6 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ## [Unreleased]
 
-- The next Connect update starts TCP and UDP send queues with up to eight slots and grows them when traffic backs up.
-
-- The same update answers TCP keepalive probes and keeps both signatures of an identity proof together when a key rotates.
-
 ### Added
 
 - **Finney runtime 601 admission in `crv4`.** `crv4` now admits Finney enacted runtime 601 beside 509 and 600 at `SubnetInfoRuntimeApi` version 5 and transaction version 3, with metadata fixture and validator successor tests.
@@ -19,6 +15,14 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 - **`urnet-tools top` adds a selectable dashboard style with the new `blend` layout.** The classic `split` layout stays the default. Pass `--style blend`, set `style = blend` in `~/.config/urnet-tools/top.conf`, or press `V` to cycle styles. In `blend` mode, Overview (page 1) shows four Scoreboard cards (`↑ TOTAL`, `↓ TOTAL`, `↑ BILLABLE`, `↓ BILLABLE`) and a two-line Extender ribbon with a compact IPv4/IPv6 split; Traffic, Billable and Total (pages 4, 5 and 6) show three-minute stacked bands; pages 2, 3, 7, 8, 9 and 0 stay unchanged. Stacked graphs draw IPv4 (`#508CEE`) below IPv6 (`#C1F28C`), guarantee at least one visible IPv6 cell whenever `v6 > 0`, add a dedicated one-row IPv6 strip on its own scale, and fall back to combined single-colour bars when the provider snapshot has nil IPv6 counters. Press `N`, `X`, `I`, `E` or `S` to toggle the Now, Extender, Internals, Events and Resources popups (`Esc` closes; `R` stays the Traffic chart toggle).
 
 ### Changed
+
+- **Smaller TCP and UDP flows.** The pinned connect starts TCP and UDP send queues with up to eight slots and grows them when traffic backs up.
+
+- **Blocklist data refreshed.** The pinned connect holds 48,885 IPv4 and 886 IPv6 ranges in the CFAA egress table and 182,087 blocked hosts.
+
+- **A provider answers TCP keepalives.** The pinned connect answers keepalive probes.
+
+- **Identity proofs stay consistent when a key rotates.** The pinned connect signs both proofs with one copy of the key.
 
 - **Less memory per idle proxy slot.** The pinned connect makes UDP dispatcher queues and return senders on first use, keeps immediate history only for live replay ranges, and drops the expanded post-quantum key after its last proof. An idle slot held about 1,003 KiB instead of 1,443 KiB (loopback bench, 50 to 200 slots, two runs each).
 

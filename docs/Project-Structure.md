@@ -46,6 +46,7 @@ The package is large. These are the main files of the newer features.
 | `live_transports.go` | Per-kind transport diagnostics and process-wide handshake counts in the control `traffic` reply, read by `urnet-tools top`. |
 | `operator_feed.go` | The short in-memory feed of operator actions (trim, set, clear, shutdown) that `urnet-tools top` shows in Events, with secrets left out. |
 | `cli_owner_unix.go`, `cli_owner_windows.go`, `cli_owner_other.go` | The state-folder ownership check and the fix command printed when another user owns it. |
+| `proxy_identity_prune.go` | Drops the source tag and the H3 launch record of a proxy that left the pool. |
 | `proxy_slot_udp.go` | The UDP of one proxy slot: when the proxy is checked, what the slot carries meanwhile and the retry schedule. The check itself is in `proxy_udp_check.go`. |
 | `tls_hello.go` | The `tls-hello` setting. |
 | `head_status.go`, `head_status_defaults.go` | `provider head-status` and its default chain endpoints. |

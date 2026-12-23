@@ -14,6 +14,20 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 
 ---
 
+## Records of removed proxies are released (2026-12-23)
+
+**Purpose**: Stop the growth of per-proxy records in pools that are fed from URL lists.
+
+**Files changed**: `miner/health_heartbeat.go`, `miner/proxy_manager.go`. **Files added**: `miner/proxy_identity_prune.go`.
+
+**Behavior**:
+- The history prune drops the source tag and the H3 launch record of each proxy that left the pool and whose slot has exited.
+- A cycle that cannot read the desired proxy set keeps these records.
+
+**How to Identify in New Upstream**: search for `pruneProxyLaunchRecords`.
+
+---
+
 ## Provider ports, cryptographic checks, runtime 601, pins, and installer preflight
 
 **Purpose**: Integrate the December provider ports (urtop blend style, linked maps, probe coverage, staged IPv6 UDP probing, HotSwap takeover proof), upstream SN cryptographic and runtime 601 fixes, updated connect/sdk/server pins, and installer temporary-space preflight with selective extraction.
