@@ -242,10 +242,11 @@ func startMetricsAtStartup(state *controlState, hotSwapCandidate bool) {
 // its metrics port can still be held for a moment; wait briefly for the same
 // address instead of moving to another port.
 func startMetricsAfterTakeover(state *controlState) {
-	metricsHandoffPending.Store(false)
 	// A promoted candidate becomes the counter store's writer now: restore the
 	// parent's last flush (it wrote one as it yielded) and start the cadence.
 	startMetricsCounterPersistence()
+	// Cleared after the restore: usage history writes no row while it is set.
+	metricsHandoffPending.Store(false)
 	// The candidate registered its slots before the parent yielded, so the
 	// restore above only filled the base. Raise those live entries to the
 	// parent's totals before the first flush can publish a lower number.
