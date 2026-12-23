@@ -4,6 +4,9 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ## [Unreleased]
 
+- The next Connect update starts TCP and UDP send queues with up to eight slots and grows them when traffic backs up.
+- The same update answers TCP keepalive probes and keeps both signatures of an identity proof together when a key rotates.
+
 ### Added
 
 - **Finney runtime 601 admission in `crv4`.** `crv4` now admits Finney enacted runtime 601 beside 509 and 600 at `SubnetInfoRuntimeApi` version 5 and transaction version 3, with metadata fixture and validator successor tests.
