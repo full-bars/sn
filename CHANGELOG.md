@@ -5,6 +5,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 ## [Unreleased]
 
 - The next Connect update starts TCP and UDP send queues with up to eight slots and grows them when traffic backs up.
+
 - The same update answers TCP keepalive probes and keeps both signatures of an identity proof together when a key rotates.
 
 ### Added
@@ -16,6 +17,42 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 - **Three linked maps view in `urnet-tools top` Proxies heatmap.** Press `x` on the Overview page to toggle three linked maps (Health, IPv6 capability and UDP) that share one column-major group layout and one linked cursor across keyboard arrows and mouse hover. Digits `1` through `9` count affected members (`9` means nine or more), the detail line and `Enter`/click popup give exact counts and the proxy ID range, probe coverage shows decided vs unknown vs not-probed counts, dot motion and afterglow are disabled in the linked view so glyphs stay steady, narrow terminals fall back to a compact stacked or single-map layout with a note, older providers without IPv6 or UDP detail show the Health map with a one-line note, and `urnet-tools top --demo` now supplies synthetic proxy grid and detail data so the view can be previewed offline.
 
 - **`urnet-tools top` adds a selectable dashboard style with the new `blend` layout.** The classic `split` layout stays the default. Pass `--style blend`, set `style = blend` in `~/.config/urnet-tools/top.conf`, or press `V` to cycle styles. In `blend` mode, Overview (page 1) shows four Scoreboard cards (`↑ TOTAL`, `↓ TOTAL`, `↑ BILLABLE`, `↓ BILLABLE`) and a two-line Extender ribbon with a compact IPv4/IPv6 split; Traffic, Billable and Total (pages 4, 5 and 6) show three-minute stacked bands; pages 2, 3, 7, 8, 9 and 0 stay unchanged. Stacked graphs draw IPv4 (`#508CEE`) below IPv6 (`#C1F28C`), guarantee at least one visible IPv6 cell whenever `v6 > 0`, add a dedicated one-row IPv6 strip on its own scale, and fall back to combined single-colour bars when the provider snapshot has nil IPv6 counters. Press `N`, `X`, `I`, `E` or `S` to toggle the Now, Extender, Internals, Events and Resources popups (`Esc` closes; `R` stays the Traffic chart toggle).
+
+### Changed
+
+- **Less memory per idle proxy slot.** The pinned connect makes UDP dispatcher queues and return senders on first use, keeps immediate history only for live replay ranges, and drops the expanded post-quantum key after its last proof. An idle slot held about 1,003 KiB instead of 1,443 KiB (loopback bench, 50 to 200 slots, two runs each).
+
+- **The connect, sdk and server pins move.** The build pins connect (and its SCTP fork) at `d1d05e3c9149`, sdk at `1fff714dec64`, and the server fork at `df3784a56`. The pins sit on the fork mains. Connect and sdk bring extender attestation for every provider in a space, vouched-peer ping checks, reactivation slot spreading, cached directory record encodings, bounded revoked identities, `ww.dev` DNS decoding beside `ur.xyz`, dropping post-quantum proofs once checked, SMTP per-owner connection limits with alternate submission ports, CFAA exemption subtraction, nonblocking NAT send shard, send idle retirement by class, bounded close reports, low-memory tier caps, API connection caps, cached DoH lists and reserved named-server slots, platform clock measurement, single Linux/Android interface dump, configurable security stats cap and dial-time carrier budget claims, a forward sequence count cap with idle reclaim, and an advertised receive window that follows the RX budget root limit. Connect also handles a negative encryption idle timeout, closes retired post-quantum sessions, and keeps the control sync context alive across failed acks so contract close reports retry instead of leaking slots. The server pin brings paced drain migrations, tightened session authorization leases, small-order Ed25519 key checks, SMTP warn-before-ban handling, 32k key-event buffering, sized server message pools with exported dropped-return metrics, and `ww.dev` h3dns decoding beside `ur.xyz`.
+
+- **Required macOS CI jobs run on Intel runners.** `portable-core.yml` and `unix-lifecycle.yml` run required native macOS jobs on `macos-15-intel`, while `macos-arm-optional.yml` runs optional manual and scheduled arm64 coverage without gating pull requests.
+
+### Fixed
+
+- **One source can no longer fill the fragment reassembly buffer.** The pinned connect limits the retained bytes and datagram slots of each source.
+
+- The Docker updater verifies the staged miner and the executable that runs after the update.
+
+- The macOS and Windows installers check the provider archive against the release sha256 digest before they unpack it. A wrong digest stops the install. A release with no digest gives a warning.
+
+- **A failed HotSwap restores the previous binary when the old provider still answers.** `urnet-tools update` now rolls back if the last control-socket answer comes from the instance that ran before the trigger. A silent socket still leaves the installed binary in place.
+
+- **Installers check temporary space and extract only host binaries.** The Linux, macOS, FreeBSD, OpenBSD, and Windows installers verify available temporary disk space for the selected host binaries while the archive is on disk, fail before stopping a running service when space is short, and extract only the host's files instead of unpacking every platform.
+
+- **HotSwap takeover proof verification in `urnet-tools`.** For providers that report takeover-proof fields on the control socket reply, `urnet-tools` confirms HotSwap takeover (takeover flag and changed instance) before reporting success or rolling back. Legacy providers without proof fields keep the existing verification and rollback path, including clean legacy target downgrades. If the control socket does not answer before the handoff, the updater restarts the service instead. If it does not answer after the handoff, the updater keeps the new binary and asks you to check `urnet-tools status`.
+
+- **Small-order Ed25519 signer keys are refused in `protocol` and `demand/solana`.** Binding and revocation client checks, validator class, upload, and evidence headers, activation VPK checks, and Solana `SignedBy` now verify through `protocol.VerifyEd25519` so small-order and non-canonical keys never verify.
+
+- **`crv4.Decrypt` requires a 48-byte round signature.** `Decrypt` now rejects any round signature whose length is not 48 bytes instead of accepting trailing bytes or 96-byte uncompressed encodings.
+
+- **`ss58` decode refuses non-canonical two-byte address prefixes.** Decode now enforces canonical lead bytes 64..127 and prefixes >= 64, preventing one account from decoding under five distinct addresses.
+
+- **Legacy wallet challenge attaches the network JWT.** Legacy wallet set and challenge print now read and attach the network JWT before fetching a connect-purpose wallet challenge.
+
+- **The IPv6 pin probe classifies IPv4-only and non-IPv6-UDP proxies in three stages and backs off by UDP result.** It dials up to two IPv6 targets per pass without sending data; routing refusals (`0x03`, `0x04`, `0x08`) are `no` at once and ruleset refusals (`0x02`) are confirmed on two unrelated IPv6 destinations. CONNECT timeouts, hangups and `0x01` need a fresh IPv4 control, a short pause and a second pass before `no`. Stage 2 looks up the IPv6 TCP exit through `api6.ipify.org` then `ipv6.icanhazip.com`, caches AAAA lookups for 10 minutes, reuses a fresh exit for up to 6 hours, bounds each address attempt to 6 seconds and resolves hosts lazily. Stages 1 to 3 each get 15 seconds under a 45 second cap. Stage 3 bounds STUN host lookups, matches the reply by port and transaction ID, treats cached IPv4 UDP proof as live for only 5 minutes, records `udp: no` only on a typed UDP ASSOCIATE refusal or two completed unanswered IPv6 STUN requests over a working relay with a fresh TCP exit, and ignores local socket failures. The result is kept in `v6-ledger.json`; `yes` with unknown UDP backs off 1, 2, 4 and 12 hours, `yes` with `udp: no` backs off 6, 12, 24 and 72 hours, and `yes` with `udp: yes` starts at 12 hours.
+
+## [v2026.12.21-1130309720-sn] - 2026-12-21
+
+### Added
 
 - **The Windows installer creates a `provider.cmd` shim next to `urnetwork.exe`.** Typing `provider` in PowerShell or cmd now invokes `urnetwork.exe` in the same directory without needing admin rights, and survives updates. Existing non-urnetwork `provider.exe` or `provider.cmd` files are left untouched by both install and uninstall.
 
@@ -57,33 +94,9 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Changed
 
-- **Less memory per idle proxy slot.** The pinned connect makes UDP dispatcher queues and return senders on first use, keeps immediate history only for live replay ranges, and drops the expanded post-quantum key after its last proof. An idle slot held about 1,003 KiB instead of 1,443 KiB (loopback bench, 50 to 200 slots, two runs each).
-
-- **The connect, sdk and server pins move.** The build pins connect (and its SCTP fork) at `d1d05e3c9149`, sdk at `1fff714dec64`, and the server fork at `df3784a56`. The pins sit on the fork mains. Connect and sdk bring extender attestation for every provider in a space, vouched-peer ping checks, reactivation slot spreading, cached directory record encodings, bounded revoked identities, `ww.dev` DNS decoding beside `ur.xyz`, dropping post-quantum proofs once checked, SMTP per-owner connection limits with alternate submission ports, CFAA exemption subtraction, nonblocking NAT send shard, send idle retirement by class, bounded close reports, low-memory tier caps, API connection caps, cached DoH lists and reserved named-server slots, platform clock measurement, single Linux/Android interface dump, configurable security stats cap and dial-time carrier budget claims, a forward sequence count cap with idle reclaim, and an advertised receive window that follows the RX budget root limit. Connect also handles a negative encryption idle timeout, closes retired post-quantum sessions, and keeps the control sync context alive across failed acks so contract close reports retry instead of leaking slots. The server pin brings paced drain migrations, tightened session authorization leases, small-order Ed25519 key checks, SMTP warn-before-ban handling, 32k key-event buffering, sized server message pools with exported dropped-return metrics, and `ww.dev` h3dns decoding beside `ur.xyz`.
-
-- **Required macOS CI jobs run on Intel runners.** `portable-core.yml` and `unix-lifecycle.yml` run required native macOS jobs on `macos-15-intel`, while `macos-arm-optional.yml` runs optional manual and scheduled arm64 coverage without gating pull requests.
+- **The connect, sdk and server pins move.** The build pins connect `535704e37ba2`, sdk `eb9a9b6d0088` and the server fork at `8f1159f8444f`. The pins sit on the fork mains.
 
 ### Fixed
-
-- **One source can no longer fill the fragment reassembly buffer.** The pinned connect limits the retained bytes and datagram slots of each source.
-
-- The Docker updater verifies the staged miner and the executable that runs after the update.
-- The macOS and Windows installers check the provider archive against the release sha256 digest before they unpack it. A wrong digest stops the install. A release with no digest gives a warning.
-- **A failed HotSwap restores the previous binary when the old provider still answers.** `urnet-tools update` now rolls back if the last control-socket answer comes from the instance that ran before the trigger. A silent socket still leaves the installed binary in place.
-
-- **Installers check temporary space and extract only host binaries.** The Linux, macOS, FreeBSD, OpenBSD, and Windows installers verify available temporary disk space for the selected host binaries while the archive is on disk, fail before stopping a running service when space is short, and extract only the host's files instead of unpacking every platform.
-
-- **HotSwap takeover proof verification in `urnet-tools`.** For providers that report takeover-proof fields on the control socket reply, `urnet-tools` confirms HotSwap takeover (takeover flag and changed instance) before reporting success or rolling back. Legacy providers without proof fields keep the existing verification and rollback path, including clean legacy target downgrades, and `urnet-tools` restarts when the control socket does not answer.
-
-- **Small-order Ed25519 signer keys are refused in `protocol` and `demand/solana`.** Binding and revocation client checks, validator class, upload, and evidence headers, activation VPK checks, and Solana `SignedBy` now verify through `protocol.VerifyEd25519` so small-order and non-canonical keys never verify.
-
-- **`crv4.Decrypt` requires a 48-byte round signature.** `Decrypt` now rejects any round signature whose length is not 48 bytes instead of accepting trailing bytes or 96-byte uncompressed encodings.
-
-- **`ss58` decode refuses non-canonical two-byte address prefixes.** Decode now enforces canonical lead bytes 64..127 and prefixes >= 64, preventing one account from decoding under five distinct addresses.
-
-- **Legacy wallet challenge attaches the network JWT.** Legacy wallet set and challenge print now read and attach the network JWT before fetching a connect-purpose wallet challenge.
-
-- **The IPv6 pin probe classifies IPv4-only and non-IPv6-UDP proxies in three stages and backs off by UDP result.** It dials up to two IPv6 targets per pass without sending data; routing refusals (`0x03`, `0x04`, `0x08`) are `no` at once and ruleset refusals (`0x02`) are confirmed on two unrelated IPv6 destinations. CONNECT timeouts, hangups and `0x01` need a fresh IPv4 control, a short pause and a second pass before `no`. Stage 2 looks up the IPv6 TCP exit through `api6.ipify.org` then `ipv6.icanhazip.com`, caches AAAA lookups for 10 minutes, reuses a fresh exit for up to 6 hours, bounds each address attempt to 6 seconds and resolves hosts lazily. Stages 1 to 3 each get 15 seconds under a 45 second cap. Stage 3 bounds STUN host lookups, matches the reply by port and transaction ID, treats cached IPv4 UDP proof as live for only 5 minutes, records `udp: no` only on a typed UDP ASSOCIATE refusal or two completed unanswered IPv6 STUN requests over a working relay with a fresh TCP exit, and ignores local socket failures. The result is kept in `v6-ledger.json`; `yes` with unknown UDP backs off 1, 2, 4 and 12 hours, `yes` with `udp: no` backs off 6, 12, 24 and 72 hours, and `yes` with `udp: yes` starts at 12 hours.
 
 - **The extender byte tally counts each restarted counter on its own.** A counter that restarts no longer hides the growth of the others. A corrupt tally file is moved aside to `.corrupt` and logged, and the tally starts empty.
 
