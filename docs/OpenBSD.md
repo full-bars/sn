@@ -62,8 +62,8 @@ A plain root login with none of the above resolves to `root`. The install then s
 ### What the installer does
 
 - Downloads `urnetwork-provider-<tag>.tar.gz` and verifies its SHA-256 digest before it extracts anything.
-- Installs the provider to `/usr/local/libexec/urnetwork-provider/bin/urnetwork`, owned by root.
-- Installs `urnet-tools` from the `urnet-tools-openbsd-<arch>` asset after verifying its digest. A tool asset with no digest falls back to the shell `urnet-tools`.
+- Installs the provider to `/usr/local/libexec/urnetwork-provider/bin/urnetwork`, owned by root, and links `/usr/local/bin/provider` to it (unless a real `provider` file already exists there).
+- Installs `urnet-tools` from the `urnet-tools-openbsd-<arch>` asset after verifying its digest, and links `/usr/local/bin/urnet-tools` to it. A tool asset with no digest falls back to the shell `urnet-tools`.
 - Writes `/etc/rc.d/urnetwork`, runs `rcctl enable urnetwork` on a fresh install, and starts the service.
 - Keeps state in the service account's `~/.urnetwork`.
 
@@ -157,6 +157,13 @@ doas rcctl stop urnetwork
 doas rcctl disable urnetwork
 doas rm /etc/rc.d/urnetwork
 doas rm -r /usr/local/libexec/urnetwork-provider
+```
+
+If `/usr/local/bin/provider` or `/usr/local/bin/urnet-tools` is a symlink into `/usr/local/libexec/urnetwork-provider`, remove those symlinks as well (leaving any real file or symlink to another target alone):
+
+```sh
+[ "$(readlink /usr/local/bin/provider 2>/dev/null)" = /usr/local/libexec/urnetwork-provider/bin/urnetwork ] && doas rm -f /usr/local/bin/provider
+[ "$(readlink /usr/local/bin/urnet-tools 2>/dev/null)" = /usr/local/libexec/urnetwork-provider/bin/urnet-tools ] && doas rm -f /usr/local/bin/urnet-tools
 ```
 
 `urnet-tools uninstall` also removes the discovered provider's state directory after confirmation, including login and proxy state. The service account's `~/.urnetwork` holds that data, so remove it only when you no longer need it.
