@@ -60,6 +60,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Fixed
 
+- The Docker updater verifies the staged miner and the executable that runs after the update.
 - The macOS and Windows installers check the provider archive against the release sha256 digest before they unpack it. A wrong digest stops the install. A release with no digest gives a warning.
 - **A failed HotSwap restores the previous binary when the old provider still answers.** `urnet-tools update` now rolls back if the last control-socket answer comes from the instance that ran before the trigger. A silent socket still leaves the installed binary in place.
 

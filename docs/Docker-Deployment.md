@@ -60,6 +60,8 @@ urnet-docker logs --unit urfix 100              # stream logs (RAMLOGS-aware)
 > [!NOTE]
 > `urnet-docker update` with a target flag (such as `--unit`) updates a provider container in place. The container ID stays the same. Plain `urnet-docker update` with no target updates only the host tool binary. Containers can also be updated by pulling a new image and recreating the container (e.g. via Docker Compose or Watchtower).
 
+The update inside the container checks the release digest and the staged file, then checks that the running miner is the installed file. It reports a failure when it cannot confirm this.
+
 ## 🗄️ Image Registries
 
 Primary image:

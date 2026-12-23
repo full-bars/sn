@@ -64,6 +64,8 @@ provider urnetwork.service handed off (pid <old> -> <new>), waiting for version 
 verified urnetwork.service running <tag> (pid <new>; running image ... matches)
 ```
 
+A current miner reports an instance ID on its control socket. The updater confirms the handoff only when a new instance reports the takeover. If the old instance still answers, the updater restores the previous binary. If another instance answers, or nothing answers, it keeps the new binary and asks you to check `urnet-tools status`.
+
 If the unit is not eligible you get `hotswap trigger unavailable (...); falling back to service restart` and a normal restart instead. The provider log shows the handoff:
 
 ```text
