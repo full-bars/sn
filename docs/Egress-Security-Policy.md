@@ -1,7 +1,7 @@
 # Egress Security Policy
 
 The egress security (DPI) policy ships inside the **connect library** this
-provider links (`github.com/full-bars/connect`, pinned at `d1d05e3c9149` in `go.mod`). There
+provider links (`github.com/full-bars/connect`, pinned at `a3a9e67fc72d` in `go.mod`). There
 is no forked copy in this repo. Layered checks run in order on egress (and the
 CFAA source check on ingress); the first layer that decides wins. Verdicts
 (`ip_security.go`): **allow**, **drop**, or **incident** (drop + reported).
