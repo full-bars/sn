@@ -38,10 +38,11 @@ const usageHistoryMaxBytes = 512 << 20 // 512 MiB
 //
 //	{"ts":"2026-08-31T05:00:00Z","rx":...,"tx":...,"billable_rx":...,"billable_tx":...}
 //
-// Each counter is the total the counter store held when this process restored
-// it (savedUsage) plus the traffic of this process (usageHistoryEntries), so the
-// rows continue across a restart and no byte is in both parts. A proxy that
-// stops keeps its contribution. Direct counters use the same rule.
+// Each counter is the stored traffic of other processes (savedUsage: what this
+// process restored, plus what a draining HotSwap parent stored later) plus the
+// traffic of this process (usageHistoryEntries), so the rows continue across a
+// restart and no byte is in both parts. A proxy that stops keeps its
+// contribution. Direct counters use the same rule.
 func usageHistoryPath(dir string) string {
 	return filepath.Join(dir, "usage_history.jsonl")
 }

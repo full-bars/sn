@@ -314,3 +314,130 @@ func TestUsageHistoryCandidateWritesNoRow(t *testing.T) {
 		t.Fatalf("a candidate wrote usage history: %v", err)
 	}
 }
+
+// A HotSwap parent keeps counting while it drains and writes those bytes after
+// the successor restored the store. History counts them once, whether a flush
+// or a catch-up reads them first, and also for an identity the successor does
+// not run.
+func TestUsageHistoryCountsTheParentsDrainBytesOnce(t *testing.T) {
+	for _, flushFirst := range []bool{true, false} {
+		name := "catch-up first"
+		if flushFirst {
+			name = "flush first"
+		}
+		t.Run(name, func(t *testing.T) {
+			fixture := newUsageFeedFixture(t)
+			path := filepath.Join(t.TempDir(), metricsCounterStoreName)
+			const kept, parentOnly = "203.0.113.40:1080", "203.0.113.41:1080"
+			index := func(address string) int {
+				return proxyIdentityBandwidthIndex(&connect.ProxySettings{Address: address})
+			}
+			counters := func(n uint64) minerMetricsProxyCounters {
+				return minerMetricsProxyCounters{TotalRx: n, TotalTx: 2 * n, BillableRx: 3 * n, BillableTx: 4 * n}
+			}
+			add := func(bw *bandwidth.ProxyBandwidth, n uint64) {
+				bw.TotalRx.Add(n)
+				bw.TotalTx.Add(2 * n)
+				bw.BillableRx.Add(3 * n)
+				bw.BillableTx.Add(4 * n)
+			}
+			row := func(total, direct uint64) usageFeedRow {
+				return usageFeedRow{
+					RX: total, TX: 2 * total, BillableRX: 3 * total, BillableTX: 4 * total,
+					DirectRX: direct, DirectTX: 2 * direct, DirectBillableRX: 3 * direct, DirectBillableTX: 4 * direct,
+				}
+			}
+			live := map[int]minerMetricsProxyCounters{0: counters(100), index(kept): counters(1000)}
+			parent := newUsageFeedStore(path)
+			parent.snapshot = func() minerMetricsCounterSnapshot {
+				return minerMetricsCounterSnapshot{Proxies: live}
+			}
+			parentFlush := func() {
+				t.Helper()
+				if err := parent.flush(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			parentFlush()
+
+			// The successor registers its slots before it restores.
+			metricsCounters = newUsageFeedStore(path)
+			direct := fixture.registry.Register(0)
+			keptBw := fixture.start(kept)
+			add(direct, 1)
+			add(keptBw, 2)
+			if err := metricsCounters.restore(); err != nil {
+				t.Fatal(err)
+			}
+			catchUp := func() {
+				t.Helper()
+				if err := metricsCounters.catchUp(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			flush := func() {
+				t.Helper()
+				if err := metricsCounters.flush(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check := func(step string, want usageFeedRow) {
+				t.Helper()
+				if got := fixture.snapshot(map[string]int{kept: 1}); got != want {
+					t.Fatalf("%s: row = %+v, want %+v", step, got, want)
+				}
+			}
+			catchUp()
+			check("takeover", row(1103, 101))
+
+			live = map[int]minerMetricsProxyCounters{
+				0: counters(110), index(kept): counters(1020), index(parentOnly): counters(7),
+			}
+			parentFlush()
+			if flushFirst {
+				flush()
+				check("flush after the drain", row(1140, 111))
+			}
+			catchUp()
+			check("catch-up after the drain", row(1140, 111))
+			flush()
+			catchUp()
+			check("second catch-up", row(1140, 111))
+
+			add(keptBw, 5)
+			flush()
+			catchUp()
+			flush()
+			check("own traffic", row(1145, 111))
+
+			fixture.restart(path)
+			check("restart", row(1145, 111))
+		})
+	}
+}
+
+// A store that could not be restored gives history no saved part. A later read
+// must not add it, or the reader counts the whole store as new traffic.
+func TestUsageHistoryUnrestoredStoreAddsNothing(t *testing.T) {
+	newUsageFeedFixture(t)
+	path := filepath.Join(t.TempDir(), metricsCounterStoreName)
+	store := newUsageFeedStore(path)
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.restore(); err == nil {
+		t.Fatal("restore accepted an invalid store")
+	}
+	if err := os.WriteFile(path, []byte(`{"version":1,"proxies":{"0":{"total_rx":50}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.catchUp(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.flush(); err != nil {
+		t.Fatal(err)
+	}
+	if total, direct := store.savedUsage(); total != (usageHistoryCounters{}) || direct != (usageHistoryCounters{}) {
+		t.Fatalf("saved usage = %v / %v, want zero", total, direct)
+	}
+}
