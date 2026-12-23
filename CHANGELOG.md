@@ -1,10 +1,10 @@
 # Changelog
 
-- Release assets include SHA256SUMS for offline signing. Update signature checks remain inactive until public keys are configured. During the warning stage, an attacker can delete the signature and force digest-only verification.
-
 Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build number derives from the tagged commit's time. Releases before 2026.10.22 carried a `-meso` suffix; the `-sn` suffix marks a fork release since then (#260). Upstream (`urfoundation/sn`) publishes the same date and build shape without a suffix, so the newest entry below the unreleased list, not the tag list, is the latest release of this fork.
 
 ## [Unreleased]
+
+- Release assets include SHA256SUMS for offline signing. `urnet-tools` updates check the signature when a release has one. A missing signature only warns, so an attacker can delete it and force digest-only verification. The installers and the Docker update scripts do not check it.
 
 ## [v2026.12.23-1132313400-sn] - 2026-12-23
 
