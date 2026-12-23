@@ -4,6 +4,10 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ## [Unreleased]
 
+### Fixed
+
+- **Usage history counts each byte once and includes direct traffic.** A proxy that was removed and came back was counted a second time, a restart counted the totals saved by the previous process again, direct traffic was missing, and the last bytes of a departing proxy were dropped.
+
 ## [v2026.12.23-1132313400-sn] - 2026-12-23
 
 ### Added

@@ -38,9 +38,9 @@ const usageHistoryMaxBytes = 512 << 20 // 512 MiB
 //
 //	{"ts":"2026-08-31T05:00:00Z","rx":...,"tx":...,"billable_rx":...,"billable_tx":...}
 //
-// Each counter accumulates observed traffic throughout this process. Entries
-// that leave the report keep their previous contribution. A process restart
-// starts a new sequence. Direct counters use the same observation rule.
+// Each counter accumulates the traffic of this process (usageHistoryEntries).
+// A proxy that stops keeps its contribution. A process restart starts a new
+// sequence. Direct counters use the same observation rule.
 func usageHistoryPath(dir string) string {
 	return filepath.Join(dir, "usage_history.jsonl")
 }
@@ -55,27 +55,14 @@ var (
 	usageHistoryAccumulator usageHistoryTracker
 )
 
-// isDirectUsageKey reports whether a bandwidth key belongs to the direct
-// transport. The report keys it as "direct", "proxy[0] (direct)" or with a port
-// suffix, so every form is recognised.
-func isDirectUsageKey(key string) bool {
-	return key == directProxyKey ||
-		strings.Contains(key, "("+directProxyKey+")") ||
-		strings.HasPrefix(key, directProxyKey+":")
-}
-
 // writeUsageHistory appends an aggregate usage snapshot if we haven't written
 // one for the current UTC hour bucket. Called from the health heartbeat with
-// the freshly-built ProxyHealthReport.
-func writeUsageHistory(dir string, r proxyHealthReport, now time.Time) {
+// the entries of usageHistoryEntries.
+func writeUsageHistory(dir string, entries map[string]usageHistoryCounters, now time.Time) {
 	hour := now.Unix() / 3600
 	usageHistoryMu.Lock()
 	defer usageHistoryMu.Unlock()
-	var entries = make(map[string]usageHistoryCounters, len(r.Bandwidth))
-	for key, bw := range r.Bandwidth {
-		entries[key] = usageHistoryCounters{bw.TotalRx.Load(), bw.TotalTx.Load(), bw.BillableRx.Load(), bw.BillableTx.Load()}
-	}
-	usageHistoryAccumulator.observe(entries, isDirectUsageKey)
+	usageHistoryAccumulator.observe(entries, func(key string) bool { return key == directProxyKey })
 	total, direct := usageHistoryAccumulator.total, usageHistoryAccumulator.direct
 	totalRx, totalTx, billableRx, billableTx := total[0], total[1], total[2], total[3]
 	directRx, directTx, directBillableRx, directBillableTx := direct[0], direct[1], direct[2], direct[3]
