@@ -54,11 +54,15 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Changed
 
+- **Less memory per idle proxy slot.** The pinned connect makes UDP dispatcher queues and return senders on first use, keeps immediate history only for live replay ranges, and drops the expanded post-quantum key after its last proof. An idle slot held about 1,003 KiB instead of 1,443 KiB (loopback bench, 50 to 200 slots, two runs each).
+
 - **The connect, sdk and server pins move.** The build pins connect (and its SCTP fork) at `d1d05e3c9149`, sdk at `1fff714dec64`, and the server fork at `df3784a56`. The pins sit on the fork mains. Connect and sdk bring extender attestation for every provider in a space, vouched-peer ping checks, reactivation slot spreading, cached directory record encodings, bounded revoked identities, `ww.dev` DNS decoding beside `ur.xyz`, dropping post-quantum proofs once checked, SMTP per-owner connection limits with alternate submission ports, CFAA exemption subtraction, nonblocking NAT send shard, send idle retirement by class, bounded close reports, low-memory tier caps, API connection caps, cached DoH lists and reserved named-server slots, platform clock measurement, single Linux/Android interface dump, configurable security stats cap and dial-time carrier budget claims, a forward sequence count cap with idle reclaim, and an advertised receive window that follows the RX budget root limit. Connect also handles a negative encryption idle timeout, closes retired post-quantum sessions, and keeps the control sync context alive across failed acks so contract close reports retry instead of leaking slots. The server pin brings paced drain migrations, tightened session authorization leases, small-order Ed25519 key checks, SMTP warn-before-ban handling, 32k key-event buffering, sized server message pools with exported dropped-return metrics, and `ww.dev` h3dns decoding beside `ur.xyz`.
 
 - **Required macOS CI jobs run on Intel runners.** `portable-core.yml` and `unix-lifecycle.yml` run required native macOS jobs on `macos-15-intel`, while `macos-arm-optional.yml` runs optional manual and scheduled arm64 coverage without gating pull requests.
 
 ### Fixed
+
+- **One source can no longer fill the fragment reassembly buffer.** The pinned connect limits the retained bytes and datagram slots of each source.
 
 - The Docker updater verifies the staged miner and the executable that runs after the update.
 - The macOS and Windows installers check the provider archive against the release sha256 digest before they unpack it. A wrong digest stops the install. A release with no digest gives a warning.
