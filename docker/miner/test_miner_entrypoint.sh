@@ -398,6 +398,16 @@ printf 'no marker here\n' > "$tmp/ut-none-stub"
 chmod +x "$tmp/ut-miner-stub" "$tmp/ut-relay-stub"
 cp "$tmp/ut-miner-stub" "$tmp/ut-miner-stub2"
 
+# A matching command line alone cannot prove the staged file is running.
+t "running provider must match the installed inode" bash -c '
+    URNET_TOOLS_SOURCE_ONLY=1 . "$1"
+    provider_pattern=fixture
+    pgrep() { echo "$$"; }
+    provider_bin=/proc/$$/exe
+    running_installed_provider || exit 1
+    provider_bin=$2
+    ! running_installed_provider
+' _ "$UTS" "$tmp/ut-miner-stub"
 t "the classifier reads a miner binary" bash -c 'URNET_TOOLS_SOURCE_ONLY=1 . "$1" && [ "$(upd_binary_class "$2")" = miner ]' _ "$REPO/docker/miner/urnet-tools.sh" "$tmp/ut-miner-stub"
 t "the classifier reads a relay binary" bash -c 'URNET_TOOLS_SOURCE_ONLY=1 . "$1" && [ "$(upd_binary_class "$2")" = relay ]' _ "$REPO/docker/miner/urnet-tools.sh" "$tmp/ut-relay-stub"
 t "the classifier reports unknown for an unmarked file" bash -c 'URNET_TOOLS_SOURCE_ONLY=1 . "$1" && [ "$(upd_binary_class "$2")" = unknown ]' _ "$REPO/docker/miner/urnet-tools.sh" "$tmp/ut-none-stub"
