@@ -15,7 +15,7 @@ func TestOpenBSDToolLinkFailureRestoresProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := string(data)
-	start := strings.Index(script, "    if [ ! -e /usr/local/bin/urnet-tools ]")
+	start := strings.Index(script, "    if ! link_tool /usr/local/bin; then")
 	if start < 0 {
 		t.Fatal("cannot locate tool link block")
 	}
@@ -24,8 +24,6 @@ func TestOpenBSDToolLinkFailureRestoresProvider(t *testing.T) {
 		t.Fatal("cannot locate end of tool link block")
 	}
 	block := script[start : start+end]
-	// Force the link branch without accessing the real /usr/local/bin.
-	block = strings.ReplaceAll(block, "/usr/local/bin/urnet-tools", "$link")
 	for _, old := range []bool{true, false} {
 		t.Run(map[bool]string{true: "update", false: "fresh"}[old], func(t *testing.T) {
 			dir := t.TempDir()
@@ -39,7 +37,8 @@ func TestOpenBSDToolLinkFailureRestoresProvider(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			setup := `priv() { if [ "$1" = ln ]; then return 1; fi; "$@"; }
+			setup := `priv() { "$@"; }
+link_tool() { return 1; }
 pr_err() { :; }
 pr_warn() { :; }
 `
@@ -48,7 +47,7 @@ pr_warn() { :; }
 			if old {
 				hadOld = "1"
 			}
-			cmd.Env = append(os.Environ(), "link="+filepath.Join(dir, "link"), "install_path="+dir, "tmpdir="+filepath.Join(dir, "temp"), "provider_bin="+bin, "provider_backup="+backup, "had_old_binary="+hadOld)
+			cmd.Env = append(os.Environ(), "install_path="+dir, "tmpdir="+filepath.Join(dir, "temp"), "provider_bin="+bin, "provider_backup="+backup, "had_old_binary="+hadOld)
 			if err := cmd.Run(); err == nil {
 				t.Fatal("expected failure")
 			}
