@@ -465,7 +465,9 @@ func publishHealthHeartbeat(now time.Time, startTime time.Time, profile string, 
 // from runProxyHistoryPruneLoop at the same cadence, on its own goroutine so the
 // file reads here cannot delay a pulse.
 func pruneProxyHistoryStores() {
-	keepAddrs, pruneErr := desiredAddressesForHistoryPruning()
+	// listed before the desired set is read, see pruneProxyLaunchRecords
+	records := listProxyLaunchRecords()
+	keepAddrs, pruneErr := desiredAddressesForPruning()
 	if pruneErr != nil {
 		tlog("[proxy] warning: could not determine desired proxy identities for history pruning: %v\n", pruneErr)
 		// Fall back to the identities this process is running or has health
@@ -484,4 +486,9 @@ func pruneProxyHistoryStores() {
 	}
 	globalProxyFailureHistory.Prune(keepAddrs)
 	globalProvenProxies.Prune(keepAddrs)
+	// The fallback set can miss a configured proxy that is not running, so the
+	// launch records wait for a cycle that reads the desired set.
+	if pruneErr == nil {
+		pruneProxyLaunchRecords(records, keepAddrs)
+	}
 }

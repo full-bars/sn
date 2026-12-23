@@ -462,11 +462,12 @@ func (m *proxyManager) desiredWith(importLegacy, liveApply, strictURL bool) (lau
 				resolveProxyID(state, key)
 				changed = true
 			}
-			entry := state.Proxies[key]
-			if entry.Source == "" {
-				tagProxySourceIfUnset(state, key, source)
+			if state.Proxies[key].Source == "" {
 				changed = true
 			}
+			// every time: the history prune drops the in-memory tag of a proxy
+			// that left, and a persisted row can bring the same proxy back
+			tagProxySourceIfUnset(state, key, source)
 		}
 		state.NextID = currentProxyIDCounter()
 		if changed {

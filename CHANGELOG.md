@@ -32,6 +32,8 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Fixed
 
+- **Records of removed proxies are released.** The provider kept the source tag and the H3 launch record of every proxy it ever launched, so a pool fed from URL lists grew them for the life of the process. The history prune now drops them once a proxy has left the pool and its slot has exited.
+
 - **One source can no longer fill the fragment reassembly buffer.** The pinned connect limits the retained bytes and datagram slots of each source.
 
 - The Docker updater verifies the staged miner and the executable that runs after the update.
