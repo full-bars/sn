@@ -8,7 +8,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Added
 
-- **Finney runtime 601 admission in `crv4`.** `crv4` now admits Finney enacted runtime 601 beside 509 and 600 at `SubnetInfoRuntimeApi` version 5 and transaction version 3, with metadata fixture and validator successor tests.
+- **Finney runtime 601 and 602 admission in `crv4`.** `crv4` now admits Finney runtimes 601 and 602 beside 509 and 600 at `SubnetInfoRuntimeApi` version 5 and transaction version 3, with metadata fixture and validator successor tests.
 
 - **Selectable probe coverage view in the `urnet-tools top` Proxies heatmap.** The `m` menu adds a `Heatmap view` row (`proxy.heatmap_view` in `top.conf`: `health`, `ipv6`, `linked_maps`, `probe_coverage`) to pick the health heatmap, the IPv6 layer, the three linked maps or probe coverage, remembered across runs; `h` and `x` stay session-only toggles. Probe coverage draws three stacked bars over the online proxies for IPv6 decided, UDP decided and UDP over IPv6 decided, split into yes, no, unknown and not probed/unchecked with distinct colours and glyphs, decided counts over their denominators with percentages (`<1%` for tiny non-zero shares, never `0%`), a totals line and a plain unknown/not-probed note. The heatmap stays visible beside the bars when the pane is wide enough and the view falls back to bars only at 80 columns; an older provider without IPv6 or UDP detail shows its totals and why the missing bars are absent. `urnet-tools top --demo` covers the view, and the help overlay names it.
 
