@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -30,6 +31,9 @@ func newUsageFeedFixture(t *testing.T) *usageFeedFixture {
 	oldHour, oldTracker := usageHistoryLastHour, usageHistoryAccumulator
 	usageHistoryLastHour, usageHistoryAccumulator = 0, usageHistoryTracker{}
 	usageHistoryMu.Unlock()
+	savedStore := metricsCounters
+	metricsCounters = newUsageFeedStore("")
+	t.Cleanup(func() { metricsCounters = savedStore })
 	registry := bandwidth.NewRegistry()
 	resetControlRuntimeForTest()
 	controlRuntime.setBandwidthRegistry(registry)
@@ -177,5 +181,136 @@ func TestUsageHistoryRecordsDirectTraffic(t *testing.T) {
 	}
 	if row != want {
 		t.Fatalf("row = %+v, want %+v", row, want)
+	}
+}
+
+// newUsageFeedStore is a counter store that leaves the process-wide control
+// counters alone.
+func newUsageFeedStore(path string) *metricsCounterStore {
+	store := newMetricsCounterStore(path)
+	store.addControl = nil
+	return store
+}
+
+// restart ends this process the way a shutdown does, with a last store write,
+// and starts the next one in the same state directory.
+func (self *usageFeedFixture) restart(path string) {
+	self.t.Helper()
+	if err := metricsCounters.flush(); err != nil {
+		self.t.Fatal(err)
+	}
+	self.boot(path)
+}
+
+// boot starts a process: a new store restored before a new registry, and an
+// empty usage accumulator.
+func (self *usageFeedFixture) boot(path string) {
+	self.t.Helper()
+	resetControlRuntimeForTest()
+	resetProxyEarnBandwidthForTest()
+	usageHistoryMu.Lock()
+	usageHistoryLastHour, usageHistoryAccumulator = 0, usageHistoryTracker{}
+	usageHistoryMu.Unlock()
+	metricsCounters = newUsageFeedStore(path)
+	if err := metricsCounters.restore(); err != nil {
+		self.t.Fatal(err)
+	}
+	self.registry = bandwidth.NewRegistry()
+	controlRuntime.setBandwidthRegistry(self.registry)
+}
+
+// After a restart the rows continue from the saved totals, including the direct
+// slot and a proxy that had left, and none of them is counted a second time
+// when its slot starts again.
+func TestUsageHistoryRestartCarriesSavedTotals(t *testing.T) {
+	fixture := newUsageFeedFixture(t)
+	path := filepath.Join(t.TempDir(), metricsCounterStoreName)
+	fixture.boot(path)
+	const kept, departed = "203.0.113.30:1080", "203.0.113.31:1080"
+	add := func(bw *bandwidth.ProxyBandwidth, n uint64) {
+		bw.TotalRx.Add(n)
+		bw.TotalTx.Add(2 * n)
+		bw.BillableRx.Add(3 * n)
+		bw.BillableTx.Add(4 * n)
+	}
+	add(fixture.registry.Register(0), 100)
+	add(fixture.start(kept), 1000)
+	gone := fixture.start(departed)
+	add(gone, 10)
+	unpublishProxyEarnBandwidth(departed, gone)
+	want := usageFeedRow{
+		RX: 1110, TX: 2220, BillableRX: 3330, BillableTX: 4440,
+		DirectRX: 100, DirectTX: 200, DirectBillableRX: 300, DirectBillableTX: 400,
+	}
+	check := func(step string) {
+		t.Helper()
+		if row := fixture.snapshot(map[string]int{kept: 1}); row != want {
+			t.Fatalf("%s: row = %+v, want %+v", step, row, want)
+		}
+	}
+	check("first process")
+
+	fixture.restart(path)
+	check("before any slot started")
+	direct := fixture.registry.Register(0)
+	keptBw := fixture.start(kept)
+	goneBw := fixture.start(departed)
+	check("slots started")
+
+	add(direct, 1)
+	add(keptBw, 2)
+	add(goneBw, 3)
+	want = usageFeedRow{
+		RX: 1116, TX: 2232, BillableRX: 3348, BillableTX: 4464,
+		DirectRX: 101, DirectTX: 202, DirectBillableRX: 303, DirectBillableTX: 404,
+	}
+	check("new traffic")
+
+	fixture.restart(path)
+	check("second restart")
+}
+
+// Totals the store pruned into its retired sum are saved totals too.
+func TestUsageHistoryRestartCarriesPrunedTotals(t *testing.T) {
+	fixture := newUsageFeedFixture(t)
+	path := filepath.Join(t.TempDir(), metricsCounterStoreName)
+	data, err := json.Marshal(minerMetricsCountersFile{
+		Version:        metricsCounterStoreVersion,
+		Proxies:        map[int]minerMetricsProxyCounters{7: {TotalRx: 5}},
+		Retired:        minerMetricsByteTotals{TotalRx: 20, BillableTx: 30},
+		RetiredByProxy: map[int]minerMetricsProxyCounters{0: {TotalRx: 8}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fixture.boot(path)
+
+	want := usageFeedRow{RX: 25, BillableTX: 30, DirectRX: 8}
+	if row := fixture.snapshot(nil); row != want {
+		t.Fatalf("row = %+v, want %+v", row, want)
+	}
+}
+
+// A HotSwap candidate has not restored the saved totals yet. A row written then
+// would be lower than the next one, and the reader would count the difference
+// as new traffic.
+func TestUsageHistoryCandidateWritesNoRow(t *testing.T) {
+	fixture := newUsageFeedFixture(t)
+	metricsHandoffPending.Store(true)
+	t.Cleanup(func() { metricsHandoffPending.Store(false) })
+	fixture.registry.Register(0).TotalRx.Store(5)
+
+	if !writeProxyHealthSnapshot(fixture.at) {
+		t.Fatal("health snapshot not written")
+	}
+	dir, ok := proxyHealthDir()
+	if !ok {
+		t.Fatal("no health directory")
+	}
+	if _, err := os.Stat(usageHistoryPath(dir)); !os.IsNotExist(err) {
+		t.Fatalf("a candidate wrote usage history: %v", err)
 	}
 }

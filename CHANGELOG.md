@@ -6,7 +6,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Fixed
 
-- **Usage history counts each byte once and includes direct traffic.** A proxy that was removed and came back was counted a second time, a restart counted the totals saved by the previous process again, direct traffic was missing, and the last bytes of a departing proxy were dropped.
+- **Usage history counts each byte once and includes direct traffic.** A proxy that was removed and came back was counted a second time, a restart counted the totals saved by the previous process again, direct traffic was missing, and the last bytes of a departing proxy were dropped. After a restart the totals now continue from the saved counters. The first run after this update can add, once, saved traffic that the older history left out.
 
 ## [v2026.12.23-1132313400-sn] - 2026-12-23
 

@@ -220,6 +220,12 @@ type metricsCounterStore struct {
 	base     map[int]minerMetricsProxyCounters
 	restored bool
 
+	// savedUsageTotal and savedUsageDirect are what restore found on disk, the
+	// traffic of earlier processes that usage history starts from. They are not
+	// touched after restore, so later flushes of this process's own bytes and
+	// later prunes cannot enter them a second time.
+	savedUsageTotal, savedUsageDirect usageHistoryCounters
+
 	// retired holds the totals of entries a prune removed from base. base no
 	// longer carries them, so retiredTotals has to add them or the exported
 	// lifetime total would fall.
@@ -366,6 +372,7 @@ func (s *metricsCounterStore) restore() error {
 	s.base = file.Proxies
 	s.retired = file.Retired
 	s.setRetiredByProxyLocked(file.RetiredByProxy)
+	s.savedUsageTotal, s.savedUsageDirect = savedUsageTotals(file)
 	// The control counters are process-global and restore has just added the
 	// stored value to them, so the baseline a catch-up adds on top is what
 	// restore applied, not the live value it now reads.
@@ -378,6 +385,34 @@ func (s *metricsCounterStore) restore() error {
 		s.addControl(file.Control)
 	}
 	return nil
+}
+
+// savedUsageTotals sums a stored file the way usage history counts: every
+// per-identity total plus what a prune moved into the retired sum, and the part
+// of both that belongs to the direct slot at index 0. That is the store's own
+// aggregate for a restored file (retiredTotals with no live slot), so the saved
+// part of a history row and the exported urnet_*_total series start together.
+func savedUsageTotals(file minerMetricsCountersFile) (total, direct usageHistoryCounters) {
+	add := func(sum *usageHistoryCounters, totalRx, totalTx, billableRx, billableTx uint64) {
+		for i, value := range [...]uint64{totalRx, totalTx, billableRx, billableTx} {
+			sum[i] = saturatingAddUint64(sum[i], value)
+		}
+	}
+	for _, c := range file.Proxies {
+		add(&total, c.TotalRx, c.TotalTx, c.BillableRx, c.BillableTx)
+	}
+	add(&total, file.Retired.TotalRx, file.Retired.TotalTx, file.Retired.BillableRx, file.Retired.BillableTx)
+	for _, c := range []minerMetricsProxyCounters{file.Proxies[0], file.RetiredByProxy[0]} {
+		add(&direct, c.TotalRx, c.TotalTx, c.BillableRx, c.BillableTx)
+	}
+	return total, direct
+}
+
+// savedUsage returns the totals restore found on disk, zero before it ran.
+func (s *metricsCounterStore) savedUsage() (total, direct usageHistoryCounters) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.savedUsageTotal, s.savedUsageDirect
 }
 
 // catchUp raises this process's counters to what another writer has already

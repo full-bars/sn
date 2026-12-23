@@ -38,9 +38,10 @@ const usageHistoryMaxBytes = 512 << 20 // 512 MiB
 //
 //	{"ts":"2026-08-31T05:00:00Z","rx":...,"tx":...,"billable_rx":...,"billable_tx":...}
 //
-// Each counter accumulates the traffic of this process (usageHistoryEntries).
-// A proxy that stops keeps its contribution. A process restart starts a new
-// sequence. Direct counters use the same observation rule.
+// Each counter is the total the counter store held when this process restored
+// it (savedUsage) plus the traffic of this process (usageHistoryEntries), so the
+// rows continue across a restart and no byte is in both parts. A proxy that
+// stops keeps its contribution. Direct counters use the same rule.
 func usageHistoryPath(dir string) string {
 	return filepath.Join(dir, "usage_history.jsonl")
 }
@@ -63,7 +64,17 @@ func writeUsageHistory(dir string, entries map[string]usageHistoryCounters, now 
 	usageHistoryMu.Lock()
 	defer usageHistoryMu.Unlock()
 	usageHistoryAccumulator.observe(entries, func(key string) bool { return key == directProxyKey })
-	total, direct := usageHistoryAccumulator.total, usageHistoryAccumulator.direct
+	// A HotSwap candidate has not restored the saved totals yet, and the parent
+	// still writes this file. A row without them would be lower than the next
+	// one, which the reader counts again as new traffic.
+	if metricsHandoffPending.Load() {
+		return
+	}
+	total, direct := metricsCounters.savedUsage()
+	for i := range total {
+		total[i] = saturatingAddUint64(total[i], usageHistoryAccumulator.total[i])
+		direct[i] = saturatingAddUint64(direct[i], usageHistoryAccumulator.direct[i])
+	}
 	totalRx, totalTx, billableRx, billableTx := total[0], total[1], total[2], total[3]
 	directRx, directTx, directBillableRx, directBillableTx := direct[0], direct[1], direct[2], direct[3]
 	if usageHistoryLastHour == hour {
