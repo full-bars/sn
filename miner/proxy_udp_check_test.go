@@ -338,6 +338,12 @@ func TestH3EligibilityExcludesDeadUDPRelay(t *testing.T) {
 	working := newFakeSocks5Proxy(t, fakeUDPRelayWorking, "203.0.113.8", "203.0.113.8")
 	candidates := []*connect.ProxySettings{dead.settings(), working.settings()}
 
+	// Use a fresh store and the fake relay's numeric STUN endpoint. The
+	// default servers require DNS before the fake can receive a datagram.
+	deps := fakeProxyUDPCheckDeps(working)
+	globalProxyUDPCheck = newProxyUDPCheckStore(func(ctx context.Context, settings *connect.ProxySettings) proxyUDPResult {
+		return checkProxyUDPWith(deps, ctx, settings)
+	})
 	setting := h3Setting{Mode: h3ModeAll}
 	noteH3Candidates(candidates, setting)
 
