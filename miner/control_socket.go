@@ -1201,9 +1201,9 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			// The fresh queue rewrite is undone for the same reason: the
 			// queued value it removed is still the operator's newest.
 			state.restoreSuperseded(supersededBefore)
-			drain.restoreFreshQueue()
+			restoreErr := drain.restoreFreshQueue()
 			tlog("❌ [control] set %s=%s failed to persist, rolled back: %s\n", req.Key, req.Value, err)
-			return controlResponse{OK: false, Error: "set applied in memory but failed to persist: " + err.Error()}
+			return controlResponse{OK: false, Error: "set applied in memory but failed to persist: " + err.Error() + restoreFailureNote(restoreErr)}
 		}
 		if err := state.set(req.Key, req.Value); err != nil {
 			tlog("❌ [control] set %s=%s rejected: %s\n", req.Key, req.Value, err)
@@ -1297,7 +1297,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		if err := state.persist(); err != nil {
 			persistFailed = true
 			state.restoreSuperseded(supersededBefore)
-			drain.restoreFreshQueue()
+			restoreErr := drain.restoreFreshQueue()
 			if hadOld {
 				state.mu.Lock()
 				state.values[req.Key] = oldValue
@@ -1305,7 +1305,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 				state.mu.Unlock()
 			}
 			tlog("❌ [control] clear %s failed to persist, rolled back: %s\n", req.Key, err)
-			return controlResponse{OK: false, Error: "clear applied in memory but failed to persist: " + err.Error()}
+			return controlResponse{OK: false, Error: "clear applied in memory but failed to persist: " + err.Error() + restoreFailureNote(restoreErr)}
 		}
 		// Same as "set": the write is durable, so release the queue lock
 		// before the live default apply or the carrier restart can hold it for
@@ -1402,7 +1402,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			}
 			if err := state.persist(); err != nil {
 				state.restoreSuperseded(supersededBefore)
-				drain.restoreFreshQueue()
+				restoreErr := drain.restoreFreshQueue()
 				state.mu.Lock()
 				if hadOld {
 					state.values["proxy_audit"] = oldValue
@@ -1413,7 +1413,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 				}
 				state.mu.Unlock()
 				tlog("❌ [control] audit %s failed to persist, rolled back: %s\n", req.Action, err)
-				return controlResponse{OK: false, Error: "audit applied in memory but failed to persist: " + err.Error()}
+				return controlResponse{OK: false, Error: "audit applied in memory but failed to persist: " + err.Error() + restoreFailureNote(restoreErr)}
 			}
 			// The switch is durable, so the queue lock can go before the live
 			// apply starts or stops the auditor. The live apply stays inside
@@ -2012,4 +2012,14 @@ func controlSocketReachable() bool {
 // commands (profile display, restart checks).
 func controlStatusQuery() (controlResponse, error) {
 	return dialControlSocket(controlRequest{Cmd: "status"})
+}
+
+// restoreFailureNote is the part of a failed mutation's reply that says the
+// queued override the mutation had superseded could not be put back. It is empty
+// when the restore worked or was not needed.
+func restoreFailureNote(err error) string {
+	if err == nil {
+		return ""
+	}
+	return ". The queued override could not be restored: " + err.Error()
 }
