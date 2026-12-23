@@ -758,8 +758,8 @@ chown() {
     def test_ensure_extender_cap_failure_exposes_error(self):
         harness = '''
 uname() { printf 'Linux\n'; }
-cap_bindable() { return 0; }
-cap_present() { return 1; }
+awk() { case "$*" in *CapBnd*) return 0 ;; *) command awk "$@" ;; esac; }
+getcap() { return 0; }
 sudo() { if [ "$1" = -n ]; then shift; fi; "$@"; }
 setcap() { printf 'setcap: Operation not permitted\n' >&2; return 1; }
 ''' + function("ensure_extender_cap") + '\nensure_extender_cap /opt/urnetwork/bin/urnetwork\n'
