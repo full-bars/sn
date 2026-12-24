@@ -871,6 +871,7 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 			// instead of leaving the node silently offline after a clean exit(0).
 			writeBeforeAbandoning(func() {
 				critLog("FATAL: hotswap candidate died during parent drain; exiting non-zero for supervisor restart")
+				flushClientLimitLog()
 				captureIncidentBundle(incidentTriggerRestart, "hotswap candidate died during parent drain", nil)
 			})
 			flushVitalsOnExit(5 * time.Second)
@@ -878,6 +879,7 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 			return
 		}
 		hotswapLog("♻️⚡ [hotswap] Graceful drain complete -> parent PID %d exiting cleanly.\n", parentPID)
+		flushClientLimitLog()
 		flushVitalsOnExit(5 * time.Second)
 		exitDrain(0)
 	}()
@@ -1303,6 +1305,7 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		// execve replaces this image, so the periodic writer dies with it and
 		// there is no shutdown path to flush. Write the final totals now.
 		stopMetricsCounterPersistence()
+		flushClientLimitLog()
 		// execve replaces this image, so pending vitals must reach disk now
 		flushVitalsOnExit(5 * time.Second)
 

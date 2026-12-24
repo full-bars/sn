@@ -1198,7 +1198,12 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	}()
 	defer func() {
 		rawCancel()
-		<-vitalsDone
+		flushClientLimitLog()
+		// a stalled state disk must not hold up shutdown
+		select {
+		case <-vitalsDone:
+		case <-time.After(5 * time.Second):
+		}
 	}()
 	// Record what first cancelled the run for the SIGNAL line in events.log:
 	// whichever caller cancels first (signal handler goroutine, control-socket
@@ -2211,6 +2216,9 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		device.SetProvideControlMode(providerProvideControlMode())
 		progressGeneration, err := progress.attachWithKeyRegistration(proxyCtx, providerRegistrationSlot(slotIdentities, proxySettings), device, settings.ClientKeyRegistrationRequired)
 		if err != nil {
+			if proxySettings != nil {
+				recordProxyLaunchFailure(proxySettings.Key(), "client key registration: "+err.Error(), time.Now())
+			}
 			return err
 		}
 		defer progress.retire(providerRegistrationSlot(slotIdentities, proxySettings), progressGeneration)

@@ -1,6 +1,7 @@
 package miner
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 )
@@ -16,6 +17,11 @@ func TestVitalsReplyFitsTheCap(t *testing.T) {
 	h := fitVitalsHistory(&vitalsHistory{Version: vitalsVersion, Coarse: coarse})
 	if len(h.Coarse) == 0 || len(h.Coarse)+h.CoarseDropped != vitalsCoarseCapacity {
 		t.Fatalf("kept %d, dropped %d", len(h.Coarse), h.CoarseDropped)
+	}
+	// the reply as sent: the envelope and the newline count against the cap
+	data, err := json.Marshal(controlResponse{Vitals: h, OK: true})
+	if err != nil || len(data)+1 > maxControlResponseBytes {
+		t.Fatalf("reply is %d bytes, cap %d, err %v", len(data)+1, maxControlResponseBytes, err)
 	}
 }
 
