@@ -6230,6 +6230,19 @@ EOF
     else
         pr_info "Restarting URnetwork service to apply ulimits..."
 
+        if system_unit_ours; then
+            # the system service is root's to restart; there is no user bus
+            if ! systemctl is-active --quiet urnetwork.service 2>/dev/null; then
+                pr_info "Note: Service not running; ulimits will apply on next start."
+                record_opt_skipped "Service restart" "service not running; ulimits will apply on next start"
+            elif as_root systemctl restart urnetwork.service; then
+                pr_info "Service restarted with the new limits."
+                record_opt_success "Service restart (systemd)"
+            else
+                pr_warn "Could not restart urnetwork.service; run: sudo systemctl restart urnetwork.service"
+                record_opt_failure "Service restart (systemd)" "sudo systemctl restart urnetwork.service"
+            fi
+        else
         # Run as the actual user to access their systemd bus
         sudo -u "$actual_user" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u $actual_user)/bus" systemctl --user daemon-reload 2>/dev/null || true
         if sudo -u "$actual_user" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u $actual_user)/bus" systemctl --user is-active --quiet urnetwork.service 2>/dev/null; then
@@ -6243,6 +6256,7 @@ EOF
         else
             pr_info "Note: Service not running; ulimits will apply on next start."
             record_opt_skipped "Service restart" "service not running; ulimits will apply on next start"
+        fi
         fi
 
         # Enable lingering for the user so services persist after logout
