@@ -69,8 +69,9 @@ type controlRequest struct {
 	Limit   int    `json:"limit,omitempty"`   // for "history" and "ledger"
 	Cursor  string `json:"cursor,omitempty"`  // for "history"
 	V       int    `json:"v,omitempty"`       // protocol version; 0 = legacy
-	Action  string `json:"action,omitempty"`  // for "audit": status, on, off, release
-	Address string `json:"address,omitempty"` // for "audit" release
+	Action  string `json:"action,omitempty"`  // for "audit" command: "status", "on", "off", "release"
+	Address string `json:"address,omitempty"` // for "audit" release action
+	Profile bool   `json:"profile,omitempty"` // for "diag": true asks for the deep capture (forced GC plus CPU profile). Absent is the light default, so an older tool still gets a working light bundle.
 }
 
 // settingInfo is the per-key detail returned by the "status" command.
@@ -82,13 +83,20 @@ type settingInfo struct {
 
 var cpuWindowRead = cpuwindow.NewCollector(0).Get
 
+type vitalsHistory struct {
+	Version int                 `json:"version"`
+	Fine    []vitalsSample      `json:"fine"`
+	Coarse  []vitalsCoarseEntry `json:"coarse"`
+}
+
 // controlResponse is one line of the socket protocol's reply.
 type controlResponse struct {
-	OK           bool   `json:"ok"`
-	Value        string `json:"value,omitempty"`
-	Found        bool   `json:"found,omitempty"`
-	Error        string `json:"error,omitempty"`
-	NeedsRestart bool   `json:"needs_restart,omitempty"`
+	Vitals       *vitalsHistory `json:"vitals,omitempty"`
+	OK           bool           `json:"ok"`
+	Value        string         `json:"value,omitempty"`
+	Found        bool           `json:"found,omitempty"`
+	Error        string         `json:"error,omitempty"`
+	NeedsRestart bool           `json:"needs_restart,omitempty"`
 	// Effect is what a set or clear did: "live" (applied to the running
 	// process), "restart" (consumed at the next start) or "none" (persisted
 	// for 3.23-fix compatibility, but nothing in this build reads it and no
@@ -1085,6 +1093,13 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		}
 		return controlResponse{OK: true, Traffic: traffic}
 
+	case "vitals":
+		if r := activeVitals.Load(); r != nil {
+			fine, coarse := r.history()
+			return controlResponse{OK: true, Vitals: &vitalsHistory{Version: vitalsVersion, Fine: fine, Coarse: coarse}}
+		}
+		return controlResponse{OK: false, Error: "vitals unavailable"}
+
 	case "internals":
 		internals, err := minerControlInternals()
 		if err != nil {
@@ -1565,7 +1580,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		if err != nil {
 			return controlResponse{OK: false, Error: fmt.Sprintf("diag: cannot find the state directory: %v", err)}
 		}
-		res, err := diagRunner(dir)
+		res, err := diagRunner(dir, req.Profile)
 		if err != nil {
 			return controlResponse{OK: false, Error: err.Error()}
 		}
@@ -1653,8 +1668,9 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 }
 
 // diagRunner is the capture the "diag" command runs; a variable so a test can
-// stand in a slow one without waiting out a real 30 second CPU window.
-var diagRunner = handleDiagRequest
+// stand in a slow one without waiting out a real 30 second CPU window. The
+// bool is the deep capture ask (Profile on the control request).
+var diagRunner = handleDiagRequestMode
 
 // applyControlLiveSideEffect runs the immediate, no-restart-needed part of a
 // socket set. Keys with no miner consumer are logged explicitly and left for

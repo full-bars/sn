@@ -4,6 +4,10 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ## [Unreleased]
 
+### Added
+
+- **A lighter `urnet-tools diag`, a share copy and 24 hours of vitals.** `diag` is now light by default, `--profile` takes the heap and CPU capture, `--share` writes a redacted archive, and a provider that does not answer still yields logs and host facts. The miner records memory, open files, load and goroutines every 10 seconds, shows them in the bundle and on `/metrics` as `urnet_vitals_*`.
+
 ### Fixed
 
 - Restrict an owned control socket directory before creating the socket.

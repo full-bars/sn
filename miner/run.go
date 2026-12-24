@@ -1190,6 +1190,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// budget charges a pass for the posts it will really spend, so a host
 	// without IPv6 must not be charged for a second family it cannot use.
 	go superviseLoop(ctx, newLoopRef("host_capability"), func() { watchHostCapability(ctx) }, nil)
+	go superviseLoop(ctx, newLoopRef("vitals"), func() { runVitals(ctx) }, nil)
 	// Record what first cancelled the run for the SIGNAL line in events.log:
 	// whichever caller cancels first (signal handler goroutine, control-socket
 	// shutdown, quarantine, or a failed worker) leaves its stack, the same

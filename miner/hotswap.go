@@ -873,10 +873,12 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 				critLog("FATAL: hotswap candidate died during parent drain; exiting non-zero for supervisor restart")
 				captureIncidentBundle(incidentTriggerRestart, "hotswap candidate died during parent drain", nil)
 			})
+			flushVitalsOnExit(5 * time.Second)
 			exitDrain(1)
 			return
 		}
 		hotswapLog("♻️⚡ [hotswap] Graceful drain complete -> parent PID %d exiting cleanly.\n", parentPID)
+		flushVitalsOnExit(5 * time.Second)
 		exitDrain(0)
 	}()
 	return workerDone
@@ -1301,6 +1303,8 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		// execve replaces this image, so the periodic writer dies with it and
 		// there is no shutdown path to flush. Write the final totals now.
 		stopMetricsCounterPersistence()
+		// execve replaces this image, so pending vitals must reach disk now
+		flushVitalsOnExit(5 * time.Second)
 
 		hotswapLog("⚡ [hotswap] Executing in-place syscall.Exec (container stays up)...\n")
 
