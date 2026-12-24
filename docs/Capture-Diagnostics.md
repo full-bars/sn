@@ -55,6 +55,15 @@ This also writes `<UTC timestamp>-share.tar.gz` next to the bundle. Tokens, keys
 
 If the control socket does not answer, or the provider is not running, `urnet-tools diag` collects what it can reach itself into `<state dir>/diag/<UTC timestamp>-stuck/`: recent logs, host facts, saved vitals and saved settings. The summary says what is missing. No signal is sent and nothing is restarted.
 
+## Running it with sudo
+
+The bundle belongs to the account that owns the state directory. A `sudo urnet-tools diag` therefore collects only what that account may read itself:
+
+- It follows no symlink in the state directory or on a log path.
+- It skips a log file that only root can read. The journal is still read.
+
+If your `provider.log`, or the state directory itself, is a symlink, run `diag` as the provider user.
+
 ## What you see and what to do when it fails
 
 Run `urnet-tools diag` as the user that runs the provider. With `--profile` the capture takes about 40 seconds. On success, it prints `Diagnostic bundle:` followed by a path, then the memory use, the goroutine count and the file names. Read `summary.txt` in that directory first.
