@@ -4351,9 +4351,9 @@ do_install ()
 
     if [ "$has_systemd" -eq 1 ]; then
         install_systemd_units
-        if [ -n "$installer_linger_user" ]; then
-            installer_enable_linger "$installer_linger_user" install || :
-        fi
+    fi
+    if [ -n "${installer_linger_user:-}" ]; then
+        installer_enable_linger "$installer_linger_user" install || :
     fi
 
     if [ "$system_service" -eq 1 ]; then
