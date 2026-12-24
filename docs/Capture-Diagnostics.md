@@ -30,7 +30,7 @@ Add `--profile` only when you need the deep capture. It forces one garbage colle
 | `heap.pb.gz` | Heap profile. Open with `go tool pprof -sample_index=inuse_space heap.pb.gz` |
 | `goroutine.txt` | Goroutine stacks, grouped with a count per stack |
 | `cpu.pb.gz` | Only with `--profile` |
-| `logs.txt` | Recent log lines, credentials removed |
+| `logs.txt` | Last 3000 log lines, from at most the last 8 MiB of a log file, credentials removed |
 | `settings.txt` | Effective settings with their source, credentials removed |
 | `metrics.txt` | One Prometheus metrics snapshot |
 | `tool-notes.txt` | Where the tool collected its log lines |
