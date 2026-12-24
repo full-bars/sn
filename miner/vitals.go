@@ -455,9 +455,8 @@ func (r *vitalsRecorder) close() error {
 	return err
 }
 
-// vitalsExitLogWait is how long an exit waits for the line that reports a
-// failed final persist.
-const vitalsExitLogWait = 500 * time.Millisecond
+// exitLogWait is how long an exit waits for one events.log line.
+const exitLogWait = 500 * time.Millisecond
 
 // flushVitalsOnExit persists pending coarse entries (including the partial
 // bucket) before a hotswap exit path that skips main's shutdown block and
@@ -478,10 +477,10 @@ func flushVitalsOnExit(timeout time.Duration) {
 	select {
 	case err := <-done:
 		if err != nil {
-			critLogBounded(vitalsExitLogWait, "[vitals] final persist at exit failed: %v\n", err)
+			critLogBounded(exitLogWait, "[vitals] final persist at exit failed: %v\n", err)
 		}
 	case <-time.After(timeout):
-		critLogBounded(vitalsExitLogWait, "[vitals] final persist did not finish within %s before exit\n", timeout)
+		critLogBounded(exitLogWait, "[vitals] final persist did not finish within %s before exit\n", timeout)
 	}
 }
 

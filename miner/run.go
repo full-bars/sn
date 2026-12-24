@@ -1198,7 +1198,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	}()
 	defer func() {
 		rawCancel()
-		flushClientLimitLog()
+		flushClientLimitLogOnExit(5 * time.Second)
 		// a stalled state disk must not hold up shutdown
 		select {
 		case <-vitalsDone:
@@ -1241,7 +1241,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			finishControlRun("clean")
 			// events.log keeps the clean shutdown across a reboot that wipes
 			// /dev/shm; the line matches the v33 provide teardown.
-			critLog("PROVIDER EXIT: normal shutdown (code=0)")
+			critLogBounded(exitLogWait, "PROVIDER EXIT: normal shutdown (code=0)")
 		}
 	}()
 	// A store that opens with a newer stamp refuses the start; one that cannot

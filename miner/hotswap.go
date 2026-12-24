@@ -879,7 +879,7 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 			return
 		}
 		hotswapLog("♻️⚡ [hotswap] Graceful drain complete -> parent PID %d exiting cleanly.\n", parentPID)
-		flushClientLimitLog()
+		flushClientLimitLogOnExit(5 * time.Second)
 		flushVitalsOnExit(5 * time.Second)
 		exitDrain(0)
 	}()
@@ -1305,7 +1305,7 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		// execve replaces this image, so the periodic writer dies with it and
 		// there is no shutdown path to flush. Write the final totals now.
 		stopMetricsCounterPersistence()
-		flushClientLimitLog()
+		flushClientLimitLogOnExit(5 * time.Second)
 		// execve replaces this image, so pending vitals must reach disk now
 		flushVitalsOnExit(5 * time.Second)
 
@@ -1357,7 +1357,7 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		releaseRefusals()
 		if err != nil {
 			hotswapLog("CRITICAL [hotswap] syscall.Exec failed: %v\n", err)
-			critLog("FATAL: syscall.Exec failed during hotswap: %v", err)
+			critLogBounded(exitLogWait, "FATAL: syscall.Exec failed during hotswap: %v", err)
 			captureIncidentBundle(incidentTriggerRestart, "syscall.Exec failed during hotswap: "+err.Error(), nil)
 			exitFunc(1)
 			return fmt.Errorf("syscall.Exec: %w", err)
