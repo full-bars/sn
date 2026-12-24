@@ -6,6 +6,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Fixed
 
+- Restrict an owned control socket directory before creating the socket.
 - **proxy.state says why a proxy is not running.** Each entry now carries `last_launch_error` and `last_launch_at`: a redacted launch error, or a trim, OOM or thrash cap that held or shed the proxy. Pressure, thrash and dead-proxy eviction lines are now kept in the important log.
 - **Client-limit closes are counted in events.log.** The important log now gets one `[client-limit] platform closes: last_minute=N process_total=N` line per minute in which the platform closed connections for the client limit.
 - **events.log no longer has a blank line after most entries.** Both write points now end a message with exactly one newline.
