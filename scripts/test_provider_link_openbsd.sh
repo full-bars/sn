@@ -1,0 +1,95 @@
+#!/bin/bash
+# Test Provider_Install_OpenBSD.sh link_tool and remove_tool_links helpers.
+# Runs deterministically against temp directories with stubbed priv.
+set -u
+
+here="$(cd "$(dirname "$0")" && pwd)"
+installer="$here/Provider_Install_OpenBSD.sh"
+
+fails=0
+pass() { printf 'ok   %s\n' "$1"; }
+fail() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
+assert_eq() {
+    if [ "$1" = "$2" ]; then pass "$3"; else
+        fail "$3"
+        printf '     expected: %s\n     actual:   %s\n' "$1" "$2"
+    fi
+}
+
+tmpd="$(mktemp -d "${TMPDIR:-/tmp}/provider-link-openbsd.XXXXXX")" || exit 1
+trap 'rm -rf "$tmpd"' EXIT
+
+# Source functions from the installer without running its arg-parsing dispatch.
+lib="$tmpd/openbsd_lib.sh"
+sed '/^# --- arg parsing ---$/,$d' "$installer" > "$lib"
+HOME="$tmpd/home"
+mkdir -p "$HOME"
+# shellcheck source=/dev/null
+. "$lib"
+
+# Stub priv to run directly inside our temp dir.
+priv() {
+    command "$@"
+}
+
+install_path="$tmpd/urnetwork-provider"
+provider_bin="$install_path/bin/urnetwork"
+bindir="$tmpd/local-bin"
+mkdir -p "$install_path/bin" "$bindir"
+
+# 1. Links are not created when target binaries do not exist.
+link_tool "$bindir"
+assert_eq "0" "$([ -L "$bindir/provider" ] && echo 1 || echo 0)" "openbsd: provider link skipped when target missing"
+assert_eq "0" "$([ -L "$bindir/urnet-tools" ] && echo 1 || echo 0)" "openbsd: urnet-tools link skipped when target missing"
+
+printf '#!/bin/sh\necho urnetwork-ok\n' > "$provider_bin"
+printf '#!/bin/sh\necho urnet-tools-ok\n' > "$install_path/bin/urnet-tools"
+chmod 755 "$provider_bin" "$install_path/bin/urnet-tools"
+
+# 2. Both urnet-tools and provider links are created and resolve on PATH.
+link_tool "$bindir"
+assert_eq "$install_path/bin/urnet-tools" "$(readlink "$bindir/urnet-tools")" "openbsd: urnet-tools links to install tree"
+assert_eq "$install_path/bin/urnetwork" "$(readlink "$bindir/provider")" "openbsd: provider links to urnetwork in install tree"
+out="$(env -i HOME="$HOME" PATH="$bindir:/usr/bin:/bin" sh -c 'provider' 2>&1)"
+assert_eq "urnetwork-ok" "$out" "openbsd: provider runs urnetwork via PATH"
+
+# 3. Stale/broken symlink is repointed.
+ln -sfn /nonexistent/old-provider "$bindir/provider"
+link_tool "$bindir"
+assert_eq "$install_path/bin/urnetwork" "$(readlink "$bindir/provider")" "openbsd: stale provider symlink is repointed"
+
+# 4. Symlink pointing elsewhere is repointed.
+ln -sfn /usr/bin/true "$bindir/provider"
+link_tool "$bindir"
+assert_eq "$install_path/bin/urnetwork" "$(readlink "$bindir/provider")" "openbsd: foreign provider symlink is repointed"
+
+# 5. Real file named provider is left alone while urnet-tools still links.
+rm -f "$bindir/provider" "$bindir/urnet-tools"
+printf 'theirs\n' > "$bindir/provider"
+link_tool "$bindir" 2>/dev/null
+assert_eq "0" "$([ -L "$bindir/provider" ] && echo 1 || echo 0)" "openbsd: real provider file stays a real file"
+assert_eq "theirs" "$(cat "$bindir/provider")" "openbsd: real provider file content is untouched"
+assert_eq "$install_path/bin/urnet-tools" "$(readlink "$bindir/urnet-tools")" "openbsd: urnet-tools still links when provider is a real file"
+
+# 6. remove_tool_links leaves a real file alone and removes our urnet-tools link.
+remove_tool_links "$bindir"
+assert_eq "theirs" "$(cat "$bindir/provider")" "openbsd: remove_tool_links leaves real provider file alone"
+assert_eq "0" "$([ -L "$bindir/urnet-tools" ] && echo 1 || echo 0)" "openbsd: remove_tool_links removes our urnet-tools link"
+
+# 7. remove_tool_links leaves a symlink pointing elsewhere alone.
+rm -f "$bindir/provider"
+ln -sfn /usr/bin/true "$bindir/provider"
+remove_tool_links "$bindir"
+assert_eq "/usr/bin/true" "$(readlink "$bindir/provider")" "openbsd: remove_tool_links leaves foreign provider symlink alone"
+
+# 8. remove_tool_links removes our provider and urnet-tools symlinks.
+link_tool "$bindir"
+remove_tool_links "$bindir"
+assert_eq "0" "$([ -L "$bindir/provider" ] && echo 1 || echo 0)" "openbsd: remove_tool_links removes our provider link"
+assert_eq "0" "$([ -L "$bindir/urnet-tools" ] && echo 1 || echo 0)" "openbsd: remove_tool_links removes our urnet-tools link"
+
+if [ "$fails" -ne 0 ]; then
+    printf 'FAILED (%d failures)\n' "$fails"
+    exit 1
+fi
+printf 'ALL PASSED (openbsd)\n'

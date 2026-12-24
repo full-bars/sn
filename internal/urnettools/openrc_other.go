@@ -69,3 +69,6 @@ func openrcStagedRootToolPath() string { return "" }
 // supervised by OpenRC's supervise-daemon; off Linux there is no OpenRC, so
 // it is always false. A var to mirror the Linux seam.
 var providerSupervisedByOpenRCFn = func(_ Provider) bool { return false }
+
+// OpenRC is never active off Linux, so there are no service log files to read.
+func openrcServiceLogPaths() (string, string) { return "", "" }

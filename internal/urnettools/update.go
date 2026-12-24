@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/urfoundation/sn/internal/releasesignature"
 )
 
 // Test seams for the verification loop — package-level vars so tests can
@@ -65,6 +67,8 @@ type updateConfig struct {
 	// release API. Empty means the release predates tool assets — the
 	// self-update leg then skips rather than unverified-downloads.
 	ToolDigest string
+	// ToolPinnedByURL is set when the operator gave --url and no --tag.
+	ToolPinnedByURL bool
 	// ToolAssetURL is the download URL for the tool's own asset. Distinct
 	// from AssetURL (the provider tarball): the self-update leg must NEVER
 	// reuse AssetURL, which is provider-scoped.
@@ -182,6 +186,14 @@ func cmdUpdate(args []string, force, dryRun bool) error {
 		}
 	}
 
+	// A tag the operator named, or an exact asset by --url, may go back to an
+	// older release. A tag taken from the release feed may not. A re-exec adds
+	// --tag itself, so the parent says which of the two it was.
+	autoTag := cfg.Tag == "" && cfg.AssetURL == ""
+	if reexecuted && os.Getenv(urnetUpdateAutoTagEnv) == "1" {
+		autoTag = true
+	}
+
 	providers := updateDiscoverFn()
 	if reexecuted && (t.Unit != "" || t.StateDir != "") {
 		matches := 0
@@ -273,6 +285,45 @@ func cmdUpdate(args []string, force, dryRun bool) error {
 		}
 	}
 
+	if autoTag {
+		var kept []Provider
+		for _, p := range chosen {
+			if isDowngrade(p.Version, cfg.Tag) {
+				fmt.Printf("provider %s: not updated, it runs %s, which is newer than the latest release %s (to go back: update --tag %s)\n", providerLabel(p), p.Version, cfg.Tag, cfg.Tag)
+				continue
+			}
+			kept = append(kept, p)
+		}
+		if len(chosen) > 0 && len(kept) == 0 {
+			// No provider moves, but the tool can still be behind the release.
+			if cfg.ToolDigest == "" || isDowngrade(ToolVersion, cfg.Tag) || !isToolNewerThanRunning(cfg.Tag, cfg.ToolDigest) {
+				return nil
+			}
+			if dryRun {
+				fmt.Printf("would update urnet-tools to %s\n", cfg.Tag)
+				return nil
+			}
+			if !unattended {
+				yes, cerr := confirmVersion(cfg.Tag, nil)
+				if cerr != nil || !yes {
+					return cerr
+				}
+			}
+			stageDir, serr := newStageDir()
+			if serr != nil {
+				return serr
+			}
+			defer os.RemoveAll(stageDir)
+			cfg.StageDir = stageDir
+			return selfUpdateToolFn(cfg)
+		}
+		chosen = kept
+		if isDowngrade(ToolVersion, cfg.Tag) {
+			fmt.Printf("tool self-update skipped (%s is newer than the latest release %s)\n", ToolVersion, cfg.Tag)
+			cfg.ToolDigest = ""
+		}
+	}
+
 	// Confirm the version choice only when a human can answer. -f, a
 	// dry-run (which prints without acting) and an unattended run each
 	// cover it already.
@@ -342,6 +393,9 @@ func cmdUpdate(args []string, force, dryRun bool) error {
 			}
 			reexecArgs := buildReexecArgs(os.Args, argChosen, all, cfg.Tag)
 			reexecEnv := reexecEnvironment(os.Environ(), chosen)
+			if autoTag {
+				reexecEnv = append(reexecEnv, urnetUpdateAutoTagEnv+"=1")
+			}
 			exe := resolvedExecutablePath()
 			_ = os.RemoveAll(stageDir)
 			if err := reExecToolFn(exe, reexecArgs, reexecEnv); err != nil {
@@ -495,6 +549,9 @@ func cmdSelfUpdate(args []string, force, dryRun bool) error {
 		}
 	}
 
+	cfg.ToolPinnedByURL = cfg.ToolAssetURL != "" && cfg.Tag == ""
+	autoTag := cfg.Tag == "" && cfg.ToolAssetURL == ""
+
 	// Resolve the release + tool asset digest.
 	var rel *releaseInfo
 	if cfg.Tag == "" {
@@ -510,6 +567,10 @@ func cmdSelfUpdate(args []string, force, dryRun bool) error {
 		if err != nil {
 			return err
 		}
+	}
+	if autoTag && isDowngrade(ToolVersion, cfg.Tag) {
+		fmt.Printf("not updated: %s is newer than the latest release %s (to go back: self-update --tag %s)\n", ToolVersion, cfg.Tag, cfg.Tag)
+		return nil
 	}
 	toolAsset, terr := runningToolAssetName()
 	if terr != nil {
@@ -773,7 +834,18 @@ func updateProvider(p Provider, cfg updateConfig) error {
 	if err := verifySHA256(tarball, cfg.Digest); err != nil {
 		return err
 	}
+	assetName, err := providerManifestName(url, cfg.Tag)
+	if err != nil {
+		return err
+	}
+	signed, err := releasesignature.VerifyDownload(url, assetName, cfg.Digest)
+	if err != nil {
+		return fmt.Errorf("release signature: %w", err)
+	}
 	fmt.Println("sha256 verified")
+	if signed {
+		fmt.Println("release signature verified")
+	}
 
 	// Extract only the needed arch's provider binary.
 	extractDir := filepath.Join(cfg.StageDir, "extract-"+cfg.Tag)
@@ -1444,6 +1516,12 @@ func restartProvider(p Provider) error {
 				return fmt.Errorf("unit %s looks user-scoped but no owning user resolved; system restart failed: %v (%s)",
 					p.Unit, err, strings.TrimSpace(string(out)))
 			}
+		} else if !userScoped && usesSystemRequests(p.Unit) {
+			if err := requestSystemService("restart"); err != nil {
+				return err
+			}
+			fmt.Printf("restarted %s\n", p.Unit)
+			return nil
 		} else if !userScoped {
 			// Genuinely system-owned unit: restart via the system manager.
 			out, err := exec.Command("systemctl", "restart", p.Unit).CombinedOutput()
@@ -1872,6 +1950,13 @@ func selfUpdateToolTo(exePath string, cfg updateConfig) error {
 			return err
 		}
 		fmt.Println("tool sha256 verified")
+	}
+	signed, err := releasesignature.VerifyDownload(url, cfg.ToolAsset, cfg.ToolDigest, toolMustList(cfg)...)
+	if err != nil {
+		return fmt.Errorf("release signature: %w", err)
+	}
+	if signed {
+		fmt.Println("release signature verified")
 	}
 	if !isRecognizedExecutable(staged) {
 		return fmt.Errorf("staged tool %s is not a %s executable (corrupted or wrong asset) — refusing to install", staged, runtime.GOOS)
@@ -2307,4 +2392,26 @@ func rewriteUnitContentToSimple(content string) (string, bool) {
 		}
 	}
 	return strings.Join(lines, "\n"), changed
+}
+
+// providerManifestName is the name a signed list uses for the provider archive
+// at raw. A mirror may serve it under another name.
+func providerManifestName(raw, tag string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	if name := path.Base(u.Path); strings.HasPrefix(name, "urnetwork-provider-") {
+		return name, nil
+	}
+	return "urnetwork-provider-" + tag + ".tar.gz", nil
+}
+
+// toolMustList is what a signed manifest must also name before urnet-tools is
+// installed: the tool has the same file name in every release.
+func toolMustList(cfg updateConfig) []string {
+	if cfg.ToolPinnedByURL {
+		return nil
+	}
+	return []string{"urnetwork-provider-" + cfg.Tag + ".tar.gz"}
 }

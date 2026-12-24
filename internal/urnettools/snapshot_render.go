@@ -208,7 +208,12 @@ func renderLiveBlock(s *NodeSnapshot, o liveOpts, pressureSummary string) string
 			moved = append(moved, formatBytes(float64(*tr.LifetimeBillableBytes))+" billable lifetime")
 		}
 		if tr.LifetimeTotalBytes != nil {
-			moved = append(moved, formatBytes(float64(*tr.LifetimeTotalBytes))+" total lifetime")
+			segment := formatBytes(float64(*tr.LifetimeTotalBytes)) + " total lifetime"
+			moved = append(moved, segment)
+			// its own segment, so a narrow screen can wrap before the date
+			if label := lifetimeMovedSinceLabel(tr.LifetimeMovedSince, tr.LifetimeMovedSinceApprox); label != "" {
+				moved = append(moved, label)
+			}
 		}
 		if since := tr.LifetimeTrafficSince; since != nil && !since.IsZero() {
 			moved = append(moved, "lifetime totals since "+since.UTC().Format("2006-01-02"))

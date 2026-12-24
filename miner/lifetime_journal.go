@@ -215,10 +215,13 @@ func pruneLifetimeApplied(applied lifetimeAppliedMap, now time.Time, pinned map[
 
 type lifetimeRecord struct {
 	lifetimeTotals
-	Since        time.Time          `json:"since"`
-	SinceApprox  bool               `json:"since_approx,omitempty"`
-	TrafficEpoch uint64             `json:"traffic_epoch,omitempty"`
-	Applied      lifetimeAppliedMap `json:"applied,omitempty"`
+	Since        time.Time `json:"since"`
+	SinceApprox  bool      `json:"since_approx,omitempty"`
+	TrafficEpoch uint64    `json:"traffic_epoch,omitempty"`
+	// MovedSince and MovedSinceApprox date the moved total alone.
+	MovedSince       time.Time          `json:"moved_since,omitempty"`
+	MovedSinceApprox bool               `json:"moved_since_approx,omitempty"`
+	Applied          lifetimeAppliedMap `json:"applied,omitempty"`
 }
 
 type lifetimeJournal struct {
@@ -289,6 +292,7 @@ func applyLifetimeJournalWithPinned(store *providerStore, j lifetimeJournal, now
 	return updateLifetimeRecord(store, &record, warnCorrupt, func(found bool) error {
 		if !found && record.Since.IsZero() {
 			record.Since = now.UTC()
+			record.MovedSince = now.UTC()
 		}
 		if record.Applied == nil {
 			record.Applied = make(lifetimeAppliedMap)

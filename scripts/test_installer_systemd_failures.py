@@ -2,15 +2,18 @@
 """Exercise installer systemd failure paths with shell stubs and temp files."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
 
 INSTALLER = Path(__file__).resolve().parent / "Provider_Install_Linux.sh"
+# run the installer code with dash where it is installed, as Debian and Ubuntu do
+SHELL = shutil.which("dash") or "sh"
 
 
 class InstallerSystemdFailures(unittest.TestCase):
-    def run_install(self, failure, backup=False, existing_unit=False, stopped=True):
+    def run_install(self, failure, backup=False, existing_unit=False, stopped=True, user="alice", uid="1000"):
         script = INSTALLER.read_text()
         start = script.index("install_systemd_units ()\n{\n")
         end = script.index("\n}\n", start) + 3
@@ -34,8 +37,11 @@ install_path="$ROOT"
 update_timer_oncalendar=daily
 update_timer_randomized_delay=5m
 sanitize_restart_dropins() { :; }
+system_service=0
+system_unit_ours() { false; }
+want_system_service() { false; }
 ensure_extender_cap() { :; }
-id() { printf '1000\n'; }
+id() { case "$1" in -un) printf '%s\n' "${UNIT_USER:-1000}";; *) printf '%s\n' "${UNIT_UID:-1000}";; esac; }
 pr_info() { printf 'INFO: %s\n' "$*"; }
 pr_warn() { printf 'WARN: %s\n' "$*"; }
 pr_err() { printf 'ERROR: %s\n' "$*"; }
@@ -54,12 +60,20 @@ systemctl() {
     esac
     return 0
 }
-''' + script[start:end] + '\ninstall_systemd_units prepare\ninstall_systemd_units\n'
-            result = subprocess.run(["sh", "-c", harness], env=dict(os.environ, ROOT=tmp, FAILURE=failure, STOPPED=str(int(stopped))), text=True, capture_output=True)
+''' + script[start:end] + '\ninstall_systemd_units prepare\ninstall_systemd_units\nprintf "TARGET:%s\\n" "${installer_linger_user:-}"\n'
+            result = subprocess.run([SHELL, "-c", harness], env=dict(os.environ, ROOT=tmp, FAILURE=failure, STOPPED=str(int(stopped)), UNIT_USER=user, UNIT_UID=uid), text=True, capture_output=True)
             unit = (root / "units/urnetwork.service").read_text()
             binary = (root / "bin/urnetwork").read_text()
             calls = (root / "calls").read_text()
             return result, binary, calls, unit
+
+    def test_linger_target_tracks_enabled_user_unit(self):
+        for user, uid in (("alice", "1000"), ("service", "1001")):
+            with self.subTest(user=user):
+                result, _, _, _ = self.run_install("", stopped=False, user=user, uid=uid)
+                self.assertIn("TARGET:" + user, result.stdout)
+        result, _, _, _ = self.run_install("service", stopped=False, user="root", uid="0")
+        self.assertIn("TARGET:\n", result.stdout)
 
     def test_backup_failure_and_stale_backup(self):
         script = INSTALLER.read_text()
@@ -84,15 +98,18 @@ install_path="$ROOT"
 update_timer_oncalendar=daily
 update_timer_randomized_delay=5m
 sanitize_restart_dropins() { :; }
+system_service=0
+system_unit_ours() { false; }
+want_system_service() { false; }
 ensure_extender_cap() { :; }
-id() { printf '1000\n'; }
+id() { case "$1" in -un) printf '%s\n' "${UNIT_USER:-1000}";; *) printf '%s\n' "${UNIT_UID:-1000}";; esac; }
 pr_info() { printf 'INFO: %s\n' "$*"; }
 pr_warn() { printf 'WARN: %s\n' "$*"; }
 pr_err() { printf 'ERROR: %s\n' "$*"; }
 cp() { printf 'simulated copy failure\n' >&2; return 1; }
 systemctl() { printf '%s\n' "$*" >> "$ROOT/calls"; return 0; }
-''' + script[start:end] + '\ninstall_systemd_units prepare\ninstall_systemd_units\n'
-            result = subprocess.run(["sh", "-c", harness], env=dict(os.environ, ROOT=tmp), text=True, capture_output=True)
+''' + script[start:end] + '\ninstall_systemd_units prepare\ninstall_systemd_units\nprintf "TARGET:%s\\n" "${installer_linger_user:-}"\n'
+            result = subprocess.run([SHELL, "-c", harness], env=dict(os.environ, ROOT=tmp), text=True, capture_output=True)
             self.assertNotEqual(result.returncode, 0, result.stdout)
             self.assertEqual(unit.read_text(), "[Service]\nType=simple\n")
             self.assertEqual((root / "bin/urnetwork").read_text(), "new")
@@ -124,8 +141,11 @@ install_path="$ROOT"
 update_timer_oncalendar=daily
 update_timer_randomized_delay=5m
 sanitize_restart_dropins() { :; }
+system_service=0
+system_unit_ours() { false; }
+want_system_service() { false; }
 ensure_extender_cap() { :; }
-id() { printf '1000\n'; }
+id() { case "$1" in -un) printf '%s\n' "${UNIT_USER:-1000}";; *) printf '%s\n' "${UNIT_UID:-1000}";; esac; }
 pr_info() { printf 'INFO: %s\n' "$*"; }
 pr_warn() { printf 'WARN: %s\n' "$*"; }
 pr_err() { printf 'ERROR: %s\n' "$*"; }
@@ -135,14 +155,14 @@ systemctl() {
     esac
     return 0
 }
-''' + script[start:end] + '\ninstall_systemd_units prepare\ninstall_systemd_units\n'
+''' + script[start:end] + '\ninstall_systemd_units prepare\ninstall_systemd_units\nprintf "TARGET:%s\\n" "${installer_linger_user:-}"\n'
             env = dict(os.environ, ROOT=tmp, FAILURE="service")
-            first = subprocess.run(["sh", "-c", harness], env=env, text=True, capture_output=True)
+            first = subprocess.run([SHELL, "-c", harness], env=env, text=True, capture_output=True)
             self.assertNotEqual(first.returncode, 0, first.stdout)
             self.assertEqual(backup.read_text(), "[Service]\nType=simple\n")
             self.assertIn("Type=notify", unit.read_text())
             env["FAILURE"] = "start"
-            second = subprocess.run(["sh", "-c", harness], env=env, text=True, capture_output=True)
+            second = subprocess.run([SHELL, "-c", harness], env=env, text=True, capture_output=True)
             self.assertNotEqual(second.returncode, 0, second.stdout)
             self.assertEqual(backup.read_text(), "[Service]\nType=simple\n")
             self.assertIn("Type=notify", unit.read_text())

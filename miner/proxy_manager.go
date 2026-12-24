@@ -596,6 +596,23 @@ func (m *proxyManager) desiredWith(importLegacy, liveApply, strictURL bool) (lau
 		launch, held = startupTrimSelection(all, trimCap, state.Proxies, gradeFor, earningsFor)
 		importantLogf("[proxy][trim] startup: cap=%d, launching %d of %d desired, holding %d worst-graded until the cap is raised\n",
 			trimCap, len(launch), len(all), len(held))
+		// Say on each held entry why it is not running. Only the paths that
+		// apply the selection record it; a command read changes nothing.
+		if importLegacy || liveApply {
+			running := map[string]bool{}
+			if liveApply {
+				for _, key := range controlRuntime.runningKeySnapshot() {
+					running[key] = true
+				}
+			}
+			for _, s := range held {
+				verb := "held"
+				if running[s.Key()] {
+					verb = "shed"
+				}
+				recordProxyLaunchHold(state, s.Key(), trimCapSentence(verb, trimCap, trimSource), time.Now())
+			}
+		}
 		// The capacity decision is recorded where it is taken. Two callers may
 		// take it: the start path, whose launch selection is the miner's
 		// launch-time trim application, and the reload path, whose identical
@@ -624,6 +641,12 @@ func (m *proxyManager) desiredWith(importLegacy, liveApply, strictURL bool) (lau
 		// describes the pool. Forget it: re-applying the same cap after a
 		// clear is a second real capacity drop and must reach the ledger.
 		forgetLiveTrimApplied()
+	}
+	// an admitted proxy is no longer held, whether the cap was raised or cleared
+	if importLegacy || liveApply {
+		for _, s := range launch {
+			releaseProxyLaunchHold(s.Key(), time.Now())
+		}
 	}
 	// The marker records what this start actually launched, so the next start's
 	// decision measures 80% of the pool that ran, not the configured size this
@@ -731,6 +754,9 @@ func (m *proxyManager) start(parent context.Context) ([]*connect.ProxySettings, 
 	// reads it; the trim, the pressure loop and the reload all keep their own
 	// running counts.
 	setOOMCapRunningProxies(len(launch))
+	if applyProxyLaunchReasons(m.state) > 0 {
+		writeState = true
+	}
 	if writeState {
 		if err := writeProxyState(m.state); err != nil {
 			tlog("[proxy] warning: could not write proxy.state: %v\n", err)

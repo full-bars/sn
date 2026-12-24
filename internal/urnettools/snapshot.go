@@ -71,10 +71,14 @@ type SnapshotTraffic struct {
 	// LifetimeTrafficSince is when the saved traffic totals began. Nil from a
 	// provider that predates the field or has no exact start to show.
 	LifetimeTrafficSince *time.Time `json:"lifetime_traffic_since,omitempty"`
-	TotalNowBps          float64    `json:"total_now_bps"`
-	TotalAvg1mBps        float64    `json:"total_avg_1m_bps"`
-	TotalAvg5mBps        float64    `json:"total_avg_5m_bps"`
-	TotalHistoryBps      []float64  `json:"total_history_bps"` // oldest first, newest last
+	// LifetimeMovedSince dates the moved total alone. Approx means the total
+	// includes bytes from before a start was recorded.
+	LifetimeMovedSince       *time.Time `json:"lifetime_moved_since,omitempty"`
+	LifetimeMovedSinceApprox bool       `json:"lifetime_moved_since_approx,omitempty"`
+	TotalNowBps              float64    `json:"total_now_bps"`
+	TotalAvg1mBps            float64    `json:"total_avg_1m_bps"`
+	TotalAvg5mBps            float64    `json:"total_avg_5m_bps"`
+	TotalHistoryBps          []float64  `json:"total_history_bps"` // oldest first, newest last
 
 	// Directions is the same rate and history figures split by rx and tx, and
 	// by IP family. Nil from a provider that predates them.

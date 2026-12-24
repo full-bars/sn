@@ -69,8 +69,9 @@ type controlRequest struct {
 	Limit   int    `json:"limit,omitempty"`   // for "history" and "ledger"
 	Cursor  string `json:"cursor,omitempty"`  // for "history"
 	V       int    `json:"v,omitempty"`       // protocol version; 0 = legacy
-	Action  string `json:"action,omitempty"`  // for "audit": status, on, off, release
-	Address string `json:"address,omitempty"` // for "audit" release
+	Action  string `json:"action,omitempty"`  // for "audit" command: "status", "on", "off", "release"
+	Address string `json:"address,omitempty"` // for "audit" release action
+	Profile bool   `json:"profile,omitempty"` // for "diag": true asks for the deep capture (forced GC plus CPU profile). Absent is the light default, so an older tool still gets a working light bundle.
 }
 
 // settingInfo is the per-key detail returned by the "status" command.
@@ -82,13 +83,37 @@ type settingInfo struct {
 
 var cpuWindowRead = cpuwindow.NewCollector(0).Get
 
+type vitalsHistory struct {
+	Version int                 `json:"version"`
+	Fine    []vitalsSample      `json:"fine"`
+	Coarse  []vitalsCoarseEntry `json:"coarse"`
+	// CoarseDropped counts the oldest entries left out to fit one reply.
+	CoarseDropped int `json:"coarse_dropped,omitempty"`
+}
+
+// fitVitalsHistory drops the oldest minutes until the reply is within the cap
+// the client enforces, so a full day of history never turns into an error.
+func fitVitalsHistory(h *vitalsHistory) *vitalsHistory {
+	for len(h.Coarse) > 0 {
+		data, err := json.Marshal(controlResponse{OK: true, Vitals: h})
+		if err != nil || len(data) <= maxControlResponseBytes {
+			break
+		}
+		drop := len(h.Coarse)/10 + 1
+		h.Coarse = h.Coarse[drop:]
+		h.CoarseDropped += drop
+	}
+	return h
+}
+
 // controlResponse is one line of the socket protocol's reply.
 type controlResponse struct {
-	OK           bool   `json:"ok"`
-	Value        string `json:"value,omitempty"`
-	Found        bool   `json:"found,omitempty"`
-	Error        string `json:"error,omitempty"`
-	NeedsRestart bool   `json:"needs_restart,omitempty"`
+	Vitals       *vitalsHistory `json:"vitals,omitempty"`
+	OK           bool           `json:"ok"`
+	Value        string         `json:"value,omitempty"`
+	Found        bool           `json:"found,omitempty"`
+	Error        string         `json:"error,omitempty"`
+	NeedsRestart bool           `json:"needs_restart,omitempty"`
 	// Effect is what a set or clear did: "live" (applied to the running
 	// process), "restart" (consumed at the next start) or "none" (persisted
 	// for 3.23-fix compatibility, but nothing in this build reads it and no
@@ -187,6 +212,9 @@ type controlSocketBinder struct {
 // owner-only access. It returns an error wrapping errControlSocketLive while
 // another process holds the socket.
 func bindControlSocket(path string) (net.Listener, error) {
+	if err := secureControlSocketDirectory(filepath.Dir(path)); err != nil {
+		return nil, fmt.Errorf("control socket directory: %w", err)
+	}
 	if err := removeStaleSocket(path); err != nil {
 		return nil, err
 	}
@@ -1082,6 +1110,13 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		}
 		return controlResponse{OK: true, Traffic: traffic}
 
+	case "vitals":
+		if r := activeVitals.Load(); r != nil {
+			fine, coarse := r.history()
+			return controlResponse{OK: true, Vitals: fitVitalsHistory(&vitalsHistory{Version: vitalsVersion, Fine: fine, Coarse: coarse})}
+		}
+		return controlResponse{OK: false, Error: "vitals unavailable"}
+
 	case "internals":
 		internals, err := minerControlInternals()
 		if err != nil {
@@ -1201,9 +1236,9 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			// The fresh queue rewrite is undone for the same reason: the
 			// queued value it removed is still the operator's newest.
 			state.restoreSuperseded(supersededBefore)
-			drain.restoreFreshQueue()
+			restoreErr := drain.restoreFreshQueue()
 			tlog("❌ [control] set %s=%s failed to persist, rolled back: %s\n", req.Key, req.Value, err)
-			return controlResponse{OK: false, Error: "set applied in memory but failed to persist: " + err.Error()}
+			return controlResponse{OK: false, Error: "set applied in memory but failed to persist: " + err.Error() + restoreFailureNote(restoreErr)}
 		}
 		if err := state.set(req.Key, req.Value); err != nil {
 			tlog("❌ [control] set %s=%s rejected: %s\n", req.Key, req.Value, err)
@@ -1297,7 +1332,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		if err := state.persist(); err != nil {
 			persistFailed = true
 			state.restoreSuperseded(supersededBefore)
-			drain.restoreFreshQueue()
+			restoreErr := drain.restoreFreshQueue()
 			if hadOld {
 				state.mu.Lock()
 				state.values[req.Key] = oldValue
@@ -1305,7 +1340,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 				state.mu.Unlock()
 			}
 			tlog("❌ [control] clear %s failed to persist, rolled back: %s\n", req.Key, err)
-			return controlResponse{OK: false, Error: "clear applied in memory but failed to persist: " + err.Error()}
+			return controlResponse{OK: false, Error: "clear applied in memory but failed to persist: " + err.Error() + restoreFailureNote(restoreErr)}
 		}
 		// Same as "set": the write is durable, so release the queue lock
 		// before the live default apply or the carrier restart can hold it for
@@ -1402,7 +1437,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			}
 			if err := state.persist(); err != nil {
 				state.restoreSuperseded(supersededBefore)
-				drain.restoreFreshQueue()
+				restoreErr := drain.restoreFreshQueue()
 				state.mu.Lock()
 				if hadOld {
 					state.values["proxy_audit"] = oldValue
@@ -1413,7 +1448,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 				}
 				state.mu.Unlock()
 				tlog("❌ [control] audit %s failed to persist, rolled back: %s\n", req.Action, err)
-				return controlResponse{OK: false, Error: "audit applied in memory but failed to persist: " + err.Error()}
+				return controlResponse{OK: false, Error: "audit applied in memory but failed to persist: " + err.Error() + restoreFailureNote(restoreErr)}
 			}
 			// The switch is durable, so the queue lock can go before the live
 			// apply starts or stops the auditor. The live apply stays inside
@@ -1562,7 +1597,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		if err != nil {
 			return controlResponse{OK: false, Error: fmt.Sprintf("diag: cannot find the state directory: %v", err)}
 		}
-		res, err := diagRunner(dir)
+		res, err := diagRunner(dir, req.Profile)
 		if err != nil {
 			return controlResponse{OK: false, Error: err.Error()}
 		}
@@ -1650,8 +1685,9 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 }
 
 // diagRunner is the capture the "diag" command runs; a variable so a test can
-// stand in a slow one without waiting out a real 30 second CPU window.
-var diagRunner = handleDiagRequest
+// stand in a slow one without waiting out a real 30 second CPU window. The
+// bool is the deep capture ask (Profile on the control request).
+var diagRunner = handleDiagRequestMode
 
 // applyControlLiveSideEffect runs the immediate, no-restart-needed part of a
 // socket set. Keys with no miner consumer are logged explicitly and left for
@@ -2012,4 +2048,14 @@ func controlSocketReachable() bool {
 // commands (profile display, restart checks).
 func controlStatusQuery() (controlResponse, error) {
 	return dialControlSocket(controlRequest{Cmd: "status"})
+}
+
+// restoreFailureNote is the part of a failed mutation's reply that says the
+// queued override the mutation had superseded could not be put back. It is empty
+// when the restore worked or was not needed.
+func restoreFailureNote(err error) string {
+	if err == nil {
+		return ""
+	}
+	return ". The queued override could not be restored: " + err.Error()
 }

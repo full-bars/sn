@@ -625,7 +625,8 @@ func writeProxyHealthSnapshot(now time.Time) bool {
 	writeProxyTrafficState(dir, report, now)
 	// Not from the report: its rows are the running, listed proxies only.
 	writeUsageHistory(dir, usageHistoryEntries(controlRuntime.bandwidthSnapshot()), now)
-	if overlayed > 0 {
+	launchChanged := applyProxyLaunchReasons(state)
+	if overlayed > 0 || launchChanged > 0 {
 		if proxyHealthBeforeStatePersist != nil {
 			proxyHealthBeforeStatePersist()
 		}

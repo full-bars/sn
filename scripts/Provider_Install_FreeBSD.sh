@@ -332,6 +332,29 @@ install_wrapper_tool() {
     priv chmod 755 "$install_path/bin/urnet-tools"
 }
 
+# --- provider alias ---
+
+link_provider() {
+    [ -e "$provider_bin" ] || return 0
+    _link="$install_path/bin/provider"
+    if [ -e "$_link" ] && [ ! -L "$_link" ]; then
+        pr_warn "%s exists and is not a symlink; leaving it alone" "$_link"
+        return 0
+    fi
+    priv ln -sfn urnetwork "$_link" || {
+        pr_warn "Could not link %s -> urnetwork" "$_link"
+        return 1
+    }
+}
+
+remove_provider_link() {
+    _link="$install_path/bin/provider"
+    [ -L "$_link" ] || return 0
+    if [ "$(priv readlink "$_link" 2>/dev/null)" = "urnetwork" ]; then
+        priv rm -f "$_link"
+    fi
+}
+
 # --- rc.d script ---
 #
 # One template, emitted on stdout by write_rc_script_body so the root and
@@ -943,6 +966,7 @@ do_install() {
         chmod 755 "$install_path" "$install_path/bin" 2>/dev/null || true
         [ -f "$provider_bin" ] && chmod 755 "$provider_bin" 2>/dev/null || true
     fi
+    link_provider || true
 
     if [ "$(id -u)" != "0" ]; then
         pr_info "Installing the rc.d service requires root; re-running that step with sudo..."

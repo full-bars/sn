@@ -1190,6 +1190,21 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// budget charges a pass for the posts it will really spend, so a host
 	// without IPv6 must not be charged for a second family it cannot use.
 	go superviseLoop(ctx, newLoopRef("host_capability"), func() { watchHostCapability(ctx) }, nil)
+	// joined before run returns: the recorder writes its last history on stop
+	vitalsDone := make(chan struct{})
+	go func() {
+		defer close(vitalsDone)
+		superviseLoop(ctx, newLoopRef("vitals"), func() { runVitals(ctx) }, nil)
+	}()
+	defer func() {
+		rawCancel()
+		flushClientLimitLog()
+		// a stalled state disk must not hold up shutdown
+		select {
+		case <-vitalsDone:
+		case <-time.After(5 * time.Second):
+		}
+	}()
 	// Record what first cancelled the run for the SIGNAL line in events.log:
 	// whichever caller cancels first (signal handler goroutine, control-socket
 	// shutdown, quarantine, or a failed worker) leaves its stack, the same
@@ -1801,6 +1816,13 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 				output.observe(providerAuthenticationRecoveryEvent(admitErr), index, true, admitErr, 0, nil)
 				bringUp.authFailed(index, display, admitErr, providerAuthRetryToken(providerAuthGiveUpInfo{}))
 			}
+			if proxySettings != nil {
+				if launchCancelled(proxyCtx, admitErr) {
+					recordProxyLaunchCancelled(proxySettings.Key(), time.Now())
+				} else {
+					recordProxyLaunchFailure(proxySettings.Key(), proxyLaunchFailureReason(admitErr, proxySettings), time.Now())
+				}
+			}
 			return admitErr
 		}
 		// A capture launch must present the client identity its profile
@@ -1890,6 +1912,15 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			if captureDenied {
 				err = fmt.Errorf("%w: %w", captureRefusal, err)
 			}
+			// Record why this proxy is not running, for proxy.state. The give-up
+			// accounting below is untouched by it.
+			if proxySettings != nil {
+				if launchCancelled(proxyCtx, err) {
+					recordProxyLaunchCancelled(proxySettings.Key(), time.Now())
+				} else {
+					recordProxyLaunchFailure(proxySettings.Key(), proxyLaunchFailureReason(err, proxySettings), time.Now())
+				}
+			}
 			// Fork hook: the ported v33 give-up/backoff accounting
 			// (proxy_manager_auth.go) records this identity's failed
 			// authentication, and gives up on it once it reaches the ceiling.
@@ -1915,6 +1946,11 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			return err
 		}
 		authenticatedSlots.Add(1)
+		// The proxy is authenticated and starting: whatever the last failure
+		// was, it is no longer why this proxy is down.
+		if proxySettings != nil {
+			recordProxyLaunchSuccess(proxySettings.Key(), time.Now())
+		}
 		// A successful login ends the streak. This is the running-provider
 		// path too: a reload that authenticates must clear it, never add to it.
 		if previous := recordAuthSuccess(authBackoffNow()); previous.ConsecutiveFailures > 0 {
@@ -2092,6 +2128,9 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			contractProfile,
 		)
 		if err != nil {
+			if proxySettings != nil {
+				recordProxyLaunchFailure(proxySettings.Key(), proxyLaunchFailureReason(err, proxySettings), time.Now())
+			}
 			if proxySettings == nil {
 				// The verdict above said the direct slot would run, and the
 				// startup hold is waiting on it. This slot will never publish a
@@ -2177,6 +2216,9 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		device.SetProvideControlMode(providerProvideControlMode())
 		progressGeneration, err := progress.attachWithKeyRegistration(proxyCtx, providerRegistrationSlot(slotIdentities, proxySettings), device, settings.ClientKeyRegistrationRequired)
 		if err != nil {
+			if proxySettings != nil {
+				recordProxyLaunchFailure(proxySettings.Key(), "client key registration: "+err.Error(), time.Now())
+			}
 			return err
 		}
 		defer progress.retire(providerRegistrationSlot(slotIdentities, proxySettings), progressGeneration)

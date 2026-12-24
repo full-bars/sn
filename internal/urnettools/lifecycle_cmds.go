@@ -210,7 +210,12 @@ func uninstallProvider(p Provider) error {
 	// systemd only exists on Linux. Windows has no unit (p.Unit is empty
 	// there today), and the guard keeps a stray value from reaching systemctl.
 	if p.Unit != "" && runtime.GOOS != "windows" {
-		if isUserUnit(p.Unit) && p.User != "" {
+		if usesSystemRequests(p.Unit) {
+			if err := requestSystemService("uninstall"); err != nil {
+				return fmt.Errorf("uninstall aborted: %w\nnothing was removed", err)
+			}
+			fmt.Printf("lingering stays on for %s, other services may use it. To turn it off: sudo loginctl disable-linger %s\n", p.User, p.User)
+		} else if isUserUnit(p.Unit) && p.User != "" {
 			args := append(systemctlUserArgs(p.User), "disable", "--now", p.Unit)
 			if out, err := exec.Command("systemctl", args...).CombinedOutput(); err != nil {
 				fmt.Fprintf(os.Stderr, "uninstall: warning: disable %s: %v (%s)\n", p.Unit, err, strings.TrimSpace(string(out)))
@@ -229,6 +234,7 @@ func uninstallProvider(p Provider) error {
 	if serviceOwned {
 		removeProviderServiceFilesFn()
 	}
+	removeRootSystemService(p)
 	// Only remove paths that look like real install paths — never "/" or
 	// a bare relative path.
 	// Both guards clean the path so "/" and "/./" are caught identically.

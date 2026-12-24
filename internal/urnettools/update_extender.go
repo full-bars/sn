@@ -56,6 +56,10 @@ func installProviderBinaryWithConfigAndStatus(src, dst, user, platform string, c
 	if r, ok := cfg.(unprivilegedPortRoute); ok && platform == "linux" {
 		sysctlActive = r.UnprivilegedPortRouteActive()
 	}
+	if platform == "linux" && grantedByUnit(dst) {
+		// systemd grants it at every start; the file needs nothing
+		sysctlActive = true
+	}
 	hadCapability := false
 	if platform == "linux" && !sysctlActive {
 		configured, _, err := cfg.CheckRequirement(dst, user)

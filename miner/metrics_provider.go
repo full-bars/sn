@@ -180,6 +180,8 @@ func renderMinerExtraMetrics() string {
 	// --- Enforcement log ---
 	writeSeamBlock(&b, metricsSeamEnforcement)
 
+	writeVitalsMetrics(&b)
+
 	// --- Peer key cross-check ---
 	writeSeamBlock(&b, metricsSeamPeerKeyCrosscheck)
 
