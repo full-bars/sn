@@ -274,6 +274,7 @@ var setKeyHelps = []string{
 	"  h3                  off|direct|N|all  which identities run H3: none, direct identity only, the N best proxies, or all (default: all). N must be a positive integer (on == direct, 0 == off, auto == all). N caps the proxy set only: the direct identity stays eligible without consuming one of the N, so h3=N runs N proxies plus the direct identity",
 	"  p2p-source-binding  off|count|drop  handle a P2P frame whose source differs from the bound peer (default: drop, the pinned connect default). count delivers and counts it (needed for multihop P2P transit hops). drop discards before decode and breaks multihop P2P legs. off counts nothing and never drops by this rule. Live and persisted",
 	"  p2p-forged-source-drop on|off     drop direct P2P frames naming the platform id or this client's own id before decode (default: on). off is the kill switch and does not change p2p-source-binding. Live and persisted",
+	"  dns-backup          on|off        ask the backup DoH servers (AliDNS, DNSPod, Yandex, DNS4EU, AdGuard) when none of the default ones responds (default: on). Never asked while a default one works. AliDNS, DNSPod and Yandex are asked only for names the miner itself needs, and names the extender looks up for others go only to DNS4EU and AdGuard. off turns off all five. Each server asked learns the names. Live, no restart",
 	"  gomemlimit          <bytes>       Go runtime memory limit (e.g. 256MiB, 1GiB)",
 	"  gogc                <int>|off|disabled  GC target percent (default: 100). off clears. disabled turns GC off entirely (unbounded heap)",
 	"  profile             <profile>     tuning profile: auto, eco, lowmem, turbo-v4, turbo-v8",
@@ -298,10 +299,10 @@ var setKeyHelps = []string{
 // off, h3's default is "all", so the clear path would turn H3 back on for
 // every identity instead of disabling it, and the p2p source controls default
 // to drop and on, so a clear would restore the guard the operator just turned
-// off.
+// off. dns_backup defaults to on in the same way.
 func treatsOffAsClear(canonicalKey string) bool {
 	switch canonicalKey {
-	case "extender", "extender_udp443", "extender_udp4053", "extender_udp53", "hot_restart", "ramlogs", "proxy_self_heal", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "pprof", "p2p_source_binding", "p2p_forged_source_drop":
+	case "extender", "extender_udp443", "extender_udp4053", "extender_udp53", "hot_restart", "ramlogs", "proxy_self_heal", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "pprof", "p2p_source_binding", "p2p_forged_source_drop", "dns_backup":
 		return false
 	}
 	return true
@@ -727,6 +728,7 @@ func formatSets(p Provider, want string) error {
 		{"tls-hello", "tls_hello"},
 		{"p2p-source-binding", "p2p_source_binding"},
 		{"p2p-forged-source-drop", "p2p_forged_source_drop"},
+		{"dns-backup", "dns_backup"},
 		{"h3-datagram", "h3_datagram"},
 		{"h3-datagram-send", "h3_datagram_send"},
 		{"baseline", "baseline"},

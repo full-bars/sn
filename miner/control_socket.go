@@ -627,6 +627,7 @@ var controlLiveEffectKeys = map[string]bool{
 	"smart_dialer":                true,
 	"p2p_source_binding":          true,
 	"p2p_forged_source_drop":      true,
+	"dns_backup":                  true,
 }
 
 // controlRestartEffectKeys are accepted and persisted, have no live consumer,
@@ -754,6 +755,8 @@ var controlLiveDefaults = map[string]string{
 	// peer-to-peer lane that names the platform or this client is forged in
 	// every binding mode, so off is the kill switch, never the resting state.
 	"p2p_forged_source_drop": "on",
+	// Clearing dns_backup turns the backup DoH servers on again.
+	"dns_backup": "on",
 	// Clearing h1_plus restores the default: H1+ upgrades allowed.
 	"h1_plus": "on",
 	// Clearing audit reapplies the runtime default (off = observe mode),
@@ -904,7 +907,7 @@ func validateControlValue(key, value string) error {
 		default:
 			return fmt.Errorf("ip-version: must be dual, ipv4, ipv6 or legacy (got %q)", value)
 		}
-	case "extender", "fast_auth", "proxy_self_heal", "proxy_audit", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "p2p_forged_source_drop":
+	case "extender", "fast_auth", "proxy_self_heal", "proxy_audit", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "p2p_forged_source_drop", "dns_backup":
 		switch valLower {
 		case "on", "off":
 		default:
@@ -1710,6 +1713,11 @@ var applyControlLiveSideEffect = func(key, value string) error {
 		previous := connect.P2PForgedSourceDropEnabled()
 		connect.SetP2PForgedSourceDrop(strings.EqualFold(value, "on"))
 		tlog("⚙️ [control] applied p2p_forged_source_drop=%s (was %s)\n", onOffLabel(connect.P2PForgedSourceDropEnabled()), onOffLabel(previous))
+	case "dns_backup":
+		// The switch is read on every lookup, so off stops the backups of the
+		// extender's DNS forwarder and of the miner's own lookups at once.
+		previous := connect.SetDohBackupEnabled(strings.EqualFold(value, "on"))
+		tlog("⚙️ [control] applied dns_backup=%s (was %s)\n", onOffLabel(connect.DohBackupEnabled()), onOffLabel(previous))
 	case "gomemlimit":
 		limit, err := connect.ParseByteCount(value)
 		if err != nil {

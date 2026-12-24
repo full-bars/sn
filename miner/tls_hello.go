@@ -38,7 +38,7 @@ func initTlsHelloForCommand() {
 	}
 	if ops, err := loadPendingControlOps(); err == nil {
 		for _, op := range ops {
-			if op.Key != "tls_hello" {
+			if op.Key != "tls_hello" && op.Key != "dns_backup" {
 				continue
 			}
 			switch op.Op {
@@ -53,6 +53,8 @@ func initTlsHelloForCommand() {
 		}
 	}
 	connect.SetTlsClientHelloChrome(resolveTlsHelloChrome(state))
+	// these commands resolve names too, so the DNS switch holds for them
+	connect.SetDohBackupEnabled(resolveDnsBackup(state))
 }
 
 type nodeTlsHello struct {
