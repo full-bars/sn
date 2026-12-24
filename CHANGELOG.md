@@ -6,6 +6,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Fixed
 
+- **events.log no longer has a blank line after most entries.** Both write points now end a message with exactly one newline.
 - **The lifetime moved total has its own start date.** `urnet-tools top` and status showed the lifetime moved total beside a date that did not belong to it. The miner now saves when the moved count began, marks it "since before" when the store already held moved bytes, and restarts it on a traffic reset.
 - **A failed queue restore no longer drops a queued override silently.** When a `set`, `clear` or audit change fails to save, the provider puts back the queued override it had replaced. If that restore itself fails, the reply now says so and names the keys, or names the file that keeps the original queue (`pending_overrides.json.restore.kept`). The rejected-overrides archive is now written with a file and directory fsync.
 - **Usage history counts each byte once and includes direct traffic.** A proxy that was removed and came back was counted a second time, a restart counted the totals saved by the previous process again, direct traffic was missing, and the last bytes of a departing proxy were dropped. After a restart the totals now continue from the saved counters, and after a hot swap they include the traffic the old process counted while it drained. The first run after this update can add, once, saved traffic that the older history left out.
