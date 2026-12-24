@@ -220,6 +220,23 @@ func compareVersionTags(v1, v2 string) int {
 		} else if err1 != nil && err2 == nil {
 			return -1
 		} else {
+			if a, ok := rcNumber(p1); ok {
+				if b, ok := rcNumber(p2); ok {
+					if len(a) != len(b) {
+						if len(a) > len(b) {
+							return 1
+						}
+						return -1
+					}
+					if a > b {
+						return 1
+					}
+					if a < b {
+						return -1
+					}
+					continue
+				}
+			}
 			if p1 > p2 {
 				return 1
 			}
@@ -257,6 +274,21 @@ func normalizeReleaseVersion(version string) string {
 // boundaries so a stable tag that merely contains the letters (for example
 // "v3.23.0-fix.device.4") is not mistaken for a pre-release.
 var preReleaseTagRE = regexp.MustCompile(`(?i)(^|[-._])(rc|alpha|beta|pre|preview|nightly|snapshot|dev)[0-9]*($|[-._])`)
+
+// rcNumber returns the numeric part of a numbered release candidate.
+func rcNumber(part string) (string, bool) {
+	if !strings.HasPrefix(part, "rc") || len(part) == 2 {
+		return "", false
+	}
+	n := part[2:]
+	for _, c := range n {
+		if c < '0' || c > '9' {
+			return "", false
+		}
+	}
+	n = strings.TrimLeft(n, "0")
+	return n, true
+}
 
 // isDowngrade reports whether moving from installed to target goes back to an
 // older release. It is false when the two cannot be ordered: an unknown or "dev"
