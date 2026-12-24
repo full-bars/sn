@@ -421,8 +421,12 @@ func installMinerRelease(ctx context.Context, release *minerRelease, executable 
 			location = absolute
 		}
 	}
-	if err := releasesignature.VerifyDownload(location, asset.Name, want); err != nil {
+	signed, err := releasesignature.VerifyDownload(location, asset.Name, want)
+	if err != nil {
 		return fmt.Errorf("release signature: %w", err)
+	}
+	if signed {
+		fmt.Println("release signature verified")
 	}
 	if !found {
 		return fmt.Errorf("%s has no provider for %s/%s", asset.Name, runtime.GOOS, runtime.GOARCH)

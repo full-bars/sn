@@ -12,6 +12,9 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Fixed
 
+- **The release check after signing verifies the signature.** `scripts/post-tag-check.sh` checks it with the built-in public keys and compares SHA256SUMS with the release assets. The release workflow stops instead of replacing the files of a signed release.
+- `urnet-tools` retries a failed signature download, says when it verified a release signature, and tells a mirror operator why a 403 stops the update.
+- **An automatic update no longer goes back a version.** When the latest release in the feed is older than the installed provider or tool, `urnet-tools update` and `self-update` leave it as it is and say so. `--tag` still goes back.
 - Restrict an owned control socket directory before creating the socket.
 - **proxy.state says why a proxy is not running.** Each entry now carries `last_launch_error` and `last_launch_at`: a redacted launch error, or a trim, OOM or thrash cap that held or shed the proxy. Pressure, thrash and dead-proxy eviction lines are now kept in the important log.
 - **Client-limit closes are counted in events.log.** The important log now gets one `[client-limit] platform closes: last_minute=N process_total=N` line per minute in which the platform closed connections for the client limit.

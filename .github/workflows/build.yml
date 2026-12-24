@@ -310,6 +310,11 @@ jobs:
         # Unit tests against a local stub of the v3 API: no key, no quota.
         run: python3 .github/scripts/test_vt_scan.py
 
+      - name: Release signing script tests
+        run: |
+          bash .github/scripts/test-refuse-signed-release.sh
+          bash scripts/test_post_tag_check.sh
+
       - name: Docker update-source guard (fork-only release fetches)
         run: |
           # The docker self-update scripts must ONLY ever fetch provider
