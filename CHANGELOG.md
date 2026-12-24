@@ -6,6 +6,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Fixed
 
+- **Client-limit closes are counted in events.log.** The important log now gets one `[client-limit] platform closes: last_minute=N process_total=N` line per minute in which the platform closed connections for the client limit.
 - **events.log no longer has a blank line after most entries.** Both write points now end a message with exactly one newline.
 - **The lifetime moved total has its own start date.** `urnet-tools top` and status showed the lifetime moved total beside a date that did not belong to it. The miner now saves when the moved count began, marks it "since before" when the store already held moved bytes, and restarts it on a traffic reset.
 - **A failed queue restore no longer drops a queued override silently.** When a `set`, `clear` or audit change fails to save, the provider puts back the queued override it had replaced. If that restore itself fails, the reply now says so and names the keys, or names the file that keeps the original queue (`pending_overrides.json.restore.kept`). The rejected-overrides archive is now written with a file and directory fsync.
