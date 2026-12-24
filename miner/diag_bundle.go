@@ -769,7 +769,12 @@ func renderDiagSummary(stamp string, before, after diagStats, cpuCaptured bool, 
 			w("    %s: %d\n", e.Category, e.Count)
 		}
 	}
-	w("  Host: load1=%.2f load5=%.2f load15=%.2f", before.Load1, before.Load5, before.Load15)
+	// all four read zero only where /proc could not be read
+	if before.HostMemTotal == 0 && before.Load1 == 0 && before.Load5 == 0 && before.Load15 == 0 {
+		w("  Host: load not available")
+	} else {
+		w("  Host: load1=%.2f load5=%.2f load15=%.2f", before.Load1, before.Load5, before.Load15)
+	}
 	if before.HostMemTotal > 0 {
 		w(", memory %s total / %s available", diagBytes(before.HostMemTotal), diagBytes(before.HostMemAvailable))
 	}
@@ -881,12 +886,14 @@ func diagVerdictLine(st diagStats, now time.Time) string {
 		return fmt.Sprintf("starting up: %d of %d proxies up so far", st.ProxyUp, total)
 	case st.ProxyUp == 0:
 		return fmt.Sprintf("down: none of the %d proxies is up", total)
-	case down > 0 && st.ProxyUp > down:
+	case st.ProxyUp == total:
+		return fmt.Sprintf("healthy: %d of %d proxies up", st.ProxyUp, total)
+	case st.ProxyUp > total-st.ProxyUp:
 		return fmt.Sprintf("mostly healthy: %d of %d proxies up", st.ProxyUp, total)
 	case down > 0:
 		return fmt.Sprintf("partly down: %d of %d proxies up", st.ProxyUp, total)
 	}
-	return fmt.Sprintf("healthy: %d of %d proxies up", st.ProxyUp, total)
+	return fmt.Sprintf("still connecting: %d of %d proxies up", st.ProxyUp, total)
 }
 
 // diagTopErrors keeps the largest n error categories, largest first.

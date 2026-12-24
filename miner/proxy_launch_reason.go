@@ -75,6 +75,16 @@ func recordProxyLaunchFailure(key, reason string, now time.Time) {
 	storeProxyLaunchOutcome(key, proxyLaunchOutcome{lastError: reason, at: now})
 }
 
+// releaseProxyLaunchHold drops the hold reason of a proxy that is admitted
+// again, so a launch cancelled before it finishes records its own reason.
+func releaseProxyLaunchHold(key string, now time.Time) {
+	proxyLaunchOutcomes.Lock()
+	defer proxyLaunchOutcomes.Unlock()
+	if record, ok := proxyLaunchOutcomes.records[key]; ok && record.hold {
+		proxyLaunchOutcomes.records[key] = proxyLaunchOutcome{at: now}
+	}
+}
+
 // recordProxyLaunchCancelled records that the launch ended because its context
 // was cancelled (a reload, a trim, a drain). It leaves a hold record in place:
 // that is the decision the cancellation carries out, and it says more.

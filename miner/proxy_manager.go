@@ -642,6 +642,12 @@ func (m *proxyManager) desiredWith(importLegacy, liveApply, strictURL bool) (lau
 		// clear is a second real capacity drop and must reach the ledger.
 		forgetLiveTrimApplied()
 	}
+	// an admitted proxy is no longer held, whether the cap was raised or cleared
+	if importLegacy || liveApply {
+		for _, s := range launch {
+			releaseProxyLaunchHold(s.Key(), time.Now())
+		}
+	}
 	// The marker records what this start actually launched, so the next start's
 	// decision measures 80% of the pool that ran, not the configured size this
 	// start never opened. It is written in every mode, including off

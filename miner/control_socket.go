@@ -87,6 +87,23 @@ type vitalsHistory struct {
 	Version int                 `json:"version"`
 	Fine    []vitalsSample      `json:"fine"`
 	Coarse  []vitalsCoarseEntry `json:"coarse"`
+	// CoarseDropped counts the oldest entries left out to fit one reply.
+	CoarseDropped int `json:"coarse_dropped,omitempty"`
+}
+
+// fitVitalsHistory drops the oldest minutes until the reply is within the cap
+// the client enforces, so a full day of history never turns into an error.
+func fitVitalsHistory(h *vitalsHistory) *vitalsHistory {
+	for len(h.Coarse) > 0 {
+		data, err := json.Marshal(controlResponse{OK: true, Vitals: h})
+		if err != nil || len(data) <= maxControlResponseBytes {
+			break
+		}
+		drop := len(h.Coarse)/10 + 1
+		h.Coarse = h.Coarse[drop:]
+		h.CoarseDropped += drop
+	}
+	return h
 }
 
 // controlResponse is one line of the socket protocol's reply.
@@ -1096,7 +1113,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 	case "vitals":
 		if r := activeVitals.Load(); r != nil {
 			fine, coarse := r.history()
-			return controlResponse{OK: true, Vitals: &vitalsHistory{Version: vitalsVersion, Fine: fine, Coarse: coarse}}
+			return controlResponse{OK: true, Vitals: fitVitalsHistory(&vitalsHistory{Version: vitalsVersion, Fine: fine, Coarse: coarse})}
 		}
 		return controlResponse{OK: false, Error: "vitals unavailable"}
 

@@ -14,7 +14,7 @@ import (
 
 // TestDiagCost is opt-in because it allocates 512 MiB, starts 100k goroutines
 // and records a 30 second CPU profile. Use TMPDIR=/tmp DIAG_COST=1 go test
-// ./provider -run ^TestDiagCost$ -v -count=1.
+// ./miner -run ^TestDiagCost$ -v -count=1.
 func TestDiagCost(t *testing.T) {
 	if os.Getenv("DIAG_COST") != "1" {
 		t.Skip("set DIAG_COST=1 for the large capture")

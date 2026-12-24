@@ -304,6 +304,8 @@ func initSHMLogger() {
 						fImpMu.Lock()
 						fmt.Fprintf(fImp, "%s [client-limit] platform closes: last_minute=%d process_total=%d\n", now.UTC().Format(time.RFC3339), count, total)
 						fImpMu.Unlock()
+						// and in events.log, which outlives the RAM log
+						critLog("[client-limit] platform closes: last_minute=%d process_total=%d\n", count, total)
 					}
 				}
 			}()
