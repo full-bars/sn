@@ -62,6 +62,37 @@ The package is large. These are the main files of the newer features.
 | `provide_control_default.go`, `provide_control_soak.go` | Who a provider slot serves. The soak variant is a CI build tag and is never shipped. |
 
 In `internal/urnettools/`, the `top` pages are `top_page_flow*.go` (Lanes), `top_page_panel.go` (Gauges), `top_page_system.go` with `top_host.go` (Host) and `top_page_bytes_extender.go` (the extender block of Bytes), and `top_sample_clock.go` dates the graph samples. `pending_overrides_rejected.go` shows the refused queued changes in `status`, and `provider_state_read.go` reads saved settings while the provider is stopped. `walletsign/payee.go` picks the coldkey that pays an epoch.
+## Inside `miner/`
+
+This page stays at folder level, except here. `miner/` is one large Go package, so its files group by prefix. The table above names a few of them, and the rest are below.
+
+| Files | What they hold |
+|---|---|
+| `cli_*.go` | The `provider` command front end: start, stop, status, setup, the service install, the package-manager override and the prompts. |
+| `provider_*.go` | One slot's runtime: bringup, callbacks, billing, contract capture, close and launch, diagnostics and host memory. |
+| `proxy_*.go` | The proxy pool: file and URL sources, admission, health, trimming, hot reload, per-proxy legs and the capability scan. |
+| `p2p_source_policy.go` | The two control keys that guard frames on a direct peer-to-peer lane, and their counters. |
+| `proxy_v6_pin_controller.go` | Decides per proxied slot whether its provider runs the IPv6 pin, from the proxy's own TCP verdict. |
+| `proxy_udp_egress.go`, `h3_packet_conn.go` | A proxied slot's UDP gate, on the slot's own exit path, and the packet connection behind it. |
+| `state_*.go` | The one persistent store for machine state (`provider_state.db`), with its schema, migrations and reconciliation. |
+| `control_*.go` | The control socket, the audit record of what it ran, and the snapshot and resource reports. |
+| `metrics_*.go` | The metrics listener and the provider, profit, resource and error counters behind `/metrics`. |
+| `thrash_*.go` | The swap-thrash watchdog, its cap file and the supervised restart through exit 75. |
+| `liveness_*.go` | The stall and self-exit watchdog. |
+| `diag_*.go` | The diagnostics bundle and the disk checks behind it. |
+| `baseline_*.go` | The baseline recorder: host readings, marks and the sampler that a comparison reads. |
+| `hotswap_*.go` | The hot swap handoff, Unix and Windows. |
+| `extender_*.go` | The extender role: budget, pacing, head start, handover, refusal tally and status detail. |
+| `h3_*.go` | The HTTP/3 mode, its saved setting, the outage shed and the provider policy. |
+| `claim_*.go`, `sn_*.go` | The SN25 claim daemons, their credentials and observation, and the chain reads behind `provider sn-status`. |
+| `fleet_*.go` | The `provider fleet` commands, the mainnet runtime authority and fleet recovery. |
+| `client_jwt_*.go` | The saved client JWT the hot restart hands over. |
+| `swarm_*.go` | Wallet consent posts for the swarm account. |
+| `system_audit*.go` | The startup system audit: host limits, disk and the warnings it prints. |
+| `legacy_*.go` | Import of a legacy identity, its proof and its store. |
+| `bandwidth/` | Per-flow counters, including the proxied `PacketDial` path. |
+
+The remaining files are the provider runtime itself and its platform shims: `run.go` for the run loop, `auth_*.go` for sign-in backoff, `close_report_*.go` for the close report, `pressure_monitor*.go` for the resource-pressure monitor, `shmlog_*.go` for the RAM log and its trimming, `cmd_direct.go`, `cmd_logs.go` and `cmd_network_id.go` for those `provider` subcommands, and `dup_*.go` for the per-platform `dup2` shim.
 
 ## Subnet code
 

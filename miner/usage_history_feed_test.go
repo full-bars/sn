@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,7 +33,7 @@ func newUsageFeedFixture(t *testing.T) *usageFeedFixture {
 	usageHistoryLastHour, usageHistoryAccumulator = 0, usageHistoryTracker{}
 	usageHistoryMu.Unlock()
 	savedStore := metricsCounters
-	metricsCounters = newUsageFeedStore("")
+	useRestoredCounterStore(t)
 	t.Cleanup(func() { metricsCounters = savedStore })
 	registry := bandwidth.NewRegistry()
 	resetControlRuntimeForTest()
@@ -190,6 +191,16 @@ func newUsageFeedStore(path string) *metricsCounterStore {
 	store := newMetricsCounterStore(path)
 	store.addControl = nil
 	return store
+}
+
+// useRestoredCounterStore installs an empty store that counts as restored,
+// which usage history needs before it writes a row.
+func useRestoredCounterStore(t *testing.T) {
+	t.Helper()
+	saved := metricsCounters
+	metricsCounters = newUsageFeedStore("")
+	metricsCounters.restored = true
+	t.Cleanup(func() { metricsCounters = saved })
 }
 
 // restart ends this process the way a shutdown does, with a last store write,
@@ -439,5 +450,34 @@ func TestUsageHistoryUnrestoredStoreAddsNothing(t *testing.T) {
 	}
 	if total, direct := store.savedUsage(); total != (usageHistoryCounters{}) || direct != (usageHistoryCounters{}) {
 		t.Fatalf("saved usage = %v / %v, want zero", total, direct)
+	}
+}
+
+// Until the store is restored the saved totals are unknown. A row without them
+// would be lower than the next one, which the reader counts again as new
+// traffic, so no row is written.
+func TestUsageHistoryWritesNoRowBeforeRestore(t *testing.T) {
+	newUsageFeedFixture(t)
+	path := filepath.Join(t.TempDir(), metricsCounterStoreName)
+	if err := os.WriteFile(path, []byte(`{"version":1,"proxies":{"0":{"total_rx":50}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	metricsCounters = newUsageFeedStore(path)
+	dir := t.TempDir()
+	writeUsageHistory(dir, map[string]usageHistoryCounters{"1": {7}}, time.Unix(1700000000, 0))
+	if _, err := os.Stat(usageHistoryPath(dir)); !os.IsNotExist(err) {
+		t.Fatalf("a row was written before restore: %v", err)
+	}
+	if err := metricsCounters.restore(); err != nil {
+		t.Fatal(err)
+	}
+	writeUsageHistory(dir, map[string]usageHistoryCounters{"1": {9}}, time.Unix(1700000100, 0))
+	data, err := os.ReadFile(usageHistoryPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 50 saved, plus this process's growth of 9
+	if !strings.Contains(string(data), `"rx":59,`) {
+		t.Fatalf("row = %s", data)
 	}
 }

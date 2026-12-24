@@ -9,6 +9,7 @@ import (
 )
 
 func TestWriteUsageHistoryDirect(t *testing.T) {
+	useRestoredCounterStore(t)
 	// writeUsageHistory writes one row per hour and remembers the hour in a
 	// package variable. Clear it so a repeated or shuffled run still writes.
 	usageHistoryMu.Lock()
@@ -42,6 +43,7 @@ func TestWriteUsageHistoryDirect(t *testing.T) {
 }
 
 func TestWriteUsageHistorySamplesBeforeHourBoundary(t *testing.T) {
+	useRestoredCounterStore(t)
 	usageHistoryMu.Lock()
 	oldHour, oldTracker := usageHistoryLastHour, usageHistoryAccumulator
 	usageHistoryLastHour, usageHistoryAccumulator = 0, usageHistoryTracker{}

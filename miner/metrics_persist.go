@@ -429,6 +429,14 @@ func (s *metricsCounterStore) creditSavedUsageLocked(file minerMetricsCountersFi
 	s.usageSeenTotal, s.usageSeenDirect = total, direct
 }
 
+// historyReady reports whether usage history can write rows, which needs the
+// saved totals a restore provides.
+func (s *metricsCounterStore) historyReady() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.restored
+}
+
 // savedUsage returns the totals of other processes, zero before restore ran.
 func (s *metricsCounterStore) savedUsage() (total, direct usageHistoryCounters) {
 	s.mu.Lock()

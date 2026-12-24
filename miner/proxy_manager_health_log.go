@@ -65,10 +65,12 @@ func writeUsageHistory(dir string, entries map[string]usageHistoryCounters, now 
 	usageHistoryMu.Lock()
 	defer usageHistoryMu.Unlock()
 	usageHistoryAccumulator.observe(entries, func(key string) bool { return key == directProxyKey })
-	// A HotSwap candidate has not restored the saved totals yet, and the parent
-	// still writes this file. A row without them would be lower than the next
-	// one, which the reader counts again as new traffic.
-	if metricsHandoffPending.Load() {
+	// No row until the saved totals are known: before the restore, after a
+	// failed one, and in a HotSwap candidate, whose parent still writes this
+	// file. A row without them would be lower than a later one, which the reader
+	// counts again as new traffic. The store keeps the bytes, so they are
+	// counted by the next process that restores it.
+	if metricsHandoffPending.Load() || !metricsCounters.historyReady() {
 		return
 	}
 	total, direct := metricsCounters.savedUsage()
