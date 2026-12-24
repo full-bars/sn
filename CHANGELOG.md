@@ -12,6 +12,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Fixed
 
+- **Diagnostic text no longer keeps the end of a secret that contains a quote.** In JSON that was itself quoted, such as a logged request body, the scrubber stopped at a quote inside the value and left the rest of the token or authorization header in the bundle and the share archive. The whole value is now removed.
 - **`urnet-tools diag --share` replaces the server's public address behind NAT.** The share archive replaced the host's network card addresses only. The address the platform sees, logged on the `activate address` line and the extender health line, stayed in the archive although `SHARE-NOTES.txt` says the server cannot be located from it. Both addresses are now replaced with server-ip stand-ins.
 - **`urnet-tools optimize` sets the open files limit on a system service.** Run as root, the installer compared the unit's `User=` with root, so the limit went into the user unit's drop-in that the system service does not read, and the restart reported that the service was not running. It now finds the unit owned by the invoking user, writes the drop-in under `/etc/systemd/system/urnetwork.service.d`, reloads systemd and restarts the system service.
 - **Numbered release candidates update in order.** Automatic updates now recognize rc10 as newer than rc9 and do not move back to rc9.
