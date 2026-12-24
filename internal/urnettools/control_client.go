@@ -211,6 +211,8 @@ var controlKeyCanonical = map[string]string{
 	"p2p_source_binding":          "p2p_source_binding",
 	"p2p-forged-source-drop":      "p2p_forged_source_drop",
 	"p2p_forged_source_drop":      "p2p_forged_source_drop",
+	"dns-backup":                  "dns_backup",
+	"dns_backup":                  "dns_backup",
 	"proxy-url-max":               "proxy_url_max",
 	"proxy_url_max":               "proxy_url_max",
 	"metrics-proxy-series":        "metrics_proxy_series",
@@ -309,7 +311,7 @@ func validateControlValue(canonicalKey, value string) error {
 		if !validPprofControlValue(value) {
 			return fmt.Errorf("pprof: must be on, off or a loopback ip:port such as 127.0.0.1:6060 (got %q)", value)
 		}
-	case "extender", "fast_auth", "proxy_self_heal", "proxy_audit", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "extender_udp443", "extender_udp4053", "extender_udp53", "p2p_forged_source_drop":
+	case "extender", "fast_auth", "proxy_self_heal", "proxy_audit", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "extender_udp443", "extender_udp4053", "extender_udp53", "p2p_forged_source_drop", "dns_backup":
 		switch strings.ToLower(value) {
 		case "on", "off":
 		default:
