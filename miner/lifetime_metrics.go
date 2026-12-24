@@ -53,6 +53,14 @@ type lifetimeMetrics struct {
 	SinceApprox  bool      `json:"since_approx,omitempty"`
 	TrafficEpoch uint64    `json:"traffic_epoch,omitempty"`
 
+	// MovedSince dates the moved total alone. Billable was saved long before
+	// moved bytes were, so the moved total needs its own start or it reads as
+	// covering the same history as billable. It is approximate when the store
+	// already carried moved bytes with no recorded start. A traffic reset
+	// restarts it.
+	MovedSince       time.Time `json:"moved_since,omitempty"`
+	MovedSinceApprox bool      `json:"moved_since_approx,omitempty"`
+
 	path            string
 	useProcessDir   bool
 	dirty           bool
@@ -94,6 +102,7 @@ func newProcessLifetimeMetrics() *lifetimeMetrics {
 		flushEvery:    5 * time.Minute,
 		lastFlush:     time.Now(),
 		Since:         time.Now(),
+		MovedSince:    time.Now(),
 		openStore:     openProviderStoreForProcess,
 		now:           time.Now,
 		foldMu:        &lifetimeFoldMu,
@@ -115,6 +124,7 @@ func loadLifetimeMetrics(path string) *lifetimeMetrics {
 		flushEvery: 5 * time.Minute,
 		lastFlush:  now,
 		Since:      now,
+		MovedSince: now,
 		openStore:  openProviderStoreForProcess,
 		now:        time.Now,
 	}
@@ -257,6 +267,9 @@ func (lm *lifetimeMetrics) loadLegacyFileLocked(path string) {
 	lm.ProxiesLost = legacy.totals.ProxiesLost
 	lm.BillableBytes = legacy.totals.BillableBytes
 	lm.MovedBytes = legacy.totals.MovedBytes
+	// The legacy file never dated moved bytes, so a total it carries includes
+	// history from before any date this build can name.
+	lm.MovedSinceApprox = legacy.totals.MovedBytes > 0
 	// A store written before the field existed keeps its real totals but has no
 	// recorded start: pin the start to now and say so, rather than claiming a
 	// date the numbers do not cover.
@@ -285,6 +298,14 @@ func (lm *lifetimeMetrics) Started() (since time.Time, approx bool) {
 	lm.mu.Lock()
 	defer lm.mu.Unlock()
 	return lm.Since, lm.SinceApprox
+}
+
+// MovedStarted reports when the moved total began and whether that start is
+// approximate.
+func (lm *lifetimeMetrics) MovedStarted() (since time.Time, approx bool) {
+	lm.mu.Lock()
+	defer lm.mu.Unlock()
+	return lm.MovedSince, lm.MovedSinceApprox
 }
 
 // sinceLabel renders a start time for an operator-facing log line.
@@ -534,6 +555,7 @@ func (lm *lifetimeMetrics) ResetTraffic() error {
 		lm.pending.BillableBytes = 0
 		lm.pending.MovedBytes = 0
 		lm.TrafficEpoch++
+		lm.MovedSince, lm.MovedSinceApprox = now.UTC(), false
 		if lm.resetTrafficBaseline != nil {
 			lm.resetTrafficBaseline()
 		}
@@ -581,6 +603,7 @@ func (lm *lifetimeMetrics) ResetTraffic() error {
 		record.BillableBytes = 0
 		record.MovedBytes = 0
 		record.TrafficEpoch++
+		record.MovedSince, record.MovedSinceApprox = now.UTC(), false
 		return nil
 	})
 	if err != nil {
@@ -611,6 +634,10 @@ func (lm *lifetimeMetrics) syncFromRecordLocked(record lifetimeRecord) {
 	if !record.Since.IsZero() {
 		lm.Since = record.Since
 		lm.SinceApprox = record.SinceApprox
+	}
+	if !record.MovedSince.IsZero() {
+		lm.MovedSince = record.MovedSince
+		lm.MovedSinceApprox = record.MovedSinceApprox
 	}
 	lm.TrafficEpoch = record.TrafficEpoch
 }
@@ -652,6 +679,8 @@ func (lm *lifetimeMetrics) initBboltLocked(store *providerStore, path string, no
 		base.Since = migrationSince
 		base.SinceApprox = migrationApprox
 		base.TrafficEpoch = lm.TrafficEpoch
+		base.MovedSince = now.UTC()
+		base.MovedSinceApprox = migrationBase.MovedBytes > 0
 		return nil
 	})
 	if err != nil {
@@ -731,6 +760,7 @@ func (lm *lifetimeMetrics) writeLocked() error {
 				record.Since = lm.Since
 			}
 			record.SinceApprox = lm.SinceApprox
+			record.MovedSince, record.MovedSinceApprox = lm.MovedSince, lm.MovedSinceApprox
 		} else if record.TrafficEpoch == lm.TrafficEpoch {
 			// Within one traffic epoch the totals only rise. A record that
 			// comes back lower from a restore, a hand edit or a lagging writer
@@ -745,6 +775,13 @@ func (lm *lifetimeMetrics) writeLocked() error {
 			if record.MovedBytes < committedMoved {
 				record.MovedBytes = committedMoved
 			}
+		}
+		// A record with no moved start predates the field, or an older build
+		// rewrote it away. Its moved bytes cannot be dated, so pin now and
+		// say so. A record with none starts its counter here, exactly.
+		if record.MovedSince.IsZero() {
+			record.MovedSince = now.UTC()
+			record.MovedSinceApprox = record.MovedBytes > 0
 		}
 		record.lifetimeTotals.add(lm.pending)
 		return nil

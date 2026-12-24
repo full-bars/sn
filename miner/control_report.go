@@ -94,10 +94,14 @@ type snapshotTraffic struct {
 	// LifetimeTrafficSince is when the saved traffic totals began. Omitted
 	// when the store is not running or has no exact start to report.
 	LifetimeTrafficSince *time.Time `json:"lifetime_traffic_since,omitempty"`
-	TotalNowBps          float64    `json:"total_now_bps"`
-	TotalAvg1mBps        float64    `json:"total_avg_1m_bps"`
-	TotalAvg5mBps        float64    `json:"total_avg_5m_bps"`
-	TotalHistoryBps      []float64  `json:"total_history_bps"`
+	// LifetimeMovedSince dates the moved total alone, approximate when the
+	// total includes bytes from before a start was recorded.
+	LifetimeMovedSince       *time.Time `json:"lifetime_moved_since,omitempty"`
+	LifetimeMovedSinceApprox bool       `json:"lifetime_moved_since_approx,omitempty"`
+	TotalNowBps              float64    `json:"total_now_bps"`
+	TotalAvg1mBps            float64    `json:"total_avg_1m_bps"`
+	TotalAvg5mBps            float64    `json:"total_avg_5m_bps"`
+	TotalHistoryBps          []float64  `json:"total_history_bps"`
 
 	// Directions is the same rate and history figures split by rx and tx,
 	// which is how the reader tells download from upload. Omitted by a

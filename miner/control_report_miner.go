@@ -200,6 +200,10 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 				since = since.UTC()
 				tr.LifetimeTrafficSince = &since
 			}
+			if since, approx := lifetimeStore.MovedStarted(); !since.IsZero() {
+				since = since.UTC()
+				tr.LifetimeMovedSince, tr.LifetimeMovedSinceApprox = &since, approx
+			}
 		}
 		snap.Traffic = tr
 	}
