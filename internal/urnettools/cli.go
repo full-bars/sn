@@ -978,6 +978,21 @@ var renderSystemctlStatus = func(p Provider) error {
 	return fmt.Errorf("systemctl status not available on %s", runtime.GOOS)
 }
 
+// StatusBriefExit is the interface main.go uses to honour a scripted exit code
+// (proxy doctor) without special-casing every command. Not every error carries
+// one: a usage error still exits 1.
+type StatusBriefExit interface {
+	error
+	ExitCode() int
+}
+
+// errUnexpectedPositional rejects a bare argument. A command that picks its
+// provider with flags would otherwise ignore the argument and act on a default
+// provider, which hides a typo.
+func errUnexpectedPositional(cmd string, extra []string) error {
+	return fmt.Errorf("%s takes no positional arguments, got %q. Name the provider with --unit, --user, --network, --network-id, --state-dir or --pid", cmd, strings.Join(extra, " "))
+}
+
 // printToolVersionAndProviders implements `urnet-tools version`: the tool's own
 // build, then every discovered provider and the version it is actually running.
 //
