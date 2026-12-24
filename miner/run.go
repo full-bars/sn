@@ -1801,6 +1801,13 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 				output.observe(providerAuthenticationRecoveryEvent(admitErr), index, true, admitErr, 0, nil)
 				bringUp.authFailed(index, display, admitErr, providerAuthRetryToken(providerAuthGiveUpInfo{}))
 			}
+			if proxySettings != nil {
+				if launchCancelled(proxyCtx, admitErr) {
+					recordProxyLaunchCancelled(proxySettings.Key(), time.Now())
+				} else {
+					recordProxyLaunchFailure(proxySettings.Key(), proxyLaunchFailureReason(admitErr, proxySettings), time.Now())
+				}
+			}
 			return admitErr
 		}
 		// A capture launch must present the client identity its profile
@@ -1890,6 +1897,15 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			if captureDenied {
 				err = fmt.Errorf("%w: %w", captureRefusal, err)
 			}
+			// Record why this proxy is not running, for proxy.state. The give-up
+			// accounting below is untouched by it.
+			if proxySettings != nil {
+				if launchCancelled(proxyCtx, err) {
+					recordProxyLaunchCancelled(proxySettings.Key(), time.Now())
+				} else {
+					recordProxyLaunchFailure(proxySettings.Key(), proxyLaunchFailureReason(err, proxySettings), time.Now())
+				}
+			}
 			// Fork hook: the ported v33 give-up/backoff accounting
 			// (proxy_manager_auth.go) records this identity's failed
 			// authentication, and gives up on it once it reaches the ceiling.
@@ -1915,6 +1931,11 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			return err
 		}
 		authenticatedSlots.Add(1)
+		// The proxy is authenticated and starting: whatever the last failure
+		// was, it is no longer why this proxy is down.
+		if proxySettings != nil {
+			recordProxyLaunchSuccess(proxySettings.Key(), time.Now())
+		}
 		// A successful login ends the streak. This is the running-provider
 		// path too: a reload that authenticates must clear it, never add to it.
 		if previous := recordAuthSuccess(authBackoffNow()); previous.ConsecutiveFailures > 0 {
@@ -2092,6 +2113,9 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			contractProfile,
 		)
 		if err != nil {
+			if proxySettings != nil {
+				recordProxyLaunchFailure(proxySettings.Key(), proxyLaunchFailureReason(err, proxySettings), time.Now())
+			}
 			if proxySettings == nil {
 				// The verdict above said the direct slot would run, and the
 				// startup hold is waiting on it. This slot will never publish a

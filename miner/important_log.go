@@ -86,8 +86,20 @@ var importantLogMarkers = []string{
 	"[proxy][trim] received",
 	"[proxy][trim] applied",
 	"[proxy][trim] startup",
+	// Memory-pressure decisions (shrink and grow of the URL pool, the GC
+	// governor, the memory-pressure summary) are the only record of why a box
+	// ran a smaller pool than its list. Each line is emitted on a state change
+	// or at a throttled cadence, never per proxy.
+	"[proxy][pressure]",
+	// Thrash-watchdog state changes: the onset and easing lines carry the
+	// memory picture a restart or a cut pool is explained by.
+	"[proxy][thrash]",
+	"[thrash]",
 	"[oomcap]",
 	"[proxy][resources]",
+	// The one cleanup line that reports an eviction. The other
+	// "[proxy][cleanup]" lines are per-pass warnings and stay on the RAM log.
+	"[proxy][cleanup] automatically removed",
 }
 
 // isImportantLogLine reports whether a single log line should be mirrored to the
