@@ -297,7 +297,7 @@ Adding and managing proxies is covered in [Adding Proxies](https://github.com/fu
 
 ### A miner is stuck, slow or uses too much memory
 
-Capture evidence before you restart anything. `urnet-tools diag` writes a heap profile, goroutine stacks, a CPU profile and a plain `summary.txt` without a restart. See [Capture Diagnostics](https://github.com/full-bars/sn/wiki/Capture-Diagnostics).
+Capture evidence before you restart anything. `urnet-tools diag` writes a plain `summary.txt`, logs and host facts without a restart. Add `--profile` for heap, goroutine and CPU profiles. See [Capture Diagnostics](https://github.com/full-bars/sn/wiki/Capture-Diagnostics).
 
 Loopback profiling is also on by default at `127.0.0.1:6060`. These reads run on the host and change nothing:
 

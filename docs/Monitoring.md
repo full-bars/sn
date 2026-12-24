@@ -414,3 +414,7 @@ In `count` mode, `decoded` and `rejected` measure mismatched frames destined for
 | `mode="drop"` only | The enforced setting. Every mismatch reaching this check is discarded before decode | Switch to `count` if multihop streams must end at this node over a P2P leg |
 
 Zero on both families is the expected state on a node with no P2P traffic. It is evidence of silence, not proof that the guard would have dropped nothing.
+
+## Vitals metrics
+
+The provider exports its latest vitals sample as `urnet_vitals_heap_fraction`, `urnet_vitals_load`, `urnet_vitals_proxies` and `urnet_vitals_sample_timestamp_seconds`. Use the timestamp to tell a fresh sample from an old one.

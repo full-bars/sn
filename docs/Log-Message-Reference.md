@@ -297,3 +297,8 @@ All nonzero exit codes write `FATAL [exit N]: ...` to stderr and the shm log.
 ## Proxy capability scan
 
 `[proxy][scan] started: N proxies, M workers` marks the start of a manual capability refresh. The completion line reports its reason, checked count and duration. Reasons include complete, deadline, deferred, partial, cancelled and panic. A deferred scan means resource pressure kept it paused through its wait window. A recovered-from-panic line identifies a check, pause or scan panic that the worker contained.
+
+## Client limit totals
+
+
+The important log also counts these closes, once a minute when there are any: `[client-limit] platform closes: last_minute=<n> process_total=<n>`. `events.log` has the same line.
