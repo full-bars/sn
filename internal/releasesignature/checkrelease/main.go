@@ -36,7 +36,7 @@ func check(manifest, signature []byte, tag string, assets map[string]string, key
 		}
 	}
 	for name := range assets {
-		updaterAsset := strings.HasPrefix(name, "urnetwork-provider-") ||
+		updaterAsset := strings.HasPrefix(name, "urnetwork-provider-") || strings.HasPrefix(name, "urnetwork-miner-") ||
 			strings.HasPrefix(name, "urnet-tools-") || strings.HasPrefix(name, "urnet-docker-")
 		if updaterAsset && !listed[name] {
 			return fmt.Errorf("release asset %s is not in SHA256SUMS", name)

@@ -277,6 +277,7 @@ var preReleaseTagRE = regexp.MustCompile(`(?i)(^|[-._])(rc|alpha|beta|pre|previe
 
 // rcNumber returns the numeric part of a numbered release candidate.
 func rcNumber(part string) (string, bool) {
+	part = strings.ToLower(part)
 	if !strings.HasPrefix(part, "rc") || len(part) == 2 {
 		return "", false
 	}

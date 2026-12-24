@@ -414,6 +414,9 @@ Run 'urnet-tools help' for targeting rules.
 		if all || len(include) > 0 || len(exclude) > 0 {
 			return fmt.Errorf("proxy doctor operates on ONE provider — --all/--include/--exclude do not apply; use --unit/--user/--network to target it")
 		}
+		if dryRun {
+			positionals = append(positionals, "--dry-run")
+		}
 		return cmdProxyDoctor(t, positionals)
 	}
 

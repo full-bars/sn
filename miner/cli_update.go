@@ -414,7 +414,7 @@ func installMinerRelease(ctx context.Context, release *minerRelease, executable 
 		return fmt.Errorf("the download of %s doesn't match its sha256 digest; nothing was changed", asset.Name)
 	}
 	// a feed on disk names its assets relative to its own folder, as minerOpen reads them
-	location := asset.Url
+	location := strings.TrimPrefix(asset.Url, "file://")
 	if !strings.Contains(location, "://") && !filepath.IsAbs(location) {
 		location = filepath.Join(release.base, location)
 		if absolute, err := filepath.Abs(location); err == nil {

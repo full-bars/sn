@@ -234,6 +234,7 @@ func uninstallProvider(p Provider) error {
 	if serviceOwned {
 		removeProviderServiceFilesFn()
 	}
+	removeRootSystemService(p)
 	// Only remove paths that look like real install paths — never "/" or
 	// a bare relative path.
 	// Both guards clean the path so "/" and "/./" are caught identically.

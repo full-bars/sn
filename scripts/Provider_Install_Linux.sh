@@ -998,6 +998,25 @@ system_install ()
     return 0
 }
 
+# A system service that was running before this run goes back to the binary it
+# ran, when the new one did not come up. system_rollback restored its units.
+restore_system_binary ()
+{
+    [ "${system_was_active:-0}" -eq 1 ] || return 0
+    [ -f "$install_path/bin/urnetwork.old" ] || return 0
+
+    if ! ${SUDO:-} mv -f "$install_path/bin/urnetwork.old" "$install_path/bin/urnetwork"; then
+        pr_err "Could not restore the previous binary; it is at %s" "$install_path/bin/urnetwork.old"
+        return 0
+    fi
+    ensure_extender_cap "$install_path/bin/urnetwork" || :
+    if as_root systemctl restart urnetwork.service; then
+        pr_info "Restored the previous binary and restarted the system service"
+    else
+        pr_err "Restored the previous binary; start it with: sudo systemctl restart urnetwork.service"
+    fi
+}
+
 # Installs the system units and takes the provider over from the user unit. Asks
 # for sudo when not root. user_unit_was_active holds the user unit's state from
 # before the install stopped it. On failure the user unit is still in place.
@@ -3452,6 +3471,8 @@ installer_linger_summary ()
     linger_user="$1"
     if command -v loginctl >/dev/null 2>&1 && [ "$(loginctl show-user "$linger_user" -p Linger --value 2>/dev/null)" = yes ]; then
         pr_info "Systemd lingering is on for %s." "$linger_user"
+    elif want_system_service; then
+        pr_warn "Lingering is off for %s: the system service keeps running, but automatic updates stop at logout. Fix: sudo loginctl enable-linger %s" "$linger_user" "$linger_user"
     else
         pr_warn "WARNING: lingering is OFF for %s. The provider will STOP when your last login session closes. Fix: sudo loginctl enable-linger %s" "$linger_user" "$linger_user"
     fi
@@ -4377,6 +4398,7 @@ do_install ()
 
     if [ "$system_service" -eq 1 ]; then
         if ! setup_system_service; then
+            restore_system_binary
             if restore_user_service; then
                 pr_err "warning: The system service was not set up. The provider stays as it was, and the rest of the install continues."
             else
@@ -4548,19 +4570,12 @@ do_uninstall ()
         exit 1
     fi
 
-    pr_info "Removing: %s" "$install_path"
-    
-    if ! ${SUDO:-} rm -r "$install_path"; then
-        pr_err "Failed to completely remove '%s'" "$install_path"
-        exit 1
-    fi
-
-    pr_info "Removing: %s" "$HOME/.urnetwork"
-    rm -rf "$HOME/.urnetwork"
-
     if system_unit_ours; then
         pr_info "Stopping and removing the system service (asks for sudo)"
-        as_root systemctl disable --now urnetwork.service > /dev/null 2>&1
+        if ! as_root systemctl disable --now urnetwork.service > /dev/null 2>&1; then
+            pr_err "Could not stop the system service, so nothing was removed. Run uninstall again with sudo available."
+            exit 1
+        fi
         for verb in $system_request_verbs; do
             as_root systemctl disable --now "urnetwork-$verb.path" > /dev/null 2>&1
             as_root rm -f "$system_unit_dir/urnetwork-$verb.path" "$system_unit_dir/urnetwork-$verb.service"
@@ -4571,6 +4586,17 @@ do_uninstall ()
         as_root systemctl reset-failed urnetwork.service > /dev/null 2>&1
         pr_info "Lingering stays on for %s, other services may use it. To turn it off: sudo loginctl disable-linger %s" "$(id -un)" "$(id -un)"
     fi
+
+    pr_info "Removing: %s" "$install_path"
+    
+    if ! ${SUDO:-} rm -r "$install_path"; then
+        pr_err "Failed to completely remove '%s'" "$install_path"
+        exit 1
+    fi
+
+    pr_info "Removing: %s" "$HOME/.urnetwork"
+    rm -rf "$HOME/.urnetwork"
+
 
     if [ "$has_systemd" -eq 1 ]; then
         pr_info "Removing systemd unit files"
@@ -5878,7 +5904,10 @@ do_optimize ()
     actual_home=$(getent passwd "$actual_user" | cut -d: -f6)
 
     # Check if service is active and warn about restart before doing any work
-    if [ "$has_openrc" -eq 1 ] && [ -f /etc/init.d/urnetwork ]; then
+    if system_unit_ours && systemctl is-active --quiet urnetwork.service 2>/dev/null; then
+        # the system service is invisible on the user bus, so ask for it here
+        confirm_restart "Applying kernel limits and OS optimizations requires restarting the URNetwork provider to bind the new system ulimits."
+    elif [ "$has_openrc" -eq 1 ] && [ -f /etc/init.d/urnetwork ]; then
         if rc-service urnetwork status >/dev/null 2>&1; then
             confirm_restart "Applying kernel limits and OS optimizations requires restarting the URNetwork provider to bind the new system ulimits."
         fi

@@ -12,6 +12,14 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Fixed
 
+- **Long proxy passwords are redacted whole.** A credential over 1024 bytes left its first part in the line.
+- **Share copies replace every spelling of the server's IPv6 address.**
+- **Installer, system service.** A failed reinstall puts the previous binary back and restarts it. Uninstall stops the service before it deletes anything. The lingering warning no longer says the provider will stop.
+- **Root uninstall removes the system service units** the installer added.
+- **`proxy doctor`** asks the platform nothing with `--dry-run`, does not report `shadow` over an env `on`, names the cap that actually binds, says when answers are old, and says so when most answers are unclear.
+- **Updates** order upper case `RC` tags by number, and still update the tool when every provider is newer than the release.
+- **Miner updates from a signed feed** accept a `file://` asset address, and the release check covers `urnetwork-miner-` assets.
+- **`optimize` asks before it restarts the system service.**
 - **Diagnostics run as root honour macOS access lists.** A file or directory whose ACL denies reading or search is left out unless the provider account owns it. The BSDs still go by the mode bits.
 - **Diagnostics hide all of a quoted secret.** A value after `token=` or `password=` that sits in escaped quotes and holds a space was cut at the space, so the rest stayed in the log copy.
 - **`urnet-tools diag` run with sudo follows file ACLs on Linux.** Root judged the account's access by the mode bits alone, so a file or directory whose ACL denies the account could still be read into its bundle. The POSIX ACL now decides, in both directions, and a file with an NFSv4 ACL that the account does not own is skipped. ACLs on macOS and the BSDs are not read.
