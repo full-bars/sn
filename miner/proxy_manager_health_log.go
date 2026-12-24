@@ -38,9 +38,11 @@ const usageHistoryMaxBytes = 512 << 20 // 512 MiB
 //
 //	{"ts":"2026-08-31T05:00:00Z","rx":...,"tx":...,"billable_rx":...,"billable_tx":...}
 //
-// Each counter accumulates observed traffic throughout this process. Entries
-// that leave the report keep their previous contribution. A process restart
-// starts a new sequence. Direct counters use the same observation rule.
+// Each counter is the stored traffic of other processes (savedUsage: what this
+// process restored, plus what a draining HotSwap parent stored later) plus the
+// traffic of this process (usageHistoryEntries), so the rows continue across a
+// restart and no byte is in both parts. A proxy that stops keeps its
+// contribution. Direct counters use the same rule.
 func usageHistoryPath(dir string) string {
 	return filepath.Join(dir, "usage_history.jsonl")
 }
@@ -55,28 +57,27 @@ var (
 	usageHistoryAccumulator usageHistoryTracker
 )
 
-// isDirectUsageKey reports whether a bandwidth key belongs to the direct
-// transport. The report keys it as "direct", "proxy[0] (direct)" or with a port
-// suffix, so every form is recognised.
-func isDirectUsageKey(key string) bool {
-	return key == directProxyKey ||
-		strings.Contains(key, "("+directProxyKey+")") ||
-		strings.HasPrefix(key, directProxyKey+":")
-}
-
 // writeUsageHistory appends an aggregate usage snapshot if we haven't written
 // one for the current UTC hour bucket. Called from the health heartbeat with
-// the freshly-built ProxyHealthReport.
-func writeUsageHistory(dir string, r proxyHealthReport, now time.Time) {
+// the entries of usageHistoryEntries.
+func writeUsageHistory(dir string, entries map[string]usageHistoryCounters, now time.Time) {
 	hour := now.Unix() / 3600
 	usageHistoryMu.Lock()
 	defer usageHistoryMu.Unlock()
-	var entries = make(map[string]usageHistoryCounters, len(r.Bandwidth))
-	for key, bw := range r.Bandwidth {
-		entries[key] = usageHistoryCounters{bw.TotalRx.Load(), bw.TotalTx.Load(), bw.BillableRx.Load(), bw.BillableTx.Load()}
+	usageHistoryAccumulator.observe(entries, func(key string) bool { return key == directProxyKey })
+	// No row until the saved totals are known: before the restore, after a
+	// failed one, and in a HotSwap candidate, whose parent still writes this
+	// file. A row without them would be lower than a later one, which the reader
+	// counts again as new traffic. The store keeps the bytes, so they are
+	// counted by the next process that restores it.
+	if metricsHandoffPending.Load() || !metricsCounters.historyReady() {
+		return
 	}
-	usageHistoryAccumulator.observe(entries, isDirectUsageKey)
-	total, direct := usageHistoryAccumulator.total, usageHistoryAccumulator.direct
+	total, direct := metricsCounters.savedUsage()
+	for i := range total {
+		total[i] = saturatingAddUint64(total[i], usageHistoryAccumulator.total[i])
+		direct[i] = saturatingAddUint64(direct[i], usageHistoryAccumulator.direct[i])
+	}
 	totalRx, totalTx, billableRx, billableTx := total[0], total[1], total[2], total[3]
 	directRx, directTx, directBillableRx, directBillableTx := direct[0], direct[1], direct[2], direct[3]
 	if usageHistoryLastHour == hour {

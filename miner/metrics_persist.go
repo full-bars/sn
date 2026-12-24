@@ -220,6 +220,16 @@ type metricsCounterStore struct {
 	base     map[int]minerMetricsProxyCounters
 	restored bool
 
+	// savedUsageTotal and savedUsageDirect are the traffic of other processes,
+	// the part of usage history this process does not count itself: what
+	// restore found on disk plus what another writer (a draining HotSwap
+	// parent) has stored since. They only grow.
+	savedUsageTotal, savedUsageDirect usageHistoryCounters
+	// usageSeenTotal and usageSeenDirect are the sums of the store as this
+	// process last read or wrote it. Growth beyond them is another writer's;
+	// this process's own bytes and prunes never add to savedUsage.
+	usageSeenTotal, usageSeenDirect usageHistoryCounters
+
 	// retired holds the totals of entries a prune removed from base. base no
 	// longer carries them, so retiredTotals has to add them or the exported
 	// lifetime total would fall.
@@ -366,6 +376,8 @@ func (s *metricsCounterStore) restore() error {
 	s.base = file.Proxies
 	s.retired = file.Retired
 	s.setRetiredByProxyLocked(file.RetiredByProxy)
+	s.savedUsageTotal, s.savedUsageDirect = savedUsageTotals(file)
+	s.usageSeenTotal, s.usageSeenDirect = s.savedUsageTotal, s.savedUsageDirect
 	// The control counters are process-global and restore has just added the
 	// stored value to them, so the baseline a catch-up adds on top is what
 	// restore applied, not the live value it now reads.
@@ -378,6 +390,58 @@ func (s *metricsCounterStore) restore() error {
 		s.addControl(file.Control)
 	}
 	return nil
+}
+
+// savedUsageTotals sums a stored file the way usage history counts: every
+// per-identity total plus what a prune moved into the retired sum, and the part
+// of both that belongs to the direct slot at index 0. That is the store's own
+// aggregate for a restored file (retiredTotals with no live slot), so the saved
+// part of a history row and the exported urnet_*_total series start together.
+func savedUsageTotals(file minerMetricsCountersFile) (total, direct usageHistoryCounters) {
+	add := func(sum *usageHistoryCounters, totalRx, totalTx, billableRx, billableTx uint64) {
+		for i, value := range [...]uint64{totalRx, totalTx, billableRx, billableTx} {
+			sum[i] = saturatingAddUint64(sum[i], value)
+		}
+	}
+	for _, c := range file.Proxies {
+		add(&total, c.TotalRx, c.TotalTx, c.BillableRx, c.BillableTx)
+	}
+	add(&total, file.Retired.TotalRx, file.Retired.TotalTx, file.Retired.BillableRx, file.Retired.BillableTx)
+	for _, c := range []minerMetricsProxyCounters{file.Proxies[0], file.RetiredByProxy[0]} {
+		add(&direct, c.TotalRx, c.TotalTx, c.BillableRx, c.BillableTx)
+	}
+	return total, direct
+}
+
+// creditSavedUsageLocked adds what another writer stored since the last read or
+// write of the store. It does nothing before a successful restore: history then
+// has no saved part, and adding one later would read as new traffic. Caller
+// holds s.mu and s.flushMu.
+func (s *metricsCounterStore) creditSavedUsageLocked(file minerMetricsCountersFile) {
+	if !s.restored {
+		return
+	}
+	total, direct := savedUsageTotals(file)
+	for i := range total {
+		s.savedUsageTotal[i] = saturatingAddUint64(s.savedUsageTotal[i], subFloor(total[i], s.usageSeenTotal[i]))
+		s.savedUsageDirect[i] = saturatingAddUint64(s.savedUsageDirect[i], subFloor(direct[i], s.usageSeenDirect[i]))
+	}
+	s.usageSeenTotal, s.usageSeenDirect = total, direct
+}
+
+// historyReady reports whether usage history can write rows, which needs the
+// saved totals a restore provides.
+func (s *metricsCounterStore) historyReady() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.restored
+}
+
+// savedUsage returns the totals of other processes, zero before restore ran.
+func (s *metricsCounterStore) savedUsage() (total, direct usageHistoryCounters) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.savedUsageTotal, s.savedUsageDirect
 }
 
 // catchUp raises this process's counters to what another writer has already
@@ -440,6 +504,7 @@ func (s *metricsCounterStore) catchUp() error {
 	}
 
 	var imported map[*bandwidth.ProxyBandwidth]lifetimeTrafficBaseline
+	s.creditSavedUsageLocked(file)
 	s.base = file.Proxies
 	s.retired = file.Retired
 	s.setRetiredByProxyLocked(file.RetiredByProxy)
@@ -654,7 +719,10 @@ func (s *metricsCounterStore) flush() error {
 	for index, counters := range s.pending {
 		pending[index] = counters
 	}
-	if priorErr != nil {
+	if priorErr == nil {
+		// Before this write adds our own bytes to the store.
+		s.creditSavedUsageLocked(prior)
+	} else {
 		prior.Proxies = s.base
 		prior.Retired = s.retired
 		prior.RetiredByProxy = s.retiredByProxy
@@ -729,6 +797,7 @@ func (s *metricsCounterStore) flush() error {
 	// Record only the sampled local counts. Any part of the merged store
 	// beyond these baselines still needs to reach a live counter at catch-up.
 	s.mu.Lock()
+	s.usageSeenTotal, s.usageSeenDirect = savedUsageTotals(file)
 	s.base = proxies
 	for index, saved := range pending {
 		s.pending[index] = proxyCountersDelta(s.pending[index], saved)
