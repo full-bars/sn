@@ -143,6 +143,30 @@ sudo "$(command -v provider)" service install --system --as=$USER
 - A user service and a system service never run for one identity. If this user already has a user service made by `provider service install`, the command removes it and installs the system service. A service made by the URnetwork installer (`urnetwork.service`) is left alone and the command tells you to switch it with the installer.
 - Plain `--system` is unchanged.
 
+### System service on TCP 443 (`--system`)
+A user service may not listen on ports below 1024, and the extender needs TCP 443. On a systemd host, add `--system` to the installer to run the provider from a system unit instead:
+
+```sh
+curl -fSsL https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/scripts/Provider_Install_Linux.sh | sh -s -- install --system
+```
+
+- **Offered at install time:** when this user cannot bind TCP 443 and the installer is on a terminal, its port 443 question offers this system service instead of `sudo setcap`. A low `net.ipv4.ip_unprivileged_port_start` threshold of 443 or lower means the user can already bind TCP 443, so the question is not asked. Saying no keeps the provider as it is. A host where `--system` cannot work (OpenRC, no systemd init, no sudo or a container without systemd) keeps the `sudo setcap` question. A non-interactive or `-y` run never asks or uses sudo and prints the `--system` command instead.
+- **Older `urnet-tools`:** the installer checks that the `urnet-tools` it installed can control the system service without sudo. A release that cannot gets no system service: `--system` installs the usual user service and says so, and the port 443 question keeps `sudo setcap`. Run `--system` again after the next release.
+- **A unit that is not ours:** if `/etc/systemd/system` already holds a `urnetwork` unit that this installer did not write for you (a hand-written one, or another user's system service), it stays as it is and `--system` stops.
+- **If setup fails:** the installer removes what it added and your user service stays in place. It is removed only after the system service is active (the installer waits up to 2 minutes, and prints a line before waiting). The same rollback runs on Ctrl-C: the system service is stopped and disabled, and your user service is enabled and started again if it was running, so the provider also runs after a reboot. If the terminal drops and sudo can no longer ask for the password, the installer writes the uninstall request instead, which the installed root path unit runs without sudo; if system units still remain, the user service is not enabled next to the enabled system service. A failed `--system` setup warns, finishes the rest of the install, and then exits with an error.
+- **A failed restart:** the installer reads the service state and main pid together and requires a real pid, so a failed restart is reported as a failure. A restart request clears a failed start state first.
+- **User and privilege:** the unit runs the provider as you, not as root. It grants only `CAP_NET_BIND_SERVICE` (`AmbientCapabilities`, `CapabilityBoundingSet` and `NoNewPrivileges`). systemd grants it at every start, so updates that replace the binary keep it.
+- **Sudo:** the installer uses `sudo` during the install to write the units in `/etc/systemd/system`. Depending on your sudo settings it asks for the password once or more. Root needs none.
+- **One service:** the installer stops and removes your user `urnetwork.service`, so two providers never run for one identity.
+- **No sudo after the install:** `urnet-tools start`, `stop`, `restart`, `auto-start`, `update` and `uninstall` work as your user. You may not control a system service yourself, so the installer adds one root path unit for each action (`urnetwork-start.path` and so on). Each watches one file in `/var/lib/urnetwork-requests` and runs one fixed command for `urnetwork.service`, at most once a second. The files are yours, in a directory only root can change. Root never reads them. An empty file runs nothing, and `urnet-tools` empties a file once its command is done.
+- **What this allows:** any program running as your user can start, stop, restart, enable, disable or remove this one service. It gets no other root action.
+- **Updates:** the update timer stays your user timer and runs `urnet-tools update -y` as you. The installer turns on lingering so the timer also runs when you are logged out.
+- **Logs:** `urnet-tools logs` reads your own service from the journal. If your host keeps no journal on disk, add your user to the `systemd-journal` group.
+- **Older installs:** if `urnet-tools` says the service was installed before a command worked without sudo, run the install command above once more.
+- **Uninstall:** `urnet-tools uninstall` also removes the system units. If you run it as root, remove them yourself with `systemctl disable --now urnetwork.service 'urnetwork-*.path'`, `rm -rf /etc/systemd/system/urnetwork* /var/lib/urnetwork-requests` and `systemctl daemon-reload`. Uninstall leaves lingering on, because other services of yours may use it. To turn it off: `sudo loginctl disable-linger $(id -un)`.
+- **Going back to the user service:** a plain install over an existing system service keeps the system unit. Uninstall first, then install without `--system`.
+- **Needs systemd as init.** OpenRC and hosts without systemd refuse `--system`.
+
 ## 🛠️ Post-Install Commands
 
 The installation includes the `urnet-tools` suite for management, a provider-aware Go binary. On multi-provider machines, pass a target (`--unit` / `--user` / `--network` / `--state-dir`) or the tool refuses. See [urnet-tools-go.md](https://github.com/full-bars/sn/wiki/urnet-tools-go).
