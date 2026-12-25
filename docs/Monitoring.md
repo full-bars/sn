@@ -168,6 +168,7 @@ The record covers releases of silent clients, connect budget cuts, attempt caps,
 | `urnet_auth_backoff_waits_total` | counter | | Lifetime backoff waits before a first sign-in |
 | `urnet_auth_backoff_stops_total` | counter | | Lifetime terminal stops after repeated refusals |
 | `urnet_auth_backoff_recoveries_total` | counter | | Lifetime recoveries from a non-zero failure streak |
+| `urnet_auth_outcomes_total` | counter | `result` | Provider sign-in attempts by `ok`, `rejected`, `rate_limited` or `error`. `rejected` is a refused credential, a client limit or a revoked client. `rate_limited` is a 429. Every other failure counts as `error`. Counts from process start |
 | `urnet_extender_carrier_requests_total` | counter | `carrier`, `outcome` | Cumulative extender requests by carrier (`tcp-443`, `udp-443`, `udp-4053`, `udp-53`) and outcome (`served`, `refused`) |
 | `urnet_extender_carrier_refused_total` | counter | `carrier`, `stage` | Cumulative extender requests refused by carrier and refusal stage |
 | `urnet_extender_carrier_bytes_total` | counter | `carrier`, `direction`, `family` | Bytes this extender relayed by carrier and address family (`v4`, `v6`) (`tcp-443`, `udp-443`, `udp-4053`, `udp-53`), cumulative since the provider started. `direction="in"` is from clients, `out` is to clients. These are relayed bytes, not earnings: the network credits contracts. |

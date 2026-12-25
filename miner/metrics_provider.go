@@ -101,6 +101,7 @@ func renderMinerExtraMetrics() string {
 
 	// --- Authentication backoff ---
 	writeAuthBackoffMetrics(&b)
+	writeAuthOutcomeMetrics(&b)
 
 	// --- Client id provenance for this run ---
 	writeProviderClientIDMetrics(&b)

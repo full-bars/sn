@@ -6,6 +6,8 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Added
 
+- **`/metrics` counts provider sign-in attempts by outcome.** `urnet_auth_outcomes_total` reports successes, rejections, rate limits and other errors since process start.
+
 - **The OpenBSD installer links `provider` into `/usr/local/bin` alongside `urnet-tools`.** `link_tool` creates `/usr/local/bin/provider -> /usr/local/libexec/urnetwork-provider/bin/urnetwork` when the binary exists, leaving any real `provider` file untouched.
 - **The FreeBSD installer links `provider` to `urnetwork` inside `$install_path/bin`.** Created as a relative symlink through `priv` on install and update when `urnetwork` exists, leaving any real `provider` file untouched.
 - **A lighter `urnet-tools diag`, a share copy and 24 hours of vitals.** `diag` is now light by default, `--profile` takes the heap and CPU capture, `--share` writes a redacted archive, and a provider that does not answer still yields logs and host facts. The miner records memory, open files, load and goroutines every 10 seconds, shows them in the bundle and on `/metrics` as `urnet_vitals_*`.

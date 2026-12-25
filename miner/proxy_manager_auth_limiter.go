@@ -148,6 +148,7 @@ func fastAuthEnabled() bool {
 // Call it after the ported failure/success hooks, so a first-ever success is
 // already recorded as proven, exactly as v33's ordering does.
 func reportProviderAuthResult(settings *connect.ProxySettings, err error) {
+	recordAuthOutcome(err)
 	if settings != nil {
 		globalAuthRateLimiter.ReportResultForProxy(err, globalProvenProxies.HasSucceeded(settings.Key()))
 		return
