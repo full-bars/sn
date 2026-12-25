@@ -122,6 +122,75 @@ function Set-Path {
     [Environment]::SetEnvironmentVariable("PATH", $Value, [System.EnvironmentVariableTarget]::User)
 }
 
+# Move a file. A virus scan can hold a new file for a moment, so a refused move
+# is tried again for a few seconds.
+function Move-WithRetry {
+    param(
+        [String]$Source,
+        [String]$Target
+    );
+
+    for ($Try = 1; ; $Try++) {
+        try {
+            Move-Item -LiteralPath $Source -Destination $Target -ErrorAction Stop
+            return
+        }
+        catch {
+            if ($Try -ge 5) { throw }
+        }
+        Start-Sleep -Seconds 1
+    }
+}
+
+# Put a new file in place of an installed one. Windows does not delete or
+# overwrite a running program, but it can rename it. The old file is therefore
+# renamed first, and it gets its name back if the new one cannot be put in place.
+# The restore is in "finally" so that it also runs after Ctrl+C.
+# Returns $true when a running program still uses the old file.
+function Install-File {
+    param(
+        [String]$Source,
+        [String]$Target
+    );
+
+    $Length = (Get-Item -LiteralPath $Source -ErrorAction Stop).Length
+    $Old = $null
+    if (Test-Path -LiteralPath $Target) {
+        # Remove what earlier updates left. A file that is still in use stays.
+        foreach ($Left in @(Get-ChildItem -LiteralPath (Split-Path -Parent $Target) -Filter "$(Split-Path -Leaf $Target).old*")) {
+            Remove-Item -LiteralPath $Left.FullName -Force -ErrorAction SilentlyContinue
+        }
+        $Old = "$Target.old"
+        if (Test-Path -LiteralPath $Old) {
+            $Old = "$Target.old-" + [guid]::NewGuid().ToString("N")
+        }
+        Move-WithRetry -Source $Target -Target $Old
+    }
+    $Done = $false
+    try {
+        Move-WithRetry -Source $Source -Target $Target
+        if ((Get-Item -LiteralPath $Target -ErrorAction Stop).Length -ne $Length) {
+            throw "$Target is not complete."
+        }
+        $Done = $true
+    }
+    finally {
+        if (-not $Done -and $Old) {
+            Remove-Item -LiteralPath $Target -Force -ErrorAction SilentlyContinue
+            try { Move-WithRetry -Source $Old -Target $Target } catch {}
+            if (Test-Path -LiteralPath $Old) {
+                Write-Host "Could not install $Target. The old file is at $Old. Rename it back by hand."
+            }
+            else {
+                Write-Host "Could not install $Target. The old file is back in place."
+            }
+        }
+    }
+    if (-not $Old) { return $false }
+    Remove-Item -LiteralPath $Old -Force -ErrorAction SilentlyContinue
+    return (Test-Path -LiteralPath $Old)
+}
+
 Print-Settings
 
 $GithubURLBase = "https://api.github.com/repos/full-bars/sn"
@@ -356,18 +425,8 @@ if (-not (Test-Path $Destination)) {
     New-Item -Path $Destination -ItemType Directory
 }
 
-if (Test-Path $InstalledBinaryPath) {
-    Remove-Item -Path $InstalledBinaryPath -Force -ErrorAction Stop
-}
-
 Write-Host "Installing $BinaryPath => $InstalledBinaryPath"
-Move-Item -Path $BinaryPath -Destination $InstalledBinaryPath -ErrorAction Stop
-if (Test-Path $BinaryPath) {
-    throw "Provider binary remains in staging after install. Stop the running provider and retry the install."
-}
-if (-not (Test-Path $InstalledBinaryPath)) {
-    throw "Provider binary was not installed at $InstalledBinaryPath."
-}
+$ProviderInUse = Install-File -Source $BinaryPath -Target $InstalledBinaryPath
 
 # Create a provider.cmd shim so `provider` resolves in PowerShell and cmd
 # without needing admin rights for symlinks. Because it invokes urnetwork.exe
@@ -460,20 +519,7 @@ if (-not (Test-Path $ExtractedTool)) {
 
 if (Test-Path $ExtractedTool) {
     Write-Host "Found urnet-tools.exe in extracted tarball ($ExtractedTool)"
-    if (Test-Path $InstalledToolsBinaryPath) {
-        $OldBinary = "$InstalledToolsBinaryPath.old"
-        if (Test-Path $OldBinary) {
-            Remove-Item -Path $OldBinary -Force -ErrorAction SilentlyContinue
-        }
-        Move-Item -Path $InstalledToolsBinaryPath -Destination $OldBinary -Force -ErrorAction Stop
-    }
-    Move-Item -Path $ExtractedTool -Destination $InstalledToolsBinaryPath -Force -ErrorAction Stop
-    if (Test-Path $ExtractedTool) {
-        throw "urnet-tools.exe remains in staging after install."
-    }
-    if (-not (Test-Path $InstalledToolsBinaryPath)) {
-        throw "urnet-tools.exe was not installed at $InstalledToolsBinaryPath."
-    }
+    $null = Install-File -Source $ExtractedTool -Target $InstalledToolsBinaryPath
     $ToolGoInstalled = $true
     & $CleanupStaleUpdater
 }
@@ -498,20 +544,7 @@ if (-not $ToolGoInstalled -and $ToolAsset -and $ToolDigest) {
             $ExpectedHash = $ExpectedHash.Substring(7)
         }
         if ($ActualHash -eq $ExpectedHash) {
-            if (Test-Path $InstalledToolsBinaryPath) {
-                $OldBinary = "$InstalledToolsBinaryPath.old"
-                if (Test-Path $OldBinary) {
-                    Remove-Item -Path $OldBinary -Force -ErrorAction SilentlyContinue
-                }
-                Move-Item -Path $InstalledToolsBinaryPath -Destination $OldBinary -Force -ErrorAction Stop
-            }
-            Move-Item -Path $ToolTemp -Destination $InstalledToolsBinaryPath -ErrorAction Stop
-            if (Test-Path $ToolTemp) {
-                throw "urnet-tools.exe remains in staging after download install."
-            }
-            if (-not (Test-Path $InstalledToolsBinaryPath)) {
-                throw "urnet-tools.exe was not installed at $InstalledToolsBinaryPath."
-            }
+            $null = Install-File -Source $ToolTemp -Target $InstalledToolsBinaryPath
             $ToolGoInstalled = $true
             & $CleanupStaleUpdater
         }
@@ -533,6 +566,10 @@ if (-not $ToolGoInstalled) {
 
 Set-Content $VersionFile $ReleaseVersion
 Set-Content $InstallDateFile $ReleaseDate
+
+if ($ProviderInUse) {
+    Write-Warning "The running provider keeps the old version until you restart it. Run: urnet-tools restart"
+}
 
 if ($Version -eq "latest") {
     Write-Host "Running: urnet-tools auto-update weekly"
