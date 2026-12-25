@@ -2,6 +2,7 @@ package miner
 
 import (
 	"context"
+	"net"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -62,9 +63,6 @@ func TestReloadDrainsRemovedProxyBeforeCancelling(t *testing.T) {
 	if keys := r.runningKeys(); len(keys) != 1 || keys[0] != key {
 		t.Fatalf("running = %v, want the draining identity still serving", keys)
 	}
-	if !bw.Draining() {
-		t.Fatal("a draining proxy with clients is still taking new clients")
-	}
 
 	bw.Clients.Store(0)
 	select {
@@ -78,9 +76,6 @@ func TestReloadDrainsRemovedProxyBeforeCancelling(t *testing.T) {
 			t.Fatalf("running = %v after the drain finished, want empty", r.runningKeys())
 		}
 		time.Sleep(5 * time.Millisecond)
-	}
-	if bw.Draining() {
-		t.Fatal("draining flag still set after the slot retired")
 	}
 }
 
@@ -148,9 +143,6 @@ func TestReloadReAddedWhileDrainingKeepsTheSlot(t *testing.T) {
 	if _, err := r.reload(); err != nil {
 		t.Fatal(err)
 	}
-	if !bw.Draining() {
-		t.Fatal("draining proxy did not stop taking new clients")
-	}
 	desired = []*connect.ProxySettings{settings}
 	summary, err := r.reload()
 	if err != nil {
@@ -158,9 +150,6 @@ func TestReloadReAddedWhileDrainingKeepsTheSlot(t *testing.T) {
 	}
 	if summary.Unchanged != 1 || summary.Added != 0 || spawned != 0 {
 		t.Fatalf("summary = %s, spawned = %d; want the draining slot kept unchanged", summary, spawned)
-	}
-	if bw.Draining() {
-		t.Fatal("re-added identity still refuses new clients after the drain was called off")
 	}
 	bw.Clients.Store(0)
 	select {
@@ -294,6 +283,64 @@ func TestReloadReplacementAtDrainingAddressAppliesAtOnce(t *testing.T) {
 	bw.Clients.Store(0)
 }
 
+// A draining proxy still carries its existing client's new flows: the dial
+// seam must not refuse them, or an open VPN session loses every new TCP
+// connection and UDP flow the moment its proxy is removed.
+func TestReloadDrainingProxyStillServesNewClientFlows(t *testing.T) {
+	settings := reloadTestSettings("198.51.100.98:443", "alice", "pw")
+	key := settings.Key()
+	bw := publishReloadTestClients(t, key, 1)
+
+	prevInterval := minerDrainPollInterval
+	minerDrainPollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { minerDrainPollInterval = prevInterval })
+
+	r := newMinerProxyReloader(func() ([]*connect.ProxySettings, int, error) {
+		return nil, 0, nil
+	}, nil)
+	r.spawnGeneration = func(*connect.ProxySettings, uint64) (context.CancelFunc, <-chan struct{}, error) {
+		done := make(chan struct{})
+		close(done)
+		return func() {}, done, nil
+	}
+	r.seedWorker(settings, func() {}, nil)
+	if _, err := r.reload(); err != nil {
+		t.Fatal(err)
+	}
+	if keys := r.runningKeys(); len(keys) != 1 || keys[0] != key {
+		t.Fatalf("running = %v, want the draining identity", keys)
+	}
+
+	newConn := func() (net.Conn, error) {
+		client, server := net.Pipe()
+		server.Close()
+		return client, nil
+	}
+	wrapped := bandwidth.WrapDialContextSettings(&connect.DialContextSettings{
+		DialContext: func(context.Context, string, string) (net.Conn, error) { return newConn() },
+		PacketDial:  func(context.Context, string, string) (net.Conn, error) { return newConn() },
+	}, bw, settings.Address)
+	conn, err := wrapped.DialContext(context.Background(), "tcp", "example.com:443")
+	if err != nil {
+		t.Fatalf("new TCP flow on a draining proxy: %v", err)
+	}
+	conn.Close()
+	packetConn, err := wrapped.PacketDial(context.Background(), "udp", "example.com:53")
+	if err != nil {
+		t.Fatalf("new UDP flow on a draining proxy: %v", err)
+	}
+	packetConn.Close()
+
+	bw.Clients.Store(0)
+	deadline := time.Now().Add(2 * time.Second)
+	for len(r.runningKeys()) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("running = %v after the drain finished, want empty", r.runningKeys())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // A drained identity's worker can exit on its own while the drain mark is set.
 // The mark must go with it, or a later removal of the re-added identity sees
 // the stale mark and skips the cancel.
@@ -323,14 +370,8 @@ func TestReloadRemovalAfterDrainingWorkerExited(t *testing.T) {
 	if _, err := r.reload(); err != nil {
 		t.Fatal(err)
 	}
-	if !bw.Draining() {
-		t.Fatal("draining proxy did not stop taking new clients")
-	}
 	if !r.workerExited(settings.Key(), generation) {
 		t.Fatal("worker exit not recorded")
-	}
-	if bw.Draining() {
-		t.Fatal("draining flag still set after the worker exited")
 	}
 	bw.Clients.Store(0)
 	time.Sleep(50 * time.Millisecond)
