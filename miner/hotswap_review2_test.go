@@ -4,7 +4,7 @@ package miner
 
 import (
 	"context"
-	"net/http"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,18 +16,16 @@ import (
 // shutdown command is sent, so the in-place handoff must exec the successor
 // even though the yield cancels the run's inner context.
 func TestRealRunInPlaceHandoffExecsWithoutStop(t *testing.T) {
+	testExtenderState(t)
+	ResetHotSwapStateForTest()
+	resetLifetimeFoldState(t)
+	resetRetentionEventWriterForTest(t)
+	lifetimeStore.initialize()
+	uniqueClients.initialize()
+	restoreStore := withGlobalStore(t, filepath.Join(t.TempDir(), ".client_jwts.json"))
+	defer restoreStore()
 	t.Setenv("HOME", t.TempDir())
 	fixture := newProviderRegistrationFixture(t)
-	// The registration fixture only models API registration. The live
-	// transport's handshake routes are not what this test is exercising.
-	baseHandler := fixture.server.Config.Handler
-	fixture.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if (r.Method == http.MethodGet && r.URL.Path == "/") || (r.Method == http.MethodPost && r.URL.Path == "/connect/control") {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		baseHandler.ServeHTTP(w, r)
-	})
 	var execed atomic.Bool
 	var exitCode atomic.Int32
 	exitCode.Store(-1)

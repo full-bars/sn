@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,6 +24,8 @@ func TestRunFailureNotRecordedAsShutdownWithStatusPort(t *testing.T) {
 			name = "statusport"
 		}
 		t.Run(name, func(t *testing.T) {
+			restoreStore := withGlobalStore(t, filepath.Join(t.TempDir(), ".client_jwts.json"))
+			defer restoreStore()
 			t.Setenv("HOME", t.TempDir())
 			fixture := newProviderRegistrationFixture(t)
 			settings := fixture.settings(true)
