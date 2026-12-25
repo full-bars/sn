@@ -226,6 +226,13 @@ func (self *providerRegistrationFixture) serveHttp(w http.ResponseWriter, r *htt
 		walletHandler(w, r)
 		return
 	}
+	// The fixture url stands in for connectUrl too. A run that reaches the
+	// transport probe asks for these websocket handshake paths; they are not
+	// API registration routes and must not fail the fixture.
+	if (r.Method == http.MethodGet && r.URL.Path == "/") || (r.Method == http.MethodPost && r.URL.Path == "/connect/control") {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 16*1024))
 	closeErr := r.Body.Close()
 	if err != nil || closeErr != nil {
