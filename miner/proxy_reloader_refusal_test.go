@@ -99,9 +99,11 @@ func TestReloadRefusedAddressIsHandledOnce(t *testing.T) {
 }
 
 // An operator emptying a file-backed source is refused on purpose so the pool
-// is not wiped. That refusal cannot clear by itself either: report it once and
-// wait for the operator instead of reloading every tick.
-func TestReloadEmptyProxyFileRefusalIsHandledOnce(t *testing.T) {
+// is not wiped, but the empty read is transient (a truncated download or an
+// editor mid-write): the watcher keeps the trigger pending and retries with
+// the backoff until the file is valid again, instead of marking it handled
+// and waiting for the next operator edit or the hourly reconciler.
+func TestReloadEmptyProxyFileRecoversWithBackoff(t *testing.T) {
 	withTempHome(t)
 	sourcePath := filepath.Join(t.TempDir(), "proxies.txt")
 	writeProxyFile(t, sourcePath, "# just a comment")
@@ -115,16 +117,62 @@ func TestReloadEmptyProxyFileRefusalIsHandledOnce(t *testing.T) {
 		launch, _, _, err := pm.desiredForReload()
 		return launch, 0, err
 	}, nil)
+	var spawned atomic.Int64
+	r.spawnGeneration = func(*connect.ProxySettings, uint64) (context.CancelFunc, <-chan struct{}, error) {
+		spawned.Add(1)
+		done := make(chan struct{})
+		close(done)
+		return func() {}, done, nil
+	}
 
 	bump, _ := startReloadWatch(t, r, 10*time.Millisecond)
 	bump()
 	waitAtLeast(t, &reads, 1, "desired reads")
-	time.Sleep(150 * time.Millisecond)
-	if got := reads.Load(); got != 1 {
-		t.Fatalf("desired reads = %d after one refused reload, want 1 (handled once, not repeated every tick)", got)
+	if seq, _ := r.reloadSeq(); seq != 1 {
+		t.Fatalf("recorded sequence = %d, want the failed trigger still pending at 1", seq)
 	}
-	if seq, _ := r.reloadSeq(); seq != 2 {
-		t.Fatalf("recorded sequence = %d, want 2 after the refusal was handled", seq)
+	// The file is completed after the first refused read.
+	writeProxyFile(t, sourcePath, "198.51.100.56:443:alice:pw")
+	deadline := time.Now().Add(5 * time.Second)
+	for spawned.Load() != 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("completed proxy file never applied (%d reads)", reads.Load())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A source that reads as empty for a moment (truncated mid-write) is a
+// transient error: the failed trigger is retried with the backoff and the
+// completed file is applied when it settles.
+func TestReloadEmptyFileRecoversWhenFileIsCompleted(t *testing.T) {
+	var reads atomic.Int64
+	var ready atomic.Bool
+	var spawned atomic.Int64
+	settings := reloadTestSettings("198.51.100.62:443", "alice", "pw")
+	r := newMinerProxyReloader(func() ([]*connect.ProxySettings, int, error) {
+		reads.Add(1)
+		if !ready.Load() {
+			return nil, 0, proxyReloadRefusal{err: context.DeadlineExceeded}
+		}
+		return []*connect.ProxySettings{settings}, 0, nil
+	}, nil)
+	r.spawnGeneration = func(s *connect.ProxySettings, _ uint64) (context.CancelFunc, <-chan struct{}, error) {
+		spawned.Add(1)
+		done := make(chan struct{})
+		close(done)
+		return func() {}, done, nil
+	}
+	bump, _ := startReloadWatch(t, r, 10*time.Millisecond)
+	bump()
+	waitAtLeast(t, &reads, 1, "desired reads")
+	ready.Store(true)
+	deadline := time.Now().Add(5 * time.Second)
+	for spawned.Load() != 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("completed file never applied: %d reads", reads.Load())
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

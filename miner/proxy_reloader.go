@@ -530,7 +530,7 @@ func (r *minerProxyReloader) reserveAddress(settings *connect.ProxySettings) err
 	key := settings.Key()
 	if existing, loaded := r.addressOwners.LoadOrStore(settings.Address, key); loaded {
 		if owner, _ := existing.(string); owner != key {
-			return proxyReloadRefusal{err: fmt.Errorf("address %s is already served by identity %s in this run; a second identity at one address would share its slot identity (restart to re-key)", redactedProxyAddress(settings.Address), proxyKeyDisplay(owner))}
+			return proxyAddressRefusal{err: fmt.Errorf("address %s is already served by identity %s in this run; a second identity at one address would share its slot identity (restart to re-key)", redactedProxyAddress(settings.Address), proxyKeyDisplay(owner))}
 		}
 	}
 	return nil
@@ -898,20 +898,29 @@ func h3IdentityHasClients(key string) bool {
 var errProxyReloaderStopped = errors.New("proxy reloader stopped")
 
 // errProxyReloadRefused marks a configuration refusal that repeating the
-// reload cannot change: a second identity at a live address, or a file-backed
-// proxy source that read as empty. The watcher reports it once and marks the
-// trigger handled instead of repeating it on every tick.
+// reload cannot change: a second identity at a live address. The watcher
+// reports it once and marks the trigger handled instead of repeating it on
+// every tick.
 var errProxyReloadRefused = errors.New("proxy reload refused")
 
-// proxyReloadRefusal wraps err as errProxyReloadRefused without changing its
-// message or its other matches.
+// proxyAddressRefusal wraps a permanent refusal, such as a second identity at
+// a live address, as errProxyReloadRefused without changing its message or its
+// other matches.
+type proxyAddressRefusal struct{ err error }
+
+func (e proxyAddressRefusal) Error() string { return e.err.Error() }
+func (e proxyAddressRefusal) Unwrap() error { return e.err }
+func (e proxyAddressRefusal) Is(target error) bool {
+	return target == errProxyReloadRefused
+}
+
+// proxyReloadRefusal wraps a reload error without changing its message or its
+// other matches. A reload that returns it is retried with the reload backoff
+// like any other transient failure.
 type proxyReloadRefusal struct{ err error }
 
 func (e proxyReloadRefusal) Error() string { return e.err.Error() }
 func (e proxyReloadRefusal) Unwrap() error { return e.err }
-func (e proxyReloadRefusal) Is(target error) bool {
-	return target == errProxyReloadRefused
-}
 
 // reloadRefusalOnly reports whether every cause in err is a permanent
 // refusal, so a reload that also failed transiently still gets retried.
