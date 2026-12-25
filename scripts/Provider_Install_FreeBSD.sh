@@ -294,7 +294,7 @@ restart_service() {
 
 service_running() {
     # The script must exist first, or `service` errors on a fresh box.
-    [ -x "/usr/local/etc/rc.d/$service_name" ] || return 1
+    [ -x "$rc_script" ] || return 1
     # Through priv: the rc.d status check runs `kill -0` on the provider pid,
     # and for an invoking user whose uid differs from the service user that
     # returns EPERM, so an unprivileged status would report "not running" while
@@ -683,7 +683,43 @@ prepare_release() {
 }
 # End release preflight
 
+# The backup of the previous provider goes back on every exit between the swap
+# and a confirmed start: a failed step, a failed start or a dropped session.
+provider_backup=""
+swap_pending=0
+service_was_running=0
+service_touched=0
+
+rollback_provider() {
+    [ "$swap_pending" -eq 1 ] || return 0
+    swap_pending=0
+    if [ "$provider_backup" -ef "$provider_bin" ]; then
+        # two links to one file: the new binary never replaced it
+        priv rm -f "$provider_backup" 2>/dev/null
+        provider_backup=""
+        return 0
+    fi
+    if ! priv mv -f "$provider_backup" "$provider_bin"; then
+        pr_err "Could not restore the previous binary from %s. Put that file back at %s and start the service with: %s start" "$provider_backup" "$provider_bin" "$me"
+        # the only copy left: do not clean it up
+        provider_backup=""
+        return 1
+    fi
+    provider_backup=""
+    if [ "$service_was_running" -eq 0 ]; then
+        pr_warn "Restored the previous binary; the service was not running before and stays stopped"
+    elif [ "$service_touched" -eq 0 ]; then
+        pr_warn "Restored the previous binary; the running provider was not restarted"
+    elif restart_service; then
+        pr_warn "Restored the previous binary and restarted the service; the update did not apply"
+    else
+        pr_err "Restored the previous binary, but the service did not restart. Start it with: %s start" "$me"
+    fi
+}
+
 install_cleanup() {
+    trap '' INT TERM HUP
+    rollback_provider
     if [ -n "${tmpdir:-}" ]; then
         rm -rf "$tmpdir"
     fi
@@ -882,12 +918,15 @@ do_install() {
         fi
     fi
 
+    # From here until the new version runs, every exit goes back to the backup.
+    if service_running; then
+        service_was_running=1
+    fi
+    swap_pending="$had_old_binary"
+
     priv mv -f "$staged" "$provider_bin" || {
         pr_err "Failed to install binary"
         rm -f "$staged"
-        if [ "$had_old_binary" -eq 1 ] && [ ! -f "$provider_bin" ] && [ -f "$provider_backup" ]; then
-            priv mv -f "$provider_backup" "$provider_bin" 2>/dev/null || true
-        fi
         rm -rf "$tmpdir"
         exit 1
     }
@@ -997,12 +1036,9 @@ RCSCRIPT
     # only if it was already running, so a deliberately stopped provider is not
     # resurrected by an unattended `update` from cron. Failures are fatal —
     # reporting "installed" for a service that did not start is a false green.
-    # service_was_running is recorded BEFORE the restart: a failed restart leaves
-    # the service stopped, so checking afterwards would skip the rollback restart.
     service_ok=1
-    service_was_running=0
-    if service_running; then
-        service_was_running=1
+    if [ "$service_was_running" -eq 1 ]; then
+        service_touched=1
         restart_service || { service_ok=0; pr_err "Failed to restart the service after install"; }
     elif [ "${UPDATING:-0}" != "1" ]; then
         load_service || { service_ok=0; pr_err "Failed to start the service"; }
@@ -1011,25 +1047,10 @@ RCSCRIPT
     fi
 
     if [ "$service_ok" -ne 1 ]; then
-        if [ "$had_old_binary" -eq 1 ] && [ -f "$provider_backup" ]; then
-            if ! priv mv -f "$provider_backup" "$provider_bin"; then
-                pr_err "Could not restore the previous binary from %s; the service is NOT running. Put that file back at %s and start the service with: %s start" "$provider_backup" "$provider_bin" "$me"
-            else
-                pr_err "Restored previous binary after service restart failure"
-                if [ "$service_was_running" -eq 1 ]; then
-                    if restart_service; then
-                        pr_warn "Service restarted on the previous binary; the update did not apply."
-                    else
-                        pr_err "The service did NOT restart on the previous binary and is stopped. Start it with: %s start" "$me"
-                    fi
-                else
-                    pr_warn "The service was not running before the install, so it was left stopped."
-                fi
-            fi
-        fi
-        rm -rf "$tmpdir"
+        # install_cleanup puts the previous binary back
         exit 1
     fi
+    swap_pending=0
     if [ "$had_old_binary" -eq 1 ] && ! priv rm -f "$provider_backup" 2>/dev/null; then
         # The install is still good. Nothing later reads provider_backup, so say
         # where the stray copy is rather than dropping the failure silently.
