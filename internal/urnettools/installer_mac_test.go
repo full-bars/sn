@@ -83,10 +83,20 @@ func TestMacInstallerRequiresLaunchdBeforeInstallationSuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	doInstall := extractMacShellFunc(t, strings.ReplaceAll(string(b), "\r\n", "\n"), "do_install")
-	loadCheck := strings.Index(doInstall, "if ! install_service")
+	loadCheck := strings.Index(doInstall, "load_service || start_failed=1")
+	aliveCheck := strings.Index(doInstall, "provider_alive || start_failed=1")
+	startFailed := strings.Index(doInstall, `if [ "$start_failed" -eq 1 ]; then`)
 	successMessage := strings.Index(doInstall, `pr_info "URnetwork provider %s installed"`)
-	if loadCheck < 0 || successMessage < loadCheck {
+	if loadCheck < 0 || aliveCheck < 0 || startFailed < 0 ||
+		startFailed < loadCheck || startFailed < aliveCheck || successMessage < startFailed {
 		t.Fatal("do_install must stop on launchd failure before reporting install success")
+	}
+	failBlock := doInstall[startFailed:successMessage]
+	if !strings.Contains(failBlock, "exit 1") {
+		t.Fatal("do_install start failure branch does not abort before the success message")
+	}
+	if !strings.Contains(failBlock, "did not start") && !strings.Contains(failBlock, "service is not running") {
+		t.Fatal("do_install start failure branch does not report the failed launch")
 	}
 }
 
@@ -105,7 +115,6 @@ func TestMacLaunchdFailuresAreNotReportedAsSuccess(t *testing.T) {
 		{name: "stop failure", operation: "stop", guiStatus: 0, serviceStatus: 0, bootoutStatus: 1, wantText: "Next:", wantNoText: "Provider stopped"},
 		{name: "restart bootstrap failure", operation: "restart", guiStatus: 0, serviceStatus: 0, bootstrapStatus: 1, bootoutStatus: 0, wantText: "Next:", wantNoText: "Provider restarted"},
 		{name: "stop without a GUI session", operation: "stop", guiStatus: 1, serviceStatus: 0, wantText: "graphical session", wantNoText: "Provider stopped"},
-		{name: "install bootstrap failure", operation: "install-service", guiStatus: 0, serviceStatus: 1, bootstrapStatus: 1, wantText: "Next:", wantNoText: "installed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, status := runMacLaunchdHarness(t, tc.operation, tc.guiStatus, tc.serviceStatus, tc.bootstrapStatus, tc.bootoutStatus)
@@ -151,7 +160,7 @@ func runMacLaunchdHarness(t *testing.T, operation string, guiStatus, serviceStat
 		t.Fatal(err)
 	}
 	script := strings.ReplaceAll(string(b), "\r\n", "\n")
-	functions := []string{"pr_err", "pr_info", "load_service", "unload_service", "restart_service", "service_running", "launchd_domain_error", "install_service", "do_start", "do_stop", "do_restart"}
+	functions := []string{"pr_err", "pr_info", "load_service", "unload_service", "restart_service", "service_running", "launchd_domain_error", "do_start", "do_stop", "do_restart"}
 	var extracted strings.Builder
 	for _, name := range functions {
 		fn := extractMacShellFunc(t, script, name)
@@ -170,13 +179,30 @@ func runMacLaunchdHarness(t *testing.T, operation string, guiStatus, serviceStat
 case "$1" in
     print)
         case "$2" in
-            gui/*/*) exit "$SERVICE_STATUS" ;;
+            gui/*/*)
+                if [ "$(cat "$LAUNCHD_STATE" 2>/dev/null)" = "running" ]; then
+                    exit 0
+                fi
+                exit 1
+                ;;
             gui/*) exit "$GUI_STATUS" ;;
         esac
         exit 2
         ;;
-    bootstrap) exit "$BOOTSTRAP_STATUS" ;;
-    bootout) exit "$BOOTOUT_STATUS" ;;
+    bootstrap)
+        if [ "$BOOTSTRAP_STATUS" = "0" ]; then
+            echo running > "$LAUNCHD_STATE"
+            exit 0
+        fi
+        exit "$BOOTSTRAP_STATUS"
+        ;;
+    bootout)
+        if [ "$BOOTOUT_STATUS" = "0" ]; then
+            echo stopped > "$LAUNCHD_STATE"
+            exit 0
+        fi
+        exit "$BOOTOUT_STATUS"
+        ;;
 esac
 exit 2
 `
@@ -199,16 +225,23 @@ case "$1" in
     start) do_start ;;
     stop) do_stop ;;
     restart) do_restart ;;
-    install-service) install_service ;;
 esac
 `
+	statePath := filepath.Join(tempDir, "launchd.state")
+	initialState := "stopped\n"
+	if serviceStatus == 0 {
+		initialState = "running\n"
+	}
+	if err := os.WriteFile(statePath, []byte(initialState), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command("/bin/sh", "-c", prelude+extracted.String()+driver, "mac-launchd", operation)
 	cmd.Env = []string{
 		"PATH=" + binDir + ":/usr/bin:/bin",
 		fmt.Sprintf("GUI_STATUS=%d", guiStatus),
-		fmt.Sprintf("SERVICE_STATUS=%d", serviceStatus),
 		fmt.Sprintf("BOOTSTRAP_STATUS=%d", bootstrapStatus),
 		fmt.Sprintf("BOOTOUT_STATUS=%d", bootoutStatus),
+		"LAUNCHD_STATE=" + statePath,
 	}
 	out, err := cmd.CombinedOutput()
 	if err == nil {
