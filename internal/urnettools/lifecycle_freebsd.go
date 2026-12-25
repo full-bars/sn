@@ -299,13 +299,7 @@ func readUserCrontab() ([]string, error) {
 		}
 		return nil, fmt.Errorf("crontab -l: %w: %s", err, detail)
 	}
-	var lines []string
-	for _, l := range strings.Split(string(out), "\n") {
-		if strings.TrimSpace(l) != "" {
-			lines = append(lines, l)
-		}
-	}
-	return lines, nil
+	return crontabLines(string(out)), nil
 }
 
 // isNoCrontabError reports whether crontab's failure means "you have no
