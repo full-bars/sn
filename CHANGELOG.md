@@ -15,6 +15,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Fixed
 
+- **The OpenRC installer keeps the login when it refuses a linked state directory.** The refusal now names the directory that holds the login and the commands that move it, or a bind mount. It also accepts a link that stays inside a home that is itself reached through a symlink.
 - **urtop keeps polling and reading keys while the terminal stalls.** A slow or blocked terminal, such as a stalled SSH link, stopped it from doing both.
 - **The old wallet request checks a challenge before the coldkey signs it.** With `--legacy-network-wallet`, `wallet set --coldkey_seed_file` and `wallet challenge` refuse text that is not a current sign-in challenge from the API in use. The signed wallet consent already had its own check.
 - **`urnet-tools update` never writes over an existing backup of the program, and warns when lingering is off.** Without lingering a user service stops when the last login session ends.
