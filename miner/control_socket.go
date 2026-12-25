@@ -608,6 +608,7 @@ var controlLiveEffectKeys = map[string]bool{
 	"h1_plus":                     true,
 	"h3":                          true,
 	"tls_hello":                   true,
+	"dns_backup":                  true,
 	"metrics":                     true,
 	"metrics_listen":              true,
 	"proxy_self_heal":             true,
@@ -756,6 +757,9 @@ var controlLiveDefaults = map[string]string{
 	"p2p_forged_source_drop": "on",
 	// Clearing h1_plus restores the default: H1+ upgrades allowed.
 	"h1_plus": "on",
+	// Clearing the DNS backup key turns the backup servers back on, the
+	// pinned connect default.
+	"dns_backup": "on",
 	// Clearing audit reapplies the runtime default (off = observe mode),
 	// releasing the live override so the persisted value rules.
 	"proxy_audit": "off",
@@ -904,7 +908,7 @@ func validateControlValue(key, value string) error {
 		default:
 			return fmt.Errorf("ip-version: must be dual, ipv4, ipv6 or legacy (got %q)", value)
 		}
-	case "extender", "fast_auth", "proxy_self_heal", "proxy_audit", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "p2p_forged_source_drop":
+	case "extender", "fast_auth", "proxy_self_heal", "proxy_audit", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "p2p_forged_source_drop", "dns_backup":
 		switch valLower {
 		case "on", "off":
 		default:
@@ -1772,6 +1776,12 @@ var applyControlLiveSideEffect = func(key, value string) error {
 		}
 		previous := connect.SetTlsClientHelloChrome(canonical == "on")
 		tlog("⚙️ [control] applied tls_hello=%s (was %s), new TLS connections change and open connections keep their hello\n", canonical, onOffLabel(previous))
+	case "dns_backup":
+		// The switch is process state in the pinned connect and is read on
+		// every lookup, so a set or clear applies at once with no restart.
+		enabled := dnsBackupEnabledValue(value)
+		previous := connect.SetDohBackupEnabled(enabled)
+		tlog("⚙️ [control] applied dns_backup=%s (was %s)\n", onOffLabel(enabled), onOffLabel(previous))
 	case "h3":
 		// The mode (see h3Mode) is read when an identity builds its transport.
 		// A change relaunches the identities whose policy moved: the direct

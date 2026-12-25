@@ -271,6 +271,7 @@ var setKeyHelps = []string{
 	"  h3-datagram         on|off        offer QUIC DATAGRAM on H3 connections and receive small frames as datagrams (default: off, re-dials H3 to apply). The miner has no toggle: DATAGRAM stays on at the pinned connect default and neither a set nor a restart changes it",
 	"  h3-datagram-send    on|off        send small frames as QUIC datagrams where the server accepted the offer (default: off, applies per message). The miner has no toggle: the send lane stays on at the pinned connect default",
 	"  tls-hello           go|chrome     TLS ClientHello for new connections (default: chrome). off means go and on means chrome. Applies live",
+	"  dns-backup          on|off        ask the backup DoH servers (AliDNS, DNSPod, Yandex, DNS4EU, AdGuard) when none of the default DoH servers responds (default: on). Never asked while a default server works. Each server asked learns the names. Applies live and persists",
 	"  h3                  off|direct|N|all  which identities run H3: none, direct identity only, the N best proxies, or all (default: all). N must be a positive integer (on == direct, 0 == off, auto == all). N caps the proxy set only: the direct identity stays eligible without consuming one of the N, so h3=N runs N proxies plus the direct identity",
 	"  p2p-source-binding  off|count|drop  handle a P2P frame whose source differs from the bound peer (default: drop, the pinned connect default). count delivers and counts it (needed for multihop P2P transit hops). drop discards before decode and breaks multihop P2P legs. off counts nothing and never drops by this rule. Live and persisted",
 	"  p2p-forged-source-drop on|off     drop direct P2P frames naming the platform id or this client's own id before decode (default: on). off is the kill switch and does not change p2p-source-binding. Live and persisted",
@@ -301,7 +302,7 @@ var setKeyHelps = []string{
 // off.
 func treatsOffAsClear(canonicalKey string) bool {
 	switch canonicalKey {
-	case "extender", "extender_udp443", "extender_udp4053", "extender_udp53", "hot_restart", "ramlogs", "proxy_self_heal", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "pprof", "p2p_source_binding", "p2p_forged_source_drop":
+	case "extender", "extender_udp443", "extender_udp4053", "extender_udp53", "hot_restart", "ramlogs", "proxy_self_heal", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "dns_backup", "pprof", "p2p_source_binding", "p2p_forged_source_drop":
 		return false
 	}
 	return true
@@ -321,7 +322,7 @@ Set a value:  urnet-tools set <key> <value>
 Show current: urnet-tools set <key>
 Clear it:     urnet-tools set <key> off (for keys that use off to clear)
               For carrier and feature toggles, off is saved as a value.
-              Where off is a value (tls-hello, h3, baseline, oom-cap, mem-shed), go
+              Where off is a value (tls-hello, h3, baseline, oom-cap, mem-shed, dns-backup), go
               back to the startup default with: urnet-tools unset <key>
 List all:     urnet-tools set
 
@@ -725,6 +726,7 @@ func formatSets(p Provider, want string) error {
 		{"smart-dialer", "smart_dialer"},
 		{"h3", "h3"},
 		{"tls-hello", "tls_hello"},
+		{"dns-backup", "dns_backup"},
 		{"p2p-source-binding", "p2p_source_binding"},
 		{"p2p-forged-source-drop", "p2p_forged_source_drop"},
 		{"h3-datagram", "h3_datagram"},
