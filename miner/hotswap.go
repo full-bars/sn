@@ -1291,6 +1291,17 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		// with it, and the new image's start label reads
 		// URNETWORK_HOTSWAP_EXEC to mark the successor as such.
 		recordHotSwapAndFlush()
+		// The yield cancels every slot, so the run can unwind and return
+		// while this goroutine is still flushing and about to exec. Hold the
+		// drain latch from before the yield until the exec (which never
+		// returns) or an abort, so the run cannot exit 0 and stop the
+		// container before the successor image exists.
+		drainDone := beginHotSwapDrain()
+		defer finishHotSwapDrain(drainDone)
+		exitAfterTeardown := func(code int) {
+			exitFunc(code)
+			finishHotSwapDrain(drainDone)
+		}
 		yieldCoordinatorSession()
 		writeBeforeAbandoning(flushRetentionEvents)
 		// The yield only cancels each slot. Its teardown closes the slot's
@@ -1310,7 +1321,7 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 			if err != nil {
 				hotswapLog("❌ [hotswap] Final lifetime flush failed before in-place exec: %v\n", err)
 				unsealExtenderRefusals()
-				exitFunc(1)
+				exitAfterTeardown(1)
 				return fmt.Errorf("in-place hotswap aborted after teardown: flush lifetime state: %w", err)
 			}
 		default:
@@ -1376,7 +1387,7 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 			hotswapLog("CRITICAL [hotswap] syscall.Exec failed: %v\n", err)
 			critLogBounded(exitLogWait, "FATAL: syscall.Exec failed during hotswap: %v", err)
 			captureIncidentBundle(incidentTriggerRestart, "syscall.Exec failed during hotswap: "+err.Error(), nil)
-			exitFunc(1)
+			exitAfterTeardown(1)
 			return fmt.Errorf("syscall.Exec: %w", err)
 		}
 		return nil
