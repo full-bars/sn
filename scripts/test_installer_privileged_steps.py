@@ -282,7 +282,74 @@ pr_info() { fmt="$1"; shift; printf "$fmt\\n" "$@"; }
                 self.assertIn("security denied", result.stderr)
                 self.assertNotIn("unexpected", result.stderr)
                 self.assertIn("service may be stopped", result.stdout)
-                self.assertNotIn("rc-service urnetwork start", result.stdout)
+                want = "rc-service urnetwork start" if root_mode else "sudo rc-service urnetwork start"
+                self.assertIn("start the service with: " + want, result.stdout)
+
+    def _run_stop_openrc_units(self, tmp, home):
+        harness = '''
+pr_info() { fmt="$1"; shift; printf "$fmt\\n" "$@"; }
+pr_err() { fmt="$1"; shift; printf "$fmt\\n" "$@"; }
+openrc_service_running() { return 0; }
+openrc_user_home() { printf '%s\\n' "$HOME_DIR"; }
+openrc_pause_update_entry() { :; }
+confirm_restart() { printf 'CONFIRM_CALLED\\n'; return 0; }
+rc-service() { printf 'RC_SERVICE_CALLED %s\\n' "$*"; return 0; }
+id() { if [ "$1" = "-u" ]; then printf '0\\n'; else return 0; fi; }
+operation="install"
+FORCE=1
+openrc_units_stopped=0
+''' + function("openrc_state_symlink_refused") + function("stop_openrc_units") + '\nstop_openrc_units\n'
+        return subprocess.run(["sh", "-c", harness], env=dict(os.environ, HOME_DIR=str(home)),
+                              text=True, capture_output=True)
+
+    def test_openrc_stop_refuses_unsafe_state_symlink_before_stopping(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            victim = root / "victim"
+            victim.mkdir()
+            (home / ".urnetwork").symlink_to(victim)
+            result = self._run_stop_openrc_units(tmp, home)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("refusing to change ownership through it", result.stdout)
+            self.assertIn("remove the symlink and re-run the installer", result.stdout)
+            self.assertNotIn("chown the target yourself", result.stdout)
+            self.assertNotIn("RC_SERVICE_CALLED", result.stdout)
+            self.assertNotIn("CONFIRM_CALLED", result.stdout)
+
+    def test_openrc_stop_allows_inhome_state_symlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            (home / "statedata").mkdir(parents=True)
+            (home / ".urnetwork").symlink_to(home / "statedata")
+            result = self._run_stop_openrc_units(tmp, home)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn("RC_SERVICE_CALLED urnetwork stop", result.stdout)
+            self.assertNotIn("refusing to change ownership through it", result.stdout)
+
+    def test_openrc_finalize_refuses_unsafe_state_symlink_without_chown_advice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            victim = root / "victim"
+            victim.mkdir()
+            (home / ".urnetwork").symlink_to(victim)
+            harness = '''
+install_path=/stub; openrc_home="$HOME_DIR"; openrc_user=alice
+pr_err() { fmt="$1"; shift; printf "$fmt\\n" "$@"; }
+pr_warn() { :; }; pr_info() { :; }
+find() { :; }; chown() { :; }; chmod() { :; }; touch() { :; }; tee() { :; }
+openrc_stage_root_owned_tool() { :; }
+''' + function("openrc_state_symlink_refused") + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
+            result = subprocess.run(["sh", "-c", harness], env=dict(os.environ, HOME_DIR=str(home)),
+                                    text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("refusing to change ownership through it", result.stdout)
+            self.assertIn("remove the symlink and re-run the installer", result.stdout)
+            self.assertNotIn("chown the target yourself", result.stdout)
 
     def test_openrc_security_operations_fail_closed(self):
         for failed_step in ("find", "chown", "chmod"):

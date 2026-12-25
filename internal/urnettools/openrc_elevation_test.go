@@ -91,20 +91,26 @@ func TestOpenRCStopUnitsElevatesWithWorkingSudo(t *testing.T) {
 	if fn == "" {
 		t.Fatal("could not extract stop_openrc_units from the Linux installer")
 	}
+	helper := extractShellFunc(t, readInstaller(t), "openrc_state_symlink_refused")
+	if helper == "" {
+		t.Fatal("could not extract openrc_state_symlink_refused from the Linux installer")
+	}
 
 	dir, record := sudoRecorder(t)
+	home := t.TempDir()
 
 	out, err := runShellScriptWithPath(t, dir, `
 SUDO=sudo
 FORCE=1
 operation=update
 openrc_service_running() { return 0; }
+openrc_user_home() { printf '%s\n' "`+home+`"; }
 openrc_pause_update_entry() { :; }
 confirm_restart() { :; }
 pr_info() { printf 'INFO: %s\n' "$*"; }
 pr_warn() { printf 'WARN: %s\n' "$*"; }
 pr_err() { printf 'ERROR: %s\n' "$*"; }
-`+fn+`
+`+helper+"\n"+fn+`
 stop_openrc_units
 printf 'STOPPED_FLAG=%s\n' "${openrc_units_stopped:-unset}"
 `)
