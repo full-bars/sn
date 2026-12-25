@@ -140,7 +140,7 @@ func snWalletProofFromOpts(opts docopt.Opts) (*snWalletProof, error) {
 // same request the apps make (blockchain TAO, purpose "connect", pinned to the
 // address), with the network credential the set will use, which the server
 // issues the challenge to. The api must hold that credential already.
-func snWalletChallenge(ctx context.Context, api *sdk.Api, coldkeySs58 string) (*sdk.AuthWalletChallengeResult, error) {
+func snWalletChallenge(ctx context.Context, api *sdk.Api, apiUrl string, coldkeySs58 string) (*sdk.AuthWalletChallengeResult, error) {
 	result, err := api.AuthWalletChallengeSyncWithContext(ctx, &sdk.AuthWalletChallengeArgs{
 		WalletAddress: coldkeySs58,
 		Blockchain:    sdk.TAO,
@@ -154,6 +154,9 @@ func snWalletChallenge(ctx context.Context, api *sdk.Api, coldkeySs58 string) (*
 	}
 	if result.MessageTemplate == "" {
 		return nil, errors.New("wallet challenge: the server returned no message to sign")
+	}
+	if err := snCheckWalletChallenge(apiUrl, result.MessageTemplate, result.Challenge); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
@@ -259,7 +262,7 @@ func snReadWalletMessageFile(path string) (string, error) {
 
 // snWalletSetArgs turns the proof into the `POST /sn/wallet` body, fetching
 // and signing the challenge for the seed-file form.
-func snWalletSetArgs(ctx context.Context, api *sdk.Api, coldkeySs58 string, pubkey [32]byte, proof *snWalletProof) (*sdk.SnSetWalletArgs, error) {
+func snWalletSetArgs(ctx context.Context, api *sdk.Api, apiUrl string, coldkeySs58 string, pubkey [32]byte, proof *snWalletProof) (*sdk.SnSetWalletArgs, error) {
 	args := &sdk.SnSetWalletArgs{ColdkeySs58: coldkeySs58}
 	switch {
 	case proof != nil && proof.SeedFile != "":
@@ -267,7 +270,7 @@ func snWalletSetArgs(ctx context.Context, api *sdk.Api, coldkeySs58 string, pubk
 		if err != nil {
 			return nil, err
 		}
-		challenge, err := snWalletChallenge(ctx, api, coldkeySs58)
+		challenge, err := snWalletChallenge(ctx, api, apiUrl, coldkeySs58)
 		if err != nil {
 			return nil, err
 		}
@@ -324,7 +327,7 @@ func snSetWallet(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 	}
 	// the challenge is issued to the network this credential names
 	api.SetByJwt(byJwt)
-	args, err := snWalletSetArgs(ctx, api, coldkeySs58, pubkey, proof)
+	args, err := snWalletSetArgs(ctx, api, apiUrl, coldkeySs58, pubkey, proof)
 	if err != nil {
 		return err
 	}
@@ -424,7 +427,7 @@ func snPrintWalletChallenge(ctx context.Context, clientStrategy *connect.ClientS
 		_ = api.CloseAndWait(context.Background())
 	}()
 	api.SetByJwt(byJwt)
-	challenge, err := snWalletChallenge(ctx, api, coldkeySs58)
+	challenge, err := snWalletChallenge(ctx, api, apiUrl, coldkeySs58)
 	if err != nil {
 		return err
 	}

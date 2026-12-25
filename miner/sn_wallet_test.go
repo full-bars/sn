@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 
@@ -96,6 +97,10 @@ type fakeSnApi struct {
 func newFakeSnApi(t *testing.T) *fakeSnApi {
 	t.Helper()
 	api := &fakeSnApi{}
+	// the fixed challenge carries a fixed time
+	previousNow := snChallengeNow
+	snChallengeNow = func() time.Time { return time.Unix(1700000000, 0) }
+	t.Cleanup(func() { snChallengeNow = previousNow })
 	api.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var request map[string]any

@@ -14,6 +14,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Fixed
 
+- **The old wallet request checks a challenge before the coldkey signs it.** With `--legacy-network-wallet`, `wallet set --coldkey_seed_file` and `wallet challenge` refuse text that is not a current sign-in challenge from the API in use. The signed wallet consent already had its own check.
 - **`diag --share` hides the server's address when the extender was refused.** The platform's refusal quotes the address it tried. It is now replaced like the server's other addresses.
 - **The diag bundle no longer shows DoH URL paths from saved settings.** A path can hold an account id. Only the host of each `dns_servers` entry is shown.
 - **An interrupted install restores the previous provider.** Ctrl-C or a dropped session while the system service restarts now puts the previous binary back and restarts the service.
