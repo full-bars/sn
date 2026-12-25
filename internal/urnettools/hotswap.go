@@ -118,6 +118,13 @@ var ErrHotSwapUnitNotNotify = errors.New("zero-downtime hotswap unavailable: the
 // ErrHotSwapWindows is returned while Windows supervisor adoption is unavailable.
 var ErrHotSwapWindows = errors.New("zero-downtime hotswap unavailable: supervisor adoption is not implemented on Windows in this release, so the running provider stays as it is")
 
+// ErrHotSwapLaunchd is returned on macOS, where the installer's launchd plist
+// sets KeepAlive without AbandonProcessGroup. When the retiring parent exits,
+// launchd kills the whole process group — the successor included — and starts
+// a fresh provider, after the update already reported success. Declining keeps
+// the update on a plain service restart, which is what launchd does anyway.
+var ErrHotSwapLaunchd = errors.New("zero-downtime hotswap unavailable: the provider runs under launchd, which restarts the service when the parent exits; this update uses a service restart")
+
 // hotSwapPreflight reports WHY the handoff cannot run, or nil when it can.
 // It is the single source of that decision: triggerHotSwap calls it before
 // signalling, and updateProvider calls it to decide whether to try at all,
@@ -132,6 +139,13 @@ func hotSwapPreflightForOS(p Provider, goos string) error {
 		// Deliberately temporary: re-enable only after supervisor adoption of
 		// the successor provider is implemented on Windows.
 		return ErrHotSwapWindows
+	}
+	if goos == "darwin" {
+		// The installer's launchd plist sets KeepAlive without
+		// AbandonProcessGroup, so when the retiring parent exits launchd kills
+		// the whole process group — the successor included — and starts a
+		// fresh provider after the update already reported success.
+		return ErrHotSwapLaunchd
 	}
 	// OpenRC supervision is checked FIRST: it is the dominant, upgrade-proof
 	// blocker (no sd_notify handoff), so a supervised provider always records
