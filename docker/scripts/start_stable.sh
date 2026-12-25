@@ -50,6 +50,9 @@ resolve_state_dir() {
 
 resolve_state_dir
 JWT_FILE="$STATE_DIR/jwt"
+# A provider run at least this long counts as healthy, so the crash counter
+# resets: it is for consecutive crashes, not crashes spread over weeks.
+HEALTHY_RUN_SECONDS=300
 
 # === Stop Forwarding ===
 # Same helpers as full-bars/urnetwork-3.23-fix docker/scripts/provider_common.sh,
@@ -394,7 +397,13 @@ func_start_provider(){
         # cannot silently replace a lost identity. Every other lane already passes
         # the flag (tool-functional-smoke.yml, systemd-smoke.sh, distro-smoke.sh,
         # freebsd-smoke.sh, lsm-smoke.sh).
+        started_at="$(date +%s)"
         func_run_provider "$PROVIDER_BIN" provide --allow-client-registration
+        # A run that lasted counts as healthy: the crash counter is for
+        # consecutive crashes, not crashes spread over weeks.
+        if [ $(( $(date +%s) - started_at )) -ge "$HEALTHY_RUN_SECONDS" ]; then
+            failures=0
+        fi
         if [ "$code" -eq 0 ]; then
             if [ -f "${JWT_FILE%/jwt}/update-pending" ]; then
                 rm -f "${JWT_FILE%/jwt}/update-pending"
@@ -440,11 +449,15 @@ func_start_provider(){
         fi
         failures=$((failures+1))
         log "[WARN] UrNetwork crashed (#$failures; code=$code)"
+        # A generic crash says nothing about the login. Deleting the token here
+        # loses a working session on an OOM kill or a bad binary, and this loop
+        # never logs in again, so the provider would sit on "Authentication
+        # missing" until someone restarted the container. Only exit 78 clears
+        # the token. After repeated consecutive crashes, exit and let Docker
+        # restart the container with the session intact.
         if [ "$failures" -ge 3 ]; then
-            log "[ERROR] Too many crashes; clearing JWT and reauthenticating"
-            rm -f "$JWT_FILE" || true
-            func_do_login
-            failures=0
+            log "[ERROR] Too many consecutive crashes ($failures); exiting for Docker to restart. Session preserved."
+            exit 1
         fi
         log "[INFO] Waiting 60s before retry"
         func_sleep 60
