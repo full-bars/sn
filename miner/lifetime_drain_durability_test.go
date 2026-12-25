@@ -52,7 +52,7 @@ func TestLifetimeParentDrainWaitsForDurability(t *testing.T) {
 	exitFunc = func(code int) { exited <- code }
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	done := handoffDrainParent(ctx, func() {}, &HotswapParentSession{}, os.Getpid())
+	done := handoffDrainParent(ctx, func() {}, &HotswapParentSession{}, os.Getpid(), true)
 	t.Cleanup(func() {
 		allow.Store(true)
 		<-done
@@ -167,7 +167,7 @@ func TestLifetimeParentDrainCleanupOnTimeoutPaths(t *testing.T) {
 
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
-			done := handoffDrainParent(ctx, func() {}, &HotswapParentSession{}, os.Getpid())
+			done := handoffDrainParent(ctx, func() {}, &HotswapParentSession{}, os.Getpid(), true)
 
 			var cleanupDone atomic.Bool
 			cleanup := func() {

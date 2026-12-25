@@ -689,7 +689,7 @@ func abandonedDrainReport() (line string, readDone <-chan struct{}) {
 // both the Windows baton handoff and the Unix systemd handoff. It monitors the
 // candidate's liveness during the drain window, flushes retention events, and
 // exits cleanly (or non-zero if the candidate dies prematurely).
-func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session *HotswapParentSession, parentPID int) <-chan struct{} {
+func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session *HotswapParentSession, parentPID int, mainPIDNotified bool) <-chan struct{} {
 	isHotSwapDraining.Store(true)
 	drainDone := beginHotSwapDrain()
 	workerDone := make(chan struct{})
@@ -870,15 +870,21 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 			default:
 			}
 		}
-		if candidateDied {
+		if candidateDied || !mainPIDNotified {
 			// The candidate already holds MainPID/traffic ownership; it died before
 			// taking over, so no process is left serving. Exit non-zero so systemd
 			// Restart=on-failure (or the Docker supervision loop) restarts the unit
 			// instead of leaving the node silently offline after a clean exit(0).
+			// The same applies when systemd was never told the successor owns the
+			// unit: a clean exit(0) makes it stop the unit and the successor with it.
+			reason := "hotswap candidate died during parent drain"
+			if !candidateDied {
+				reason = "systemd MAINPID was not handed to the successor"
+			}
 			writeBeforeAbandoning(func() {
-				critLog("FATAL: hotswap candidate died during parent drain; exiting non-zero for supervisor restart")
+				critLog("FATAL: %s; exiting non-zero for supervisor restart", reason)
 				flushClientLimitLog()
-				captureIncidentBundle(incidentTriggerRestart, "hotswap candidate died during parent drain", nil)
+				captureIncidentBundle(incidentTriggerRestart, reason, nil)
 			})
 			flushVitalsOnExit(5 * time.Second)
 			exitDrain(1)
@@ -1230,7 +1236,7 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		// catch-up runs at takeover, before this drain finishes, and the store
 		// is the only place it can read these totals from.
 		flushMetricsCounters()
-		handoffDrainParent(ctx, cancel, session, parentPID)
+		handoffDrainParent(ctx, cancel, session, parentPID, true)
 		return nil
 	}
 
@@ -1423,8 +1429,10 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 	flushMetricsCounters()
 
 	// Update systemd service manager with new MainPID (if running under systemd)
+	mainPIDNotified := true
 	if os.Getenv("INVOCATION_ID") != "" || os.Getenv("NOTIFY_SOCKET") != "" {
 		if err := notifySystemdMainPID(childPID); err != nil {
+			mainPIDNotified = false
 			if errors.Is(err, ErrNoNotifySocket) {
 				hotswapLog("⚠️ [hotswap] Running under systemd without Type=notify (NOTIFY_SOCKET unset). MainPID update skipped.\n")
 			} else {
@@ -1435,7 +1443,7 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		}
 	}
 
-	handoffDrainParent(ctx, cancel, session, parentPID)
+	handoffDrainParent(ctx, cancel, session, parentPID, mainPIDNotified)
 	return nil
 }
 

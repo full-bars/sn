@@ -130,7 +130,7 @@ func TestDrainEndsAfterTheDeadlineWhenALateRefusalCannotBeJournaled(t *testing.T
 	exitFunc = func(int) { close(exited) }
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	handoffDrainParent(ctx, func() {}, &HotswapParentSession{}, os.Getpid())
+	handoffDrainParent(ctx, func() {}, &HotswapParentSession{}, os.Getpid(), true)
 
 	select {
 	case <-exited:

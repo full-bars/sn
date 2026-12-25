@@ -68,7 +68,7 @@ func TestHandoffDrainParentExitsNonZeroWhenTheCandidateDiesDuringFlushRetries(t 
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // the drain select must not wait out the 30s window
-	done := handoffDrainParent(ctx, func() {}, &HotswapParentSession{childCmd: &exec.Cmd{}}, os.Getpid())
+	done := handoffDrainParent(ctx, func() {}, &HotswapParentSession{childCmd: &exec.Cmd{}}, os.Getpid(), true)
 	// Join the drain before the hooks are restored. Cleanups run in reverse
 	// registration order, so this one runs before the hook cleanup above: a
 	// t.Fatal below leaves the drain retrying, and a restored exitFunc
@@ -157,7 +157,7 @@ func TestHandoffDrainParentHoldsTheRunUntilTheExitDecision(t *testing.T) {
 		exited <- code
 	}
 
-	done := handoffDrainParent(context.Background(), func() {}, &HotswapParentSession{childCmd: &exec.Cmd{}}, os.Getpid())
+	done := handoffDrainParent(context.Background(), func() {}, &HotswapParentSession{childCmd: &exec.Cmd{}}, os.Getpid(), true)
 	t.Cleanup(func() {
 		select {
 		case <-done:
