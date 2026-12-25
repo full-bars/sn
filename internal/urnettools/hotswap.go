@@ -7,9 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // isHotSwapSupportedVersion checks whether the given provider version string indicates
@@ -34,8 +36,11 @@ func isHotSwapSupportedVersion(ver string) bool {
 	}
 	ver = strings.TrimPrefix(ver, "v")
 
-	// v2026 releases (tags like v2026.9.16-...) always support HotSwap.
-	if strings.HasPrefix(ver, "2026.") {
+	// Date-stamped releases (scripts/compute-sn-tag.sh writes
+	// v<YYYY>.<M>.<D>-<build>-sn) always support HotSwap once they are at or
+	// past the floor. Comparing the calendar date rather than a year prefix
+	// keeps the first 2027 release from reading as a version without HotSwap.
+	if isSnHotSwapVersion(ver) {
 		return true
 	}
 
@@ -53,6 +58,37 @@ func isHotSwapSupportedVersion(ver string) bool {
 		return false
 	}
 	return fixNum >= 31
+}
+
+// snVersionPattern matches the sn release version shape v<YYYY>.<M>.<D> with an
+// optional suffix (scripts/compute-sn-tag.sh writes v<date>-<build>-sn).
+var snVersionPattern = regexp.MustCompile(`^([0-9]{4})\.([0-9]{1,2})\.([0-9]{1,2})-([0-9]+)(?:-(?:fix\.)?[0-9]+(?:\.[0-9]+)*)?(?:-(?:meso|sn)(?:-hub)?)?$`)
+
+// hotSwapVersionFloor is the first date-stamped release with the HotSwap signal
+// listener, handoff and READY=1. Compare by calendar date only; build codes are
+// not monotonic. A tag on the floor date with any build code counts as
+// supported.
+var hotSwapVersionFloor = time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)
+
+// isSnHotSwapVersion reports whether a date-stamped release version is at or
+// past the HotSwap floor.
+func isSnHotSwapVersion(ver string) bool {
+	m := snVersionPattern.FindStringSubmatch(ver)
+	if m == nil {
+		return false
+	}
+	year, _ := strconv.Atoi(m[1])
+	month, _ := strconv.Atoi(m[2])
+	day, _ := strconv.Atoi(m[3])
+	code, err := strconv.ParseUint(m[4], 10, 64)
+	if err != nil || code == 0 {
+		return false
+	}
+	date := time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC)
+	if date.Year() != year || int(date.Month()) != month || date.Day() != day {
+		return false
+	}
+	return !date.Before(hotSwapVersionFloor)
 }
 
 // supportsHotSwap determines whether the target running provider is capable of
