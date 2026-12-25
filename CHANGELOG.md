@@ -20,7 +20,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 - **An update never writes over an existing backup of the program, and warns when lingering is off.** Without lingering a user service stops when the last login session ends.
 - **`diag --share` hides the server's address when the extender was refused.** The platform's refusal quotes the address it tried. It is now replaced like the server's other addresses.
 - **The diag bundle no longer shows DoH URL paths from saved settings.** A path can hold an account id. Only the host of each `dns_servers` entry is shown.
-- **An interrupted install restores the previous provider.** Ctrl-C or a dropped session while the system service restarts now puts the previous binary back and restarts the service.
+- **An interrupted install restores the previous provider.** Ctrl-C or a dropped session while the system service restarts now puts the previous binary back and restarts the service. A failed system service setup now says so when the previous provider could not be restored.
 - **The Linux uninstall script stops the services first.** If the system service cannot be stopped, for example without sudo, nothing is removed.
 - **A slow disk no longer holds up logging.** The client limit summary syncs its line without blocking the reader of the RAM log.
 - **A stalled disk no longer holds up the last writes at exit.** Logs, state files and counters now have a time limit, at exit and at a hotswap.
