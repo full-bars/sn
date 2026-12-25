@@ -1369,6 +1369,19 @@ func runFreeBSDInstaller(t *testing.T, opts installerHarnessOpts) installerHarne
 	verifyHarness, fnVerify := verifyLoggingHarness(extractShellFunc(t, script, "verify_sha256_file"))
 	fnLists := extractShellFunc(t, script, "release_lists_asset")
 	fnDoInstall := extractShellFunc(t, script, "do_install")
+	fnLinkProvider := extractShellFunc(t, script, "link_provider")
+	fnWriteRcScript := extractShellFunc(t, script, "write_rc_script")
+	fnRollbackProvider := extractShellFunc(t, script, "rollback_provider")
+	fnInstallCleanup := extractShellFunc(t, script, "install_cleanup")
+	if fnLinkProvider == "" {
+		t.Fatal("could not extract link_provider from FreeBSD script")
+	}
+	if fnWriteRcScript == "" {
+		t.Fatal("could not extract write_rc_script from FreeBSD script")
+	}
+	if fnRollbackProvider == "" || fnInstallCleanup == "" {
+		t.Fatal("could not extract rollback_provider or install_cleanup from FreeBSD script")
+	}
 	if fnDoInstall == "" {
 		t.Fatal("could not extract do_install from FreeBSD script")
 	}
@@ -1411,6 +1424,7 @@ resolve_service_user() { echo "testuser"; }
 # or restart is logged with the binary that was live at that moment. A test
 # can then tell "restart attempted on the restored binary" from "never called".
 service_running() { [ "$(cat "$SVC_STATE" 2>/dev/null)" = running ]; }
+service_stays_up() { service_running; }
 svc_call() {
     _n="$(cat "$SVC_LOG.n" 2>/dev/null || echo 0)"
     _n=$((_n + 1))
@@ -1504,6 +1518,10 @@ state_dir=%q
 rc_script=%q
 me="urnet-tools"
 github_api="http://mock"
+provider_backup=""
+swap_pending=0
+service_was_running=0
+service_touched=0
 FAIL_RESTART=%q
 FAIL_RESTART_FIRST=%q
 FAIL_CP=%q
@@ -1516,7 +1534,7 @@ echo %s > "$SVC_STATE"
 do_install %q
 `, tag, installPath, stateDir, rcScript, failRestartVal, installerFlag(opts.restartFailFirst), failCpVal, failMvVal, installerFlag(opts.metadataFails), svcState, svcLog, verifyLog, svcStart, tag)
 
-	fullScript := harness + "\n" + fnDigest + "\n" + fnCompute + "\n" + fnVerify + "\n" + fnLists + "\n" + fnDoInstall + "\n" + driver
+	fullScript := harness + "\n" + fnDigest + "\n" + fnCompute + "\n" + fnVerify + "\n" + fnLists + "\n" + fnLinkProvider + "\n" + fnWriteRcScript + "\n" + fnRollbackProvider + "\n" + fnInstallCleanup + "\n" + fnDoInstall + "\n" + driver
 	cmd := exec.Command("/bin/sh", "-c", fullScript)
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/bin"}
 	if opts.failBackup {
@@ -1603,7 +1621,11 @@ func runLinuxInstaller(t *testing.T, opts installerHarnessOpts) installerHarness
 	fnSanitize := extractShellFunc(t, script, "sanitize_restart_dropins")
 	fnInstallSystemd := extractShellFunc(t, script, "install_systemd_units")
 	fnRollback := extractShellFunc(t, script, "openrc_rollback_binary_swap")
+	fnRestartStopped := extractShellFunc(t, script, "restart_stopped_provider")
 	fnDoInstall := extractShellFunc(t, script, "do_install")
+	if fnRestartStopped == "" {
+		t.Fatal("could not extract restart_stopped_provider from Linux script")
+	}
 	if fnDoInstall == "" {
 		t.Fatal("could not extract do_install from Linux script")
 	}
@@ -1789,7 +1811,7 @@ update_timer_randomized_delay="6h"
 do_install
 `, tag, op, installPath, tempDir, failRestartVal, failFirstStartVal, failRestoreVal, failCpVal, failMvVal, installerFlag(opts.metadataFails), verifyLog, svcLog, filepath.Join(tempDir, "stop.log"), firstStartFlag, tempDir, tempDir, tempDir, tempDir)
 
-	fullScript := harness + "\n" + fnGetVersion + "\n" + fnGetDate + "\n" + fnDigest + "\n" + fnCompute + "\n" + fnVerify + "\n" + fnLists + "\n" + fnSanitize + "\n" + fnInstallSystemd + "\n" + fnRollback + "\n" + fnDoInstall + "\n" + driver
+	fullScript := harness + "\n" + fnGetVersion + "\n" + fnGetDate + "\n" + fnDigest + "\n" + fnCompute + "\n" + fnVerify + "\n" + fnLists + "\n" + fnSanitize + "\n" + fnInstallSystemd + "\n" + fnRollback + "\n" + fnRestartStopped + "\n" + fnDoInstall + "\n" + driver
 	cmd := exec.Command("/bin/sh", "-c", fullScript)
 	cmd.Env = []string{"PATH=/usr/bin:/bin"}
 	if opts.checkStagingCleanup {
@@ -2353,7 +2375,7 @@ func TestFreeBSDRollbackRestartsRestoredBinary(t *testing.T) {
 		if len(res.svcCalls) != 2 {
 			t.Errorf("expected a restart on the new and on the restored binary, got %q", res.svcCalls)
 		}
-		if !strings.Contains(combined, "did NOT restart") {
+		if !strings.Contains(combined, "Restored the previous binary") || !strings.Contains(combined, "did not restart") {
 			t.Errorf("a failed restart of the restored binary must be reported explicitly:\n%s", combined)
 		}
 	})
@@ -2525,7 +2547,7 @@ func TestLinuxRollbackReportsRestartedRestoredBinary(t *testing.T) {
 	if !strings.Contains(res.stdout, "The restored provider service started.") {
 		t.Errorf("expected the restarted restored binary to be reported (out:\n%s)", res.stdout)
 	}
-	if strings.Contains(res.stdout, "did NOT restart") {
+	if strings.Contains(res.stdout, "did not restart") {
 		t.Errorf("a restored binary that started must not be reported as a failed restart (out:\n%s)", res.stdout)
 	}
 }
@@ -2692,63 +2714,82 @@ func TestWin32InstallerFailsClosedOnBinarySwap(t *testing.T) {
 	}
 	script := strings.ReplaceAll(string(b), "\r\n", "\n")
 
-	providerStart := strings.Index(script, "if (Test-Path $InstalledBinaryPath) {")
-	if providerStart < 0 {
-		t.Fatal("provider binary swap block is missing")
+	// Binary replacement goes through Install-File: the old target is renamed
+	// aside first and gets its name back if the new file cannot be moved into
+	// place. Move-WithRetry only returns after a successful move and rethrows
+	// once its retries are spent, so a refused move cannot be swallowed.
+	retryStart := strings.Index(script, "function Move-WithRetry {")
+	if retryStart < 0 {
+		t.Fatal("Move-WithRetry is missing")
 	}
-	providerEnd := strings.Index(script[providerStart:], "$InstalledToolsBinaryPath =")
-	if providerEnd < 0 {
-		t.Fatal("could not find the end of the provider binary swap block")
+	retryEnd := strings.Index(script[retryStart:], "\n}\n")
+	if retryEnd < 0 {
+		t.Fatal("could not find the end of Move-WithRetry")
 	}
-	providerSwap := script[providerStart : providerStart+providerEnd]
+	moveWithRetry := script[retryStart : retryStart+retryEnd+3]
 	for _, marker := range []string{
-		"Remove-Item -Path $InstalledBinaryPath -Force -ErrorAction Stop",
-		"Move-Item -Path $BinaryPath -Destination $InstalledBinaryPath -ErrorAction Stop",
-		"if (Test-Path $BinaryPath) {\n    throw \"Provider binary remains in staging after install.",
-		"if (-not (Test-Path $InstalledBinaryPath)) {\n    throw \"Provider binary was not installed at",
+		"Move-Item -LiteralPath $Source -Destination $Target -ErrorAction Stop",
+		"if ($Try -ge 5) { throw }",
 	} {
-		if !strings.Contains(providerSwap, marker) {
-			t.Errorf("provider binary swap does not fail closed at %q", marker)
+		if !strings.Contains(moveWithRetry, marker) {
+			t.Errorf("Move-WithRetry does not fail closed at %q", marker)
 		}
 	}
-	if strings.Contains(providerSwap, "catch") {
-		t.Error("provider binary swap catches and may swallow a terminating error")
+
+	installStart := strings.Index(script, "function Install-File {")
+	if installStart < 0 {
+		t.Fatal("Install-File is missing")
+	}
+	installEnd := strings.Index(script[installStart:], "\n}\n")
+	if installEnd < 0 {
+		t.Fatal("could not find the end of Install-File")
+	}
+	installFile := script[installStart : installStart+installEnd+3]
+	for _, marker := range []string{
+		"(Get-Item -LiteralPath $Source -ErrorAction Stop).Length",
+		"Move-WithRetry -Source $Target -Target $Old",
+		"Move-WithRetry -Source $Source -Target $Target",
+		"if ((Get-Item -LiteralPath $Target -ErrorAction Stop).Length -ne $Length)",
+		`throw "$Target is not complete."`,
+		"if (-not $Done -and $Old)",
+		"Move-WithRetry -Source $Old -Target $Target",
+	} {
+		if !strings.Contains(installFile, marker) {
+			t.Errorf("Install-File does not fail closed at %q", marker)
+		}
+	}
+	lengthCheck := strings.Index(installFile, "Length -ne $Length")
+	doneMark := strings.Index(installFile, "$Done = $true")
+	if lengthCheck < 0 || doneMark < 0 || doneMark < lengthCheck {
+		t.Error("Install-File marks the swap complete before verifying the moved file length")
+	}
+
+	providerCall := "$ProviderInUse = Install-File -Source $BinaryPath -Target $InstalledBinaryPath"
+	callAt := strings.Index(script, providerCall)
+	if callAt < 0 {
+		t.Fatalf("provider binary swap does not use Install-File: missing %q", providerCall)
+	}
+	if got := strings.Count(script, providerCall); got != 1 {
+		t.Errorf("found %d provider Install-File calls, want 1", got)
 	}
 	versionWrite := strings.Index(script, "Set-Content $VersionFile $ReleaseVersion")
 	successLine := strings.Index(script, `Write-Host "Installation complete!`)
-	if versionWrite < providerStart+providerEnd || successLine < versionWrite {
+	if versionWrite < callAt || successLine < versionWrite {
 		t.Fatal("version and success messages must follow the verified provider binary swap")
 	}
 
-	for _, marker := range []string{
-		"Move-Item -Path $InstalledToolsBinaryPath -Destination $OldBinary -Force -ErrorAction Stop",
-		"Move-Item -Path $ExtractedTool -Destination $InstalledToolsBinaryPath -Force -ErrorAction Stop",
-		"Move-Item -Path $ToolTemp -Destination $InstalledToolsBinaryPath -ErrorAction Stop",
-	} {
-		if !strings.Contains(script, marker) {
-			t.Errorf("tool binary swap does not fail closed at %q", marker)
-		}
-	}
-	if got := strings.Count(script, "Move-Item -Path $InstalledToolsBinaryPath -Destination $OldBinary -Force -ErrorAction Stop"); got != 2 {
-		t.Errorf("found %d terminating tool backups, want 2", got)
-	}
-
 	for _, move := range []string{
-		"Move-Item -Path $ExtractedTool -Destination $InstalledToolsBinaryPath -Force -ErrorAction Stop",
-		"Move-Item -Path $ToolTemp -Destination $InstalledToolsBinaryPath -ErrorAction Stop",
+		"$null = Install-File -Source $ExtractedTool -Target $InstalledToolsBinaryPath",
+		"$null = Install-File -Source $ToolTemp -Target $InstalledToolsBinaryPath",
 	} {
 		moveAt := strings.Index(script, move)
 		if moveAt < 0 {
-			t.Errorf("missing terminating tool install %q", move)
+			t.Errorf("tool binary swap does not use Install-File: missing %q", move)
 			continue
 		}
 		installedAt := strings.Index(script[moveAt:], "$ToolGoInstalled = $true")
 		if installedAt < 0 {
 			t.Fatalf("could not find success flag after %q", move)
-		}
-		block := script[moveAt : moveAt+installedAt]
-		if !strings.Contains(block, "-not (Test-Path $InstalledToolsBinaryPath)") || !strings.Contains(block, "throw ") {
-			t.Errorf("tool success flag is not guarded by an installed-binary check after %q", move)
 		}
 	}
 }
