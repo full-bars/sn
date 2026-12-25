@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/urnetwork/connect"
 )
 
 // mustSocketpair returns a connected pair of unix stream sockets.
@@ -372,6 +374,9 @@ func TestHotSwapTakeoverCandidateHonorsMetricsOff(t *testing.T) {
 	if err := state.set("metrics", "off"); err != nil {
 		t.Fatal(err)
 	}
+	if err := state.persist(); err != nil {
+		t.Fatalf("persist state: %v", err)
+	}
 	globalControlState = state
 	owner := &hotSwapControlSocketOwner{ctx: ctx, state: state}
 	defer owner.finish()
@@ -381,5 +386,56 @@ func TestHotSwapTakeoverCandidateHonorsMetricsOff(t *testing.T) {
 
 	if addrs := metricsServedAddrs(); addrs != nil {
 		t.Fatalf("takeover bound /metrics on %v despite the persisted off", addrs)
+	}
+}
+
+// The parent keeps provider_state.json and accepts a set until it yields the
+// control socket, so the successor must reload the state after the socket is
+// released and replay the settings from it. Without that a set dns_backup off
+// acknowledged in that window is lost by the successor.
+func TestHotSwapTakeoverCandidateReloadsControlStateAndReplays(t *testing.T) {
+	t.Setenv("URNETWORK_STATE_DIR", shortStateDir(t))
+	stubMetricsAuto(t)
+	_ = stopMetrics()
+	ResetHotSwapStateForTest()
+	t.Cleanup(func() {
+		ResetHotSwapStateForTest()
+		setHotSwapTrigger(nil)
+		_ = stopMetrics()
+		connect.SetDohBackupEnabled(true)
+	})
+
+	_, childEnd := mustSocketpairFiles(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	state, err := loadControlState()
+	if err != nil {
+		t.Fatalf("loadControlState: %v", err)
+	}
+	globalControlState = state
+	owner := &hotSwapControlSocketOwner{ctx: ctx, state: state}
+	defer owner.finish()
+
+	// The parent accepts set dns_backup=off after the candidate loaded its
+	// spawn snapshot and before the successor reaches takeover.
+	persisted := newControlState()
+	if err := persisted.set("dns_backup", "off"); err != nil {
+		t.Fatal(err)
+	}
+	if err := persisted.persist(); err != nil {
+		t.Fatalf("persist state: %v", err)
+	}
+	connect.SetDohBackupEnabled(true)
+
+	settings := providerRunSettings{hotSwapIPC: childEnd, hotSwapCandidate: true}
+	settings.hotSwapTakeoverCandidate(ctx, cancel, owner)
+
+	if connect.DohBackupEnabled() {
+		t.Fatal("takeover kept backups on; the dns_backup off accepted during the handoff was lost")
+	}
+	if v, ok := globalControlState.get("dns_backup"); !ok || v != "off" {
+		t.Fatalf("globalControlState dns_backup = %q (%v), want off", v, ok)
 	}
 }

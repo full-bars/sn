@@ -1521,6 +1521,44 @@ func hotSwapHandoff(ctx context.Context, cancel context.CancelFunc, opts docopt.
 // once for the process.
 var candidateAckOnce sync.Once
 
+// replayStartupControlSettings applies the process-state control settings that
+// must be in force before any provider builds its transport. Normal startup
+// calls it after loadControlState and mergePendingOverridesAtStartup; a hot
+// swap successor calls it again after reloading the state the parent may have
+// changed while the candidate was taking over.
+func (self providerRunSettings) replayStartupControlSettings(state *controlState) {
+	_ = applyControlLiveSideEffect("tls_hello", onOffLabel(resolveTlsHelloChrome(state)))
+	// The backup DoH servers are process state in the pinned connect and are
+	// on by default. The persisted value is replayed before any provider
+	// starts a lookup, so an off applies to the first lookup after a restart.
+	replayDnsBackupAtStartup(state)
+	// The profile tiers' Go runtime knobs (profiles/memory, PM-04) and the
+	// once-per-start resource check are one ordered step
+	// (applyStartupMemoryTuning). That step replays a persisted
+	// `set gomemlimit` and `set gogc` first, so the operator's pins survive a
+	// restart and the tiers skip their defaults for them (the provider's
+	// applyPersistedRuntimeTuning, in the miner's order: after the memory plan
+	// and the control-state load, before applyProfileProcessTuning). The check
+	// then reads the soft limit actually in force, and runs before the launch
+	// loop with the pool size this start opens (`proxy trim` already applied).
+	// Warnings only: nothing here changes a limit or refuses a start.
+	applyStartupMemoryTuning(self.maxMemory, len(self.proxySettings))
+	// Apply the resolved h3 setting once, before any provider builds its
+	// transport, so a later live change compares against the mode the running
+	// identities were actually built with (the v33 startup replay). The proxy
+	// resolution is still Pending here; a settled direct-only node picks its
+	// default up on the first settle (see h3_direct_default.go).
+	replayH3ModeAtStartup(state)
+	// The measured-cost preference is a live-applied key, so its persisted
+	// value has to be replayed here or a restart loses it and the scheduler
+	// (smart_dialer_scheduler.go) starts with no preference to feed.
+	replaySmartDialerAtStartup(state)
+	// The p2p source controls are process state in the pinned connect, so a
+	// restart resets them to the library defaults unless the persisted values
+	// are replayed before any provider builds a transport.
+	replayP2PSourcePolicyAtStartup(state)
+}
+
 // waitForControlSocketRelease blocks until the control socket path stops
 // answering, i.e. the retiring parent has quiesced it at the commit point. The
 // successor cannot bind its own socket before that. A path that never answered
@@ -1670,6 +1708,21 @@ func (self providerRunSettings) hotSwapTakeoverCandidate(ctx context.Context, ca
 	}
 
 	waitForControlSocketRelease(HotSwapAckTimeout + 15*time.Second)
+
+	// Reload persisted control state now, not the snapshot loaded at candidate
+	// spawn time: the parent still owned provider_state.json and could accept
+	// a set for the whole pre-flight and drain window. Adopt the reloaded
+	// values, metadata, receipts and superseded records in place so concurrent
+	// readers of globalControlState keep the same pointer, then merge the
+	// queue and replay the startup settings, dns_backup included.
+	if reloaded, err := loadControlState(); err != nil {
+		tlog("[control] candidate failed to reload provider_state.json on takeover, keeping pre-flight snapshot: %s\n", err)
+	} else {
+		snap := reloaded.snapshotValues()
+		globalControlState.replaceAllWithMetaAndClaims(snap.values, snap.meta, snap.claims, snap.superseded, snap.supersededKeys)
+	}
+	mergePendingOverridesAtStartup(globalControlState)
+	self.replayStartupControlSettings(globalControlState)
 
 	// The parent flushed its final audit entries before the takeover message;
 	// this ring was loaded at spawn time and predates that write, so pull them

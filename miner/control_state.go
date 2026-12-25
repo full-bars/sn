@@ -162,6 +162,19 @@ type controlState struct {
 	lifetimeCtx context.Context
 }
 
+// replaceAllWithMetaAndClaims swaps the persisted record of this state for a
+// freshly loaded one while keeping the same pointer, so concurrent readers of
+// globalControlState see the new values and provenance without a data race.
+func (s *controlState) replaceAllWithMetaAndClaims(values map[string]string, meta map[string]configMeta, claims *controlAppliedClaims, superseded []supersededControlOp, supersededKeys []supersededKeyOp) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.values = values
+	s.meta = meta
+	s.appliedClaims = claims
+	s.superseded = superseded
+	s.supersededKeys = supersededKeys
+}
+
 // setLifetimeContext records the run context a control command's background
 // work must follow. It is set once when the socket opens.
 func (s *controlState) setLifetimeContext(ctx context.Context) {
