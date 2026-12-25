@@ -69,8 +69,9 @@ func writeUsageHistory(dir string, entries map[string]usageHistoryCounters, now 
 	// failed one, and in a HotSwap candidate, whose parent still writes this
 	// file. A row without them would be lower than a later one, which the reader
 	// counts again as new traffic. The store keeps the bytes, so they are
-	// counted by the next process that restores it.
-	if metricsHandoffPending.Load() || !metricsCounters.historyReady() {
+	// counted by the next process that restores it. A draining parent stops
+	// too: its successor writes the rows from the takeover on.
+	if metricsHandoffPending.Load() || isHotSwapDraining.Load() || !metricsCounters.historyReady() {
 		return
 	}
 	total, direct := metricsCounters.savedUsage()
