@@ -4,13 +4,16 @@ import (
 	"context"
 	"net"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	connect "github.com/urnetwork/connect"
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 func TestDnsBackupControlKey(t *testing.T) {
@@ -169,11 +172,11 @@ func dnsBackupHosts(t *testing.T, rawUrls []string) []string {
 // firstShippedLookup runs one lookup on the shipped DoH defaults with a dialer
 // that records every host and refuses every connection, and returns the hosts
 // dialed. No packet leaves the test.
-func firstShippedLookup(t *testing.T) []string {
+func firstShippedLookup(t *testing.T, ipVersion int, ask func(ctx context.Context, settings *connect.DohSettings)) []string {
 	t.Helper()
 	settings := connect.DefaultDohSettings()
 	settings.Log = connect.NewNoopLogger()
-	settings.IpVersion = 4
+	settings.IpVersion = ipVersion
 	settings.DohServerStagger = 0
 	settings.RequestTimeout = 2 * time.Second
 	resolver := *connect.DefaultDnsResolverSettings()
@@ -199,11 +202,9 @@ func firstShippedLookup(t *testing.T) []string {
 			return nil, net.ErrClosed
 		},
 	}
-	cache := connect.NewDohCache(settings)
-	defer cache.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cache.Query(ctx, "A", "dns-backup-test.example")
+	ask(ctx, settings)
 	mu.Lock()
 	defer mu.Unlock()
 	return slices.Clone(dialed)
@@ -218,31 +219,144 @@ func allHostsDialed(dialed, hosts []string) bool {
 	return true
 }
 
-// off must turn off all five backup DoH servers before the first lookup after
-// a restart.
+func shippedBackupHosts(t *testing.T) (v4, v6 []string) {
+	t.Helper()
+	rs := connect.DefaultDnsResolverSettings()
+	v4 = dnsBackupHosts(t, rs.BackupDohServersIpv4)
+	v6 = dnsBackupHosts(t, rs.BackupDohServersIpv6)
+	if len(v6) == 0 {
+		t.Fatal("shipped defaults have no IPv6 backup DoH hosts")
+	}
+	return v4, v6
+}
+
+// off must turn off every backup DoH server before the first lookup after a
+// restart, on every lookup path and both address families.
 func TestDnsBackupOffTurnsOffAllFiveBeforeFirstLookup(t *testing.T) {
 	t.Cleanup(func() { connect.SetDohBackupEnabled(true) })
-	shipped := dnsBackupHosts(t, connect.DefaultDnsResolverSettings().BackupDohServersIpv4)
-	if !slices.Equal(shipped, shippedDnsBackupHosts) {
-		t.Fatalf("shipped IPv4 backups = %v, want %v", shipped, shippedDnsBackupHosts)
+	v4, v6 := shippedBackupHosts(t)
+	if !slices.Equal(v4, shippedDnsBackupHosts) {
+		t.Fatalf("shipped IPv4 backups = %v, want %v", v4, shippedDnsBackupHosts)
+	}
+	allBackups := slices.Concat(v4, v6)
+
+	paths := []struct {
+		name string
+		ask  func(ctx context.Context, settings *connect.DohSettings)
+		want func(ipVersion int) []string
+	}{
+		{
+			name: "cache A",
+			ask: func(ctx context.Context, settings *connect.DohSettings) {
+				cache := connect.NewDohCache(settings)
+				defer cache.Close()
+				cache.Query(ctx, "A", "dns-backup-test.example")
+			},
+			want: func(ipVersion int) []string {
+				switch ipVersion {
+				case 4:
+					return v4
+				case 6:
+					return v6
+				default:
+					return allBackups
+				}
+			},
+		},
+		{
+			name: "cache raw HTTPS",
+			ask: func(ctx context.Context, settings *connect.DohSettings) {
+				cache := connect.NewDohCache(settings)
+				defer cache.Close()
+				cache.Forward(ctx, dnsmessage.TypeHTTPS, "dns-backup-test.example")
+			},
+			want: func(ipVersion int) []string {
+				switch ipVersion {
+				case 4:
+					return v4
+				case 6:
+					return v6
+				default:
+					return allBackups
+				}
+			},
+		},
+		{
+			name: "one shot TXT",
+			ask: func(ctx context.Context, settings *connect.DohSettings) {
+				connect.DohQueryTxt(ctx, settings, "dns-backup-test.example")
+			},
+			// DohQueryTxt asks both families regardless of settings.IpVersion.
+			want: func(int) []string { return allBackups },
+		},
 	}
 
-	// Control: with the backups on, the same lookup dials all five.
-	replayDnsBackupAtStartup(newControlState())
-	if dialed := firstShippedLookup(t); !allHostsDialed(dialed, shipped) {
-		t.Fatalf("with backups on, dialed hosts = %v, want all of %v", dialed, shipped)
-	}
+	for _, path := range paths {
+		for _, ipVersion := range []int{4, 6, 0} {
+			t.Run(path.name+"/ipv"+map[int]string{4: "4", 6: "6", 0: "both"}[ipVersion], func(t *testing.T) {
+				want := path.want(ipVersion)
 
-	// Restart with a persisted off, then the first lookup.
-	state := newControlState()
-	if err := state.set("dns_backup", "off"); err != nil {
+				// Control: with the backups on, the same lookup dials every
+				// expected backup host for this path and family.
+				replayDnsBackupAtStartup(newControlState())
+				if dialed := firstShippedLookup(t, ipVersion, path.ask); !allHostsDialed(dialed, want) {
+					t.Fatalf("with backups on, dialed hosts = %v, want all of %v", dialed, want)
+				}
+
+				// Restart with a persisted off, then the first lookup.
+				state := newControlState()
+				if err := state.set("dns_backup", "off"); err != nil {
+					t.Fatal(err)
+				}
+				replayDnsBackupAtStartup(state)
+				dialed := firstShippedLookup(t, ipVersion, path.ask)
+				for _, host := range allBackups {
+					if slices.Contains(dialed, host) {
+						t.Errorf("backup %s was dialed after dns_backup off", host)
+					}
+				}
+			})
+		}
+	}
+}
+
+// The replay must sit in the real startup order: after the state load and
+// queue merge, before any provider is launched. A test that only calls
+// replayDnsBackupAtStartup would still pass if the run.go call were deleted.
+func TestDnsBackupReplayStartupOrder(t *testing.T) {
+	runSrc, err := os.ReadFile("run.go")
+	if err != nil {
 		t.Fatal(err)
 	}
-	replayDnsBackupAtStartup(state)
-	dialed := firstShippedLookup(t)
-	for _, host := range shipped {
-		if slices.Contains(dialed, host) {
-			t.Errorf("backup %s was dialed after dns_backup off", host)
-		}
+	text := string(runSrc)
+	load := strings.Index(text, "controlState, err := loadControlState()")
+	merge := strings.Index(text, "mergePendingOverridesAtStartup(controlState)")
+	replay := strings.Index(text, "self.replayStartupControlSettings(controlState)")
+	launch := strings.Index(text, "providerAuthenticationCallbacks{")
+	if load < 0 || merge < 0 || replay < 0 || launch < 0 {
+		t.Fatalf("run.go lost an anchor: load=%d merge=%d replay=%d launch=%d", load, merge, replay, launch)
+	}
+	if !(load < merge && merge < replay && replay < launch) {
+		t.Fatalf("startup order wrong: load=%d merge=%d replay=%d provider launch=%d", load, merge, replay, launch)
+	}
+	if strings.Count(text, "self.replayStartupControlSettings(controlState)") != 1 {
+		t.Fatal("run.go must replay startup control settings exactly once")
+	}
+
+	hsSrc, err := os.ReadFile("hotswap.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper := string(hsSrc)
+	fn := strings.Index(helper, "func (self providerRunSettings) replayStartupControlSettings(state *controlState) {")
+	if fn < 0 {
+		t.Fatal("replayStartupControlSettings helper missing")
+	}
+	body := helper[fn:]
+	if end := strings.Index(body, "\n}\n"); end >= 0 {
+		body = body[:end]
+	}
+	if !strings.Contains(body, "replayDnsBackupAtStartup(state)") {
+		t.Fatal("replayStartupControlSettings no longer replays dns_backup")
 	}
 }
