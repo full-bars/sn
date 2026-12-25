@@ -1599,8 +1599,9 @@ func tarRelPath(goos, arch string) string {
 	if goos == "windows" {
 		return path.Join("windows", arch, "provider.exe")
 	}
-	if goos == "freebsd" || goos == "openbsd" {
-		// Never fall back to a Linux ELF on a BSD host.
+	if goos == "freebsd" || goos == "openbsd" || goos == "darwin" {
+		// Never fall back to a Linux ELF on a BSD or macOS host: the universal
+		// tarball ships each system in its own directory.
 		return path.Join(goos, arch, "provider")
 	}
 	return path.Join("linux", arch, "provider")
