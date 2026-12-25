@@ -1385,9 +1385,12 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 			exitAfterTeardown(1)
 			return fmt.Errorf("in-place hotswap aborted after teardown: %w", refusalsErr)
 		}
-		// If a stop signal cancelled the outer run context during teardown and
-		// flushing, do not exec a successor image that never saw the signal.
-		if ctx != nil && ctx.Err() != nil {
+		// If a stop signal or a control-socket shutdown cancelled the
+		// operator's run during teardown and flushing, do not exec a
+		// successor image that never saw the stop. The handoff's own yield
+		// cancels the inner context during normal teardown, so check the
+		// signal context and the requested-shutdown flag instead.
+		if hotSwapStopRequested(ctx) {
 			releaseRefusals()
 			unsealExtenderRefusals()
 			hotswapLog("🛑 [hotswap] Stop requested during in-place handoff; exiting cleanly instead of exec.\n")
@@ -1454,6 +1457,34 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 
 	handoffDrainParent(ctx, cancel, session, parentPID, mainPIDNotified)
 	return nil
+}
+
+// hotSwapStopKey carries the stop check for a handoff. The run's inner
+// context is also cancelled by the handoff's own slot yield, so the handoff
+// cannot use it to tell an operator stop from its own teardown.
+type hotSwapStopKey struct{}
+
+type hotSwapStopReason struct {
+	signalCtx         context.Context
+	shutdownRequested *atomic.Bool
+}
+
+func withHotSwapStop(ctx context.Context, signalCtx context.Context, shutdownRequested *atomic.Bool) context.Context {
+	if signalCtx == nil && shutdownRequested == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, hotSwapStopKey{}, hotSwapStopReason{signalCtx: signalCtx, shutdownRequested: shutdownRequested})
+}
+
+func hotSwapStopRequested(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	if stop, ok := ctx.Value(hotSwapStopKey{}).(hotSwapStopReason); ok {
+		return (stop.signalCtx != nil && stop.signalCtx.Err() != nil) ||
+			(stop.shutdownRequested != nil && stop.shutdownRequested.Load())
+	}
+	return ctx.Err() != nil
 }
 
 // hotSwapHandoff is the single entry point for the parent-side handoff, used by

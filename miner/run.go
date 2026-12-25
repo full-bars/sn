@@ -1190,6 +1190,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		hooks.afterCreate(output)
 	}
 	ctx, rawCancel := context.WithCancel(parent)
+	ctx = withHotSwapStop(ctx, parent, self.shutdownRequested)
 	go runSystemdProxyStatus(ctx)
 	// Measure what this host can reach, off the critical path. The activation
 	// budget charges a pass for the posts it will really spend, so a host

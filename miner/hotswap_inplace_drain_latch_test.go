@@ -128,16 +128,17 @@ func TestInPlaceHandoffExitsCleanlyOnStopSignal(t *testing.T) {
 		}()
 	}))
 
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+	signalCtx, signalCancel := context.WithCancel(t.Context())
+	defer signalCancel()
+	ctx := withHotSwapStop(t.Context(), signalCtx, nil)
 
 	done := make(chan error, 1)
 	go func() { done <- runHotSwapParentHandoff(ctx, func() {}, docopt.Opts{}) }()
 
 	// Wait briefly until the handoff is inside the drain window, then simulate
-	// SIGTERM cancelling the outer context and let slot teardown finish.
+	// SIGTERM cancelling the outer signal context and let slot teardown finish.
 	time.Sleep(100 * time.Millisecond)
-	cancel()
+	signalCancel()
 	close(released)
 
 	select {
