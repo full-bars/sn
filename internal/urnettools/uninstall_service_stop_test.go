@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -69,8 +70,14 @@ func TestUninstallAbortsWhenLifecycleCleanupFails(t *testing.T) {
 	stubServiceOwned(t)
 	stubStopService(t, func(Provider) error { return nil })
 	cleanupLifecycleFn = func(Provider) error { return errors.New("rcctl stop failed") }
-	if err := uninstallProvider(p); err == nil {
+	err := uninstallProvider(p)
+	if err == nil {
 		t.Fatal("uninstall succeeded after lifecycle cleanup failed")
+	}
+	// The stop comes before the cleanup, so the message must not say that
+	// nothing happened.
+	if !strings.Contains(err.Error(), "may be stopped") || strings.Contains(err.Error(), "Nothing was removed") {
+		t.Errorf("error = %q, want the steps already done", err)
 	}
 	for _, path := range []string{p.Binary, p.StateDir} {
 		if _, err := os.Stat(path); err != nil {

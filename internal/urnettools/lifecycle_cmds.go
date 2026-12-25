@@ -229,7 +229,7 @@ func uninstallProvider(p Provider) error {
 	// Clean up platform lifecycle artifacts: on Unix the auto-update timer,
 	// on Windows the scheduled tasks (heavyweight review S7).
 	if err := cleanupLifecycleFn(p); err != nil {
-		return fmt.Errorf("uninstall %s: lifecycle cleanup failed: %w. Nothing was removed", providerLabel(p), err)
+		return fmt.Errorf("uninstall %s: service cleanup failed: %w. The binary and state were not removed, but the provider may be stopped and its start at boot turned off. Fix the cause and run \"urnet-tools uninstall\" again", providerLabel(p), err)
 	}
 	if serviceOwned {
 		removeProviderServiceFilesFn()
