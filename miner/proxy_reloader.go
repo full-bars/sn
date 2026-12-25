@@ -49,6 +49,10 @@ type minerRetiringSlot struct {
 // replaces to finish tearing down.
 const minerRetireTimeout = 30 * time.Second
 
+// minerDrainPollInterval is how often a removed proxy with clients is checked
+// for its last client leaving.
+var minerDrainPollInterval = 5 * time.Second
+
 // minerReloadSummary reports what one reload changed, for the operator log.
 type minerReloadSummary struct {
 	Added   int
@@ -123,6 +127,10 @@ type minerProxyReloader struct {
 	// one gateway stay distinct.
 	running map[string]*minerReloadSlot
 
+	// draining holds removed identities that still have clients and stay in
+	// running until the last one leaves; their cancel runs at drain end.
+	draining map[string]struct{}
+
 	// onChange, when set, is called with the identities still served - sorted -
 	// after every successful reload and after stop. The provide run uses it to
 	// keep the OOM cap and the control surface's running set truthful: once a
@@ -184,6 +192,7 @@ func newMinerProxyReloader(
 		desired:        desired,
 		spawn:          spawn,
 		running:        map[string]*minerReloadSlot{},
+		draining:       map[string]struct{}{},
 		retiring:       map[string]minerRetiringSlot{},
 		retiringBySlot: map[string]map[string]struct{}{},
 		stopCh:         make(chan struct{}),
@@ -233,6 +242,7 @@ func quiesceForRun(ctx context.Context, r *minerProxyReloader) {
 func (r *minerProxyReloader) retireLocked(key string, slot *minerReloadSlot) {
 	slot.cancel()
 	delete(r.running, key)
+	delete(r.draining, key)
 	r.releaseAddress(slot.settings)
 	if slot.done != nil {
 		id := r.platformSlot(slot.settings)
@@ -242,6 +252,51 @@ func (r *minerProxyReloader) retireLocked(key string, slot *minerReloadSlot) {
 		}
 		r.retiringBySlot[id][key] = struct{}{}
 	}
+}
+
+// beginDrainLocked starts the graceful removal of one identity: it keeps
+// serving its clients and stays in running until the last one leaves, then is
+// retired. The identity stays in running meanwhile, so a reload that re-adds
+// it finds it unchanged and a second identity at its address is still refused.
+// The caller must hold mu.
+func (r *minerProxyReloader) beginDrainLocked(key string, slot *minerReloadSlot) {
+	if r.draining == nil {
+		r.draining = map[string]struct{}{}
+	}
+	r.draining[key] = struct{}{}
+	ctx := r.owningContext()
+	interval := minerDrainPollInterval
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for h3IdentityHasClients(key) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-r.stopCh:
+				return
+			case <-ticker.C:
+			}
+		}
+		r.mu.Lock()
+		// The identity may have been re-added (drain called off) or replaced
+		// by a new slot while this waited.
+		if r.running[key] != slot {
+			r.mu.Unlock()
+			return
+		}
+		if _, draining := r.draining[key]; !draining {
+			r.mu.Unlock()
+			return
+		}
+		r.retireLocked(key, slot)
+		keys := r.sortedRunningKeysLocked()
+		r.mu.Unlock()
+		r.notify(keys)
+	}()
 }
 
 // platformSlot is the identity the platform keys a session on for settings.
@@ -560,6 +615,16 @@ func (r *minerProxyReloader) reloadContext(ctx context.Context) (minerReloadSumm
 		if _, ok := wanted[key]; ok {
 			continue
 		}
+		if _, draining := r.draining[key]; draining {
+			continue
+		}
+		if h3IdentityHasClients(key) {
+			// A removed proxy keeps serving its live clients until they
+			// leave; the slot is retired once it is idle.
+			r.beginDrainLocked(key, slot)
+			summary.Removed++
+			continue
+		}
 		r.retireLocked(key, slot)
 		summary.Removed++
 	}
@@ -579,6 +644,9 @@ func (r *minerProxyReloader) reloadContext(ctx context.Context) (minerReloadSumm
 		}
 		slot, ok := r.running[key]
 		if ok && sameProxyCredentials(slot.settings, settings) {
+			// The identity is desired again before its clients left: call off
+			// the drain and keep serving the slot it already has.
+			delete(r.draining, key)
 			summary.Unchanged++
 			continue
 		}
@@ -922,6 +990,7 @@ func (r *minerProxyReloader) stop() {
 		slot.cancel()
 		r.releaseAddress(slot.settings)
 		delete(r.running, key)
+		delete(r.draining, key)
 	}
 	keys := r.sortedRunningKeysLocked()
 	r.mu.Unlock()
