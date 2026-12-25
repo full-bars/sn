@@ -322,13 +322,30 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 			res.linger = collectTopLinger(providers, previous, time.Now(), statusLingerApplicable, statusLingerCheckFn)
 		}()
 	}
-	scr.SetMouse(m.mouse)
-	lastMouse := m.mouse
+	// The copy the c key asked for, until the drawer can send it. One still
+	// waiting when top ends is sent after the drawer has stopped.
+	var copyJob func() string
+	defer func() {
+		if copyJob != nil {
+			copyJob()
+		}
+	}()
+	// Stopped before the deferred copy and Close above, which write to the
+	// terminal themselves.
+	drawer := startTopDrawer(scr)
+	defer drawer.stop()
+	// The first frame goes out before any fetch is started, so it cannot be
+	// overtaken by a result.
+	if err := drawer.wait(); err != nil {
+		return err
+	}
 	// A screen is here, so the banner may offer the fix.
 	m.lingerFixable = true
 	// The clipboard shares the screen: the local tools and the terminal
 	// sequence both need it, and the --copy file stays the last resort.
-	m.clip = newTopClipboard(scr)
+	if m.clip == nil {
+		m.clip = newTopClipboard(scr)
+	}
 	var motionTicker *time.Ticker
 	var motionC <-chan time.Time
 	defer func() {
@@ -336,16 +353,15 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 			motionTicker.Stop()
 		}
 	}()
+	// Set by every wakeup but the drawer's own, so an idle drawer does not
+	// redraw the same frame in a loop.
+	dirty := true
 	for {
 		if hasCPU && !cpuBusy && m.cur >= 0 && m.cur < len(m.providers) && (cpuAt.IsZero() || m.now().Sub(cpuAt) >= 5*time.Second) {
 			fetchCPU(m.gen, m.providers[m.cur])
 		}
 		if _, ok := src.(socketTopSource); ok && !lingerBusy && (lingerAt.IsZero() || m.now().Sub(lingerAt) >= 30*time.Second) {
 			fetchLinger()
-		}
-		if m.mouse != lastMouse {
-			scr.SetMouse(m.mouse)
-			lastMouse = m.mouse
 		}
 		if hasProxyGrid && !detailBusy && m.cur >= 0 && m.cur < len(m.providers) && m.wantProxyDetail(m.now()) {
 			fetchDetail(m.gen, m.providers[m.cur])
@@ -385,11 +401,19 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 				fetchGroupsFn(gen, p)
 			}
 		}
-		w, h := scr.Size()
-		buf.Resize(w, h)
-		buf.Fill(buf.Rect(), ' ', tui.Style{})
-		m.render(buf)
-		scr.Draw(buf)
+		// Nothing is rendered while the drawer is busy, so a stalled terminal
+		// costs no work and the next frame is a current one.
+		if copyJob != nil && drawer.idle {
+			drawer.do(copyJob)
+			copyJob = nil
+		}
+		if dirty && drawer.idle {
+			buf.Resize(drawer.w, drawer.h)
+			buf.Fill(buf.Rect(), ' ', tui.Style{})
+			m.render(buf)
+			drawer.draw(buf, m.mouse)
+			dirty = false
+		}
 
 		wantMotion := m.wantMotionTick(m.now())
 		if wantMotion && motionTicker == nil {
@@ -402,19 +426,39 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 			motionC = nil
 		}
 		select {
+		case r, open := <-drawer.ready:
+			notice, err := drawer.took(r, open)
+			if err != nil {
+				return err
+			}
+			if notice != "" {
+				m.setNotice(notice)
+				dirty = true
+			}
+			// the terminal was resized while the frame was on its way
+			if buf.Width() != drawer.w || buf.Height() != drawer.h {
+				dirty = true
+			}
 		case <-motionC:
+			dirty = true
 		case <-ctx.Done():
 			return nil
 		case ev, ok := <-scr.Events():
 			if !ok {
 				return nil
 			}
+			dirty = true
 			switch m.handle(ev) {
 			case topQuit:
 				return nil
 			case topCopy:
-				m.copyFrame(buf)
+				// taken now, from the frame the user is looking at
+				copyJob = m.copyJob(buf)
 			case topLingerEnable:
+				// the fix takes the terminal, so no frame may be on its way to it
+				if err := drawer.wait(); err != nil {
+					return err
+				}
 				// The terminal is handed to the child for the length of a
 				// password prompt and taken back here. A terminal that did not
 				// come back cannot take a frame or a key, so top ends and the
@@ -425,6 +469,7 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 				lingerBusy, lingerAt = false, m.now()
 			}
 		case r := <-results:
+			dirty = true
 			switch {
 			case r.isCPU:
 				cpuBusy = false
@@ -458,6 +503,7 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 				m.apply(r.gen, r.snap, r.err)
 			}
 		case <-ticker.C:
+			dirty = true
 		}
 	}
 }
