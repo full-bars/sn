@@ -464,7 +464,7 @@ func (r *minerProxyReloader) reserveAddress(settings *connect.ProxySettings) err
 	key := settings.Key()
 	if existing, loaded := r.addressOwners.LoadOrStore(settings.Address, key); loaded {
 		if owner, _ := existing.(string); owner != key {
-			return fmt.Errorf("address %s is already served by identity %s in this run; a second identity at one address would share its slot identity (restart to re-key)", redactedProxyAddress(settings.Address), proxyKeyDisplay(owner))
+			return proxyReloadRefusal{err: fmt.Errorf("address %s is already served by identity %s in this run; a second identity at one address would share its slot identity (restart to re-key)", redactedProxyAddress(settings.Address), proxyKeyDisplay(owner))}
 		}
 	}
 	return nil
@@ -796,6 +796,43 @@ func h3IdentityHasClients(key string) bool {
 // already been stopped (shutdown or a hotswap yield).
 var errProxyReloaderStopped = errors.New("proxy reloader stopped")
 
+// errProxyReloadRefused marks a configuration refusal that repeating the
+// reload cannot change: a second identity at a live address, or a file-backed
+// proxy source that read as empty. The watcher reports it once and marks the
+// trigger handled instead of repeating it on every tick.
+var errProxyReloadRefused = errors.New("proxy reload refused")
+
+// proxyReloadRefusal wraps err as errProxyReloadRefused without changing its
+// message or its other matches.
+type proxyReloadRefusal struct{ err error }
+
+func (e proxyReloadRefusal) Error() string { return e.err.Error() }
+func (e proxyReloadRefusal) Unwrap() error { return e.err }
+func (e proxyReloadRefusal) Is(target error) bool {
+	return target == errProxyReloadRefused
+}
+
+// reloadRefusalOnly reports whether every cause in err is a permanent
+// refusal, so a reload that also failed transiently still gets retried.
+func reloadRefusalOnly(err error) bool {
+	if err == nil {
+		return false
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		children := joined.Unwrap()
+		if len(children) == 0 {
+			return false
+		}
+		for _, child := range children {
+			if !reloadRefusalOnly(child) {
+				return false
+			}
+		}
+		return true
+	}
+	return errors.Is(err, errProxyReloadRefused)
+}
+
 // cancelSlots cancels the given identities, for the degraded-proxy reaper, the
 // pool controller's pressure cut, and proxy audit's park. reap is the
 // reaper-shaped wrapper over it.
@@ -915,10 +952,13 @@ var currentMinerProxyReloader atomic.Pointer[minerProxyReloader]
 // sequence number changes. The interval matches the provider's two-second
 // contract, which is what the CLI's "no restart" promise is measured against.
 //
-// A failed reload leaves the sequence unrecorded, so the change is retried on
-// the next tick instead of being silently dropped. The record is on the
-// reloader, so a watcher the supervisor restarts after a panic resumes from the
-// last sequence that really applied and retries the one that did not.
+// A failed reload leaves the sequence unrecorded, so the change is retried
+// instead of being silently dropped, with a wait that grows between attempts
+// while the failure lasts. A fresh trigger sequence tries at once. A refusal
+// that only an operator edit can change is reported once and marked handled,
+// so it does not run the same reload on every tick forever. The record is on
+// the reloader, so a watcher the supervisor restarts after a panic resumes
+// from the last sequence that really applied and retries the one that did not.
 func (r *minerProxyReloader) watch(ctx context.Context, path string, interval time.Duration) {
 	// Publish that this process now applies reloads only once the baseline has
 	// been read: "active" must mean "polling from a known sequence". Set any
@@ -963,6 +1003,11 @@ func (r *minerProxyReloader) watch(ctx context.Context, path string, interval ti
 	proxyReloadWatcherActive.Store(true)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	// A persistent failure backs off instead of writing two log lines every
+	// tick; a new trigger sequence is a fresh operator change and tries at once.
+	var failedSeq int64 = -1
+	var failedAt time.Time
+	var retryDelay time.Duration
 	for {
 		select {
 		case <-ctx.Done():
@@ -979,15 +1024,45 @@ func (r *minerProxyReloader) watch(ctx context.Context, path string, interval ti
 			if int64(seq) == lastSeq {
 				continue
 			}
+			if int64(seq) == failedSeq {
+				if retryDelay < minerProxyReloadWatchInterval {
+					retryDelay = minerProxyReloadWatchInterval
+				}
+				if time.Since(failedAt) < retryDelay {
+					continue
+				}
+			} else {
+				failedSeq = -1
+				retryDelay = 0
+			}
 			tlog("🔄 [proxy] reload requested (trigger #%d, was #%d)\n", seq, lastSeq)
 			summary, err := r.reloadContext(ctx)
 			if err != nil {
 				if errors.Is(err, errProxyReloaderStopped) {
 					return
 				}
-				tlog("[proxy] reload failed: %v (will retry)\n", err)
+				if reloadRefusalOnly(err) {
+					tlog("[proxy] reload refused: %v (not retrying until the proxies change)\n", err)
+					r.advanceReloadSeq(int64(seq))
+					failedSeq = -1
+					retryDelay = 0
+					continue
+				}
+				if failedSeq != int64(seq) {
+					retryDelay = minerProxyReloadWatchInterval
+				} else {
+					retryDelay *= 2
+				}
+				if retryDelay > minerReloadRetryMaxDelay {
+					retryDelay = minerReloadRetryMaxDelay
+				}
+				failedSeq = int64(seq)
+				failedAt = time.Now()
+				tlog("[proxy] reload failed: %v (retrying in %s)\n", err, retryDelay)
 				continue
 			}
+			failedSeq = -1
+			retryDelay = 0
 			// Advanced only on success: a panic before here, or a failed
 			// reload, leaves the sequence pending for the restart or the next
 			// tick to retry.
@@ -1001,6 +1076,9 @@ func (r *minerProxyReloader) watch(ctx context.Context, path string, interval ti
 // operator-facing promise is a couple of seconds, and the trigger write already
 // debounces at 30s, so this loop is cheap.
 const minerProxyReloadWatchInterval = 2 * time.Second
+
+// minerReloadRetryMaxDelay caps the wait between retries of a failed reload.
+const minerReloadRetryMaxDelay = 5 * time.Minute
 
 // reconciliationReloadInterval is how often the reconciler forces a reload
 // cycle whether or not anything is known to have changed. It is a safety net,

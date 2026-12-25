@@ -137,7 +137,7 @@ func readProxySettingsFromFile(path string) ([]*connect.ProxySettings, int, erro
 		})
 	}
 	if len(all) == 0 {
-		return nil, skipped, fmt.Errorf("proxy file %s contained no valid proxies (expected one host:port:user:pass per line)", path)
+		return nil, skipped, proxyReloadRefusal{err: fmt.Errorf("proxy file %s contained no valid proxies (expected one host:port:user:pass per line)", path)}
 	}
 	if skipped > 0 {
 		tlog("[proxy] warning: %s: loaded %d proxies, skipped %s\n", path, len(all), plural(skipped, "malformed line", "malformed lines"))

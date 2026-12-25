@@ -398,7 +398,7 @@ func (m *proxyManager) desiredWith(importLegacy, liveApply, strictURL bool) (lau
 			if src == "" {
 				src = m.cfg.ProxyFile
 			}
-			return nil, nil, false, fmt.Errorf("proxy file %s contained no valid proxies (expected one host:port:user:pass per line)", src)
+			return nil, nil, false, proxyReloadRefusal{err: fmt.Errorf("proxy file %s contained no valid proxies (expected one host:port:user:pass per line)", src)}
 		}
 	}
 
