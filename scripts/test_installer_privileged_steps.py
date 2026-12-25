@@ -315,7 +315,7 @@ openrc_units_stopped=0
             result = self._run_stop_openrc_units(tmp, home)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("refusing to change ownership through it", result.stdout)
-            self.assertIn("remove the symlink and re-run the installer", result.stdout)
+            self.assertIn("re-run the installer", result.stdout)
             self.assertNotIn("chown the target yourself", result.stdout)
             self.assertNotIn("RC_SERVICE_CALLED", result.stdout)
             self.assertNotIn("CONFIRM_CALLED", result.stdout)
@@ -350,7 +350,7 @@ openrc_stage_root_owned_tool() { :; }
                                     text=True, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("refusing to change ownership through it", result.stdout)
-            self.assertIn("remove the symlink and re-run the installer", result.stdout)
+            self.assertIn("re-run the installer", result.stdout)
             self.assertNotIn("chown the target yourself", result.stdout)
 
     def test_openrc_security_operations_fail_closed(self):

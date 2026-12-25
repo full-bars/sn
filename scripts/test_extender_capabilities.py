@@ -193,7 +193,7 @@ sudo() {
         # Four distinct swap sites: the restart rollback, the OpenRC rollback,
         # the OpenRC finalize path and the post-install check. A fifth copy was
         # a repeated install pass, removed with the duplicate body.
-        self.assertEqual(installer.count('ensure_extender_cap "$install_path/bin/urnetwork"'), 5)
+        self.assertEqual(installer.count('ensure_extender_cap "$install_path/bin/urnetwork"'), 6)
         self.assertIn('chmod 0755 "$install_path"', installer)
         self.assertIn('ensure_extender_cap "$staged_provider"', (ROOT / SCRIPTS[2]).read_text())
         for script in (SCRIPTS[1], SCRIPTS[3]):

@@ -94,18 +94,33 @@ remove_provider_link() {
 launchd_domain="gui/$(id -u)"
 
 load_service() {
-    if launchctl bootstrap "$launchd_domain" "$plist_path" 2>/dev/null; then
-        return 0
-    fi
+    # launchd can still refuse for a moment after the previous job is gone
+    _try=0
+    while [ "$_try" -lt 5 ]; do
+        if launchctl bootstrap "$launchd_domain" "$plist_path" 2>/dev/null; then
+            return 0
+        fi
+        _try=$((_try + 1))
+        sleep 1
+    done
     pr_err "launchctl bootstrap %s %s failed" "$launchd_domain" "$plist_path"
     pr_err "Next: log in to this user's macOS GUI session, then run 'launchctl bootstrap %s \"%s\"' or 'urnet-tools start'." "$launchd_domain" "$plist_path"
     return 1
 }
 
 unload_service() {
-    if launchctl bootout "$launchd_domain/$label" 2>/dev/null; then
-        return 0
-    fi
+    launchctl bootout "$launchd_domain/$label" 2>/dev/null
+    # bootout can return while the provider still drains, and launchd refuses to
+    # load the job again until it is gone.
+    _waited=0
+    while service_running; do
+        if [ "$_waited" -ge 45 ]; then
+            break
+        fi
+        _waited=$((_waited + 1))
+        sleep 1
+    done
+    service_running || return 0
     pr_err "launchctl bootout %s/%s failed" "$launchd_domain" "$label"
     pr_err "Next: inspect 'launchctl print %s/%s', then retry 'urnet-tools stop'." "$launchd_domain" "$label"
     return 1
@@ -131,11 +146,10 @@ restart_service() {
     load_service
 }
 
-install_service() {
-    if service_running; then
-        unload_service || return 1
-    fi
-    load_service
+# true when the provider process itself runs. A loaded job whose program exits
+# is still loaded: launchd only waits before it starts it again.
+provider_alive() {
+    launchctl print "$launchd_domain/$label" 2>/dev/null | grep -q 'state = running'
 }
 
 service_running() {
@@ -146,7 +160,9 @@ service_running() {
 # --- plist ---
 
 write_plist() {
-    cat > "$plist_path" <<PLIST
+    # Written beside the target and renamed, so a full disk cannot leave a
+    # truncated plist that launchd refuses.
+    cat > "$plist_path.new" <<PLIST && mv -f "$plist_path.new" "$plist_path"
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -346,6 +362,37 @@ prepare_release() {
 }
 # End release preflight
 
+# puts the previous binary back, and starts it again if it ran before
+rollback_provider() {
+    _backup="$provider_backup"
+    provider_backup=""
+    if [ "$_backup" -ef "$provider_bin" ]; then
+        # two links to one file: the new binary never replaced it
+        rm -f "$_backup"
+        return 0
+    fi
+    if ! mv -f "$_backup" "$provider_bin"; then
+        pr_err "Could not restore the previous binary; it is at %s" "$_backup"
+        return 1
+    fi
+    if [ "$service_touched" -eq 1 ] && [ "$was_alive" -eq 1 ]; then
+        { ! service_running || unload_service; } && load_service || return 1
+        pr_warn "The previous version was put back and started"
+    else
+        pr_warn "The previous version was put back"
+    fi
+}
+
+# Runs on every exit of the install. A backup that still exists here means the
+# new version was never confirmed.
+install_cleanup() {
+    trap '' HUP INT TERM
+    [ -z "$provider_backup" ] || rollback_provider
+    [ -z "$staged_bin" ] || rm -f "$staged_bin"
+    rm -f "$plist_path.new"
+    [ -z "$tmpdir" ] || rm -rf "$tmpdir"
+}
+
 do_install() {
     version="${1:-latest}"
 
@@ -395,7 +442,10 @@ do_install() {
         provider_digest=$(printf '%s' "$release_json" | python3 -c 'import sys,json; print(next((a.get("digest") or "" for a in json.load(sys.stdin)["assets"] if a["name"] == sys.argv[1]), ""))' "$provider_asset" 2>/dev/null) || provider_digest=
     fi
     tmpdir=
-    trap '[ -z "$tmpdir" ] || rm -rf "$tmpdir"' EXIT
+    staged_bin=""
+    provider_backup=""
+    service_touched=0
+    trap 'install_cleanup' EXIT
     trap 'exit 1' HUP INT TERM
     fetch_provider() {
         if ! curl -fsSL "$tarball_url" -o "$tmpdir/provider.tar.gz"; then
@@ -420,15 +470,33 @@ do_install() {
 
     # Install binary
     mkdir -p "$install_path/bin"
-    cp "$provider_src" "$provider_bin" || { pr_err "Failed to install binary"; rm -rf "$tmpdir"; exit 1; }
-    chmod 755 "$provider_bin"
-    link_provider || true
-
-    # Write version file
-    echo "$tag" > "$install_path/version"
-
+    # Staged beside the live binary and renamed over it. Copying into the live
+    # file would cut it short on a full disk, and macOS can kill a signed
+    # program whose file changes while it runs.
+    staged_bin="$install_path/bin/.urnetwork.new.$$"
+    if ! cp "$provider_src" "$staged_bin" || ! chmod 755 "$staged_bin"; then
+        pr_err "Failed to stage the provider binary; the installed one is unchanged"
+        exit 1
+    fi
     # Remove quarantine attribute
-    xattr -d com.apple.quarantine "$provider_bin" 2>/dev/null || true
+    xattr -d com.apple.quarantine "$staged_bin" 2>/dev/null || true
+    was_alive=0
+    provider_alive && was_alive=1
+    if [ -f "$provider_bin" ]; then
+        _backup="$install_path/bin/.urnetwork.bak.$$"
+        if ! ln -f "$provider_bin" "$_backup" 2>/dev/null && ! cp -p "$provider_bin" "$_backup"; then
+            rm -f "$_backup"
+            pr_err "Could not back up the installed binary; it is unchanged"
+            exit 1
+        fi
+        provider_backup="$_backup"
+    fi
+    if ! mv -f "$staged_bin" "$provider_bin"; then
+        pr_err "Failed to install binary"
+        exit 1
+    fi
+    staged_bin=""
+    link_provider || true
 
     # Install the tool: the Go urnet-tools binary (v3.23.0-fix.28+) shipped
     # as a release asset, digest-verified; fall back to the legacy shell
@@ -473,13 +541,35 @@ do_install() {
     # Create launchd plist
     mkdir -p "$(dirname "$plist_path")"
     mkdir -p "$log_dir"
-    write_plist
-
-    # Load the service. Do not report an install when launchd rejects it.
-    if ! install_service; then
-        rm -rf "$tmpdir"
+    if ! write_plist; then
+        pr_err "Could not write %s" "$plist_path"
         exit 1
     fi
+
+    # Start the new version. The backup goes back if it does not start, or if it
+    # exits at once where the previous version ran. A first install may exit
+    # until the login is done, so it is not checked.
+    service_touched=1
+    start_failed=0
+    { ! service_running || unload_service; } && load_service || start_failed=1
+    if [ "$start_failed" -eq 0 ] && [ "$was_alive" -eq 1 ]; then
+        sleep 5
+        provider_alive || start_failed=1
+    fi
+    if [ "$start_failed" -eq 1 ]; then
+        if [ "$was_alive" -eq 1 ]; then
+            pr_err "The new version did not start; the update is not applied"
+        else
+            # nothing ran before, so there is nothing to go back to
+            [ -z "$provider_backup" ] || rm -f "$provider_backup"
+            provider_backup=""
+            pr_err "The provider %s is on disk, but its service is not running" "$tag"
+            echo "$tag" > "$install_path/version"
+        fi
+        exit 1
+    fi
+    [ -z "$provider_backup" ] || rm -f "$provider_backup"
+    provider_backup=""
 
     # Add to PATH if not already present
     if ! echo "$PATH" | tr ':' '\n' | grep -qxF "$install_path/bin"; then
@@ -493,6 +583,9 @@ do_install() {
             pr_info "Added %s to PATH in %s" "$install_path/bin" "$shell_rc"
         fi
     fi
+
+    # Written last: until here the previous version is the one that ran.
+    echo "$tag" > "$install_path/version" || pr_warn "Could not write %s" "$install_path/version"
 
     # Clean up
     rm -rf "$tmpdir"

@@ -24,6 +24,11 @@ func TestOpenBSDToolLinkFailureRestoresProvider(t *testing.T) {
 		t.Fatal("cannot locate end of tool link block")
 	}
 	block := script[start : start+end]
+	rollbackFn := extractShellFunc(t, script, "rollback_provider")
+	cleanupFn := extractShellFunc(t, script, "install_cleanup")
+	if rollbackFn == "" || cleanupFn == "" {
+		t.Fatal("cannot extract rollback_provider or install_cleanup from the OpenBSD installer")
+	}
 	for _, old := range []bool{true, false} {
 		t.Run(map[bool]string{true: "update", false: "fresh"}[old], func(t *testing.T) {
 			dir := t.TempDir()
@@ -42,12 +47,20 @@ link_tool() { return 1; }
 pr_err() { :; }
 pr_warn() { :; }
 `
-			cmd := exec.Command("/bin/sh", "-c", setup+block)
 			hadOld := "0"
 			if old {
 				hadOld = "1"
 			}
-			cmd.Env = append(os.Environ(), "install_path="+dir, "tmpdir="+filepath.Join(dir, "temp"), "provider_bin="+bin, "provider_backup="+backup, "had_old_binary="+hadOld)
+			// The failed link exits through the installer's EXIT trap, which
+			// runs the real rollback_provider/install_cleanup extracted above.
+			env := append(os.Environ(), "install_path="+dir,
+				"tmpdir="+filepath.Join(dir, "temp"),
+				"provider_bin="+bin, "provider_backup="+backup,
+				"had_old_binary="+hadOld, "swap_pending="+hadOld,
+				"service_was_running=0", "service_touched=0")
+			cmd := exec.Command("/bin/sh", "-c", setup+rollbackFn+"\n"+cleanupFn+"\n"+
+				"trap install_cleanup EXIT\n"+block)
+			cmd.Env = env
 			if err := cmd.Run(); err == nil {
 				t.Fatal("expected failure")
 			}
