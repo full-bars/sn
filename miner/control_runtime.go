@@ -147,11 +147,12 @@ func finishControlRun(reason string) {
 				tlog("[control] could not write the run marker: %v\n", err)
 			}
 		}
-		forceControlAuditPersist()
 		// Final counter store write, and the end of the periodic writer. The
 		// shutdown flush is free when the last periodic flush already wrote the
-		// same totals.
+		// same totals. It comes before the audit ring, because a slow step can
+		// use up the whole budget and nothing else keeps these totals.
 		stopMetricsCounterPersistence()
+		forceControlAuditPersist()
 		// The persistent error counts ride the same shutdown path.
 		FlushPersistentErrors()
 	})
