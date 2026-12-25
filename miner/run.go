@@ -1675,6 +1675,20 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// Slots that completed authentication at least once during this run, kept
 	// apart from the tracker because a slot that later fails leaves "running".
 	var authenticatedSlots atomic.Int64
+	// join is what the run waits on before it ends: the launched slots, the
+	// slots a reload starts later and the retries scheduled for failed ones.
+	join := newSlotJoin()
+	// reloader is built below, once the launch set is known; the retrier only
+	// resolves it when a retry actually runs.
+	var reloader *minerProxyReloader
+	retrier := newProxyRetrier(ctx, join, func(retryCtx context.Context) error {
+		if reloader == nil {
+			return nil
+		}
+		_, err := reloader.reloadContext(retryCtx)
+		return err
+	})
+	retryFailedProxy := retrier.retry
 	provideWithProxy := func(slotCtx context.Context, index uint64, proxySettings *connect.ProxySettings) (returnErr error) {
 		// Registered before every cleanup defer below, so it runs after them,
 		// the lifetime fold included: the in-place handoff waits on this count
@@ -1797,17 +1811,18 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		// LIFETIME failure count (v33 main.go's admitFailureCount), so a
 		// chronically dead address cannot re-enter the lottery at full
 		// "untried" priority every time the URL requeue brings it back. The
-		// gate waits on the shared auth rate limiter itself, and its release
-		// func holds the in-flight concurrency slot for exactly as long as
-		// the attempt runs: in v33 the gate wraps provideAuth, so here it
-		// wraps the whole client-identity acquisition below — a stored-JWT
+		// gate waits on the shared auth rate limiter itself, and the hold
+		// keeps the in-flight concurrency slot for as long as an attempt
+		// runs. It wraps the client-identity acquisition below — a stored-JWT
 		// reuse costs no API round trip, but a renewal or fresh mint does,
-		// and those are what the shared limiter governs.
+		// and those are what the shared limiter governs. That acquisition
+		// retries an unreachable api without a limit, so it gives the slot
+		// back while it waits (proxyAdmissionHold).
 		admitFailureCount := 0
 		if proxySettings != nil {
 			admitFailureCount = globalProxyFailureHistory.FailureCount(proxySettings.Key())
 		}
-		release, admitErr := globalProxyAdmissionGate.Admit(proxyCtx, admitFailureCount)
+		admission, admitErr := admitProviderSignIn(proxyCtx, globalProxyAdmissionGate, admitFailureCount)
 		if admitErr != nil {
 			// A cancelled wait never reached the API, so it is not evidence
 			// about the API's rate and must not be reported to the limiter
@@ -1825,6 +1840,8 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			}
 			return admitErr
 		}
+		// Covers a panic in the acquisition; the ordinary release is below.
+		defer admission.release()
 		// A capture launch must present the client identity its profile
 		// recorded for this slot, and that profile only compares the identity
 		// when the device is built (provider_work_capture.go apply) — after a
@@ -1849,7 +1866,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		// hot restart off, the fresh mint below registers a new client with a
 		// new client_id and never reads the retained credential (v33 off).
 		identityKey := jwtStoreKey(proxySettings)
-		byClientJwt, clientId, reused, err := provideClientJWT(proxyCtx, clientJWTProvideConfig{
+		byClientJwt, clientId, reused, err := provideClientJWT(withProxyAdmissionHold(proxyCtx, admission), clientJWTProvideConfig{
 			Api:                    api,
 			NetworkJwtPath:         networkJwtPath,
 			ClientJwtPath:          clientJwtPath,
@@ -1875,7 +1892,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 				return authenticateProviderFresh(mintCtx, api, networkJwtPath, clientJwtPath, keyOwner, slot, allowCreate, self.registrationRetry, output, index)
 			},
 		})
-		release()
+		admission.release()
 		captureDenied := false
 		if err != nil {
 			// Creation withheld for a capture launch surfaces as the
@@ -1950,6 +1967,10 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		// was, it is no longer why this proxy is down.
 		if proxySettings != nil {
 			recordProxyLaunchSuccess(proxySettings.Key(), time.Now())
+			// A signed-in slot that then serves for the minimum period ends
+			// the outage: a later failure gets its own retry allowance instead
+			// of inheriting a spent one.
+			retrier.reset(proxySettings.Key())
 		}
 		// A successful login ends the streak. This is the running-provider
 		// path too: a reload that authenticates must clear it, never add to it.
@@ -2274,18 +2295,6 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// because it must adopt the slots the loop starts (seed), and only for an
 	// unprofiled run: a profile run validates and registers a fixed slot set at
 	// start, and a slot appearing at runtime would bypass that gate.
-	var reloader *minerProxyReloader
-	// join is what the run waits on before it ends: the launched slots, the
-	// slots a reload starts later and the retries scheduled for failed ones.
-	join := newSlotJoin()
-	retrier := newProxyRetrier(ctx, join, func(retryCtx context.Context) error {
-		if reloader == nil {
-			return nil
-		}
-		_, err := reloader.reloadContext(retryCtx)
-		return err
-	})
-	retryFailedProxy := retrier.retry
 	if workProfile == nil && contractProfile == nil {
 		// Reloaded slots continue past the configured index range, so a slot
 		// added at runtime never collides with a configured slot's label.
@@ -2575,6 +2584,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// nobody has ended.
 	if reloader != nil {
 		reloadWatchDone := make(chan struct{})
+		reloadReconcileDone := make(chan struct{})
 		// The pool controller's pressure cut cancels through this same
 		// reloader (proxy_manager_pressure.go): the controller is started by
 		// the proxy manager, which runs before this reloader exists, so it
@@ -2594,8 +2604,16 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 				defer close(reloadWatchDone)
 				superviseLoop(ctx, newLoopRef("reloader_watch"), func() { reloader.watch(ctx, reloadPath, 0) }, nil)
 			}()
+			// The reconciler writes a trigger on its own cadence so a slot
+			// left out of the pool by a failure is brought back without
+			// waiting for an unrelated change.
+			go func() {
+				defer close(reloadReconcileDone)
+				superviseLoop(ctx, newLoopRef("reloader_reconcile"), func() { runReloadReconciler(ctx) }, nil)
+			}()
 		} else {
 			close(reloadWatchDone)
+			close(reloadReconcileDone)
 		}
 		// The quality reaper can only cancel what the reloader owns, so it is
 		// installed only when the reloader is (same condition: an unprofiled
@@ -2613,6 +2631,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		defer func() {
 			rawCancel()
 			<-reloadWatchDone
+			<-reloadReconcileDone
 		}()
 	}
 	if err := join.waitBounded(ctx, func() {

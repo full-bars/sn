@@ -49,6 +49,10 @@ type minerRetiringSlot struct {
 // replaces to finish tearing down.
 const minerRetireTimeout = 30 * time.Second
 
+// minerDrainPollInterval is how often a removed proxy with clients is checked
+// for its last client leaving.
+var minerDrainPollInterval = 5 * time.Second
+
 // minerReloadSummary reports what one reload changed, for the operator log.
 type minerReloadSummary struct {
 	Added   int
@@ -123,6 +127,12 @@ type minerProxyReloader struct {
 	// one gateway stay distinct.
 	running map[string]*minerReloadSlot
 
+	// draining holds removed identities that still have clients and stay in
+	// running until the last one leaves; their cancel runs at drain end. The
+	// value is the slot generation that began draining, so a stale mark can
+	// never block a later slot for the same identity.
+	draining map[string]uint64
+
 	// onChange, when set, is called with the identities still served - sorted -
 	// after every successful reload and after stop. The provide run uses it to
 	// keep the OOM cap and the control surface's running set truthful: once a
@@ -184,6 +194,7 @@ func newMinerProxyReloader(
 		desired:        desired,
 		spawn:          spawn,
 		running:        map[string]*minerReloadSlot{},
+		draining:       map[string]uint64{},
 		retiring:       map[string]minerRetiringSlot{},
 		retiringBySlot: map[string]map[string]struct{}{},
 		stopCh:         make(chan struct{}),
@@ -233,6 +244,7 @@ func quiesceForRun(ctx context.Context, r *minerProxyReloader) {
 func (r *minerProxyReloader) retireLocked(key string, slot *minerReloadSlot) {
 	slot.cancel()
 	delete(r.running, key)
+	delete(r.draining, key)
 	r.releaseAddress(slot.settings)
 	if slot.done != nil {
 		id := r.platformSlot(slot.settings)
@@ -242,6 +254,64 @@ func (r *minerProxyReloader) retireLocked(key string, slot *minerReloadSlot) {
 		}
 		r.retiringBySlot[id][key] = struct{}{}
 	}
+}
+
+// beginDrainLocked starts the graceful removal of one identity: it keeps
+// serving its clients and stays in running until the last one leaves, then is
+// retired. The identity stays in running meanwhile, so a reload that re-adds
+// it finds it unchanged and a second identity at its address is still refused.
+// The caller must hold mu.
+func (r *minerProxyReloader) beginDrainLocked(key string, slot *minerReloadSlot) {
+	if r.draining == nil {
+		r.draining = map[string]uint64{}
+	}
+	r.draining[key] = slot.generation
+	activeClients := int64(0)
+	if bw := proxyEarnBandwidthFor(key); bw != nil {
+		activeClients = bw.Clients.Load()
+	}
+	tlog("[proxy] draining %s (%d active clients)\n", proxyKeyDisplay(key), activeClients)
+	ctx := r.owningContext()
+	interval := minerDrainPollInterval
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for h3IdentityHasClients(key) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-r.stopCh:
+				return
+			case <-ticker.C:
+			}
+		}
+		r.mu.Lock()
+		// The identity may have been re-added (drain called off) or replaced
+		// by a new slot while this waited.
+		if r.running[key] != slot {
+			r.mu.Unlock()
+			return
+		}
+		if generation, draining := r.draining[key]; !draining || generation != slot.generation {
+			r.mu.Unlock()
+			return
+		}
+		tlog("[proxy] drain complete: %s\n", proxyKeyDisplay(key))
+		r.retireLocked(key, slot)
+		keys := r.sortedRunningKeysLocked()
+		r.mu.Unlock()
+		r.notify(keys)
+		// A drain can end long after the reload that started it. Reconcile
+		// now so an identity desired but not running (a replacement for this
+		// address, or a slot left down earlier) starts without waiting for an
+		// unrelated trigger.
+		if _, err := r.reloadContext(ctx); err != nil && !errors.Is(err, errProxyReloaderStopped) && ctx.Err() == nil {
+			tlog("[proxy] reload after drain of %s failed: %v\n", proxyKeyDisplay(key), err)
+		}
+	}()
 }
 
 // platformSlot is the identity the platform keys a session on for settings.
@@ -413,6 +483,7 @@ func (r *minerProxyReloader) seedWorker(settings *connect.ProxySettings, cancel 
 	defer r.mu.Unlock()
 	r.nextGeneration++
 	r.running[settings.Key()] = &minerReloadSlot{settings: settings, cancel: cancel, generation: r.nextGeneration, done: done}
+	delete(r.draining, settings.Key())
 	if settings.Address != "" {
 		// Claim, but never refuse: the configured set may legitimately put two
 		// identities behind one address (providerSlotIdentities keys those
@@ -444,6 +515,7 @@ func (r *minerProxyReloader) workerExited(key string, generation uint64) bool {
 		return false
 	}
 	delete(r.running, key)
+	delete(r.draining, key)
 	r.releaseAddress(slot.settings)
 	keys := r.sortedRunningKeysLocked()
 	r.mu.Unlock()
@@ -464,7 +536,7 @@ func (r *minerProxyReloader) reserveAddress(settings *connect.ProxySettings) err
 	key := settings.Key()
 	if existing, loaded := r.addressOwners.LoadOrStore(settings.Address, key); loaded {
 		if owner, _ := existing.(string); owner != key {
-			return fmt.Errorf("address %s is already served by identity %s in this run; a second identity at one address would share its slot identity (restart to re-key)", redactedProxyAddress(settings.Address), proxyKeyDisplay(owner))
+			return proxyAddressRefusal{err: fmt.Errorf("address %s is already served by identity %s in this run; a second identity at one address would share its slot identity (restart to re-key)", redactedProxyAddress(settings.Address), proxyKeyDisplay(owner))}
 		}
 	}
 	return nil
@@ -551,6 +623,17 @@ func (r *minerProxyReloader) reloadContext(ctx context.Context) (minerReloadSumm
 		wanted[settings.Key()] = settings
 	}
 
+	// A desired identity at an address this run still serves is a replacement,
+	// not a drain: the old slot must release the address claim in this same
+	// reload or the addition is refused. A changed username at one address is
+	// exactly this case, because the username is part of the identity key.
+	wantedAddress := make(map[string]string, len(wanted))
+	for key, settings := range wanted {
+		if settings.Address != "" {
+			wantedAddress[settings.Address] = key
+		}
+	}
+
 	// Stop what is gone first. A changed username at a live address is a removal
 	// of the old identity plus an addition of the new one, and the addition is
 	// refused while the old identity still owns the address. Retiring before
@@ -558,6 +641,28 @@ func (r *minerProxyReloader) reloadContext(ctx context.Context) (minerReloadSumm
 	// was skipped or came late.
 	for key, slot := range r.running {
 		if _, ok := wanted[key]; ok {
+			continue
+		}
+		if slot.settings != nil && slot.settings.Address != "" {
+			if nextKey, ok := wantedAddress[slot.settings.Address]; ok && nextKey != key {
+				// Retire at once, as a credential rotation does: draining
+				// would keep the address claim and the replacement would be
+				// refused for as long as this slot serves its clients. Check
+				// this before the draining skip so a slot already draining is
+				// still retired for a replacement at its address.
+				r.retireLocked(key, slot)
+				summary.Removed++
+				continue
+			}
+		}
+		if generation, draining := r.draining[key]; draining && generation == slot.generation {
+			continue
+		}
+		if h3IdentityHasClients(key) {
+			// A removed proxy keeps serving its live clients until they
+			// leave; the slot is retired once it is idle.
+			r.beginDrainLocked(key, slot)
+			summary.Removed++
 			continue
 		}
 		r.retireLocked(key, slot)
@@ -579,6 +684,9 @@ func (r *minerProxyReloader) reloadContext(ctx context.Context) (minerReloadSumm
 		}
 		slot, ok := r.running[key]
 		if ok && sameProxyCredentials(slot.settings, settings) {
+			// The identity is desired again before its clients left: call off
+			// the drain and keep serving the slot it already has.
+			delete(r.draining, key)
 			summary.Unchanged++
 			continue
 		}
@@ -619,6 +727,7 @@ func (r *minerProxyReloader) reloadContext(ctx context.Context) (minerReloadSumm
 			continue
 		}
 		r.running[key] = &minerReloadSlot{settings: settings, cancel: cancel, generation: generation, done: done}
+		delete(r.draining, key)
 		if ok {
 			summary.Rotated++
 		} else {
@@ -796,6 +905,44 @@ func h3IdentityHasClients(key string) bool {
 // already been stopped (shutdown or a hotswap yield).
 var errProxyReloaderStopped = errors.New("proxy reloader stopped")
 
+// errProxyReloadRefused marks a configuration refusal that repeating the
+// reload cannot change: a second identity at a live address. The watcher
+// reports it once and marks the trigger handled instead of repeating it on
+// every tick.
+var errProxyReloadRefused = errors.New("proxy reload refused")
+
+// proxyAddressRefusal wraps a permanent refusal, such as a second identity at
+// a live address, as errProxyReloadRefused without changing its message or its
+// other matches.
+type proxyAddressRefusal struct{ err error }
+
+func (e proxyAddressRefusal) Error() string { return e.err.Error() }
+func (e proxyAddressRefusal) Unwrap() error { return e.err }
+func (e proxyAddressRefusal) Is(target error) bool {
+	return target == errProxyReloadRefused
+}
+
+// reloadRefusalOnly reports whether every cause in err is a permanent
+// refusal, so a reload that also failed transiently still gets retried.
+func reloadRefusalOnly(err error) bool {
+	if err == nil {
+		return false
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		children := joined.Unwrap()
+		if len(children) == 0 {
+			return false
+		}
+		for _, child := range children {
+			if !reloadRefusalOnly(child) {
+				return false
+			}
+		}
+		return true
+	}
+	return errors.Is(err, errProxyReloadRefused)
+}
+
 // cancelSlots cancels the given identities, for the degraded-proxy reaper, the
 // pool controller's pressure cut, and proxy audit's park. reap is the
 // reaper-shaped wrapper over it.
@@ -885,6 +1032,7 @@ func (r *minerProxyReloader) stop() {
 		slot.cancel()
 		r.releaseAddress(slot.settings)
 		delete(r.running, key)
+		delete(r.draining, key)
 	}
 	keys := r.sortedRunningKeysLocked()
 	r.mu.Unlock()
@@ -915,10 +1063,13 @@ var currentMinerProxyReloader atomic.Pointer[minerProxyReloader]
 // sequence number changes. The interval matches the provider's two-second
 // contract, which is what the CLI's "no restart" promise is measured against.
 //
-// A failed reload leaves the sequence unrecorded, so the change is retried on
-// the next tick instead of being silently dropped. The record is on the
-// reloader, so a watcher the supervisor restarts after a panic resumes from the
-// last sequence that really applied and retries the one that did not.
+// A failed reload leaves the sequence unrecorded, so the change is retried
+// instead of being silently dropped, with a wait that grows between attempts
+// while the failure lasts. A fresh trigger sequence tries at once. A refusal
+// that only an operator edit can change is reported once and marked handled,
+// so it does not run the same reload on every tick forever. The record is on
+// the reloader, so a watcher the supervisor restarts after a panic resumes
+// from the last sequence that really applied and retries the one that did not.
 func (r *minerProxyReloader) watch(ctx context.Context, path string, interval time.Duration) {
 	// Publish that this process now applies reloads only once the baseline has
 	// been read: "active" must mean "polling from a known sequence". Set any
@@ -963,6 +1114,11 @@ func (r *minerProxyReloader) watch(ctx context.Context, path string, interval ti
 	proxyReloadWatcherActive.Store(true)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	// A persistent failure backs off instead of writing two log lines every
+	// tick; a new trigger sequence is a fresh operator change and tries at once.
+	var failedSeq int64 = -1
+	var failedAt time.Time
+	var retryDelay time.Duration
 	for {
 		select {
 		case <-ctx.Done():
@@ -979,15 +1135,45 @@ func (r *minerProxyReloader) watch(ctx context.Context, path string, interval ti
 			if int64(seq) == lastSeq {
 				continue
 			}
+			if int64(seq) == failedSeq {
+				if retryDelay < minerProxyReloadWatchInterval {
+					retryDelay = minerProxyReloadWatchInterval
+				}
+				if time.Since(failedAt) < retryDelay {
+					continue
+				}
+			} else {
+				failedSeq = -1
+				retryDelay = 0
+			}
 			tlog("🔄 [proxy] reload requested (trigger #%d, was #%d)\n", seq, lastSeq)
 			summary, err := r.reloadContext(ctx)
 			if err != nil {
 				if errors.Is(err, errProxyReloaderStopped) {
 					return
 				}
-				tlog("[proxy] reload failed: %v (will retry)\n", err)
+				if reloadRefusalOnly(err) {
+					tlog("[proxy] reload refused: %v (not retrying until the proxies change)\n", err)
+					r.advanceReloadSeq(int64(seq))
+					failedSeq = -1
+					retryDelay = 0
+					continue
+				}
+				if failedSeq != int64(seq) {
+					retryDelay = minerProxyReloadWatchInterval
+				} else {
+					retryDelay *= 2
+				}
+				if retryDelay > minerReloadRetryMaxDelay {
+					retryDelay = minerReloadRetryMaxDelay
+				}
+				failedSeq = int64(seq)
+				failedAt = time.Now()
+				tlog("[proxy] reload failed: %v (retrying in %s)\n", err, retryDelay)
 				continue
 			}
+			failedSeq = -1
+			retryDelay = 0
 			// Advanced only on success: a panic before here, or a failed
 			// reload, leaves the sequence pending for the restart or the next
 			// tick to retry.
@@ -1001,3 +1187,37 @@ func (r *minerProxyReloader) watch(ctx context.Context, path string, interval ti
 // operator-facing promise is a couple of seconds, and the trigger write already
 // debounces at 30s, so this loop is cheap.
 const minerProxyReloadWatchInterval = 2 * time.Second
+
+// minerReloadRetryMaxDelay caps the wait between retries of a failed reload.
+const minerReloadRetryMaxDelay = 5 * time.Minute
+
+// reconciliationReloadInterval is how often the reconciler forces a reload
+// cycle whether or not anything is known to have changed. It is a safety net,
+// not the primary reload path: a transient failure can leave still-desired
+// proxies out of the running set with no later event scheduled to bring them
+// back, and a node with a static proxy file has almost no other events. The
+// pass is cheap when nothing is wrong: a reload that already matches the
+// desired set adds and removes nothing.
+var reconciliationReloadInterval = time.Hour
+
+// runReloadReconciler writes a reload trigger on a fixed cadence until ctx
+// ends, so the watcher applies the desired set at least once per interval.
+func runReloadReconciler(ctx context.Context) {
+	path, err := proxyReloadPath()
+	if err != nil {
+		tlog("[proxy] warning: could not determine reload path for reconciler: %v\n", err)
+		return
+	}
+	ticker := time.NewTicker(reconciliationReloadInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := writeReloadTrigger(path); err != nil {
+				tlog("[proxy] warn: reconciliation reload trigger write failed: %v\n", err)
+			}
+		}
+	}
+}

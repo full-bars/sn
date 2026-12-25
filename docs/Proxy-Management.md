@@ -64,13 +64,16 @@ You can add and remove proxies from a running instance without a restart.
 Changes to your proxy list are applied live:
 
 - **Dead or removed proxies** are cancelled and their connections drained
-  gracefully.
+  gracefully. An idle proxy stops at once; one with live clients logs
+  `[proxy] draining <addr> (N active clients)`, keeps serving those clients,
+  and is cancelled after its last client leaves (`[proxy] drain complete:
+  <addr>`). There is no drain deadline.
 - **New proxies** are started with a staggered delay to prevent a burst of
   simultaneous authentication attempts at the API.
 
 When a reload completes, the log prints a summary line in the form `✅ [proxy] reload complete: added 2, removed 0, rotated 0, unchanged 480, lost 0, skipped 3`, so you can confirm a `proxy refresh` or `--proxy_url` pickup actually applied what you expected. `rotated` counts proxies whose credentials changed, `lost` counts rotated proxies whose replacement failed to start (so that address is not being served), and `skipped` counts malformed lines the file ingest dropped.
 
-A reload never replaces the running set with less than it read. If the proxy file cannot be read, produces no valid entries (an empty file, a truncated download, an editor mid-write, a list in the wrong format), or the URL cache `proxy_url.json` cannot be read, the reload aborts with `[proxy] reload failed: reload aborted, running set left as-is: ... (will retry)` and every running proxy keeps serving. A file where only some lines are bad loads the good entries and logs how many lines it skipped.
+A reload never replaces the running set with less than it read. If the proxy file cannot be read, produces no valid entries (an empty file, a truncated download, an editor mid-write, a list in the wrong format), or the URL cache `proxy_url.json` cannot be read, the reload aborts with `[proxy] reload failed: reload aborted, running set left as-is: ... (retrying in 2s)` and every running proxy keeps serving. A file where only some lines are bad loads the good entries and logs how many lines it skipped. Retries of a failed reload back off from 2 seconds to at most 5 minutes, resetting when a new trigger is written; a file-backed source that reads as empty for a moment is treated the same way and applied on the next retry once the file is complete. Only a second identity at an address already served in this run is a permanent refusal (reported once, not retried).
 
 > [!NOTE]
 > **Stable proxy identities**

@@ -168,6 +168,15 @@ func TestTarRelPath(t *testing.T) {
 	if got, want := tarRelPath("freebsd", "arm64"), "freebsd/arm64/provider"; got != want {
 		t.Errorf("tarRelPath(freebsd, arm64) = %q, want %q", got, want)
 	}
+	// darwin ships its own directory in the universal tarball. The linux
+	// fallthrough would stage an ELF on macOS, which the executable check then
+	// refuses, so every macOS update failed after a good download.
+	if got, want := tarRelPath("darwin", "arm64"), "darwin/arm64/provider"; got != want {
+		t.Errorf("tarRelPath(darwin, arm64) = %q, want %q", got, want)
+	}
+	if got, want := tarRelPath("darwin", "amd64"), "darwin/amd64/provider"; got != want {
+		t.Errorf("tarRelPath(darwin, amd64) = %q, want %q", got, want)
+	}
 	if strings.ContainsRune(tarRelPath("windows", "amd64"), '\\') {
 		t.Errorf("tarRelPath must never emit backslashes, got %q", tarRelPath("windows", "amd64"))
 	}
