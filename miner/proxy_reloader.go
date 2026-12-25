@@ -657,18 +657,20 @@ func (r *minerProxyReloader) reloadContext(ctx context.Context) (minerReloadSumm
 		if _, ok := wanted[key]; ok {
 			continue
 		}
-		if generation, draining := r.draining[key]; draining && generation == slot.generation {
-			continue
-		}
 		if slot.settings != nil && slot.settings.Address != "" {
 			if nextKey, ok := wantedAddress[slot.settings.Address]; ok && nextKey != key {
 				// Retire at once, as a credential rotation does: draining
 				// would keep the address claim and the replacement would be
-				// refused for as long as this slot serves its clients.
+				// refused for as long as this slot serves its clients. Check
+				// this before the draining skip so a slot already draining is
+				// still retired for a replacement at its address.
 				r.retireLocked(key, slot)
 				summary.Removed++
 				continue
 			}
+		}
+		if generation, draining := r.draining[key]; draining && generation == slot.generation {
+			continue
 		}
 		if h3IdentityHasClients(key) {
 			// A removed proxy keeps serving its live clients until they

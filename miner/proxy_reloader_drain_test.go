@@ -223,6 +223,77 @@ func TestReloadUsernameChangeAtLiveAddressAppliesAtOnce(t *testing.T) {
 	}
 }
 
+// A draining slot must not block a replacement identity at the same address.
+// The drain keeps the address claim; when another identity wants that address
+// the old slot has to retire in the same reload so the replacement can start.
+func TestReloadReplacementAtDrainingAddressAppliesAtOnce(t *testing.T) {
+	old := reloadTestSettings("198.51.100.97:443", "alice", "pw")
+	next := reloadTestSettings("198.51.100.97:443", "bob", "pw")
+	bw := publishReloadTestClients(t, old.Key(), 1)
+
+	prevInterval := minerDrainPollInterval
+	minerDrainPollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { minerDrainPollInterval = prevInterval })
+
+	var desired []*connect.ProxySettings
+	var spawned atomic.Int64
+	r := newMinerProxyReloader(func() ([]*connect.ProxySettings, int, error) {
+		return desired, 0, nil
+	}, nil)
+	r.spawnGeneration = func(s *connect.ProxySettings, _ uint64) (context.CancelFunc, <-chan struct{}, error) {
+		if err := r.reserveAddress(s); err != nil {
+			return nil, nil, err
+		}
+		spawned.Add(1)
+		done := make(chan struct{})
+		close(done)
+		return func() {}, done, nil
+	}
+	cancelled := make(chan struct{})
+	var once sync.Once
+	r.seedWorker(old, func() { once.Do(func() { close(cancelled) }) }, nil)
+
+	// First reload removes the identity with clients: it drains and keeps
+	// the address claim.
+	if _, err := r.reload(); err != nil {
+		t.Fatal(err)
+	}
+	if keys := r.runningKeys(); len(keys) != 1 || keys[0] != old.Key() {
+		t.Fatalf("running = %v, want the draining identity", keys)
+	}
+	select {
+	case <-cancelled:
+		t.Fatal("draining identity was cancelled before a replacement appeared")
+	default:
+	}
+
+	// Second reload puts a different identity at the same address while the
+	// old one is still draining.
+	desired = []*connect.ProxySettings{next}
+	summary, err := r.reload()
+	if err != nil {
+		t.Fatalf("reload while draining at the same address: %v", err)
+	}
+	if summary.Removed != 1 || summary.Added != 1 || summary.Skipped != 0 {
+		t.Fatalf("summary = %s, want removed 1 and added 1", summary)
+	}
+	select {
+	case <-cancelled:
+	case <-time.After(time.Second):
+		t.Fatal("draining identity was not retired for the replacement at its address")
+	}
+	if spawned.Load() != 1 {
+		t.Fatalf("replacement spawned %d times, want 1", spawned.Load())
+	}
+	if keys := r.runningKeys(); len(keys) != 1 || keys[0] != next.Key() {
+		t.Fatalf("running = %v, want the replacement identity", keys)
+	}
+	if len(r.draining) != 0 {
+		t.Fatalf("draining = %v after the replacement started, want empty", r.draining)
+	}
+	bw.Clients.Store(0)
+}
+
 // A drained identity's worker can exit on its own while the drain mark is set.
 // The mark must go with it, or a later removal of the re-added identity sees
 // the stale mark and skips the cancel.
