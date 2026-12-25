@@ -1375,6 +1375,8 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		if refusalsErr != nil {
 			releaseRefusals()
 			unsealExtenderRefusals()
+			hotswapLog("❌ [hotswap] In-place exec aborted after teardown: %v\n", refusalsErr)
+			exitAfterTeardown(1)
 			return fmt.Errorf("in-place hotswap aborted after teardown: %w", refusalsErr)
 		}
 		// The successor inherits the carrier listeners, so the port it needs

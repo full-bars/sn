@@ -147,11 +147,25 @@ func TestContainerExecAbortsWhenTeardownRefusalCannotBeJournaled(t *testing.T) {
 		releaseProviderStore()
 		holdExtenderRefusal(extenderTestAccountA, "scope.2501")
 	}))
+	exited := make(chan int, 1)
+	origExit := exitFunc
+	exitFunc = func(code int) { exited <- code }
+	t.Cleanup(func() { exitFunc = origExit })
 	err := runHotSwapParentHandoff(context.Background(), func() {}, docopt.Opts{})
 	if !yielded.Load() {
 		t.Fatal("coordinator closer was not called")
 	}
 	if err == nil || execed.Load() {
 		t.Fatalf("exec proceeded with unsaved teardown refusal: exec=%t err=%v", execed.Load(), err)
+	}
+	// The slots and the control socket are already closed here, so the parent
+	// must exit non-zero for the supervisor to restart it.
+	select {
+	case code := <-exited:
+		if code != 1 {
+			t.Fatalf("exit code = %d, want 1", code)
+		}
+	default:
+		t.Fatal("the aborted handoff did not exit for the supervisor to restart")
 	}
 }
