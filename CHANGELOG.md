@@ -17,9 +17,9 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 - **urtop keeps polling and reading keys while the terminal stalls.** A slow or blocked terminal, such as a stalled SSH link, stopped it from doing both.
 - **The old wallet request checks a challenge before the coldkey signs it.** With `--legacy-network-wallet`, `wallet set --coldkey_seed_file` and `wallet challenge` refuse text that is not a current sign-in challenge from the API in use. The signed wallet consent already had its own check.
-- **An update never writes over an existing backup of the program, and warns when lingering is off.** Without lingering a user service stops when the last login session ends.
+- **`urnet-tools update` never writes over an existing backup of the program, and warns when lingering is off.** Without lingering a user service stops when the last login session ends.
 - **`diag --share` hides the server's address when the extender was refused.** The platform's refusal quotes the address it tried. It is now replaced like the server's other addresses.
-- **The diag bundle no longer shows DoH URL paths from saved settings.** A path can hold an account id. Only the host of each `dns_servers` entry is shown.
+- **The diag bundle no longer shows DoH URL paths from saved settings.** A path can hold an account id. Only the host of each `dns_servers` entry is shown. This provider has no such setting, so this covers a state directory last used by a provider that has it.
 - **An interrupted install restores the previous provider.** Ctrl-C or a dropped session while the system service restarts now puts the previous binary back and restarts the service. A failed system service setup now says so when the previous provider could not be restored.
 - **The Linux uninstall script stops the services first.** If the system service cannot be stopped, for example without sudo, nothing is removed. If the user service cannot be stopped, its files and the provider are kept. `uninstall` in the installer does the same.
 - **A slow disk no longer holds up logging.** The client limit summary syncs its line without blocking the reader of the RAM log.
