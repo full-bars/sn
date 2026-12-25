@@ -2,6 +2,7 @@ package miner
 
 import (
 	"context"
+	"os"
 	"runtime"
 	"sync"
 	"testing"
@@ -60,6 +61,31 @@ func TestCleanExitDoesNotWaitForAStalledDisk(t *testing.T) {
 	store := persistentErrorStore()
 	calls := stallStateWrites(t, store.flushMu.Lock, store.flushMu.Unlock)
 	returnsDespiteStall(t, calls, func() { finishControlRun("clean") })
+}
+
+// The counters are the largest loss of an exit that runs out of time, so a
+// later step that stalls must not keep them from the disk.
+func TestCleanExitWritesTheCountersBeforeAStalledStep(t *testing.T) {
+	testExtenderState(t)
+	// registered before the stall, so it runs after the abandoned write ends
+	oldRing := globalAuditRing
+	t.Cleanup(func() { globalAuditRing = oldRing })
+	globalAuditRing = &AuditRing{path: t.TempDir() + "/audit.json"}
+	useRestoredCounterStore(t)
+	store := t.TempDir() + "/" + metricsCounterStoreName
+	metricsCounters.arm(store)
+	calls := stallStateWrites(t, auditPersistMu.Lock, auditPersistMu.Unlock)
+	returnsDespiteStall(t, calls, func() { finishControlRun("clean") })
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(store); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the stalled step kept the counters from the disk")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 // The in-place handoff has already yielded its slots when it writes the last

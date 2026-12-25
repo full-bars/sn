@@ -167,10 +167,10 @@ func openbsdUpdateCron(p Provider, line string) error {
 	service := bsdRcServiceName(p.Binary)
 	var kept []string
 	changed := false
-	for _, old := range strings.Split(string(out), "\n") {
+	for _, old := range crontabLines(string(out)) {
 		if matchBSDCronLine(old, service) {
 			changed = true
-		} else if strings.TrimSpace(old) != "" {
+		} else {
 			kept = append(kept, old)
 		}
 	}

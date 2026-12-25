@@ -168,10 +168,15 @@ single source of truth.
 
 > [!TIP]
 > `urnet-tools status` reports whether the socket is actually bound. A running
-> PID with no reachable socket is a provider that is still binding, a provider
-> that binds again within about 30 seconds, or a second provider of the same
-> user. The provider log names the cause. See the
-> [log message reference](https://github.com/full-bars/sn/blob/main/docs/Log-Message-Reference.md).
+> PID with no reachable socket can mean that the provider is still starting,
+> that another process holds the socket, that the socket stopped answering, or
+> that the bind failed during a takeover. While another process holds the
+> socket, the provider tries again every second. It checks a bound socket every
+> 30 seconds and binds it again if it does not answer. A first bind that fails
+> for any other reason is not retried: at a normal start the miner stops with
+> the error, and after a takeover it keeps running without the socket. The
+> provider log names the cause. See the [log message
+> reference](https://github.com/full-bars/sn/blob/main/docs/Log-Message-Reference.md).
 
 ### Memory and listen address keys
 
@@ -180,7 +185,7 @@ These runtime keys apply through the control socket, like the other `urnet-tools
 | Key | Values | Effect |
 | :--- | :--- | :--- |
 | `oom-cap` | `on`, `off`, `shadow` | The OOM-aware start cap. `shadow` is the default. It logs what the cap would do and does not enforce it. `on` enforces the cap. `off` is the kill switch and forgets the standing cap. |
-| `mem-shed` | `on`, `off`, `shadow` | The memory shed. When the live heap stays at its memory limit and the host is short of memory for ten minutes, it lowers a running-proxy cap by up to 5 percent every 5 minutes, never below 50 proxies and never more than 30 percent of the starting pool in a day. It stops for an hour when a step frees too little, waits during a thrash escalation, lets the pool regrow slowly to 90 percent of the starting level when the host is calm, and the cap expires after a day. `shadow` is the default and only logs `[proxy][memshed]` lines. The cap sheds the lowest ranked proxies first, so a newly added proxy with no earnings history can go before an old idle one. Keep `shadow` until you have compared its log with your own trims. |
+| `mem-shed` | `on`, `off`, `shadow` | The memory shed. When the live heap plus stacks stays at its memory limit and the host is short of memory for ten minutes, it lowers a running-proxy cap by about 5 percent (rounded up) every 5 minutes, never below 50 proxies and never more than 30 percent of the starting pool in a day. It stops for an hour when a step frees too little, waits during a thrash escalation, lets the pool regrow slowly to 90 percent of the starting level when the host is calm, and the cap expires a day after the last step. `shadow` is the default and only logs `[proxy][memshed]` lines. The cap sheds the lowest ranked proxies first, so a newly added proxy with no earnings history can go before an old idle one. Keep `shadow` until you have compared its log with your own trims. |
 | `gomemlimit` | bytes, for example `256MiB` or `1GiB` | The Go runtime memory limit. |
 | `metrics-listen` | `auto` or `ip:port` | The `/metrics` listen address. `auto` is the default. It binds loopback and every Tailscale IPv4. A container whose addresses are all private binds `0.0.0.0`. A container that shares a publicly addressed network uses loopback and Tailscale. An explicit address is used as it is. `off` clears the value back to `auto`. A change rebinds a running listener with no restart. |
 

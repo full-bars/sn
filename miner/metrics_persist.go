@@ -219,6 +219,9 @@ type metricsCounterStore struct {
 	// contributing to the aggregate.
 	base     map[int]minerMetricsProxyCounters
 	restored bool
+	// startedOver is set when restore found a damaged store. The next flush
+	// replaces it, so its totals are gone and history starts over from zero.
+	startedOver bool
 
 	// savedUsageTotal and savedUsageDirect are the traffic of other processes,
 	// the part of usage history this process does not count itself: what
@@ -367,6 +370,11 @@ func (s *metricsCounterStore) restore() error {
 			s.mu.Unlock()
 			return nil
 		}
+		if errors.Is(err, errMetricsCountersInvalid) {
+			s.mu.Lock()
+			s.startedOver = true
+			s.mu.Unlock()
+		}
 		// Leave restored false: a transient read failure must not permanently
 		// prevent a later restore from continuing the series.
 		return err
@@ -430,11 +438,13 @@ func (s *metricsCounterStore) creditSavedUsageLocked(file minerMetricsCountersFi
 }
 
 // historyReady reports whether usage history can write rows, which needs the
-// saved totals a restore provides.
+// saved totals a restore provides, or the knowledge that there are none left. A
+// store that a flush leaves alone (a newer version, a read error) can still
+// bring its totals back, and history waits for those.
 func (s *metricsCounterStore) historyReady() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.restored
+	return s.restored || s.startedOver
 }
 
 // savedUsage returns the totals of other processes, zero before restore ran.

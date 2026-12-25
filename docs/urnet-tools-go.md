@@ -105,7 +105,7 @@ Exclusion uses `proxy remove --match=<pattern>`. Matching removes proxies and pe
 | `config [--json]` | Show every provider setting with the source it came from (`socket`, `env`, `pending`, `legacy`, `default`). This is what the provider actually believes. |
 | `set <key> <value>` | Set a runtime setting over the control socket. Queued to `pending_overrides.json` when the provider is down. |
 | `set <key>` | Show one setting's current value. Reads are not logged at the provider, because `status` polls them on every invocation. |
-| `set <key> off` | Turn a setting off. Same queueing behavior. For `tls-hello`, `h3`, `baseline` and `oom-cap`, `off` is a value, not a clear. |
+| `set <key> off` | Turn a setting off. Same queueing behavior. For switches such as `tls-hello`, `h3`, `baseline`, `oom-cap` and `mem-shed`, `off` is a value, not a clear. Use `unset` to clear it. |
 | `unset <key>` | Clear a runtime setting so the provider follows its unit and code default again, including the keys where `off` is a value. Applies live over the socket (the restart-only keys `profile` and `ramlogs` take effect after a restart), or queues a clear for the next start when the provider is stopped. Confirm-gated. |
 | `get <key>` | Show one setting with where the answer came from: the live socket, `(queued)` in `pending_overrides.json`, `(stored)` in `provider_state.json`, or the startup default. |
 | `history [limit]` | Show the provider's command audit trail from its 1000-entry circular ring, now including lifecycle events (start, hotswap, shutdown) alongside `set`/`clear` changes. |
@@ -234,7 +234,7 @@ Press the digit shown in the strip to open Gauges. OUT is a request leaving the 
 
 ### The CPU window request
 
-The Lanes and Gauges pages ask the provider for its CPU split with the control socket request `cpu_window`. The provider samples a window of about five seconds with the Go CPU profiler and reuses the result for 15 seconds, so repeated requests cost nothing. The reply carries a `state` (`ok`, `warming`, `busy` or `unavailable`), the age of the sample in milliseconds, the sample count, the lost and truncated flags, and one row per class in tenths of a percent. The classes are `h3`, `h1`, `tls`, `proxy_dial`, `extender`, `contracts`, `gc`, `idle` and `other`. The rows add up to about 1000. The pages show `Collecting` for `warming` and `Profiler busy` for `busy`. An older provider answers with an unknown command error, and the pages show `Unavailable on this provider`.
+The Lanes and Gauges pages ask the provider for its CPU split with the control socket request `cpu_window`. The provider samples a window of about five seconds with the Go CPU profiler and reuses a successful result for 15 seconds, so requests during that time do not start another profile. The reply carries a `state` (`ok`, `warming`, `busy` or `unavailable`), the age of the sample in milliseconds, the sample count, the lost sample count and the truncated flag. Once a profile has succeeded, it also carries one row per class in tenths of a percent. The classes are `h3`, `h1`, `tls`, `proxy_dial`, `extender`, `contracts`, `gc`, `idle` and `other`. The rows add up to about 1000. The pages show `Collecting` for `warming` and `Profiler busy` for `busy`. An older provider answers with an unknown command error, and the pages show `Unavailable on this provider`.
 
 ## The Host page
 
@@ -422,7 +422,7 @@ In this line `rename` and `show-ip` change no label the miner reports. See [Node
 Reads are deliberately not logged: `urnet-tools status` polls the socket on every invocation, so logging them would bury the writes that matter.
 
 > [!TIP]
-> `urnet-tools status` also reports whether the control socket is actually bound. A running PID with no reachable socket means a provider that is still binding, a provider that binds again within about 30 seconds, or a second provider of the same user.
+> `urnet-tools status` also reports whether the control socket is actually bound. A running PID with no reachable socket can mean that the provider is still starting, that another process holds the socket, that the socket stopped answering, or that the bind failed during a takeover. While another process holds the socket, the provider tries again every second. It checks a bound socket every 30 seconds and binds it again if it does not answer. A first bind that fails for any other reason is not retried: at a normal start the miner stops with the error, and after a takeover it keeps running without the socket.
 
 ### 5. Lifetime counters
 
