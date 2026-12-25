@@ -105,7 +105,7 @@ Exclusion uses `proxy remove --match=<pattern>`. Matching removes proxies and pe
 | `config [--json]` | Show every provider setting with the source it came from (`socket`, `env`, `pending`, `legacy`, `default`). This is what the provider actually believes. |
 | `set <key> <value>` | Set a runtime setting over the control socket. Queued to `pending_overrides.json` when the provider is down. |
 | `set <key>` | Show one setting's current value. Reads are not logged at the provider, because `status` polls them on every invocation. |
-| `set <key> off` | Turn a setting off. Same queueing behavior. For `tls-hello`, `h3`, `baseline` and `oom-cap`, `off` is a value, not a clear. |
+| `set <key> off` | Turn a setting off. Same queueing behavior. For switches such as `tls-hello`, `h3`, `baseline`, `oom-cap` and `mem-shed`, `off` is a value, not a clear. Use `unset` to clear it. |
 | `unset <key>` | Clear a runtime setting so the provider follows its unit and code default again, including the keys where `off` is a value. Applies live over the socket (the restart-only keys `profile` and `ramlogs` take effect after a restart), or queues a clear for the next start when the provider is stopped. Confirm-gated. |
 | `get <key>` | Show one setting with where the answer came from: the live socket, `(queued)` in `pending_overrides.json`, `(stored)` in `provider_state.json`, or the startup default. |
 | `history [limit]` | Show the provider's command audit trail from its 1000-entry circular ring, now including lifecycle events (start, hotswap, shutdown) alongside `set`/`clear` changes. |
