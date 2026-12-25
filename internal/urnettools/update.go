@@ -459,6 +459,7 @@ func cmdUpdate(args []string, force, dryRun bool) error {
 			if _, err := ensureSigpipeRestartDropIn(p); err != nil {
 				fmt.Fprintf(os.Stderr, "warning: %s: SIGPIPE restart reconciliation: %v\n", p.Unit, err)
 			}
+			warnLifecycleLinger(p)
 			continue
 		}
 		if err := updateProviderWithRestart(p, cfg, stagedTool); err != nil {
@@ -466,6 +467,8 @@ func cmdUpdate(args []string, force, dryRun bool) error {
 			// than aborting mid-fleet.
 			fmt.Fprintf(os.Stderr, "update %s failed: %v\n", providerLabel(p), err)
 			failures++
+		} else {
+			warnLifecycleLinger(p)
 		}
 	}
 
@@ -1747,6 +1750,10 @@ func pruneBackups(binaryPath string, keep int) {
 
 // copyFile copies src to dst preserving mode.
 func copyFile(src, dst string) error {
+	return copyFileFlags(src, dst, os.O_EXCL)
+}
+
+func copyFileFlags(src, dst string, flags int) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -1756,7 +1763,7 @@ func copyFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode())
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|flags, info.Mode())
 	if err != nil {
 		return err
 	}
@@ -1874,12 +1881,13 @@ func selfUpdateWindowsSwap(exePath, backup, staged string, rename func(string, s
 
 // defaultWindowsSwap is the Windows self-update swap with its real
 // collaborators wired in. It is a named seam so the wiring is testable on any
-// OS. restore MUST be copyFile, not installBinary: installBinary finishes with
+// OS. restore MUST copy in place, not use installBinary: installBinary finishes with
 // os.Rename, so using it there would repeat the very rename that just failed
 // and leave the executable missing anyway.
 func defaultWindowsSwap(exePath, backup, staged string) error {
 	install := func(src, dst string) error { return installBinary(src, dst, "") }
-	return selfUpdateWindowsSwap(exePath, backup, staged, os.Rename, install, copyFile)
+	restore := func(src, dst string) error { return copyFileFlags(src, dst, os.O_TRUNC) }
+	return selfUpdateWindowsSwap(exePath, backup, staged, os.Rename, install, restore)
 }
 
 // selfUpdateTool updates the running tool binary (urnet-tools or

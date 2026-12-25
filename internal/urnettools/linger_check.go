@@ -2,6 +2,8 @@ package urnettools
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"runtime"
 	"strings"
 	"time"
@@ -18,4 +20,24 @@ var statusLingerCheckFn = func(user string) (bool, error) {
 // a systemd user unit under systemd, on Linux, for a named user.
 func statusLingerApplicable(p Provider) bool {
 	return runtime.GOOS == "linux" && p.Unit != "" && p.Supervisor != "openrc" && p.User != "" && isUserUnit(p.Unit)
+}
+
+func lifecycleLingerWarning(p Provider) string {
+	if !statusLingerApplicable(p) {
+		return ""
+	}
+	if enabled, err := statusLingerCheckFn(p.User); err == nil && !enabled {
+		return lingerOffWarning(p.User)
+	}
+	return ""
+}
+
+func lingerOffWarning(user string) string {
+	return fmt.Sprintf("WARNING: lingering is OFF for %s. The provider will STOP when your last login session closes. Fix: sudo loginctl enable-linger %s", user, user)
+}
+
+func warnLifecycleLinger(p Provider) {
+	if warning := lifecycleLingerWarning(p); warning != "" {
+		fmt.Fprintln(os.Stderr, warning)
+	}
 }
