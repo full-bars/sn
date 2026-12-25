@@ -590,23 +590,29 @@ var flushErrorsOnAbandon = flushPersistentErrorsAtExit
 // up. A var so tests can stand in a hung disk.
 var stopMetricsOnAbandon = stopMetricsCounterPersistence
 
-// hotSwapAbandonWriteBudget bounds all the last writes of a drain that gives
-// up. A var so tests can shorten it.
+// hotSwapAbandonWriteBudget bounds each block of last writes of an exit or a
+// handoff. A var so tests can shorten it.
 var hotSwapAbandonWriteBudget = 10 * time.Second
 
-// writeBeforeAbandoning runs the last writes of a drain that gives up and
-// returns when they finish or the budget is spent. The state disk is already
-// failing on this path, so no write here may hold the exit.
+// abandonWritesRunning counts the last writes still running, abandoned ones
+// included.
+var abandonWritesRunning sync.WaitGroup
+
+// writeBeforeAbandoning runs the last writes before the process exits or is
+// replaced, and returns when they finish or the budget is spent. A state disk
+// that stopped answering must not hold the exit or the handoff.
 func writeBeforeAbandoning(writes func()) {
 	done := make(chan struct{})
+	abandonWritesRunning.Add(1)
 	goSafe("hotswap-abandon-writes", func() {
+		defer abandonWritesRunning.Done()
 		defer close(done)
 		writes()
 	})
 	select {
 	case <-done:
 	case <-time.After(hotSwapAbandonWriteBudget):
-		supervisorLog("⚠️ [hotswap] The last writes did not finish within %s; exiting anyway.\n", hotSwapAbandonWriteBudget)
+		supervisorLog("⚠️ [hotswap] The last writes did not finish within %s; going on without them.\n", hotSwapAbandonWriteBudget)
 	}
 }
 
@@ -1286,25 +1292,36 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		// URNETWORK_HOTSWAP_EXEC to mark the successor as such.
 		recordHotSwapAndFlush()
 		yieldCoordinatorSession()
-		flushRetentionEvents()
+		writeBeforeAbandoning(flushRetentionEvents)
 		// The yield only cancels each slot. Its teardown closes the slot's
 		// transports and then folds the slot's final lifetime counters, and
 		// that fold can land after the flush below and die with the image.
 		// Wait for the launches, bounded, so their last bytes reach the store
 		// the successor loads.
 		awaitSlotFoldsForHandoff(hotSwapSlotTeardownWait)
-		if err := flushLifetimeForHandoff(); err != nil {
-			hotswapLog("❌ [hotswap] Final lifetime flush failed before in-place exec: %v\n", err)
-			unsealExtenderRefusals()
-			exitFunc(1)
-			return fmt.Errorf("in-place hotswap aborted after teardown: flush lifetime state: %w", err)
+		// A flush that never returns leaves no result: the exec goes ahead,
+		// since the slots are yielded and nothing is serving.
+		lifetimeResult := make(chan error, 1)
+		writeBeforeAbandoning(func() {
+			lifetimeResult <- flushLifetimeForHandoff()
+		})
+		select {
+		case err := <-lifetimeResult:
+			if err != nil {
+				hotswapLog("❌ [hotswap] Final lifetime flush failed before in-place exec: %v\n", err)
+				unsealExtenderRefusals()
+				exitFunc(1)
+				return fmt.Errorf("in-place hotswap aborted after teardown: flush lifetime state: %w", err)
+			}
+		default:
 		}
-		// execve leaves no shutdown path; write the error counts with the rest
-		// of the state the successor will load.
-		FlushPersistentErrors()
-		// execve replaces this image, so the periodic writer dies with it and
-		// there is no shutdown path to flush. Write the final totals now.
-		stopMetricsCounterPersistence()
+		// execve leaves no shutdown path, and replaces this image, so the
+		// periodic writer dies with it. Write the error counts and the final
+		// totals the successor will load.
+		writeBeforeAbandoning(func() {
+			FlushPersistentErrors()
+			stopMetricsCounterPersistence()
+		})
 		flushClientLimitLogOnExit(5 * time.Second)
 		// execve replaces this image, so pending vitals must reach disk now
 		flushVitalsOnExit(5 * time.Second)

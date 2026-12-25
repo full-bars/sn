@@ -136,23 +136,25 @@ func beginControlRun(now time.Time) {
 // the audit ring. reason is "clean" for a graceful stop; the hot restart path
 // writes "hotswap" itself before it execs.
 func finishControlRun(reason string) {
-	path, err := providerStatePath(runStateFileName)
-	if err != nil {
-		return
-	}
-	marker := runStateMarker{Reason: reason, Version: minerControlVersion()}
-	if data, err := json.Marshal(marker); err == nil {
-		if err := atomicWriteFile(path, data, 0o600); err != nil {
-			tlog("[control] could not write the run marker: %v\n", err)
+	writeBeforeAbandoning(func() {
+		path, err := providerStatePath(runStateFileName)
+		if err != nil {
+			return
 		}
-	}
-	forceControlAuditPersist()
-	// Final counter store write, and the end of the periodic writer. The
-	// shutdown flush is free when the last periodic flush already wrote the
-	// same totals.
-	stopMetricsCounterPersistence()
-	// The persistent error counts ride the same shutdown path.
-	FlushPersistentErrors()
+		marker := runStateMarker{Reason: reason, Version: minerControlVersion()}
+		if data, err := json.Marshal(marker); err == nil {
+			if err := atomicWriteFile(path, data, 0o600); err != nil {
+				tlog("[control] could not write the run marker: %v\n", err)
+			}
+		}
+		forceControlAuditPersist()
+		// Final counter store write, and the end of the periodic writer. The
+		// shutdown flush is free when the last periodic flush already wrote the
+		// same totals.
+		stopMetricsCounterPersistence()
+		// The persistent error counts ride the same shutdown path.
+		FlushPersistentErrors()
+	})
 }
 
 // mustStatePathQuiet resolves one file in the state directory, or "".

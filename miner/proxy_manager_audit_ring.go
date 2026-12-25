@@ -470,15 +470,17 @@ func quiesceControlSocket() {
 // so nothing accepted after this point can vanish in the parent's memory.
 func recordHotSwapAndFlush() {
 	quiesceControlSocket()
-	recordAndPersist(CommandAudit{
-		Timestamp: time.Now(),
-		Cmd:       "hotswap",
-		Key:       "version",
-		Value:     RequireVersion(),
-		Source:    "trigger",
-		OK:        true,
+	writeBeforeAbandoning(func() {
+		recordAndPersist(CommandAudit{
+			Timestamp: time.Now(),
+			Cmd:       "hotswap",
+			Key:       "version",
+			Value:     RequireVersion(),
+			Source:    "trigger",
+			OK:        true,
+		})
+		forceAuditPersist()
 	})
-	forceAuditPersist()
 }
 
 // auditReconcileGrace is how long past the parent's drain timeout the
