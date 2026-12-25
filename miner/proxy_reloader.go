@@ -296,6 +296,13 @@ func (r *minerProxyReloader) beginDrainLocked(key string, slot *minerReloadSlot)
 		keys := r.sortedRunningKeysLocked()
 		r.mu.Unlock()
 		r.notify(keys)
+		// A drain can end long after the reload that started it. Reconcile
+		// now so an identity desired but not running (a replacement for this
+		// address, or a slot left down earlier) starts without waiting for an
+		// unrelated trigger.
+		if _, err := r.reloadContext(ctx); err != nil && !errors.Is(err, errProxyReloaderStopped) && ctx.Err() == nil {
+			tlog("[proxy] reload after drain of %s failed: %v\n", proxyKeyDisplay(key), err)
+		}
 	}()
 }
 
@@ -606,6 +613,17 @@ func (r *minerProxyReloader) reloadContext(ctx context.Context) (minerReloadSumm
 		wanted[settings.Key()] = settings
 	}
 
+	// A desired identity at an address this run still serves is a replacement,
+	// not a drain: the old slot must release the address claim in this same
+	// reload or the addition is refused. A changed username at one address is
+	// exactly this case, because the username is part of the identity key.
+	wantedAddress := make(map[string]string, len(wanted))
+	for key, settings := range wanted {
+		if settings.Address != "" {
+			wantedAddress[settings.Address] = key
+		}
+	}
+
 	// Stop what is gone first. A changed username at a live address is a removal
 	// of the old identity plus an addition of the new one, and the addition is
 	// refused while the old identity still owns the address. Retiring before
@@ -617,6 +635,16 @@ func (r *minerProxyReloader) reloadContext(ctx context.Context) (minerReloadSumm
 		}
 		if _, draining := r.draining[key]; draining {
 			continue
+		}
+		if slot.settings != nil && slot.settings.Address != "" {
+			if nextKey, ok := wantedAddress[slot.settings.Address]; ok && nextKey != key {
+				// Retire at once, as a credential rotation does: draining
+				// would keep the address claim and the replacement would be
+				// refused for as long as this slot serves its clients.
+				r.retireLocked(key, slot)
+				summary.Removed++
+				continue
+			}
 		}
 		if h3IdentityHasClients(key) {
 			// A removed proxy keeps serving its live clients until they

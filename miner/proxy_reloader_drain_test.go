@@ -3,6 +3,7 @@ package miner
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -157,5 +158,105 @@ func TestReloadReAddedWhileDrainingKeepsTheSlot(t *testing.T) {
 	}
 	if keys := r.runningKeys(); len(keys) != 1 || keys[0] != key {
 		t.Fatalf("running = %v, want the re-added identity kept", keys)
+	}
+}
+
+// A changed username at a live address is a removal of the old identity plus
+// an addition of the new one. Draining the old identity would keep the
+// address claim and the replacement would be refused, so the old slot must
+// retire at once and the new identity start in the same reload.
+func TestReloadUsernameChangeAtLiveAddressAppliesAtOnce(t *testing.T) {
+	old := reloadTestSettings("198.51.100.93:443", "alice", "pw")
+	next := reloadTestSettings("198.51.100.93:443", "bob", "pw")
+	publishReloadTestClients(t, old.Key(), 1)
+
+	prevInterval := minerDrainPollInterval
+	minerDrainPollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { minerDrainPollInterval = prevInterval })
+
+	var spawned atomic.Int64
+	r := newMinerProxyReloader(func() ([]*connect.ProxySettings, int, error) {
+		return []*connect.ProxySettings{next}, 0, nil
+	}, nil)
+	r.spawnGeneration = func(s *connect.ProxySettings, _ uint64) (context.CancelFunc, <-chan struct{}, error) {
+		if err := r.reserveAddress(s); err != nil {
+			return nil, nil, err
+		}
+		spawned.Add(1)
+		done := make(chan struct{})
+		close(done)
+		return func() {}, done, nil
+	}
+	cancelled := make(chan struct{})
+	var once sync.Once
+	r.seedWorker(old, func() { once.Do(func() { close(cancelled) }) }, nil)
+
+	summary, err := r.reload()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.Removed != 1 || summary.Added != 1 {
+		t.Fatalf("summary = %s, want removed 1 and added 1", summary)
+	}
+	select {
+	case <-cancelled:
+	case <-time.After(time.Second):
+		t.Fatal("the replaced identity with clients was not cancelled at once")
+	}
+	if spawned.Load() != 1 {
+		t.Fatalf("replacement spawned %d times, want 1", spawned.Load())
+	}
+	if keys := r.runningKeys(); len(keys) != 1 || keys[0] != next.Key() {
+		t.Fatalf("running = %v, want the replacement identity", keys)
+	}
+}
+
+// A drain can end long after the reload that started it. When it does, the
+// desired set is reconciled again so an identity desired but not running is
+// started without waiting for an unrelated trigger.
+func TestReloadDrainEndReconcilesDesiredNotRunning(t *testing.T) {
+	old := reloadTestSettings("198.51.100.94:443", "alice", "pw")
+	next := reloadTestSettings("198.51.100.95:443", "bob", "pw")
+	bw := publishReloadTestClients(t, old.Key(), 1)
+
+	prevInterval := minerDrainPollInterval
+	minerDrainPollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { minerDrainPollInterval = prevInterval })
+
+	var desired []*connect.ProxySettings
+	var spawned atomic.Int64
+	r := newMinerProxyReloader(func() ([]*connect.ProxySettings, int, error) {
+		return desired, 0, nil
+	}, nil)
+	r.spawnGeneration = func(s *connect.ProxySettings, _ uint64) (context.CancelFunc, <-chan struct{}, error) {
+		if err := r.reserveAddress(s); err != nil {
+			return nil, nil, err
+		}
+		spawned.Add(1)
+		done := make(chan struct{})
+		close(done)
+		return func() {}, done, nil
+	}
+	r.seedWorker(old, func() {}, nil)
+	if _, err := r.reload(); err != nil {
+		t.Fatal(err)
+	}
+	if keys := r.runningKeys(); len(keys) != 1 || keys[0] != old.Key() {
+		t.Fatalf("running = %v, want the draining identity kept", keys)
+	}
+
+	// The desired set grows with no reload trigger behind it.
+	desired = []*connect.ProxySettings{next}
+	bw.Clients.Store(0)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for spawned.Load() != 1 || len(r.runningKeys()) != 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("drain end did not reconcile the desired set: spawned = %d, running = %v", spawned.Load(), r.runningKeys())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if keys := r.runningKeys(); keys[0] != next.Key() {
+		t.Fatalf("running = %v, want the desired identity", keys)
 	}
 }
