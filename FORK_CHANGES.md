@@ -14,6 +14,21 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 
 ---
 
+## Secure DNS backup servers and the dns-backup switch (2026-12-25)
+
+**Purpose**: Let an operator turn off the backup DoH servers the pinned connect asks when no default server responds.
+
+**Files changed**: `miner/control_socket.go`, `miner/control_state.go`, `miner/run.go`, `miner/dns_settings.go` (new), `miner/dns_settings_control_test.go` (new), `internal/urnettools/control_client.go`, `internal/urnettools/restore_delegate.go`, `internal/urnettools/dns_backup_keys_test.go` (new), `docs/Configuration.md`, `docs/urnet-tools-go.md`, `docs/Log-Message-Reference.md`, `CHANGELOG.md`.
+
+**Behavior**:
+- The pinned connect asks AliDNS, DNSPod, Yandex, DNS4EU and AdGuard when none of the default DoH servers responds. They are on by default.
+- `urnet-tools set dns-backup off|on` applies live through the control socket and persists across restarts.
+- The persisted value is replayed at startup before the first lookup, so an off turns off all five after a restart. `off` is a stored value; `urnet-tools unset dns-backup` restores the on default.
+
+**How to Identify in New Upstream**: search for `dns_backup` in `miner/`.
+
+---
+
 ## Records of removed proxies are released (2026-12-23)
 
 **Purpose**: Stop the growth of per-proxy records in pools that are fed from URL lists.
