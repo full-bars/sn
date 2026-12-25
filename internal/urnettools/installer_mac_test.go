@@ -115,6 +115,7 @@ func TestMacLaunchdFailuresAreNotReportedAsSuccess(t *testing.T) {
 		{name: "stop failure", operation: "stop", guiStatus: 0, serviceStatus: 0, bootoutStatus: 1, wantText: "Next:", wantNoText: "Provider stopped"},
 		{name: "restart bootstrap failure", operation: "restart", guiStatus: 0, serviceStatus: 0, bootstrapStatus: 1, bootoutStatus: 0, wantText: "Next:", wantNoText: "Provider restarted"},
 		{name: "stop without a GUI session", operation: "stop", guiStatus: 1, serviceStatus: 0, wantText: "graphical session", wantNoText: "Provider stopped"},
+		{name: "install bootstrap failure", operation: "install", guiStatus: 0, serviceStatus: 1, bootstrapStatus: 1, wantText: "Next:", wantNoText: "installed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, status := runMacLaunchdHarness(t, tc.operation, tc.guiStatus, tc.serviceStatus, tc.bootstrapStatus, tc.bootoutStatus)
@@ -160,7 +161,7 @@ func runMacLaunchdHarness(t *testing.T, operation string, guiStatus, serviceStat
 		t.Fatal(err)
 	}
 	script := strings.ReplaceAll(string(b), "\r\n", "\n")
-	functions := []string{"pr_err", "pr_info", "load_service", "unload_service", "restart_service", "service_running", "launchd_domain_error", "do_start", "do_stop", "do_restart"}
+	functions := []string{"pr_err", "pr_info", "pr_warn", "load_service", "unload_service", "restart_service", "service_running", "launchd_domain_error", "write_plist", "rollback_provider", "install_cleanup", "link_provider", "do_start", "do_stop", "do_restart", "do_install"}
 	var extracted strings.Builder
 	for _, name := range functions {
 		fn := extractMacShellFunc(t, script, name)
@@ -211,20 +212,46 @@ exit 2
 		t.Fatal(err)
 	}
 
-	prelude := `
+	prelude := fmt.Sprintf(`
 me=urnetwork-installer
 launchd_domain=gui/501
-plist_path=/tmp/com.urnetwork.provider.plist
+plist_path=%q
 label=com.urnetwork.provider
-install_path=/tmp/urnetwork-provider
+install_path=%q
+provider_bin=%q
+state_dir=%q
+log_dir=%q
+github_api=https://api.github.com/repos/full-bars/sn
+github_raw=https://raw.githubusercontent.com/full-bars/sn/refs/heads/main
 FORCE=1
 sleep() { :; }
-`
+xattr() { :; }
+uname() { echo arm64; }
+prepare_release() {
+    tmpdir="$(mktemp -d "$TMPDIR/work.XXXXXX")"
+    mkdir -p "$tmpdir/darwin/arm64"
+    printf 'new binary' > "$tmpdir/darwin/arm64/provider"
+}
+check_provider_digest() { return 0; }
+curl() {
+    _out=""
+    while [ $# -gt 0 ]; do
+        case "$1" in -o) _out="$2"; shift ;; esac
+        shift
+    done
+    if [ -n "$_out" ]; then printf 'tool' > "$_out"; else printf '{"tag_name":"vnew","assets":[]}'; fi
+}
+`, filepath.Join(tempDir, "Library/LaunchAgents/com.urnetwork.provider.plist"),
+		filepath.Join(tempDir, "provider"),
+		filepath.Join(tempDir, "provider/bin/urnetwork"),
+		filepath.Join(tempDir, "state"),
+		filepath.Join(tempDir, "logs"))
 	driver := `
 case "$1" in
     start) do_start ;;
     stop) do_stop ;;
     restart) do_restart ;;
+    install) do_install vnew ;;
 esac
 `
 	statePath := filepath.Join(tempDir, "launchd.state")
@@ -238,6 +265,8 @@ esac
 	cmd := exec.Command("/bin/sh", "-c", prelude+extracted.String()+driver, "mac-launchd", operation)
 	cmd.Env = []string{
 		"PATH=" + binDir + ":/usr/bin:/bin",
+		"HOME=" + tempDir,
+		"TMPDIR=" + tempDir,
 		fmt.Sprintf("GUI_STATUS=%d", guiStatus),
 		fmt.Sprintf("BOOTSTRAP_STATUS=%d", bootstrapStatus),
 		fmt.Sprintf("BOOTOUT_STATUS=%d", bootoutStatus),
