@@ -7,7 +7,6 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 ### Added
 
 - **`/metrics` counts provider sign-in attempts by outcome.** `urnet_auth_outcomes_total` reports successes, rejections, rate limits and other errors since process start.
-
 - **The OpenBSD installer links `provider` into `/usr/local/bin` alongside `urnet-tools`.** `link_tool` creates `/usr/local/bin/provider -> /usr/local/libexec/urnetwork-provider/bin/urnetwork` when the binary exists, leaving any real `provider` file untouched.
 - **The FreeBSD installer links `provider` to `urnetwork` inside `$install_path/bin`.** Created as a relative symlink through `priv` on install and update when `urnetwork` exists, leaving any real `provider` file untouched.
 - **A lighter `urnet-tools diag`, a share copy and 24 hours of vitals.** `diag` is now light by default, `--profile` takes the heap and CPU capture, `--share` writes a redacted archive, and a provider that does not answer still yields logs and host facts. The miner records memory, open files, load and goroutines every 10 seconds, shows them in the bundle and on `/metrics` as `urnet_vitals_*`.
@@ -18,8 +17,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 - **urtop keeps polling and reading keys while the terminal stalls.** A slow or blocked terminal, such as a stalled SSH link, stopped it from doing both.
 - **The old wallet request checks a challenge before the coldkey signs it.** With `--legacy-network-wallet`, `wallet set --coldkey_seed_file` and `wallet challenge` refuse text that is not a current sign-in challenge from the API in use. The signed wallet consent already had its own check.
-- **Updates protect existing backup files and warn when user-service lingering is off.**
-
+- **An update never writes over an existing backup of the program, and warns when lingering is off.** Without lingering a user service stops when the last login session ends.
 - **`diag --share` hides the server's address when the extender was refused.** The platform's refusal quotes the address it tried. It is now replaced like the server's other addresses.
 - **The diag bundle no longer shows DoH URL paths from saved settings.** A path can hold an account id. Only the host of each `dns_servers` entry is shown.
 - **An interrupted install restores the previous provider.** Ctrl-C or a dropped session while the system service restarts now puts the previous binary back and restarts the service.
