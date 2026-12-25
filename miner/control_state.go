@@ -222,6 +222,7 @@ var controlKeys = map[string]bool{
 	"smart_dialer":                true,
 	"h3":                          true,
 	"tls_hello":                   true,
+	"dns_backup":                  true,
 	"p2p_source_binding":          true,
 	"p2p_forged_source_drop":      true,
 	"h3_datagram":                 true,
@@ -1599,8 +1600,9 @@ func persistControlStateEnvelope(envelope controlStateEnvelope) error {
 
 // mergePendingOverridesAtStartup is the startup path's merge. It runs no live
 // effects in general: the replays that follow it (applyStartupMemoryTuning for
-// gomemlimit and gogc, the tls_hello apply, replayH3ModeAtStartup,
-// replaySmartDialerAtStartup and replayP2PSourcePolicyAtStartup) and the later
+// gomemlimit and gogc, the tls_hello apply, replayDnsBackupAtStartup,
+// replayH3ModeAtStartup, replaySmartDialerAtStartup and
+// replayP2PSourcePolicyAtStartup) and the later
 // readers of the state all see the final stored values.
 //
 // The one effect a final value cannot reproduce is the reset an oom_cap off

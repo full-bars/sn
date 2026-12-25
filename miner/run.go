@@ -1358,6 +1358,10 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	mergePendingOverridesAtStartup(controlState)
 	globalControlState = controlState
 	_ = applyControlLiveSideEffect("tls_hello", onOffLabel(resolveTlsHelloChrome(controlState)))
+	// The backup DoH servers are process state in the pinned connect and are
+	// on by default. The persisted value is replayed before any provider
+	// starts a lookup, so an off applies to the first lookup after a restart.
+	replayDnsBackupAtStartup(controlState)
 	// The profile tiers' Go runtime knobs (profiles/memory, PM-04) and the
 	// once-per-start resource check are one ordered step
 	// (applyStartupMemoryTuning). That step replays a persisted
