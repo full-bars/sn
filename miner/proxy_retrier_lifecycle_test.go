@@ -104,6 +104,27 @@ func TestRetryDoesNotSpendAnAttemptOnAHeldProxyLock(t *testing.T) {
 	}
 }
 
+// A held proxy lock is not a failed launch, but its retry wait must still grow
+// and cap: a lock held for up to an hour must not be polled every few seconds
+// forever.
+func TestHeldLockRetryWaitGrowsAndIsCapped(t *testing.T) {
+	retrier := newProxyRetrier(t.Context(), newSlotJoin(), func(context.Context) error { return nil })
+	for _, tc := range []struct {
+		try  int
+		want time.Duration
+	}{
+		{1, time.Second},
+		{2, 2 * time.Second},
+		{4, 8 * time.Second},
+		{7, time.Minute},
+		{100, time.Minute},
+	} {
+		if got := retrier.lockDelay(tc.try); got != tc.want {
+			t.Fatalf("lockDelay(%d) = %s, want %s", tc.try, got, tc.want)
+		}
+	}
+}
+
 // The pool must reconcile on its own cadence: a batch of still-desired proxies
 // left out of the running set by a transient failure has no other event to
 // bring it back, and the operator log tells operators an hourly pass exists.

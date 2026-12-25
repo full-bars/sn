@@ -94,29 +94,65 @@ func (p *proxyRetrier) schedule(key string, attempt int) {
 	// Recompute desired state and eligibility before restarting anything.
 	go func() {
 		defer p.join.done()
-		timer := time.NewTimer(p.wait(attempt))
-		defer timer.Stop()
-		select {
-		case <-p.ctx.Done():
-			return
-		case <-timer.C:
-		}
-		if err := p.reload(p.ctx); err != nil {
+		lockTries := 0
+		for {
+			delay := p.wait(attempt)
+			if 0 < lockTries {
+				delay = p.lockDelay(lockTries)
+			}
+			timer := time.NewTimer(delay)
+			select {
+			case <-p.ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			err := p.reload(p.ctx)
+			if err == nil {
+				return
+			}
 			if p.ctx.Err() != nil {
 				return
 			}
 			if errors.Is(err, errProxyLockHeld) {
 				// Another process holds the proxy lock right now. That is not
 				// a failed launch, and the lock clears on its own, so retrying
-				// must not spend one of the three attempts.
-				tlog("[proxy][retry] reload for %s waited on a held proxy lock; trying again\n", proxyKeyDisplay(key))
-				p.schedule(key, attempt)
-				return
+				// must not spend one of the three attempts. The wait still
+				// grows to a cap so a lock held for up to an hour is not
+				// polled every few seconds with a log line each time.
+				lockTries++
+				delay := p.lockDelay(lockTries)
+				tlog("[proxy][retry] reload for %s waited on a held proxy lock; trying again in %s\n", proxyKeyDisplay(key), delay)
+				continue
 			}
 			tlog("[proxy][retry] reload for %s failed: %v\n", proxyKeyDisplay(key), err)
 			// A failed reload applied nothing, so nothing else will bring the
 			// slot back: try again until the attempts run out.
 			p.retry(key)
+			return
 		}
 	}()
+}
+
+// proxyRetryLockMaxDelay caps the wait before retrying a reload that lost the
+// proxy lock to another process.
+const proxyRetryLockMaxDelay = time.Minute
+
+// lockDelay is the wait before try number try of a held-lock retry: the base
+// retry spacing doubled per try, capped at proxyRetryLockMaxDelay.
+func (p *proxyRetrier) lockDelay(try int) time.Duration {
+	delay := p.wait(1)
+	if delay <= 0 {
+		return 0
+	}
+	for i := 1; i < try; i++ {
+		if proxyRetryLockMaxDelay/2 <= delay {
+			return proxyRetryLockMaxDelay
+		}
+		delay *= 2
+	}
+	if proxyRetryLockMaxDelay < delay {
+		return proxyRetryLockMaxDelay
+	}
+	return delay
 }
