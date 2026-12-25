@@ -2032,7 +2032,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			returnErr = errors.Join(returnErr, callbacks.failure())
 		}()
 
-		certPem, keyPem, _ := readProviderTlsCertAndKey()
+		certPem, keyPem := loadProviderTlsCertAndKey()
 		extenderKeySeed, _ := readProviderExtenderKeySeed(slotIdentities, proxySettings)
 		settings := ProviderDeviceSettings(self.closeReportDomainHash)
 		// Contract lifecycle lines name the path they ran on, so a contract
@@ -3166,6 +3166,40 @@ func writeProviderExtenderKeySeed(identities providerSlotIdentities, proxySettin
 	return writeLegacyImportStateFile(filepath.Dir(p), filepath.Base(p), extenderKeySeed)
 }
 
+var errProviderTlsBundleInvalid = errors.New("invalid TLS certificate bundle")
+
+// loadProviderTlsCertAndKey loads the stored TLS bundle for a slot. If the
+// bundle on disk is partial or corrupt, it moves the file aside with a
+// timestamp so the slot keeps serving and regenerates a fresh bundle.
+func loadProviderTlsCertAndKey() (certPem []byte, keyPem []byte) {
+	certPem, keyPem, err := readProviderTlsCertAndKey()
+	if err == nil {
+		return certPem, keyPem
+	}
+	if errors.Is(err, errProviderTlsBundleInvalid) {
+		if backupPath, moveErr := moveAsideInvalidProviderTlsBundle(); moveErr == nil && backupPath != "" {
+			tlog("⚠️ [provider] %v; moved aside to %s and will regenerate.\n", err, backupPath)
+		} else if moveErr != nil && !errors.Is(moveErr, os.ErrNotExist) {
+			tlog("⚠️ [provider] %v; could not move aside (%v); will regenerate.\n", err, moveErr)
+		}
+		return nil, nil
+	}
+	tlog("⚠️ [provider] stored TLS certificate unreadable (%v); continuing and will regenerate.\n", err)
+	return nil, nil
+}
+
+func moveAsideInvalidProviderTlsBundle() (string, error) {
+	p, err := providerStatePath(".provider.cert")
+	if err != nil {
+		return "", err
+	}
+	dst := fmt.Sprintf("%s.bad.%s", p, time.Now().UTC().Format("20060102T150405.000000000Z"))
+	if err := os.Rename(p, dst); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
 // readProviderTlsCertAndKey loads the sequence-level TLS server cert
 // chain and matching private key from `~/.urnetwork/.provider.cert`
 // (PEM, leaf first, possibly chained) and the private key from the
@@ -3205,6 +3239,9 @@ func readProviderTlsCertAndKey() (certPem []byte, keyPem []byte, returnErr error
 		}
 		rest = next
 	}
+	if len(certPem) == 0 || len(keyPem) == 0 {
+		return nil, nil, fmt.Errorf("%s does not hold both a certificate and a private key: %w", p, errProviderTlsBundleInvalid)
+	}
 	return certPem, keyPem, nil
 }
 
@@ -3223,7 +3260,10 @@ func writeProviderTlsCertAndKey(certPem, keyPem []byte) error {
 	out := make([]byte, 0, len(certPem)+len(keyPem))
 	out = append(out, certPem...)
 	out = append(out, keyPem...)
-	return os.WriteFile(p, out, 0600)
+	if existing, err := os.ReadFile(p); err == nil && bytes.Equal(existing, out) {
+		return nil
+	}
+	return atomicWriteFile(p, out, 0600)
 }
 
 type Status struct {
