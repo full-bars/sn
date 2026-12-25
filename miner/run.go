@@ -1967,8 +1967,9 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		// was, it is no longer why this proxy is down.
 		if proxySettings != nil {
 			recordProxyLaunchSuccess(proxySettings.Key(), time.Now())
-			// A signed-in slot ends the outage: a later failure gets its own
-			// retry allowance instead of inheriting a spent one.
+			// A signed-in slot that then serves for the minimum period ends
+			// the outage: a later failure gets its own retry allowance instead
+			// of inheriting a spent one.
 			retrier.reset(proxySettings.Key())
 		}
 		// A successful login ends the streak. This is the running-provider

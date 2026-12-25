@@ -22,15 +22,17 @@ func waitForCount(t *testing.T, got *atomic.Int64, want int64, what string) {
 
 // A slot that fails three launches stops being retried, and that single
 // allowance must not last the life of the process: once the slot signs in
-// again, a later outage gets its own retries. A static proxy file produces no
-// other event to bring the slot back.
+// again and serves for the minimum period, a later outage gets its own
+// retries. A static proxy file produces no other event to bring the slot back.
 func TestRetryAllowanceResetsAfterASuccessfulSignIn(t *testing.T) {
 	key := "198.51.100.60:443"
 	var reloads atomic.Int64
+	now := time.Now()
 	retrier := newProxyRetrier(t.Context(), newSlotJoin(), func(context.Context) error {
 		reloads.Add(1)
 		return errors.New("slot failed to start")
 	})
+	retrier.now = func() time.Time { return now }
 	retrier.wait = func(int) time.Duration { return 0 }
 
 	retrier.retry(key)
@@ -42,12 +44,40 @@ func TestRetryAllowanceResetsAfterASuccessfulSignIn(t *testing.T) {
 		t.Fatalf("reloads = %d after the allowance was spent, want %d", got, proxyRetryMaxAttempts)
 	}
 
+	// The sign-in is recorded at reset; the worker then serves past the
+	// minimum and fails, which is what restores the allowance.
 	retrier.reset(key)
+	now = now.Add(proxyRetryMinServeTime + time.Second)
 	retrier.retry(key)
 	waitForCount(t, &reloads, 2*proxyRetryMaxAttempts, "reloads after reset")
 	time.Sleep(50 * time.Millisecond)
 	if got := reloads.Load(); got != 2*proxyRetryMaxAttempts {
 		t.Fatalf("reloads after reset = %d, want %d (one fresh allowance)", got, 2*proxyRetryMaxAttempts)
+	}
+}
+
+// A slot that signs in and then fails before serving for the minimum period is
+// still the same failing launch: the sign-in must not restore the allowance
+// and loop the whole pool reload forever.
+func TestRetryStaysBoundedWhenFailureFollowsSignIn(t *testing.T) {
+	key := "198.51.100.62:443"
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	join := newSlotJoin()
+	join.add()
+	var reloads atomic.Int64
+	var p *proxyRetrier
+	p = newProxyRetrier(ctx, join, func(context.Context) error {
+		reloads.Add(1)
+		p.reset(key) // run.go: the slot signed in
+		p.retry(key) // run.go: the same worker then returned an error
+		return nil
+	})
+	p.wait = func(int) time.Duration { return time.Millisecond }
+	p.retry(key)
+	time.Sleep(200 * time.Millisecond)
+	if n := reloads.Load(); n > proxyRetryMaxAttempts {
+		t.Fatalf("reloads = %d, want at most %d", n, proxyRetryMaxAttempts)
 	}
 }
 
