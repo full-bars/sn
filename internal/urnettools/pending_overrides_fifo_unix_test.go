@@ -16,7 +16,7 @@ func TestReadProviderStateRefusesANonRegularFile(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, providerStateFile), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readProviderStateFile(p); err == nil {
+	if _, err := readProviderFile(p, providerStateFile, maxProviderStateReadBytes); err == nil {
 		t.Fatal("a directory was read as a file")
 	}
 	if err := os.Remove(filepath.Join(dir, providerStateFile)); err != nil {
@@ -26,7 +26,7 @@ func TestReadProviderStateRefusesANonRegularFile(t *testing.T) {
 		t.Skipf("no fifo here: %v", err)
 	}
 	done := make(chan error, 1)
-	go func() { _, err := readProviderStateFile(p); done <- err }()
+	go func() { _, err := readProviderFile(p, providerStateFile, maxProviderStateReadBytes); done <- err }()
 	select {
 	case err := <-done:
 		if err == nil {
