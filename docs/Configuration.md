@@ -168,10 +168,15 @@ single source of truth.
 
 > [!TIP]
 > `urnet-tools status` reports whether the socket is actually bound. A running
-> PID with no reachable socket is a provider that is still binding, a provider
-> that binds again within about 30 seconds, or a second provider of the same
-> user. The provider log names the cause. See the
-> [log message reference](https://github.com/full-bars/sn/blob/main/docs/Log-Message-Reference.md).
+> PID with no reachable socket can mean that the provider is still starting,
+> that another process holds the socket, that the socket stopped answering, or
+> that the bind failed during a takeover. While another process holds the
+> socket, the provider tries again every second. It checks a bound socket every
+> 30 seconds and binds it again if it does not answer. A first bind that fails
+> for any other reason is not retried: at a normal start the miner stops with
+> the error, and after a takeover it keeps running without the socket. The
+> provider log names the cause. See the [log message
+> reference](https://github.com/full-bars/sn/blob/main/docs/Log-Message-Reference.md).
 
 ### Memory and listen address keys
 
