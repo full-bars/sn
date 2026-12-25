@@ -211,10 +211,12 @@ func authenticateProviderFresh(ctx context.Context, api *sdk.Api, networkPath, c
 // of being replayed into a second client.
 func authenticateProviderWith(ctx context.Context, api *sdk.Api, networkPath, clientPath string, keyOwner *clientauth.ProviderClientKeyOwner, slot string, allowCreate bool, retrySettings *providerRegistrationRetrySettings, retained *clientauth.RetainedClientIdentity, freshIdentity bool, output *providerDiagnostics, index uint64, observe clientauth.IdentityObserver) (string, connect.Id, error) {
 	hooks, _ := ctx.Value(providerRegistrationHooksKey{}).(providerRegistrationHooks)
-	if retrySettings == nil {
-		retrySettings = defaultProviderRegistrationRetrySettings()
+	authenticated := func(token string, id connect.Id) error {
+		if hooks.afterAuthenticated == nil {
+			return nil
+		}
+		return hooks.afterAuthenticated(token, id, keyOwner.Seed())
 	}
-	failures := 0
 	register := func(registerCtx context.Context) (string, connect.Id, error) {
 		if freshIdentity {
 			// A fresh start mints by contract and keeps no retained identity to
@@ -224,6 +226,20 @@ func authenticateProviderWith(ctx context.Context, api *sdk.Api, networkPath, cl
 		}
 		return keyOwner.LoadOrRegisterClientJwtObserved(registerCtx, api, networkPath, clientPath, slot, allowCreate, retained, observe)
 	}
+	return retryProviderRegistration(ctx, retrySettings, authenticated, output, index, register)
+}
+
+// retryProviderRegistration runs register until it succeeds, is refused, or ctx
+// ends. An availability failure is retried without a limit, so the sign-in slot
+// ctx carries (withProxyAdmissionHold) is held for the attempts only and given
+// back for the waits between them: a proxy that stays dead must not keep one.
+func retryProviderRegistration(ctx context.Context, retrySettings *providerRegistrationRetrySettings, authenticated func(string, connect.Id) error, output *providerDiagnostics, index uint64, register func(context.Context) (string, connect.Id, error)) (string, connect.Id, error) {
+	hooks, _ := ctx.Value(providerRegistrationHooksKey{}).(providerRegistrationHooks)
+	hold := proxyAdmissionHoldFrom(ctx)
+	if retrySettings == nil {
+		retrySettings = defaultProviderRegistrationRetrySettings()
+	}
+	failures := 0
 	for {
 		attempt, cancel := context.WithTimeout(ctx, 300*time.Second)
 		token, id, err := register(attempt)
@@ -241,8 +257,8 @@ func authenticateProviderWith(ctx context.Context, api *sdk.Api, networkPath, cl
 			err = errors.Join(err, hooks.additionalAttemptError(err))
 		}
 		if err == nil {
-			if hooks.afterAuthenticated != nil {
-				if err := hooks.afterAuthenticated(token, id, keyOwner.Seed()); err != nil {
+			if authenticated != nil {
+				if err := authenticated(token, id); err != nil {
 					return "", connect.Id{}, err
 				}
 			}
@@ -257,10 +273,14 @@ func authenticateProviderWith(ctx context.Context, api *sdk.Api, networkPath, cl
 		failures += 1
 		wait := providerRegistrationRetryWait(retrySettings, failures, rand.Int64N, retryAfter)
 		output.observe(providerAuthenticationWait, index, true, err, wait, nil)
+		hold.release()
 		select {
 		case <-ctx.Done():
 			return "", connect.Id{}, errors.Join(err, ctx.Err())
 		case <-time.After(wait):
+		}
+		if admitErr := hold.reacquire(ctx, failures); admitErr != nil {
+			return "", connect.Id{}, errors.Join(err, admitErr)
 		}
 	}
 }

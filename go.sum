@@ -128,12 +128,12 @@ github.com/fsnotify/fsnotify v1.4.7/go.mod h1:jwhsz4b93w/PPRr/qN1Yymfu8t87LnFCMo
 github.com/fsnotify/fsnotify v1.4.9/go.mod h1:znqG4EE+3YCdAaPaxE2ZRY/06pZUdp0tY4IgpuI1SZQ=
 github.com/fsnotify/fsnotify v1.10.1 h1:b0/UzAf9yR5rhf3RPm9gf3ehBPpf0oZKIjtpKrx59Ho=
 github.com/fsnotify/fsnotify v1.10.1/go.mod h1:TLheqan6HD6GBK6PrDWyDPBaEV8LspOxvPSjC+bVfgo=
-github.com/full-bars/connect v0.0.0-20261224162716-7c30bef666b9 h1:2nE8WKKVLKxsq0im0mccLA9efseQn5Po7tP8D20kjd8=
-github.com/full-bars/connect v0.0.0-20261224162716-7c30bef666b9/go.mod h1:JCxS9IGHpC2ebz0V7cGK3fC6dHFysNDUcoqcv0Jcuv0=
-github.com/full-bars/connect/sctp v0.0.0-20261224162716-7c30bef666b9 h1:i9nkBpU9SOjbxN5/uYEulMC1IPoLHFq4cvQKSb+x6f0=
-github.com/full-bars/connect/sctp v0.0.0-20261224162716-7c30bef666b9/go.mod h1:MSzBgr5S6RCjNunlEx/aTnQmA4V6aMwXXYuXqYBtRgc=
-github.com/full-bars/sdk v0.0.0-20261224162847-5987469e2fc1 h1:dle0cLtdgOOZtJhDOM1ujVDa2oSAgoOrOUdn64BYS8I=
-github.com/full-bars/sdk v0.0.0-20261224162847-5987469e2fc1/go.mod h1:o6jp8T5NjVzL9F/3xFLmiRK90P2j0OCE0hpuoja94HU=
+github.com/full-bars/connect v0.0.0-20261225152933-368f19fb3a96 h1:qyrvSLti/knbgrHvh/A27ER6mwiaWfEs6MOI9DvL22g=
+github.com/full-bars/connect v0.0.0-20261225152933-368f19fb3a96/go.mod h1:Y1ucyrBUvGaIN5dlsgsCe7RgNP8Rxq+4q2qoQ5XcvGc=
+github.com/full-bars/connect/sctp v0.0.0-20261225152933-368f19fb3a96 h1:2Qe1SQcjHE9mEIrSeGljascO+qmncXSl0f4YAWo7lII=
+github.com/full-bars/connect/sctp v0.0.0-20261225152933-368f19fb3a96/go.mod h1:MSzBgr5S6RCjNunlEx/aTnQmA4V6aMwXXYuXqYBtRgc=
+github.com/full-bars/sdk v0.0.0-20261225153827-4a3f474e040e h1:GX21SclDxOxVc/Jm7iQLQ2QMdRyVHj0SaQuO9EBVx9s=
+github.com/full-bars/sdk v0.0.0-20261225153827-4a3f474e040e/go.mod h1:Ljem662t9EGS1KppKl3lMQOH3yzLz7UKpf3AgU8JZd4=
 github.com/full-bars/server v0.0.0-20261222040247-df3784a56578 h1:vjNHT9M6W+2CeS1NjJ/QtS/EB85yy8Mi2w/EzeVUv/M=
 github.com/full-bars/server v0.0.0-20261222040247-df3784a56578/go.mod h1:OrlSfsIrFW7Lf4yZoyNKhiGvrQVuAYnX4rAugXSi80U=
 github.com/gagliardetto/binary v0.8.0 h1:U9ahc45v9HW0d15LoN++vIXSJyqR/pWw8DDlhd7zvxg=
@@ -629,6 +629,8 @@ golang.org/x/crypto v0.0.0-20210921155107-089bfa567519/go.mod h1:GvvjBRRGRdwPK5y
 golang.org/x/crypto v0.0.0-20220214200702-86341886e292/go.mod h1:IxCIyHEi3zRg3s0A5j5BB6A9Jmi73HwBIUl50j+osU4=
 golang.org/x/crypto v0.60.0 h1:ZZMKc4TJTB73XU6H3cfAlI5bOWTnn47DUwAop52Vv/I=
 golang.org/x/crypto v0.60.0/go.mod h1:NhOHI5RBk/SM9yMD4GtHS6kNo+dnvAWYDXffMinM6+U=
+golang.org/x/crypto/x509roots/fallback v0.0.0-20261123192653-4dc4fb521066 h1:IkSTNrk5HNulTzFHeCzJ5t3UnzLJkSIPaU7nmNI37Uk=
+golang.org/x/crypto/x509roots/fallback v0.0.0-20261123192653-4dc4fb521066/go.mod h1:HPze8vhfG6fO06AM+VSvxRm4E3+5Yk375mgrJ5M2z1E=
 golang.org/x/exp v0.0.0-20261201173642-769317750722 h1:VosQxzHsylmMUdAOvSmy86vLnKp0f828pM1YXo1mpy4=
 golang.org/x/exp v0.0.0-20261201173642-769317750722/go.mod h1:VuBSChp6hKKsNlZeim+zdYf6WqX/LiHrHn6IRHeBvM4=
 golang.org/x/image v0.48.0 h1:1AvuPcuoOTJpA7s4VZ5umrb90T3So0rkB/bSGmxkxik=

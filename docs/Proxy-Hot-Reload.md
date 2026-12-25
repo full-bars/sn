@@ -94,8 +94,13 @@ named volume mount point.
 3. **Added proxies**: new goroutines are launched with the same jittered
    startup stagger as initial proxies, to avoid a thundering herd on the
    platform.
-4. **Removed proxies**: their context is cancelled, connections drain and
-   close cleanly.
+4. **Removed proxies**: an idle proxy's context is cancelled at once. A removed
+   proxy with live clients logs `[proxy] draining <addr> (N active clients)`,
+   keeps serving those clients, and is cancelled when the last client leaves
+   (`[proxy] drain complete: <addr>`). There is no drain deadline. A removed
+   proxy whose address has a different desired identity (for example a changed
+   username) is cancelled at once so the replacement can start in the same
+   reload.
 5. **Unchanged proxies**: untouched, no interruption to live sessions.
 6. The updated proxy set is written to `proxy.state`.
 
@@ -117,9 +122,9 @@ proxy is treated as unchanged. Only additions and removals are applied.
 
 | Situation | Behavior |
 |---|---|
-| Proxy file missing or unreadable at reload time | Reload aborts with `[proxy] reload failed: reload aborted, running set left as-is: ... (will retry)`; running proxies are unaffected |
+| Proxy file missing or unreadable at reload time | Reload aborts with `[proxy] reload failed: reload aborted, running set left as-is: ... (retrying in 2s)`; running proxies are unaffected. Retries back off from 2 seconds to at most 5 minutes and reset on a new trigger |
 | Reload already in progress | Second reload is skipped; logged as `reload already in progress` |
-| No usable proxies found in a file source | The file is empty or has no valid `ip:port:user:pass` entry (a truncated download, an editor mid-write, a fully malformed list). The ingest fails with `proxy file <path> contained no valid proxies` and the reload aborts as a safety guard. Removing every proxy is treated as an accidental wipe, not an intent to stop all proxies |
+| No usable proxies found in a file source | The file is empty or has no valid `ip:port:user:pass` entry (a truncated download, an editor mid-write, a fully malformed list). The ingest fails with `proxy file <path> contained no valid proxies` and the reload aborts as a safety guard. Removing every proxy is treated as an accidental wipe, not an intent to stop all proxies. The failed reload keeps its trigger pending and retries with the backoff (2 seconds up to 5 minutes), so a briefly empty file recovers on the next retry |
 | Some lines in the file are malformed | The valid entries load, the bad lines are skipped, and the log and the reload summary report how many. Credentials are not printed: the line is shown as the address plus `(user=present, password=absent)` and so on |
 | URL cache `proxy_url.json` unreadable at reload time | Reload aborts with the running set untouched. A read failure is not treated as an empty cache, so URL-sourced proxies are not dropped. At startup the provider still launches without the URL-sourced proxies and logs a warning |
 | Provider restarted | Reads the proxy source fresh on startup; `proxy.state` is used as a secondary consistency check |

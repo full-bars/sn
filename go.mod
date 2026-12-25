@@ -200,6 +200,7 @@ require (
 	go.uber.org/multierr v1.11.0 // indirect
 	go.uber.org/zap v1.28.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
+	golang.org/x/crypto/x509roots/fallback v0.0.0-20261123192653-4dc4fb521066 // indirect
 	golang.org/x/exp v0.0.0-20261201173642-769317750722 // indirect
 	golang.org/x/image v0.48.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
@@ -231,7 +232,7 @@ replace github.com/urnetwork/proxy => github.com/urnetwork/proxy v0.0.0-20261213
 
 replace github.com/urnetwork/userwireguard => github.com/urnetwork/userwireguard v0.0.3-0.20261114081016-342f0aa66546
 
-replace github.com/urnetwork/sdk => github.com/full-bars/sdk v0.0.0-20261224162847-5987469e2fc1
+replace github.com/urnetwork/sdk => github.com/full-bars/sdk v0.0.0-20261225153827-4a3f474e040e
 
 replace github.com/urnetwork/glog => github.com/urnetwork/glog v1.2.10-0.20260921102920-80a11b434ae9
 
@@ -249,11 +250,11 @@ replace github.com/centrifuge/go-substrate-rpc-client/v4 => ./third_party/go-sub
 // behind an arm64-capable go-winio adapter until the upstream import is fixed.
 replace gopkg.in/natefinch/npipe.v2 => ./third_party/npipe
 
-replace github.com/urnetwork/connect => github.com/full-bars/connect v0.0.0-20261224162716-7c30bef666b9
+replace github.com/urnetwork/connect => github.com/full-bars/connect v0.0.0-20261225152933-368f19fb3a96
 
 // Replaces in a dependency are ignored, so pin the SCTP fork that connect builds
 // and tests with, at the same commit as the connect pin.
-replace github.com/pion/sctp => github.com/full-bars/connect/sctp v0.0.0-20261224162716-7c30bef666b9
+replace github.com/pion/sctp => github.com/full-bars/connect/sctp v0.0.0-20261225152933-368f19fb3a96
 
 replace github.com/urnetwork/quic-go => github.com/urnetwork/quic-go v0.0.0-20261123174147-dea870c3e5e6
 

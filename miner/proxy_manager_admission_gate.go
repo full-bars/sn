@@ -87,7 +87,8 @@ var globalProxyAdmissionGate = newProxyAdmissionGate(globalAuthRateLimiter)
 // (see proxyFailureHistory) — lower means higher priority in the lottery.
 //
 // On success, Admit also returns a release func that the caller MUST call
-// (typically via defer) once its auth attempt finishes, success or failure.
+// exactly once when its auth attempt finishes, success or failure. A sign-in
+// that waits between attempts uses proxyAdmissionHold instead.
 // This is what enforces proxyAdmissionMaxConcurrency: the in-flight slot
 // reserved by dispatchLoop for this waiter isn't freed until release() runs.
 //
@@ -121,6 +122,67 @@ func (g *proxyAdmissionGate) Admit(ctx context.Context, failureCount int) (relea
 		}
 		return nil, ctx.Err()
 	}
+}
+
+// proxyAdmissionHold is one sign-in's claim on an in-flight slot. The sign-in
+// gives the slot back while it only waits for its next attempt and takes one
+// again for the attempt itself. release may run any number of times, so a
+// deferred release covers every exit, a panic included. A nil hold is a caller
+// outside the gate; its methods do nothing.
+type proxyAdmissionHold struct {
+	gate *proxyAdmissionGate
+	// failureCount is the identity's lifetime count when it was first admitted.
+	failureCount int
+	free         atomic.Pointer[func()]
+}
+
+// admitProviderSignIn waits for a slot and returns the hold on it.
+func admitProviderSignIn(ctx context.Context, gate *proxyAdmissionGate, failureCount int) (*proxyAdmissionHold, error) {
+	hold := &proxyAdmissionHold{gate: gate, failureCount: failureCount}
+	if err := hold.reacquire(ctx, 0); err != nil {
+		return nil, err
+	}
+	return hold, nil
+}
+
+func (h *proxyAdmissionHold) held() bool {
+	return h != nil && h.free.Load() != nil
+}
+
+func (h *proxyAdmissionHold) release() {
+	if h == nil {
+		return
+	}
+	if free := h.free.Swap(nil); free != nil {
+		(*free)()
+	}
+}
+
+// reacquire waits for a slot again. failures is how often this sign-in has
+// failed so far, added to the lifetime count, so untried identities go ahead
+// of one that keeps failing.
+func (h *proxyAdmissionHold) reacquire(ctx context.Context, failures int) error {
+	if h == nil || h.held() {
+		return nil
+	}
+	free, err := h.gate.Admit(ctx, h.failureCount+failures)
+	if err != nil {
+		return err
+	}
+	h.free.Store(&free)
+	return nil
+}
+
+type proxyAdmissionHoldKey struct{}
+
+// withProxyAdmissionHold hands hold to the retry loops under ctx.
+func withProxyAdmissionHold(ctx context.Context, hold *proxyAdmissionHold) context.Context {
+	return context.WithValue(ctx, proxyAdmissionHoldKey{}, hold)
+}
+
+func proxyAdmissionHoldFrom(ctx context.Context) *proxyAdmissionHold {
+	hold, _ := ctx.Value(proxyAdmissionHoldKey{}).(*proxyAdmissionHold)
+	return hold
 }
 
 // QuietFor reports whether background probing may touch the network right now,
