@@ -224,6 +224,7 @@ var controlKeys = map[string]bool{
 	"tls_hello":                   true,
 	"p2p_source_binding":          true,
 	"p2p_forged_source_drop":      true,
+	"dns_backup":                  true,
 	"h3_datagram":                 true,
 	"h3_datagram_send":            true,
 	"ip_version":                  true,

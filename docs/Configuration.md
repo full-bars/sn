@@ -269,6 +269,22 @@ Clearing them restores the same always-on default.
 Which identities carry the datagram-capable H3 connections follows the `h3`
 set above.
 
+### Backup DoH servers
+
+`urnet-tools set dns-backup on|off` controls the backup DoH servers. The default
+is `on`, and a change applies live with no restart. The backups are AliDNS
+(`223.5.5.5`, `2400:3200::1`), DNSPod (`1.12.12.12`), Yandex (`77.88.8.8`,
+`2a02:6b8::feed:0ff`), DNS4EU (`86.54.11.100`, `2a13:1001::86:54:11:100`) and
+AdGuard (`94.140.14.140`, `2a10:50c0::1:ff`), all unfiltered. DNSPod has no IPv6
+address. They are asked only when none of the default DoH servers sends a
+response. A response with an error code counts as working.
+
+AliDNS, DNSPod and Yandex are asked only for names the miner itself needs. Names
+that the extender looks up for others (its DNS forwarder and the site a
+camouflage splice opens) use only DNS4EU and AdGuard as backups. Each server
+asked learns the names, so turn this off if these operators must not see them.
+`off` turns off all five for every lookup.
+
 ### Peer-to-peer source checks
 
 Two rules guard frames that arrive on a direct peer-to-peer lane, which is a

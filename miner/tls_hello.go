@@ -38,21 +38,25 @@ func initTlsHelloForCommand() {
 	}
 	if ops, err := loadPendingControlOps(); err == nil {
 		for _, op := range ops {
-			if op.Key != "tls_hello" {
+			if op.Key != "tls_hello" && op.Key != "dns_backup" {
+				continue
+			}
+			// The startup merge refuses these ops and keeps the stored
+			// value, so a command has to skip them too.
+			if validateQueuedControlOp(op) != nil {
 				continue
 			}
 			switch op.Op {
 			case "set":
-				if len(op.Value) <= maxControlSetValue {
-					// setWithValue validates and canonicalizes this key.
-					_ = state.setWithValue(op.Key, op.Value, SourcePending)
-				}
+				_ = state.setWithValue(op.Key, op.Value, SourcePending)
 			case "clear":
 				_ = state.clear(op.Key)
 			}
 		}
 	}
 	connect.SetTlsClientHelloChrome(resolveTlsHelloChrome(state))
+	// these commands resolve names too, so the DNS switch holds for them
+	connect.SetDohBackupEnabled(resolveDnsBackup(state))
 }
 
 type nodeTlsHello struct {
