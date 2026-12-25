@@ -424,7 +424,7 @@ link_tool() {
             continue
         fi
         priv ln -sfn "$_src" "$_link" || {
-            pr_err "Could not link %s; provider binary was not replaced" "$_link"
+            pr_err "Could not link %s; provider binary was not replaced; run: ln -sf %s %s" "$_link" "$_src" "$_link"
             return 1
         }
     done
