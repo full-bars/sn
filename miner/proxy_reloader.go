@@ -1001,3 +1001,34 @@ func (r *minerProxyReloader) watch(ctx context.Context, path string, interval ti
 // operator-facing promise is a couple of seconds, and the trigger write already
 // debounces at 30s, so this loop is cheap.
 const minerProxyReloadWatchInterval = 2 * time.Second
+
+// reconciliationReloadInterval is how often the reconciler forces a reload
+// cycle whether or not anything is known to have changed. It is a safety net,
+// not the primary reload path: a transient failure can leave still-desired
+// proxies out of the running set with no later event scheduled to bring them
+// back, and a node with a static proxy file has almost no other events. The
+// pass is cheap when nothing is wrong: a reload that already matches the
+// desired set adds and removes nothing.
+var reconciliationReloadInterval = time.Hour
+
+// runReloadReconciler writes a reload trigger on a fixed cadence until ctx
+// ends, so the watcher applies the desired set at least once per interval.
+func runReloadReconciler(ctx context.Context) {
+	path, err := proxyReloadPath()
+	if err != nil {
+		tlog("[proxy] warning: could not determine reload path for reconciler: %v\n", err)
+		return
+	}
+	ticker := time.NewTicker(reconciliationReloadInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := writeReloadTrigger(path); err != nil {
+				tlog("[proxy] warn: reconciliation reload trigger write failed: %v\n", err)
+			}
+		}
+	}
+}

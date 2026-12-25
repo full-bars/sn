@@ -1675,6 +1675,20 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// Slots that completed authentication at least once during this run, kept
 	// apart from the tracker because a slot that later fails leaves "running".
 	var authenticatedSlots atomic.Int64
+	// join is what the run waits on before it ends: the launched slots, the
+	// slots a reload starts later and the retries scheduled for failed ones.
+	join := newSlotJoin()
+	// reloader is built below, once the launch set is known; the retrier only
+	// resolves it when a retry actually runs.
+	var reloader *minerProxyReloader
+	retrier := newProxyRetrier(ctx, join, func(retryCtx context.Context) error {
+		if reloader == nil {
+			return nil
+		}
+		_, err := reloader.reloadContext(retryCtx)
+		return err
+	})
+	retryFailedProxy := retrier.retry
 	provideWithProxy := func(slotCtx context.Context, index uint64, proxySettings *connect.ProxySettings) (returnErr error) {
 		// Registered before every cleanup defer below, so it runs after them,
 		// the lifetime fold included: the in-place handoff waits on this count
@@ -1953,6 +1967,9 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		// was, it is no longer why this proxy is down.
 		if proxySettings != nil {
 			recordProxyLaunchSuccess(proxySettings.Key(), time.Now())
+			// A signed-in slot ends the outage: a later failure gets its own
+			// retry allowance instead of inheriting a spent one.
+			retrier.reset(proxySettings.Key())
 		}
 		// A successful login ends the streak. This is the running-provider
 		// path too: a reload that authenticates must clear it, never add to it.
@@ -2277,18 +2294,6 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// because it must adopt the slots the loop starts (seed), and only for an
 	// unprofiled run: a profile run validates and registers a fixed slot set at
 	// start, and a slot appearing at runtime would bypass that gate.
-	var reloader *minerProxyReloader
-	// join is what the run waits on before it ends: the launched slots, the
-	// slots a reload starts later and the retries scheduled for failed ones.
-	join := newSlotJoin()
-	retrier := newProxyRetrier(ctx, join, func(retryCtx context.Context) error {
-		if reloader == nil {
-			return nil
-		}
-		_, err := reloader.reloadContext(retryCtx)
-		return err
-	})
-	retryFailedProxy := retrier.retry
 	if workProfile == nil && contractProfile == nil {
 		// Reloaded slots continue past the configured index range, so a slot
 		// added at runtime never collides with a configured slot's label.
@@ -2578,6 +2583,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// nobody has ended.
 	if reloader != nil {
 		reloadWatchDone := make(chan struct{})
+		reloadReconcileDone := make(chan struct{})
 		// The pool controller's pressure cut cancels through this same
 		// reloader (proxy_manager_pressure.go): the controller is started by
 		// the proxy manager, which runs before this reloader exists, so it
@@ -2597,8 +2603,16 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 				defer close(reloadWatchDone)
 				superviseLoop(ctx, newLoopRef("reloader_watch"), func() { reloader.watch(ctx, reloadPath, 0) }, nil)
 			}()
+			// The reconciler writes a trigger on its own cadence so a slot
+			// left out of the pool by a failure is brought back without
+			// waiting for an unrelated change.
+			go func() {
+				defer close(reloadReconcileDone)
+				superviseLoop(ctx, newLoopRef("reloader_reconcile"), func() { runReloadReconciler(ctx) }, nil)
+			}()
 		} else {
 			close(reloadWatchDone)
+			close(reloadReconcileDone)
 		}
 		// The quality reaper can only cancel what the reloader owns, so it is
 		// installed only when the reloader is (same condition: an unprofiled
@@ -2616,6 +2630,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		defer func() {
 			rawCancel()
 			<-reloadWatchDone
+			<-reloadReconcileDone
 		}()
 	}
 	if err := join.waitBounded(ctx, func() {
