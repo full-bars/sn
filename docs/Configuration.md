@@ -222,6 +222,21 @@ it starts. The `tls hello` row in `urnet-tools status` and the
 `urnet_tls_hello_info` gauge show the running selection and Chrome profile
 version.
 
+### Secure DNS backup servers
+
+When none of the default DoH servers sends a response, the miner asks the
+backup DoH servers: AliDNS, DNSPod, Yandex, DNS4EU and AdGuard. They are on
+by default. All of them except DNSPod are also asked over IPv6. A backup is not asked while a default server
+works, even one that answers with an error. Each server asked learns the
+names.
+
+Run `urnet-tools set dns-backup off` to turn the backup servers off. The
+change applies live and is saved, so it holds across restarts: the provider
+turns the backups off before its first lookup after a restart. Run
+`urnet-tools set dns-backup on` to turn them back on. `off` is a stored
+value, not a clear, so `urnet-tools unset dns-backup` clears the key and
+returns to the default.
+
 ### Transport datagrams
 
 sn runs the platform transport over H3 (QUIC). QUIC DATAGRAM (RFC 9221) lets the
