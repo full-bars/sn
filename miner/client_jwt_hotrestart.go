@@ -591,6 +591,7 @@ func renewStoredClientJWT(
 		return "", connect.Id{}, false, nil
 	}
 
+	hold := proxyAdmissionHoldFrom(ctx)
 	var lastErr error
 	for attempt := 1; attempt <= clientJWTRenewAttempts; attempt++ {
 		renewCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -617,10 +618,15 @@ func renewStoredClientJWT(
 		}
 		if attempt < clientJWTRenewAttempts {
 			tlog("🔥 [hot-restart] %s: renewal of identity %s failed without a verdict (%v); retrying in %s\n", identityDisplay, parsedId, renewErr, clientJWTRenewRetryDelay)
+			// The wait must not keep a sign-in slot from another identity.
+			hold.release()
 			select {
 			case <-ctx.Done():
 				return "", connect.Id{}, false, errors.Join(renewErr, ctx.Err())
 			case <-time.After(clientJWTRenewRetryDelay):
+			}
+			if admitErr := hold.reacquire(ctx, attempt); admitErr != nil {
+				return "", connect.Id{}, false, errors.Join(renewErr, admitErr)
 			}
 		}
 	}

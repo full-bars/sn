@@ -1797,17 +1797,18 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		// LIFETIME failure count (v33 main.go's admitFailureCount), so a
 		// chronically dead address cannot re-enter the lottery at full
 		// "untried" priority every time the URL requeue brings it back. The
-		// gate waits on the shared auth rate limiter itself, and its release
-		// func holds the in-flight concurrency slot for exactly as long as
-		// the attempt runs: in v33 the gate wraps provideAuth, so here it
-		// wraps the whole client-identity acquisition below — a stored-JWT
+		// gate waits on the shared auth rate limiter itself, and the hold
+		// keeps the in-flight concurrency slot for as long as an attempt
+		// runs. It wraps the client-identity acquisition below — a stored-JWT
 		// reuse costs no API round trip, but a renewal or fresh mint does,
-		// and those are what the shared limiter governs.
+		// and those are what the shared limiter governs. That acquisition
+		// retries an unreachable api without a limit, so it gives the slot
+		// back while it waits (proxyAdmissionHold).
 		admitFailureCount := 0
 		if proxySettings != nil {
 			admitFailureCount = globalProxyFailureHistory.FailureCount(proxySettings.Key())
 		}
-		release, admitErr := globalProxyAdmissionGate.Admit(proxyCtx, admitFailureCount)
+		admission, admitErr := admitProviderSignIn(proxyCtx, globalProxyAdmissionGate, admitFailureCount)
 		if admitErr != nil {
 			// A cancelled wait never reached the API, so it is not evidence
 			// about the API's rate and must not be reported to the limiter
@@ -1825,6 +1826,8 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			}
 			return admitErr
 		}
+		// Covers a panic in the acquisition; the ordinary release is below.
+		defer admission.release()
 		// A capture launch must present the client identity its profile
 		// recorded for this slot, and that profile only compares the identity
 		// when the device is built (provider_work_capture.go apply) — after a
@@ -1849,7 +1852,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		// hot restart off, the fresh mint below registers a new client with a
 		// new client_id and never reads the retained credential (v33 off).
 		identityKey := jwtStoreKey(proxySettings)
-		byClientJwt, clientId, reused, err := provideClientJWT(proxyCtx, clientJWTProvideConfig{
+		byClientJwt, clientId, reused, err := provideClientJWT(withProxyAdmissionHold(proxyCtx, admission), clientJWTProvideConfig{
 			Api:                    api,
 			NetworkJwtPath:         networkJwtPath,
 			ClientJwtPath:          clientJwtPath,
@@ -1875,7 +1878,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 				return authenticateProviderFresh(mintCtx, api, networkJwtPath, clientJwtPath, keyOwner, slot, allowCreate, self.registrationRetry, output, index)
 			},
 		})
-		release()
+		admission.release()
 		captureDenied := false
 		if err != nil {
 			// Creation withheld for a capture launch surfaces as the
