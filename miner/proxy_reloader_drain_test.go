@@ -211,6 +211,54 @@ func TestReloadUsernameChangeAtLiveAddressAppliesAtOnce(t *testing.T) {
 	}
 }
 
+// A drained identity's worker can exit on its own while the drain mark is set.
+// The mark must go with it, or a later removal of the re-added identity sees
+// the stale mark and skips the cancel.
+func TestReloadRemovalAfterDrainingWorkerExited(t *testing.T) {
+	settings := reloadTestSettings("198.51.100.96:443", "alice", "pw")
+	bw := publishReloadTestClients(t, settings.Key(), 1)
+
+	prevInterval := minerDrainPollInterval
+	minerDrainPollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { minerDrainPollInterval = prevInterval })
+
+	var desired []*connect.ProxySettings
+	var spawned atomic.Int64
+	r := newMinerProxyReloader(func() ([]*connect.ProxySettings, int, error) {
+		return desired, 0, nil
+	}, nil)
+	r.spawnGeneration = func(s *connect.ProxySettings, _ uint64) (context.CancelFunc, <-chan struct{}, error) {
+		if err := r.reserveAddress(s); err != nil {
+			return nil, nil, err
+		}
+		spawned.Add(1)
+		done := make(chan struct{})
+		close(done)
+		return func() {}, done, nil
+	}
+	generation := r.seedGeneration(settings, func() {}, nil)
+	if _, err := r.reload(); err != nil {
+		t.Fatal(err)
+	}
+	if !r.workerExited(settings.Key(), generation) {
+		t.Fatal("worker exit not recorded")
+	}
+	bw.Clients.Store(0)
+	time.Sleep(50 * time.Millisecond)
+	desired = []*connect.ProxySettings{settings}
+	if _, err := r.reload(); err != nil {
+		t.Fatal(err)
+	}
+	desired = nil
+	summary, err := r.reload()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys := r.runningKeys(); len(keys) != 0 {
+		t.Fatalf("removed idle identity still running (%s)", summary)
+	}
+}
+
 // A drain can end long after the reload that started it. When it does, the
 // desired set is reconciled again so an identity desired but not running is
 // started without waiting for an unrelated trigger.
