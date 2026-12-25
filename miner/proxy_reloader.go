@@ -922,14 +922,6 @@ func (e proxyAddressRefusal) Is(target error) bool {
 	return target == errProxyReloadRefused
 }
 
-// proxyReloadRefusal wraps a reload error without changing its message or its
-// other matches. A reload that returns it is retried with the reload backoff
-// like any other transient failure.
-type proxyReloadRefusal struct{ err error }
-
-func (e proxyReloadRefusal) Error() string { return e.err.Error() }
-func (e proxyReloadRefusal) Unwrap() error { return e.err }
-
 // reloadRefusalOnly reports whether every cause in err is a permanent
 // refusal, so a reload that also failed transiently still gets retried.
 func reloadRefusalOnly(err error) bool {

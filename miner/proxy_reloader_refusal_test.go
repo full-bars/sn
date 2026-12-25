@@ -153,7 +153,7 @@ func TestReloadEmptyFileRecoversWhenFileIsCompleted(t *testing.T) {
 	r := newMinerProxyReloader(func() ([]*connect.ProxySettings, int, error) {
 		reads.Add(1)
 		if !ready.Load() {
-			return nil, 0, proxyReloadRefusal{err: context.DeadlineExceeded}
+			return nil, 0, errors.New("proxy source is mid-write")
 		}
 		return []*connect.ProxySettings{settings}, 0, nil
 	}, nil)
