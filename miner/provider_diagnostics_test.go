@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"io"
 	"math"
@@ -294,8 +293,7 @@ func TestProviderDiagnosticsKeyPersistenceAndFailureFacts(t *testing.T) {
 	t.Setenv("URNETWORK_STATE_DIR", state)
 	owner := newProviderDiagnosticTestOwner(t, &providerRefusedWriter{})
 	seed := bytes.Repeat([]byte{37}, 32)
-	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("synthetic-certificate")})
-	key := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("synthetic-private-key")})
+	cert, key := testProviderTlsBundle(t)
 	material := sdk.NewDeviceLocalKeyMaterial(seed, cert, key)
 	material.SetExtenderKeySeed(bytes.Repeat([]byte{43}, 32))
 	persistProviderKeyMaterial(owner, 2, providerSlotIdentities{}, nil, material)

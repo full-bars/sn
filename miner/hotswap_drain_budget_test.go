@@ -79,7 +79,7 @@ func drainDeadCandidate(t *testing.T, allow *atomic.Bool) (<-chan int, <-chan st
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // the dead candidate is already visible; skip the drain window
-	done := handoffDrainParent(ctx, func() {}, &HotswapParentSession{childCmd: &exec.Cmd{}}, os.Getpid())
+	done := handoffDrainParent(ctx, func() {}, &HotswapParentSession{childCmd: &exec.Cmd{}}, os.Getpid(), true)
 	t.Cleanup(func() {
 		allow.Store(true)
 		select {
@@ -184,7 +184,7 @@ func TestHandoffDrainParentBoundsRetriesWhenTheCandidateDiesDuringThem(t *testin
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	done := handoffDrainParent(ctx, func() {}, &HotswapParentSession{childCmd: &exec.Cmd{}}, os.Getpid())
+	done := handoffDrainParent(ctx, func() {}, &HotswapParentSession{childCmd: &exec.Cmd{}}, os.Getpid(), true)
 	t.Cleanup(func() {
 		allow.Store(true)
 		select {
@@ -304,7 +304,7 @@ func TestHandoffDrainParentKeepsRetryingWhileTheSuccessorServes(t *testing.T) {
 	// No child command: nothing has died, so the successor keeps serving.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	done := handoffDrainParent(ctx, func() {}, &HotswapParentSession{}, os.Getpid())
+	done := handoffDrainParent(ctx, func() {}, &HotswapParentSession{}, os.Getpid(), true)
 	t.Cleanup(func() {
 		allow.Store(true)
 		select {
@@ -390,7 +390,7 @@ func drainWithExitedCandidate(t *testing.T, result error, serving *atomic.Bool, 
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	done := handoffDrainParent(ctx, func() {}, &HotswapParentSession{childCmd: &exec.Cmd{}}, os.Getpid())
+	done := handoffDrainParent(ctx, func() {}, &HotswapParentSession{childCmd: &exec.Cmd{}}, os.Getpid(), true)
 	t.Cleanup(func() {
 		allow.Store(true)
 		select {

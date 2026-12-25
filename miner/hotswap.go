@@ -689,7 +689,7 @@ func abandonedDrainReport() (line string, readDone <-chan struct{}) {
 // both the Windows baton handoff and the Unix systemd handoff. It monitors the
 // candidate's liveness during the drain window, flushes retention events, and
 // exits cleanly (or non-zero if the candidate dies prematurely).
-func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session *HotswapParentSession, parentPID int) <-chan struct{} {
+func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session *HotswapParentSession, parentPID int, mainPIDNotified bool) <-chan struct{} {
 	isHotSwapDraining.Store(true)
 	drainDone := beginHotSwapDrain()
 	workerDone := make(chan struct{})
@@ -870,15 +870,21 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 			default:
 			}
 		}
-		if candidateDied {
+		if candidateDied || !mainPIDNotified {
 			// The candidate already holds MainPID/traffic ownership; it died before
 			// taking over, so no process is left serving. Exit non-zero so systemd
 			// Restart=on-failure (or the Docker supervision loop) restarts the unit
 			// instead of leaving the node silently offline after a clean exit(0).
+			// The same applies when systemd was never told the successor owns the
+			// unit: a clean exit(0) makes it stop the unit and the successor with it.
+			reason := "hotswap candidate died during parent drain"
+			if !candidateDied {
+				reason = "systemd MAINPID was not handed to the successor"
+			}
 			writeBeforeAbandoning(func() {
-				critLog("FATAL: hotswap candidate died during parent drain; exiting non-zero for supervisor restart")
+				critLog("FATAL: %s; exiting non-zero for supervisor restart", reason)
 				flushClientLimitLog()
-				captureIncidentBundle(incidentTriggerRestart, "hotswap candidate died during parent drain", nil)
+				captureIncidentBundle(incidentTriggerRestart, reason, nil)
 			})
 			flushVitalsOnExit(5 * time.Second)
 			exitDrain(1)
@@ -1230,7 +1236,7 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		// catch-up runs at takeover, before this drain finishes, and the store
 		// is the only place it can read these totals from.
 		flushMetricsCounters()
-		handoffDrainParent(ctx, cancel, session, parentPID)
+		handoffDrainParent(ctx, cancel, session, parentPID, true)
 		return nil
 	}
 
@@ -1291,6 +1297,17 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		// with it, and the new image's start label reads
 		// URNETWORK_HOTSWAP_EXEC to mark the successor as such.
 		recordHotSwapAndFlush()
+		// The yield cancels every slot, so the run can unwind and return
+		// while this goroutine is still flushing and about to exec. Hold the
+		// drain latch from before the yield until the exec (which never
+		// returns) or an abort, so the run cannot exit 0 and stop the
+		// container before the successor image exists.
+		drainDone := beginHotSwapDrain()
+		defer finishHotSwapDrain(drainDone)
+		exitAfterTeardown := func(code int) {
+			exitFunc(code)
+			finishHotSwapDrain(drainDone)
+		}
 		yieldCoordinatorSession()
 		writeBeforeAbandoning(flushRetentionEvents)
 		// The yield only cancels each slot. Its teardown closes the slot's
@@ -1310,7 +1327,7 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 			if err != nil {
 				hotswapLog("❌ [hotswap] Final lifetime flush failed before in-place exec: %v\n", err)
 				unsealExtenderRefusals()
-				exitFunc(1)
+				exitAfterTeardown(1)
 				return fmt.Errorf("in-place hotswap aborted after teardown: flush lifetime state: %w", err)
 			}
 		default:
@@ -1364,7 +1381,21 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		if refusalsErr != nil {
 			releaseRefusals()
 			unsealExtenderRefusals()
+			hotswapLog("❌ [hotswap] In-place exec aborted after teardown: %v\n", refusalsErr)
+			exitAfterTeardown(1)
 			return fmt.Errorf("in-place hotswap aborted after teardown: %w", refusalsErr)
+		}
+		// If a stop signal or a control-socket shutdown cancelled the
+		// operator's run during teardown and flushing, do not exec a
+		// successor image that never saw the stop. The handoff's own yield
+		// cancels the inner context during normal teardown, so check the
+		// signal context and the requested-shutdown flag instead.
+		if hotSwapStopRequested(ctx) {
+			releaseRefusals()
+			unsealExtenderRefusals()
+			hotswapLog("🛑 [hotswap] Stop requested during in-place handoff; exiting cleanly instead of exec.\n")
+			exitAfterTeardown(0)
+			return nil
 		}
 		// The successor inherits the carrier listeners, so the port it needs
 		// is held by an image that will not exist. Release it here, after the
@@ -1376,7 +1407,7 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 			hotswapLog("CRITICAL [hotswap] syscall.Exec failed: %v\n", err)
 			critLogBounded(exitLogWait, "FATAL: syscall.Exec failed during hotswap: %v", err)
 			captureIncidentBundle(incidentTriggerRestart, "syscall.Exec failed during hotswap: "+err.Error(), nil)
-			exitFunc(1)
+			exitAfterTeardown(1)
 			return fmt.Errorf("syscall.Exec: %w", err)
 		}
 		return nil
@@ -1410,8 +1441,10 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 	flushMetricsCounters()
 
 	// Update systemd service manager with new MainPID (if running under systemd)
+	mainPIDNotified := true
 	if os.Getenv("INVOCATION_ID") != "" || os.Getenv("NOTIFY_SOCKET") != "" {
 		if err := notifySystemdMainPID(childPID); err != nil {
+			mainPIDNotified = false
 			if errors.Is(err, ErrNoNotifySocket) {
 				hotswapLog("⚠️ [hotswap] Running under systemd without Type=notify (NOTIFY_SOCKET unset). MainPID update skipped.\n")
 			} else {
@@ -1422,8 +1455,36 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		}
 	}
 
-	handoffDrainParent(ctx, cancel, session, parentPID)
+	handoffDrainParent(ctx, cancel, session, parentPID, mainPIDNotified)
 	return nil
+}
+
+// hotSwapStopKey carries the stop check for a handoff. The run's inner
+// context is also cancelled by the handoff's own slot yield, so the handoff
+// cannot use it to tell an operator stop from its own teardown.
+type hotSwapStopKey struct{}
+
+type hotSwapStopReason struct {
+	signalCtx         context.Context
+	shutdownRequested *atomic.Bool
+}
+
+func withHotSwapStop(ctx context.Context, signalCtx context.Context, shutdownRequested *atomic.Bool) context.Context {
+	if signalCtx == nil && shutdownRequested == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, hotSwapStopKey{}, hotSwapStopReason{signalCtx: signalCtx, shutdownRequested: shutdownRequested})
+}
+
+func hotSwapStopRequested(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	if stop, ok := ctx.Value(hotSwapStopKey{}).(hotSwapStopReason); ok {
+		return (stop.signalCtx != nil && stop.signalCtx.Err() != nil) ||
+			(stop.shutdownRequested != nil && stop.shutdownRequested.Load())
+	}
+	return ctx.Err() != nil
 }
 
 // hotSwapHandoff is the single entry point for the parent-side handoff, used by

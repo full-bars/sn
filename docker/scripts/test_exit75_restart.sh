@@ -90,6 +90,7 @@ STUB_EOF
         # the SAME $script_file (mirrors full-bars/urnetwork-3.23-fix).
         echo "PROVIDER_STOPPING=0"
         echo "PROVIDER_CHILD_PID=\"\""
+        echo "HEALTHY_RUN_SECONDS=300"
         echo "log() { echo \"LOG: \$*\" >> '$test_dir/out.log'; }"
         echo "sleep() { :; }"
         echo "pgrep() { return 1; }"
@@ -117,12 +118,12 @@ t "start_stable.sh (75,75,75,0): never logs clearing JWT" \
 t "start_stable.sh (75,75,75,0): logs planned restart" \
     grep -qi "planned restart" "$out1/out.log"
 
-# 2. start_stable.sh: 1,1,1 sequence clears JWT and logs clear message
+# 2. start_stable.sh: 1,1,1 sequence keeps the JWT and exits for Docker to restart
 out2="$(run_test_case start_stable.sh "1 1 1")"
-t "start_stable.sh (1,1,1): logs clearing JWT message" \
-    grep -qi "clearing JWT" "$out2/out.log"
-t "start_stable.sh (1,1,1): JWT file was removed" \
-    sh -c "[ ! -f '$out2/home/.urnetwork/jwt' ]"
+t "start_stable.sh (1,1,1): logs session preserved" \
+    grep -qi "Session preserved" "$out2/out.log"
+t "start_stable.sh (1,1,1): JWT file intact" \
+    test -f "$out2/home/.urnetwork/jwt"
 
 # 3. pelican_panel.sh: 75,75,75,0 sequence leaves JWT intact and never logs clear-JWT
 out3="$(run_test_case pelican_panel.sh "75 75 75 0")"
@@ -133,12 +134,12 @@ t "pelican_panel.sh (75,75,75,0): never logs clearing JWT" \
 t "pelican_panel.sh (75,75,75,0): logs planned restart" \
     grep -qi "planned restart" "$out3/out.log"
 
-# 4. pelican_panel.sh: 1,1,1 sequence clears JWT
+# 4. pelican_panel.sh: 1,1,1 sequence keeps the JWT and exits for Docker to restart
 out4="$(run_test_case pelican_panel.sh "1 1 1")"
-t "pelican_panel.sh (1,1,1): logs clearing JWT message" \
-    grep -qi "clearing JWT" "$out4/out.log"
-t "pelican_panel.sh (1,1,1): JWT file was removed" \
-    sh -c "[ ! -f '$out4/home/.urnetwork/jwt' ]"
+t "pelican_panel.sh (1,1,1): logs session preserved" \
+    grep -qi "Session preserved" "$out4/out.log"
+t "pelican_panel.sh (1,1,1): JWT file intact" \
+    test -f "$out4/home/.urnetwork/jwt"
 
 # 5. start_nightly.sh: same contract as start_stable.sh
 out5="$(run_test_case start_nightly.sh "75 75 75 0")"
@@ -149,10 +150,10 @@ t "start_nightly.sh (75,75,75,0): never logs clearing JWT" \
 t "start_nightly.sh (75,75,75,0): logs planned restart" \
     grep -qi "planned restart" "$out5/out.log"
 out6="$(run_test_case start_nightly.sh "1 1 1")"
-t "start_nightly.sh (1,1,1): logs clearing JWT message" \
-    grep -qi "clearing JWT" "$out6/out.log"
-t "start_nightly.sh (1,1,1): JWT file was removed" \
-    sh -c "[ ! -f '$out6/home/.urnetwork/jwt' ]"
+t "start_nightly.sh (1,1,1): logs session preserved" \
+    grep -qi "Session preserved" "$out6/out.log"
+t "start_nightly.sh (1,1,1): JWT file intact" \
+    test -f "$out6/home/.urnetwork/jwt"
 
 # 6. start_jwt.sh: 75 is planned (JWT intact, logged as a planned restart); a
 # generic crash never deletes the JWT in this script (shared-volume safety), so

@@ -94,6 +94,13 @@ func TestIsHotSwapSupportedVersion(t *testing.T) {
 		{"dev", true},
 		{"", false},
 		{"invalid", false},
+		{"v2026.10.20-1076956260-sn", true},
+		{"v2026.10.19-1076000000-sn", false},
+		{"v2026.12.31-1090000000-sn", true},
+		{"v2027.1.5-1100000000-sn", true},
+		{"v2030.12.31-1200000000-sn", true},
+		{"v2027.1.5-1100000000", true},
+		{"v2026.13.45-1-sn", false},
 	}
 	for _, tc := range cases {
 		got := isHotSwapSupportedVersion(tc.ver)

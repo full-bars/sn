@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -1098,12 +1099,14 @@ func provideWith(opts docopt.Opts, start bool) {
 	// A complete-profile launch must report refusal to its supervisor, and a
 	// child that set its rejected network sign-in aside says so by its exit
 	// code. The owned run has joined every child before this exit decision.
+	settings.shutdownRequested = &atomic.Bool{}
 	if ui != nil {
 		ui.begin()
 	}
 	err = settings.run(ctx, out)
+	shutdownRequested := settings.shutdownRequested.Load()
 	if ui != nil {
-		ui.finish(err, ctx.Err() != nil)
+		ui.finish(err, ctx.Err() != nil || shutdownRequested)
 	}
 	if code, ok := providerRunExitCode(err); ok {
 		stopSignals()
@@ -1135,10 +1138,13 @@ func provideWith(opts docopt.Opts, start bool) {
 		exitProviderRun(1)
 		return
 	}
-	if start && err != nil && ctx.Err() == nil {
-		// provide has always exited 0 here; start tells a service it failed
+	if code, ok := providerRunFailureExitCode(err, ctx, shutdownRequested); ok {
+		// Every run error that is not a requested stop is a failure. A service
+		// unit runs provide with Restart=on-failure, so exiting 0 leaves the
+		// miner stopped; start already told its service this way.
 		stopSignals()
-		os.Exit(1)
+		exitProviderRun(code)
+		return
 	}
 }
 
@@ -1185,6 +1191,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		hooks.afterCreate(output)
 	}
 	ctx, rawCancel := context.WithCancel(parent)
+	ctx = withHotSwapStop(ctx, parent, self.shutdownRequested)
 	go runSystemdProxyStatus(ctx)
 	// Measure what this host can reach, off the critical path. The activation
 	// budget charges a pass for the posts it will really spend, so a host
@@ -1325,6 +1332,10 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			defer exitDns.start(ctx)()
 		}
 	}
+	requestShutdown := wrapProviderShutdownFn(cancel, self.shutdownRequested)
+	// The status listener has no shutdown command: its cancel runs when the
+	// server closes at the end of every run, so it must not record a requested
+	// shutdown. Only the control socket's shutdownFn is the operator's stop.
 	status, err := newProviderStatusServer(self.port, output, cancel, progress)
 	if err != nil {
 		output.observe(providerStatusFailed, 0, false, err, 0, nil)
@@ -1383,7 +1394,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// the parent's final flush and must not clobber it until the takeover
 	// merge.
 	recordProcessStart(self.hotSwapCandidate || os.Getenv(EnvHotSwapExec) == "1", self.hotSwapCandidate)
-	controlState.shutdownFn = cancel
+	controlState.shutdownFn = requestShutdown
 	// The control socket is also the handoff's process-level switch: the
 	// retiring parent quiesces (closes) it at the commit point and the
 	// successor binds its own once the path is free. A spawned candidate does
@@ -2047,7 +2058,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			returnErr = errors.Join(returnErr, callbacks.failure())
 		}()
 
-		certPem, keyPem, _ := readProviderTlsCertAndKey()
+		certPem, keyPem := loadProviderTlsCertAndKey()
 		extenderKeySeed, _ := readProviderExtenderKeySeed(slotIdentities, proxySettings)
 		settings := ProviderDeviceSettings(self.closeReportDomainHash)
 		// Contract lifecycle lines name the path they ran on, so a contract
@@ -2921,6 +2932,28 @@ func providerRunExitCode(err error) (int, bool) {
 	return 0, false
 }
 
+func wrapProviderShutdownFn(cancel context.CancelFunc, requested *atomic.Bool) context.CancelFunc {
+	return func() {
+		if requested != nil {
+			requested.Store(true)
+		}
+		if cancel != nil {
+			cancel()
+		}
+	}
+}
+
+// providerRunFailureExitCode reports the exit code for a run that returned an
+// error while the run context was still live and no shutdown was requested.
+// Every such error is a failure: a service unit runs provide with
+// Restart=on-failure, so exiting 0 leaves the miner stopped.
+func providerRunFailureExitCode(err error, ctx context.Context, shutdownRequested bool) (int, bool) {
+	if err == nil || ctx.Err() != nil || shutdownRequested {
+		return 0, false
+	}
+	return 1, true
+}
+
 // exitProviderRun terminates the process with code after settings.run reported
 // a failure that must end it.
 //
@@ -3157,6 +3190,54 @@ func writeProviderExtenderKeySeed(identities providerSlotIdentities, proxySettin
 	return writeLegacyImportStateFile(filepath.Dir(p), filepath.Base(p), extenderKeySeed)
 }
 
+var errProviderTlsBundleInvalid = errors.New("invalid TLS certificate bundle")
+
+// Serializes the stored TLS bundle read, validity re-check, move-aside and
+// write so a slot cannot move aside a fresh bundle another slot just saved.
+var providerTlsBundleMu sync.Mutex
+
+// loadProviderTlsCertAndKey loads the stored TLS bundle for a slot. If the
+// bundle on disk is partial or corrupt, it moves the file aside with a
+// timestamp so the slot keeps serving and regenerates a fresh bundle.
+func loadProviderTlsCertAndKey() (certPem []byte, keyPem []byte) {
+	certPem, keyPem, err := readProviderTlsCertAndKey()
+	if err == nil {
+		return certPem, keyPem
+	}
+	if errors.Is(err, errProviderTlsBundleInvalid) {
+		if backupPath, moveErr := moveAsideInvalidProviderTlsBundle(); moveErr == nil && backupPath != "" {
+			tlog("⚠️ [provider] %v; moved aside to %s and will regenerate.\n", err, backupPath)
+		} else if moveErr != nil && !errors.Is(moveErr, os.ErrNotExist) {
+			tlog("⚠️ [provider] %v; could not move aside (%v); will regenerate.\n", err, moveErr)
+		}
+		return nil, nil
+	}
+	tlog("⚠️ [provider] stored TLS certificate unreadable (%v); continuing and will regenerate.\n", err)
+	return nil, nil
+}
+
+func moveAsideInvalidProviderTlsBundle() (string, error) {
+	providerTlsBundleMu.Lock()
+	defer providerTlsBundleMu.Unlock()
+	p, err := providerStatePath(".provider.cert")
+	if err != nil {
+		return "", err
+	}
+	// Re-check under the lock after a stale invalid read: another slot may
+	// already have moved the bad file aside and saved a good bundle.
+	if _, _, err := readProviderTlsCertAndKeyLocked(); !errors.Is(err, errProviderTlsBundleInvalid) {
+		if err != nil {
+			return "", err
+		}
+		return "", nil
+	}
+	dst := fmt.Sprintf("%s.bad.%s", p, time.Now().UTC().Format("20060102T150405.000000000Z"))
+	if err := os.Rename(p, dst); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
 // readProviderTlsCertAndKey loads the sequence-level TLS server cert
 // chain and matching private key from `~/.urnetwork/.provider.cert`
 // (PEM, leaf first, possibly chained) and the private key from the
@@ -3164,6 +3245,12 @@ func writeProviderExtenderKeySeed(identities providerSlotIdentities, proxySettin
 // then a single `PRIVATE KEY` block). Returns (nil, nil, nil) when
 // the file does not exist.
 func readProviderTlsCertAndKey() (certPem []byte, keyPem []byte, returnErr error) {
+	providerTlsBundleMu.Lock()
+	defer providerTlsBundleMu.Unlock()
+	return readProviderTlsCertAndKeyLocked()
+}
+
+func readProviderTlsCertAndKeyLocked() (certPem []byte, keyPem []byte, returnErr error) {
 	p, err := providerStatePath(".provider.cert")
 	if err != nil {
 		return nil, nil, err
@@ -3196,6 +3283,12 @@ func readProviderTlsCertAndKey() (certPem []byte, keyPem []byte, returnErr error
 		}
 		rest = next
 	}
+	if len(certPem) == 0 || len(keyPem) == 0 {
+		return nil, nil, fmt.Errorf("%s does not hold both a certificate and a private key: %w", p, errProviderTlsBundleInvalid)
+	}
+	if _, err := tls.X509KeyPair(certPem, keyPem); err != nil {
+		return nil, nil, fmt.Errorf("%s holds a damaged certificate or key (%v): %w", p, err, errProviderTlsBundleInvalid)
+	}
 	return certPem, keyPem, nil
 }
 
@@ -3204,6 +3297,8 @@ func readProviderTlsCertAndKey() (certPem []byte, keyPem []byte, returnErr error
 // permissions. The cert blocks are written first, then the private
 // key block, so the on-disk file is a self-contained PEM bundle.
 func writeProviderTlsCertAndKey(certPem, keyPem []byte) error {
+	providerTlsBundleMu.Lock()
+	defer providerTlsBundleMu.Unlock()
 	p, err := providerStatePath(".provider.cert")
 	if err != nil {
 		return err
@@ -3214,7 +3309,10 @@ func writeProviderTlsCertAndKey(certPem, keyPem []byte) error {
 	out := make([]byte, 0, len(certPem)+len(keyPem))
 	out = append(out, certPem...)
 	out = append(out, keyPem...)
-	return os.WriteFile(p, out, 0600)
+	if existing, err := os.ReadFile(p); err == nil && bytes.Equal(existing, out) {
+		return nil
+	}
+	return atomicWriteFile(p, out, 0600)
 }
 
 type Status struct {

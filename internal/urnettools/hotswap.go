@@ -7,9 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // isHotSwapSupportedVersion checks whether the given provider version string indicates
@@ -34,8 +36,11 @@ func isHotSwapSupportedVersion(ver string) bool {
 	}
 	ver = strings.TrimPrefix(ver, "v")
 
-	// v2026 releases (tags like v2026.9.16-...) always support HotSwap.
-	if strings.HasPrefix(ver, "2026.") {
+	// Date-stamped releases (scripts/compute-sn-tag.sh writes
+	// v<YYYY>.<M>.<D>-<build>-sn) always support HotSwap once they are at or
+	// past the floor. Comparing the calendar date rather than a year prefix
+	// keeps the first 2027 release from reading as a version without HotSwap.
+	if isSnHotSwapVersion(ver) {
 		return true
 	}
 
@@ -53,6 +58,37 @@ func isHotSwapSupportedVersion(ver string) bool {
 		return false
 	}
 	return fixNum >= 31
+}
+
+// snVersionPattern matches the sn release version shape v<YYYY>.<M>.<D> with an
+// optional suffix (scripts/compute-sn-tag.sh writes v<date>-<build>-sn).
+var snVersionPattern = regexp.MustCompile(`^([0-9]{4})\.([0-9]{1,2})\.([0-9]{1,2})-([0-9]+)(?:-(?:fix\.)?[0-9]+(?:\.[0-9]+)*)?(?:-(?:meso|sn)(?:-hub)?)?$`)
+
+// hotSwapVersionFloor is the first date-stamped release with the HotSwap signal
+// listener, handoff and READY=1. Compare by calendar date only; build codes are
+// not monotonic. A tag on the floor date with any build code counts as
+// supported.
+var hotSwapVersionFloor = time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)
+
+// isSnHotSwapVersion reports whether a date-stamped release version is at or
+// past the HotSwap floor.
+func isSnHotSwapVersion(ver string) bool {
+	m := snVersionPattern.FindStringSubmatch(ver)
+	if m == nil {
+		return false
+	}
+	year, _ := strconv.Atoi(m[1])
+	month, _ := strconv.Atoi(m[2])
+	day, _ := strconv.Atoi(m[3])
+	code, err := strconv.ParseUint(m[4], 10, 64)
+	if err != nil || code == 0 {
+		return false
+	}
+	date := time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC)
+	if date.Year() != year || int(date.Month()) != month || date.Day() != day {
+		return false
+	}
+	return !date.Before(hotSwapVersionFloor)
 }
 
 // supportsHotSwap determines whether the target running provider is capable of
@@ -82,6 +118,18 @@ var ErrHotSwapUnitNotNotify = errors.New("zero-downtime hotswap unavailable: the
 // ErrHotSwapWindows is returned while Windows supervisor adoption is unavailable.
 var ErrHotSwapWindows = errors.New("zero-downtime hotswap unavailable: supervisor adoption is not implemented on Windows in this release, so the running provider stays as it is")
 
+// ErrHotSwapLaunchd is returned on macOS, where the installer's launchd plist
+// sets KeepAlive without AbandonProcessGroup. When the retiring parent exits,
+// launchd kills the whole process group — the successor included — and starts
+// a fresh provider, after the update already reported success. Declining keeps
+// the update on a plain service restart, which is what launchd does anyway.
+var ErrHotSwapLaunchd = errors.New("zero-downtime hotswap unavailable: the provider runs under launchd, which restarts the service when the parent exits; restart the provider manually after updating")
+
+// ErrHotSwapFreeBSD is returned on FreeBSD, where the rc script runs the
+// provider under daemon(8). A handoff leaves the successor outside daemon(8),
+// so the pidfile names the old process and the log redirection is lost.
+var ErrHotSwapFreeBSD = errors.New("zero-downtime hotswap unavailable: the provider runs under daemon(8), which does not track the successor; this update uses a service restart")
+
 // hotSwapPreflight reports WHY the handoff cannot run, or nil when it can.
 // It is the single source of that decision: triggerHotSwap calls it before
 // signalling, and updateProvider calls it to decide whether to try at all,
@@ -96,6 +144,20 @@ func hotSwapPreflightForOS(p Provider, goos string) error {
 		// Deliberately temporary: re-enable only after supervisor adoption of
 		// the successor provider is implemented on Windows.
 		return ErrHotSwapWindows
+	}
+	if goos == "darwin" {
+		// The installer's launchd plist sets KeepAlive without
+		// AbandonProcessGroup, so when the retiring parent exits launchd kills
+		// the whole process group — the successor included — and starts a
+		// fresh provider after the update already reported success.
+		return ErrHotSwapLaunchd
+	}
+	if goos == "freebsd" {
+		// The rc script runs the provider under daemon(8), which owns the
+		// pidfile and the log redirection. A handoff replaces the parent with
+		// a successor daemon(8) does not track, so the pidfile names the old
+		// process and the log output is lost.
+		return ErrHotSwapFreeBSD
 	}
 	// OpenRC supervision is checked FIRST: it is the dominant, upgrade-proof
 	// blocker (no sd_notify handoff), so a supervised provider always records
@@ -348,6 +410,21 @@ func hotSwapUnitOK(p Provider) error {
 	return nil
 }
 
+func platformHotSwapDecline(_ Provider) error {
+	switch runtime.GOOS {
+	case "windows":
+		return ErrHotSwapWindows
+	case "darwin":
+		return ErrHotSwapLaunchd
+	case "freebsd":
+		return ErrHotSwapFreeBSD
+	default:
+		return nil
+	}
+}
+
+var platformHotSwapDeclineFunc = platformHotSwapDecline
+
 // cmdHotswap implements `urnet-tools hotswap [target]`: it triggers an in-process
 // zero-downtime binary handover on a running provider without cycling the unit.
 func cmdHotswap(args []string, force, dryRun bool) error {
@@ -363,8 +440,18 @@ func cmdHotswap(args []string, force, dryRun bool) error {
 	if len(rest) > 0 {
 		return fmt.Errorf("hotswap takes no arguments (got %v)", rest)
 	}
+	return executeHotSwap(p, force, dryRun)
+}
+
+func executeHotSwap(p Provider, force, dryRun bool) error {
 	if !p.Running || p.PID <= 0 {
 		return fmt.Errorf("provider %s is not running (cannot hot-swap)", providerLabel(p))
+	}
+	// Decline unsupported platforms before prompting or writing a restart
+	// reason marker so a declined `urnet-tools hotswap` does not label the
+	// next ordinary start as a hotswap.
+	if err := platformHotSwapDeclineFunc(p); err != nil {
+		return err
 	}
 	// A direct `urnet-tools hotswap` must decline on OpenRC for the same reason
 	// the update path does: supervise-daemon has no sd_notify MainPID handoff,

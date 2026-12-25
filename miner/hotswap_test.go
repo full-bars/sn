@@ -457,7 +457,7 @@ func TestHandoffDrainParentExitsCleanlyOnCancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // a shutdown during the handoff ends the drain immediately
 
-	handoffDrainParent(ctx, func() {}, &HotswapParentSession{}, os.Getpid())
+	handoffDrainParent(ctx, func() {}, &HotswapParentSession{}, os.Getpid(), true)
 
 	select {
 	case code := <-exitCh:
