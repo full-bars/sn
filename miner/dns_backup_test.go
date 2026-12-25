@@ -66,3 +66,22 @@ func TestDnsBackupOffSurvivesARestart(t *testing.T) {
 		t.Error("the off was not stored")
 	}
 }
+
+// A queued value the miner refuses at startup must not change what a one-shot
+// command does: a stored off stays off.
+func TestDnsBackupInvalidQueuedValueKeepsTheStoredOff(t *testing.T) {
+	defer connect.SetDohBackupEnabled(connect.SetDohBackupEnabled(true))
+	home := withTempHome(t)
+	pending := filepath.Join(home, "pending_overrides.json")
+	if err := os.WriteFile(pending, []byte(`[{"op":"set","key":"dns_backup","value":"off"}]`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mergePendingControlOverrides(newControlState())
+	if err := os.WriteFile(pending, []byte(`[{"op":"set","key":"dns_backup","value":"maybe"}]`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	initTlsHelloForCommand()
+	if connect.DohBackupEnabled() {
+		t.Error("an invalid queued value turned the backups on again")
+	}
+}

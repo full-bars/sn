@@ -41,12 +41,14 @@ func initTlsHelloForCommand() {
 			if op.Key != "tls_hello" && op.Key != "dns_backup" {
 				continue
 			}
+			// The startup merge refuses these ops and keeps the stored
+			// value, so a command has to skip them too.
+			if validateQueuedControlOp(op) != nil {
+				continue
+			}
 			switch op.Op {
 			case "set":
-				if len(op.Value) <= maxControlSetValue {
-					// setWithValue validates and canonicalizes this key.
-					_ = state.setWithValue(op.Key, op.Value, SourcePending)
-				}
+				_ = state.setWithValue(op.Key, op.Value, SourcePending)
 			case "clear":
 				_ = state.clear(op.Key)
 			}
