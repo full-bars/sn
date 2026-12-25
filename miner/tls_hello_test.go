@@ -95,3 +95,75 @@ func TestTlsHelloCommandReplay(t *testing.T) {
 		t.Fatalf("provider did not consume queue: %v", err)
 	}
 }
+
+// helloAfterStoredAndQueue stores tls_hello=stored (when not empty), writes
+// the queue and returns whether initTlsHelloForCommand selects Chrome.
+func helloAfterStoredAndQueue(t *testing.T, env, stored, queue string, prep func(dir string, state *controlState)) bool {
+	t.Helper()
+	dir := withTempHome(t)
+	t.Setenv("URNETWORK_TLS_HELLO", env)
+	t.Cleanup(connect.ResetTlsClientHelloGate)
+	state := newControlState()
+	if stored != "" {
+		if err := state.set("tls_hello", stored); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if prep != nil {
+		prep(dir, state)
+	}
+	if err := state.persist(); err != nil {
+		t.Fatal(err)
+	}
+	if queue != "" {
+		writeJSONFile(t, filepath.Join(dir, "pending_overrides.json"), queue)
+	}
+	connect.SetTlsClientHelloChrome(false)
+	initTlsHelloForCommand()
+	return connect.TlsClientHelloChrome()
+}
+
+// A queued value the merge refuses must not hide a valid stored override.
+func TestTlsHelloReplayKeepsStoredValueOverARefusedQueuedValue(t *testing.T) {
+	if chrome := helloAfterStoredAndQueue(t, "chrome", "off", `[{"op":"set","key":"tls_hello","value":"bogus"}]`, nil); chrome {
+		t.Fatal("stored off, queued bogus, environment chrome: want Go's hello")
+	}
+}
+
+// A queued clear hands the decision back to the environment.
+func TestTlsHelloReplayAppliesAQueuedClear(t *testing.T) {
+	if chrome := helloAfterStoredAndQueue(t, "go", "on", `[{"op":"clear","key":"tls_hello"}]`, nil); chrome {
+		t.Fatal("stored on, queued clear, environment go: want Go's hello")
+	}
+}
+
+// A claimed batch a later socket write superseded by key must not reach the
+// hello decision.
+func TestTlsHelloReplayHonoursKeySupersession(t *testing.T) {
+	const id = "00112233445566778899aabbccddeeff"
+	prep := func(dir string, state *controlState) {
+		writeJSONFile(t, controlClaimPath(dir, 1, id), `[{"op":"set","key":"tls_hello","value":"on"}]`)
+		state.supersededKeys = []supersededKeyOp{{Key: "tls_hello", Seq: 1}}
+	}
+	if chrome := helloAfterStoredAndQueue(t, "chrome", "off", "", prep); chrome {
+		t.Fatal("stored off, claimed on superseded by a later socket write: want Go's hello")
+	}
+}
+
+// A claimed batch without a receipt has not landed yet, so a one-shot command
+// must replay its tls_hello value before choosing the client hello.
+func TestTlsHelloReplayAppliesAnUncommittedClaim(t *testing.T) {
+	prep := func(dir string, _ *controlState) {
+		writeJSONFile(t, controlClaimPath(dir, 1, "00112233445566778899aabbccddeeff"), `[{"op":"set","key":"tls_hello","value":"off"}]`)
+	}
+	if chrome := helloAfterStoredAndQueue(t, "chrome", "", "", prep); chrome {
+		t.Fatal("an uncommitted claimed tls_hello=off must beat the Chrome environment default")
+	}
+}
+
+// A queued set that is valid and not superseded still wins.
+func TestTlsHelloReplayStillAppliesAValidQueuedSet(t *testing.T) {
+	if chrome := helloAfterStoredAndQueue(t, "go", "off", `[{"op":"set","key":"tls_hello","value":"chrome"}]`, nil); !chrome {
+		t.Fatal("stored off, queued chrome: want the Chrome hello")
+	}
+}
