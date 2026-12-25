@@ -1098,12 +1098,14 @@ func provideWith(opts docopt.Opts, start bool) {
 	// A complete-profile launch must report refusal to its supervisor, and a
 	// child that set its rejected network sign-in aside says so by its exit
 	// code. The owned run has joined every child before this exit decision.
+	settings.shutdownRequested = &atomic.Bool{}
 	if ui != nil {
 		ui.begin()
 	}
 	err = settings.run(ctx, out)
+	shutdownRequested := settings.shutdownRequested.Load()
 	if ui != nil {
-		ui.finish(err, ctx.Err() != nil)
+		ui.finish(err, ctx.Err() != nil || shutdownRequested)
 	}
 	if code, ok := providerRunExitCode(err); ok {
 		stopSignals()
@@ -1135,7 +1137,7 @@ func provideWith(opts docopt.Opts, start bool) {
 		exitProviderRun(1)
 		return
 	}
-	if code, ok := providerRunFailureExitCode(err, ctx); ok {
+	if code, ok := providerRunFailureExitCode(err, ctx, shutdownRequested); ok {
 		// Every run error that is not a requested stop is a failure. A service
 		// unit runs provide with Restart=on-failure, so exiting 0 leaves the
 		// miner stopped; start already told its service this way.
@@ -1328,7 +1330,8 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			defer exitDns.start(ctx)()
 		}
 	}
-	status, err := newProviderStatusServer(self.port, output, cancel, progress)
+	requestShutdown := wrapProviderShutdownFn(cancel, self.shutdownRequested)
+	status, err := newProviderStatusServer(self.port, output, requestShutdown, progress)
 	if err != nil {
 		output.observe(providerStatusFailed, 0, false, err, 0, nil)
 		return err
@@ -1386,7 +1389,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// the parent's final flush and must not clobber it until the takeover
 	// merge.
 	recordProcessStart(self.hotSwapCandidate || os.Getenv(EnvHotSwapExec) == "1", self.hotSwapCandidate)
-	controlState.shutdownFn = cancel
+	controlState.shutdownFn = requestShutdown
 	// The control socket is also the handoff's process-level switch: the
 	// retiring parent quiesces (closes) it at the commit point and the
 	// successor binds its own once the path is free. A spawned candidate does
@@ -2905,12 +2908,23 @@ func providerRunExitCode(err error) (int, bool) {
 	return 0, false
 }
 
+func wrapProviderShutdownFn(cancel context.CancelFunc, requested *atomic.Bool) context.CancelFunc {
+	return func() {
+		if requested != nil {
+			requested.Store(true)
+		}
+		if cancel != nil {
+			cancel()
+		}
+	}
+}
+
 // providerRunFailureExitCode reports the exit code for a run that returned an
-// error while the run context was still live. Every such error is a failure: a
-// service unit runs provide with Restart=on-failure, so exiting 0 leaves the
-// miner stopped.
-func providerRunFailureExitCode(err error, ctx context.Context) (int, bool) {
-	if err == nil || ctx.Err() != nil {
+// error while the run context was still live and no shutdown was requested.
+// Every such error is a failure: a service unit runs provide with
+// Restart=on-failure, so exiting 0 leaves the miner stopped.
+func providerRunFailureExitCode(err error, ctx context.Context, shutdownRequested bool) (int, bool) {
+	if err == nil || ctx.Err() != nil || shutdownRequested {
 		return 0, false
 	}
 	return 1, true

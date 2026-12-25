@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/docopt/docopt-go"
@@ -87,6 +88,10 @@ type providerRunSettings struct {
 	// where a finding is written for a person, as a framed block; nil writes
 	// none (miner_findings.go)
 	findingLog io.Writer
+	// set when an in-process shutdown command (control socket or status
+	// endpoint) cancels the inner run context while the outer signal context
+	// is still live, so provide exits 0 instead of 1.
+	shutdownRequested *atomic.Bool
 }
 
 // This owner starts exactly one Serve goroutine after listener admission. Its
