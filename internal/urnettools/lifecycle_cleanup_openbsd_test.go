@@ -17,7 +17,7 @@ func TestOpenBSDBareCleanupRemovesCron(t *testing.T) {
 			dir := t.TempDir()
 			cron := filepath.Join(dir, "crontab")
 			// echo, not printf: the OpenBSD sh has no printf builtin and PATH below holds only this directory.
-			script := "#!/bin/sh\nif [ \"$1\" = -l ]; then\n  echo '0 1 * * * update # urnet-tools auto-update urnetwork'\n  echo '0 2 * * * other'\nelse\n  /bin/cat > \"$CRON_OUTPUT\"\nfi\n"
+			script := "#!/bin/sh\nif [ \"$1\" = -l ]; then\n  echo '0 1 * * * update # urnet-tools auto-update urnetwork'\n  echo '# mine'\n  echo\n  echo '0 2 * * * other'\nelse\n  /bin/cat > \"$CRON_OUTPUT\"\nfi\n"
 			if fail {
 				script = "#!/bin/sh\nexit 1\n"
 			}
@@ -41,7 +41,7 @@ func TestOpenBSDBareCleanupRemovesCron(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if string(got) != "0 2 * * * other\n" {
+			if string(got) != "# mine\n\n0 2 * * * other\n" {
 				t.Fatalf("unexpected crontab: %q", got)
 			}
 		})
