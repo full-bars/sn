@@ -1385,6 +1385,15 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 			exitAfterTeardown(1)
 			return fmt.Errorf("in-place hotswap aborted after teardown: %w", refusalsErr)
 		}
+		// If a stop signal cancelled the outer run context during teardown and
+		// flushing, do not exec a successor image that never saw the signal.
+		if ctx != nil && ctx.Err() != nil {
+			releaseRefusals()
+			unsealExtenderRefusals()
+			hotswapLog("🛑 [hotswap] Stop requested during in-place handoff; exiting cleanly instead of exec.\n")
+			exitAfterTeardown(0)
+			return nil
+		}
 		// The successor inherits the carrier listeners, so the port it needs
 		// is held by an image that will not exist. Release it here, after the
 		// teardown is final and before exec.
