@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -3172,6 +3173,10 @@ func writeProviderExtenderKeySeed(identities providerSlotIdentities, proxySettin
 
 var errProviderTlsBundleInvalid = errors.New("invalid TLS certificate bundle")
 
+// Serializes the stored TLS bundle read, validity re-check, move-aside and
+// write so a slot cannot move aside a fresh bundle another slot just saved.
+var providerTlsBundleMu sync.Mutex
+
 // loadProviderTlsCertAndKey loads the stored TLS bundle for a slot. If the
 // bundle on disk is partial or corrupt, it moves the file aside with a
 // timestamp so the slot keeps serving and regenerates a fresh bundle.
@@ -3193,9 +3198,19 @@ func loadProviderTlsCertAndKey() (certPem []byte, keyPem []byte) {
 }
 
 func moveAsideInvalidProviderTlsBundle() (string, error) {
+	providerTlsBundleMu.Lock()
+	defer providerTlsBundleMu.Unlock()
 	p, err := providerStatePath(".provider.cert")
 	if err != nil {
 		return "", err
+	}
+	// Re-check under the lock after a stale invalid read: another slot may
+	// already have moved the bad file aside and saved a good bundle.
+	if _, _, err := readProviderTlsCertAndKeyLocked(); !errors.Is(err, errProviderTlsBundleInvalid) {
+		if err != nil {
+			return "", err
+		}
+		return "", nil
 	}
 	dst := fmt.Sprintf("%s.bad.%s", p, time.Now().UTC().Format("20060102T150405.000000000Z"))
 	if err := os.Rename(p, dst); err != nil {
@@ -3211,6 +3226,12 @@ func moveAsideInvalidProviderTlsBundle() (string, error) {
 // then a single `PRIVATE KEY` block). Returns (nil, nil, nil) when
 // the file does not exist.
 func readProviderTlsCertAndKey() (certPem []byte, keyPem []byte, returnErr error) {
+	providerTlsBundleMu.Lock()
+	defer providerTlsBundleMu.Unlock()
+	return readProviderTlsCertAndKeyLocked()
+}
+
+func readProviderTlsCertAndKeyLocked() (certPem []byte, keyPem []byte, returnErr error) {
 	p, err := providerStatePath(".provider.cert")
 	if err != nil {
 		return nil, nil, err
@@ -3246,6 +3267,9 @@ func readProviderTlsCertAndKey() (certPem []byte, keyPem []byte, returnErr error
 	if len(certPem) == 0 || len(keyPem) == 0 {
 		return nil, nil, fmt.Errorf("%s does not hold both a certificate and a private key: %w", p, errProviderTlsBundleInvalid)
 	}
+	if _, err := tls.X509KeyPair(certPem, keyPem); err != nil {
+		return nil, nil, fmt.Errorf("%s holds a damaged certificate or key (%v): %w", p, err, errProviderTlsBundleInvalid)
+	}
 	return certPem, keyPem, nil
 }
 
@@ -3254,6 +3278,8 @@ func readProviderTlsCertAndKey() (certPem []byte, keyPem []byte, returnErr error
 // permissions. The cert blocks are written first, then the private
 // key block, so the on-disk file is a self-contained PEM bundle.
 func writeProviderTlsCertAndKey(certPem, keyPem []byte) error {
+	providerTlsBundleMu.Lock()
+	defer providerTlsBundleMu.Unlock()
 	p, err := providerStatePath(".provider.cert")
 	if err != nil {
 		return err
