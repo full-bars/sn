@@ -125,6 +125,11 @@ var ErrHotSwapWindows = errors.New("zero-downtime hotswap unavailable: superviso
 // the update on a plain service restart, which is what launchd does anyway.
 var ErrHotSwapLaunchd = errors.New("zero-downtime hotswap unavailable: the provider runs under launchd, which restarts the service when the parent exits; this update uses a service restart")
 
+// ErrHotSwapFreeBSD is returned on FreeBSD, where the rc script runs the
+// provider under daemon(8). A handoff leaves the successor outside daemon(8),
+// so the pidfile names the old process and the log redirection is lost.
+var ErrHotSwapFreeBSD = errors.New("zero-downtime hotswap unavailable: the provider runs under daemon(8), which does not track the successor; this update uses a service restart")
+
 // hotSwapPreflight reports WHY the handoff cannot run, or nil when it can.
 // It is the single source of that decision: triggerHotSwap calls it before
 // signalling, and updateProvider calls it to decide whether to try at all,
@@ -146,6 +151,13 @@ func hotSwapPreflightForOS(p Provider, goos string) error {
 		// the whole process group — the successor included — and starts a
 		// fresh provider after the update already reported success.
 		return ErrHotSwapLaunchd
+	}
+	if goos == "freebsd" {
+		// The rc script runs the provider under daemon(8), which owns the
+		// pidfile and the log redirection. A handoff replaces the parent with
+		// a successor daemon(8) does not track, so the pidfile names the old
+		// process and the log output is lost.
+		return ErrHotSwapFreeBSD
 	}
 	// OpenRC supervision is checked FIRST: it is the dominant, upgrade-proof
 	// blocker (no sd_notify handoff), so a supervised provider always records
