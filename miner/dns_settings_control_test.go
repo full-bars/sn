@@ -109,6 +109,47 @@ func TestDnsBackupOffQueuedWhileStoppedSurvivesRestart(t *testing.T) {
 	}
 }
 
+// A one-shot command (auth, claim, wallet, sn-status helpers) resolves names
+// before any provider run, so initTlsHelloForCommand has to apply the saved,
+// queued or claimed dns_backup value too.
+func TestDnsBackupCommandInitHonoursSetting(t *testing.T) {
+	t.Cleanup(func() { connect.SetDohBackupEnabled(true) })
+	const claimID = "00112233445566778899aabbccddeeff"
+	for _, tc := range []struct {
+		name   string
+		state  string
+		queue  string
+		claim  string
+		backup bool
+	}{
+		{name: "persisted off", state: `{"version":2,"values":{"dns_backup":"off"}}`},
+		{name: "queued off", queue: `[{"op":"set","key":"dns_backup","value":"off"}]`},
+		{name: "claimed off", claim: `[{"op":"set","key":"dns_backup","value":"off"}]`},
+		{name: "queued clear over saved off", state: `{"version":2,"values":{"dns_backup":"off"}}`, queue: `[{"op":"clear","key":"dns_backup"}]`, backup: true},
+		{name: "case-insensitive off", state: `{"version":2,"values":{"dns_backup":"OFF"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := withTempHome(t)
+			t.Setenv("URNETWORK_TLS_HELLO", "chrome")
+			t.Cleanup(connect.ResetTlsClientHelloGate)
+			if tc.state != "" {
+				writeJSONFile(t, filepath.Join(dir, "provider_state.json"), tc.state)
+			}
+			if tc.queue != "" {
+				writeJSONFile(t, filepath.Join(dir, "pending_overrides.json"), tc.queue)
+			}
+			if tc.claim != "" {
+				writeJSONFile(t, controlClaimPath(dir, 1, claimID), tc.claim)
+			}
+			connect.SetDohBackupEnabled(true)
+			initTlsHelloForCommand()
+			if got := connect.DohBackupEnabled(); got != tc.backup {
+				t.Fatalf("DohBackupEnabled after command init = %t, want %t", got, tc.backup)
+			}
+		})
+	}
+}
+
 // The shipped IPv4 backup DoH servers.
 var shippedDnsBackupHosts = []string{"223.5.5.5", "1.12.12.12", "77.88.8.8", "86.54.11.100", "94.140.14.140"}
 

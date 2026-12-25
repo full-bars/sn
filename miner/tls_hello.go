@@ -36,23 +36,47 @@ func initTlsHelloForCommand() {
 	if err != nil {
 		state = newControlState()
 	}
-	if ops, err := loadPendingControlOps(); err == nil {
-		for _, op := range ops {
-			if op.Key != "tls_hello" {
-				continue
-			}
-			switch op.Op {
-			case "set":
-				if len(op.Value) <= maxControlSetValue {
-					// setWithValue validates and canonicalizes this key.
-					_ = state.setWithValue(op.Key, op.Value, SourcePending)
-				}
-			case "clear":
-				_ = state.clear(op.Key)
-			}
-		}
-	}
+	replayPendingTlsHello(state)
 	connect.SetTlsClientHelloChrome(resolveTlsHelloChrome(state))
+	// These commands resolve names too, so the DNS backup setting holds for
+	// them. A claimed batch counts, the same as a queued op.
+	replayPendingKey(state, "dns_backup")
+	connect.SetDohBackupEnabled(dnsBackupEnabledValue(dnsBackupValue(state)))
+}
+
+// replayPendingTlsHello applies the tls_hello ops that urnet-tools queued while
+// no provider was running to the in-memory state, so a `set tls-hello go` made
+// on a stopped or fresh node holds for auth and claim too. It reads the files
+// and leaves them in place: provide() still merges and removes them later.
+func replayPendingTlsHello(state *controlState) {
+	replayPendingKey(state, "tls_hello")
+}
+
+// replayPendingKey applies what the queue plan says about one key to the
+// in-memory state without consuming the files. A claimed batch without a
+// receipt has not landed yet, and a later socket write overrides what it
+// superseded, so both decisions come from the same plan the startup merge
+// executes.
+func replayPendingKey(state *controlState, key string) {
+	if state == nil {
+		return
+	}
+	dir, err := controlStateDir()
+	if err != nil {
+		return
+	}
+	snap := state.snapshotValues()
+	plan := planControlOverlay(dir, snap.claims)
+	overlay := controlOverlayValues(snap.values, plan, snap.superseded, snap.supersededKeys)
+	if value, ok := overlay[key]; ok {
+		if stored, exists := snap.values[key]; !exists || stored != value {
+			_ = state.setWithValue(key, value, SourcePending)
+		}
+		return
+	}
+	if _, exists := snap.values[key]; exists {
+		_ = state.clear(key)
+	}
 }
 
 type nodeTlsHello struct {
