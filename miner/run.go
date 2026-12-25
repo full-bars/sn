@@ -1331,7 +1331,10 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		}
 	}
 	requestShutdown := wrapProviderShutdownFn(cancel, self.shutdownRequested)
-	status, err := newProviderStatusServer(self.port, output, requestShutdown, progress)
+	// The status listener has no shutdown command: its cancel runs when the
+	// server closes at the end of every run, so it must not record a requested
+	// shutdown. Only the control socket's shutdownFn is the operator's stop.
+	status, err := newProviderStatusServer(self.port, output, cancel, progress)
 	if err != nil {
 		output.observe(providerStatusFailed, 0, false, err, 0, nil)
 		return err
