@@ -1135,10 +1135,13 @@ func provideWith(opts docopt.Opts, start bool) {
 		exitProviderRun(1)
 		return
 	}
-	if start && err != nil && ctx.Err() == nil {
-		// provide has always exited 0 here; start tells a service it failed
+	if code, ok := providerRunFailureExitCode(err, ctx); ok {
+		// Every run error that is not a requested stop is a failure. A service
+		// unit runs provide with Restart=on-failure, so exiting 0 leaves the
+		// miner stopped; start already told its service this way.
 		stopSignals()
-		os.Exit(1)
+		exitProviderRun(code)
+		return
 	}
 }
 
@@ -2900,6 +2903,17 @@ func providerRunExitCode(err error) (int, bool) {
 		return providerNoSlotAuthenticatedExitCode, true
 	}
 	return 0, false
+}
+
+// providerRunFailureExitCode reports the exit code for a run that returned an
+// error while the run context was still live. Every such error is a failure: a
+// service unit runs provide with Restart=on-failure, so exiting 0 leaves the
+// miner stopped.
+func providerRunFailureExitCode(err error, ctx context.Context) (int, bool) {
+	if err == nil || ctx.Err() != nil {
+		return 0, false
+	}
+	return 1, true
 }
 
 // exitProviderRun terminates the process with code after settings.run reported
