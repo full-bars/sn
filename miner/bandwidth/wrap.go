@@ -2,10 +2,16 @@ package bandwidth
 
 import (
 	"context"
+	"errors"
 	"net"
 
 	"github.com/urnetwork/connect"
 )
+
+// ErrProxyDraining is returned for a new client flow dialed on a proxy slot
+// that is draining. The slot keeps serving its live connections until they
+// leave and takes no new clients, so a removed busy proxy can drain to zero.
+var ErrProxyDraining = errors.New("proxy is draining; not taking new clients")
 
 // WrapDialContextSettings wraps an existing (or nil) DialContextSettings
 // with bandwidth-tracking Conn and PacketConn wrappers. If ds is nil,
@@ -35,6 +41,9 @@ func WrapDialContextSettings(ds *connect.DialContextSettings, bw *ProxyBandwidth
 
 	// Wrap TCP path: count bytes on every stream connection.
 	wrappedDial := func(ctx context.Context, network string, addr string) (net.Conn, error) {
+		if bw != nil && bw.Draining() {
+			return nil, ErrProxyDraining
+		}
 		conn, err := origDial(ctx, network, addr)
 		if err != nil {
 			return nil, err
@@ -50,6 +59,9 @@ func WrapDialContextSettings(ds *connect.DialContextSettings, bw *ProxyBandwidth
 	if packetDial != nil {
 		origPacketDial := packetDial
 		packetDial = func(ctx context.Context, network string, addr string) (net.Conn, error) {
+			if bw != nil && bw.Draining() {
+				return nil, ErrProxyDraining
+			}
 			conn, err := origPacketDial(ctx, network, addr)
 			if err != nil {
 				return nil, err

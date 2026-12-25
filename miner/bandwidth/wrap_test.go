@@ -12,6 +12,60 @@ import (
 	"github.com/urnetwork/connect"
 )
 
+// A draining proxy keeps its established connections but refuses new client
+// flows at the dial seam, so a removed busy proxy can reach zero clients.
+func TestWrapDialContextSettingsRefusesNewFlowsWhileDraining(t *testing.T) {
+	bw := &ProxyBandwidth{}
+	dials := 0
+	newPipe := func() (net.Conn, error) {
+		client, server := net.Pipe()
+		server.Close()
+		return client, nil
+	}
+	wrapped := WrapDialContextSettings(&connect.DialContextSettings{
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			dials++
+			return newPipe()
+		},
+		PacketDial: func(context.Context, string, string) (net.Conn, error) {
+			dials++
+			return newPipe()
+		},
+	}, bw, "198.51.100.1:1080")
+
+	conn, err := wrapped.DialContext(context.Background(), "tcp", "example.com:80")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	packetConn, err := wrapped.PacketDial(context.Background(), "udp", "example.com:53")
+	if err != nil {
+		t.Fatal(err)
+	}
+	packetConn.Close()
+	if dials != 2 {
+		t.Fatalf("dials before draining = %d, want 2", dials)
+	}
+
+	bw.SetDraining(true)
+	if _, err := wrapped.DialContext(context.Background(), "tcp", "example.com:80"); !errors.Is(err, ErrProxyDraining) {
+		t.Fatalf("DialContext while draining = %v, want ErrProxyDraining", err)
+	}
+	if _, err := wrapped.PacketDial(context.Background(), "udp", "example.com:53"); !errors.Is(err, ErrProxyDraining) {
+		t.Fatalf("PacketDial while draining = %v, want ErrProxyDraining", err)
+	}
+	if dials != 2 {
+		t.Fatalf("dials while draining = %d, want no new connection (2)", dials)
+	}
+
+	bw.SetDraining(false)
+	conn, err = wrapped.DialContext(context.Background(), "tcp", "example.com:80")
+	if err != nil {
+		t.Fatalf("DialContext after the drain was called off: %v", err)
+	}
+	conn.Close()
+}
+
 func TestWrapNilDialContextSettings(t *testing.T) {
 	bw := &ProxyBandwidth{}
 	wrapped := WrapDialContextSettings(nil, bw, "test-proxy")

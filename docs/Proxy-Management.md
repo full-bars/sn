@@ -64,7 +64,10 @@ You can add and remove proxies from a running instance without a restart.
 Changes to your proxy list are applied live:
 
 - **Dead or removed proxies** are cancelled and their connections drained
-  gracefully.
+  gracefully. An idle proxy stops at once; one with live clients logs
+  `[proxy] draining <addr> (N active clients)`, keeps serving those clients
+  without taking new ones, and is cancelled after its last client leaves
+  (`[proxy] drain complete: <addr>`). There is no drain deadline.
 - **New proxies** are started with a staggered delay to prevent a burst of
   simultaneous authentication attempts at the API.
 

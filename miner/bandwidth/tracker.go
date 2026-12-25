@@ -52,6 +52,10 @@ type ProxyBandwidth struct {
 	Clients                                 atomic.Int64
 	LatencyNs                               atomic.Int64
 	SocksLatencyNs                          atomic.Int64
+	// draining marks a slot being removed gracefully: its live client
+	// connections keep serving while new client flows are refused at the
+	// dial seam until the slot retires (proxy_reloader.go drain).
+	draining atomic.Bool
 
 	// trafficMu pairs a base counter with its IPv6 counter for readers: a
 	// writer that credits both takes it, and a reader that takes the base
@@ -71,6 +75,22 @@ func (self *ProxyBandwidth) WithTrafficUpdate(update func()) {
 	self.trafficMu.Lock()
 	defer self.trafficMu.Unlock()
 	update()
+}
+
+// SetDraining marks the proxy as draining: its live client connections keep
+// serving, while new client flows are refused at the dial seam until the slot
+// retires.
+func (self *ProxyBandwidth) SetDraining(draining bool) {
+	if self == nil {
+		return
+	}
+	self.draining.Store(draining)
+}
+
+// Draining reports whether the proxy is draining and so refuses new client
+// flows.
+func (self *ProxyBandwidth) Draining() bool {
+	return self != nil && self.draining.Load()
 }
 
 // addTraffic credits count to the base counter and, for IPv6 traffic, to the

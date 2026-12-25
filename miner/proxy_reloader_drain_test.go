@@ -62,6 +62,9 @@ func TestReloadDrainsRemovedProxyBeforeCancelling(t *testing.T) {
 	if keys := r.runningKeys(); len(keys) != 1 || keys[0] != key {
 		t.Fatalf("running = %v, want the draining identity still serving", keys)
 	}
+	if !bw.Draining() {
+		t.Fatal("a draining proxy with clients is still taking new clients")
+	}
 
 	bw.Clients.Store(0)
 	select {
@@ -75,6 +78,9 @@ func TestReloadDrainsRemovedProxyBeforeCancelling(t *testing.T) {
 			t.Fatalf("running = %v after the drain finished, want empty", r.runningKeys())
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+	if bw.Draining() {
+		t.Fatal("draining flag still set after the slot retired")
 	}
 }
 
@@ -142,6 +148,9 @@ func TestReloadReAddedWhileDrainingKeepsTheSlot(t *testing.T) {
 	if _, err := r.reload(); err != nil {
 		t.Fatal(err)
 	}
+	if !bw.Draining() {
+		t.Fatal("draining proxy did not stop taking new clients")
+	}
 	desired = []*connect.ProxySettings{settings}
 	summary, err := r.reload()
 	if err != nil {
@@ -149,6 +158,9 @@ func TestReloadReAddedWhileDrainingKeepsTheSlot(t *testing.T) {
 	}
 	if summary.Unchanged != 1 || summary.Added != 0 || spawned != 0 {
 		t.Fatalf("summary = %s, spawned = %d; want the draining slot kept unchanged", summary, spawned)
+	}
+	if bw.Draining() {
+		t.Fatal("re-added identity still refuses new clients after the drain was called off")
 	}
 	bw.Clients.Store(0)
 	select {
@@ -240,8 +252,14 @@ func TestReloadRemovalAfterDrainingWorkerExited(t *testing.T) {
 	if _, err := r.reload(); err != nil {
 		t.Fatal(err)
 	}
+	if !bw.Draining() {
+		t.Fatal("draining proxy did not stop taking new clients")
+	}
 	if !r.workerExited(settings.Key(), generation) {
 		t.Fatal("worker exit not recorded")
+	}
+	if bw.Draining() {
+		t.Fatal("draining flag still set after the worker exited")
 	}
 	bw.Clients.Store(0)
 	time.Sleep(50 * time.Millisecond)

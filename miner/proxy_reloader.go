@@ -245,6 +245,7 @@ func (r *minerProxyReloader) retireLocked(key string, slot *minerReloadSlot) {
 	slot.cancel()
 	delete(r.running, key)
 	delete(r.draining, key)
+	setProxyDraining(key, false)
 	r.releaseAddress(slot.settings)
 	if slot.done != nil {
 		id := r.platformSlot(slot.settings)
@@ -256,16 +257,32 @@ func (r *minerProxyReloader) retireLocked(key string, slot *minerReloadSlot) {
 	}
 }
 
+// setProxyDraining marks the live bandwidth counter for an identity as
+// draining (or clears it), so its dial seam refuses new client flows while the
+// connections already open keep serving.
+func setProxyDraining(key string, draining bool) {
+	if bw := proxyEarnBandwidthFor(key); bw != nil {
+		bw.SetDraining(draining)
+	}
+}
+
 // beginDrainLocked starts the graceful removal of one identity: it keeps
 // serving its clients and stays in running until the last one leaves, then is
 // retired. The identity stays in running meanwhile, so a reload that re-adds
 // it finds it unchanged and a second identity at its address is still refused.
-// The caller must hold mu.
+// New client flows on the identity are refused from now on, so a busy removed
+// proxy can reach zero clients. The caller must hold mu.
 func (r *minerProxyReloader) beginDrainLocked(key string, slot *minerReloadSlot) {
 	if r.draining == nil {
 		r.draining = map[string]uint64{}
 	}
 	r.draining[key] = slot.generation
+	activeClients := int64(0)
+	if bw := proxyEarnBandwidthFor(key); bw != nil {
+		bw.SetDraining(true)
+		activeClients = bw.Clients.Load()
+	}
+	tlog("[proxy] draining %s (%d active clients)\n", proxyKeyDisplay(key), activeClients)
 	ctx := r.owningContext()
 	interval := minerDrainPollInterval
 	if interval <= 0 {
@@ -294,6 +311,7 @@ func (r *minerProxyReloader) beginDrainLocked(key string, slot *minerReloadSlot)
 			r.mu.Unlock()
 			return
 		}
+		tlog("[proxy] drain complete: %s\n", proxyKeyDisplay(key))
 		r.retireLocked(key, slot)
 		keys := r.sortedRunningKeysLocked()
 		r.mu.Unlock()
@@ -478,6 +496,7 @@ func (r *minerProxyReloader) seedWorker(settings *connect.ProxySettings, cancel 
 	r.nextGeneration++
 	r.running[settings.Key()] = &minerReloadSlot{settings: settings, cancel: cancel, generation: r.nextGeneration, done: done}
 	delete(r.draining, settings.Key())
+	setProxyDraining(settings.Key(), false)
 	if settings.Address != "" {
 		// Claim, but never refuse: the configured set may legitimately put two
 		// identities behind one address (providerSlotIdentities keys those
@@ -510,6 +529,7 @@ func (r *minerProxyReloader) workerExited(key string, generation uint64) bool {
 	}
 	delete(r.running, key)
 	delete(r.draining, key)
+	setProxyDraining(key, false)
 	r.releaseAddress(slot.settings)
 	keys := r.sortedRunningKeysLocked()
 	r.mu.Unlock()
@@ -679,6 +699,7 @@ func (r *minerProxyReloader) reloadContext(ctx context.Context) (minerReloadSumm
 			// The identity is desired again before its clients left: call off
 			// the drain and keep serving the slot it already has.
 			delete(r.draining, key)
+			setProxyDraining(key, false)
 			summary.Unchanged++
 			continue
 		}
@@ -720,6 +741,7 @@ func (r *minerProxyReloader) reloadContext(ctx context.Context) (minerReloadSumm
 		}
 		r.running[key] = &minerReloadSlot{settings: settings, cancel: cancel, generation: generation, done: done}
 		delete(r.draining, key)
+		setProxyDraining(key, false)
 		if ok {
 			summary.Rotated++
 		} else {
@@ -1033,6 +1055,7 @@ func (r *minerProxyReloader) stop() {
 		r.releaseAddress(slot.settings)
 		delete(r.running, key)
 		delete(r.draining, key)
+		setProxyDraining(key, false)
 	}
 	keys := r.sortedRunningKeysLocked()
 	r.mu.Unlock()

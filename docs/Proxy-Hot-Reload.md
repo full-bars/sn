@@ -94,8 +94,13 @@ named volume mount point.
 3. **Added proxies**: new goroutines are launched with the same jittered
    startup stagger as initial proxies, to avoid a thundering herd on the
    platform.
-4. **Removed proxies**: their context is cancelled, connections drain and
-   close cleanly.
+4. **Removed proxies**: an idle proxy's context is cancelled at once. A removed
+   proxy with live clients logs `[proxy] draining <addr> (N active clients)`,
+   keeps serving those clients, refuses new client connections and UDP flows,
+   and is cancelled when the last client leaves (`[proxy] drain complete:
+   <addr>`). There is no drain deadline. A removed proxy whose address has a
+   different desired identity (for example a changed username) is cancelled at
+   once so the replacement can start in the same reload.
 5. **Unchanged proxies**: untouched, no interruption to live sessions.
 6. The updated proxy set is written to `proxy.state`.
 
