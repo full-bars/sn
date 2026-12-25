@@ -1,11 +1,14 @@
 package urnettools
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/urnetwork/connect"
 )
 
 func TestDnsBackupKeyAliasesAndValues(t *testing.T) {
@@ -90,5 +93,40 @@ func TestDnsBackupSetLiveAndQueued(t *testing.T) {
 	}
 	if len(ops) != 1 || ops[0].Op != "set" || ops[0].Key != "dns_backup" || ops[0].Value != "off" {
 		t.Fatalf("queued ops = %+v, want one set dns_backup=off", ops)
+	}
+}
+
+// sn-status builds its own connect strategy outside a provider, so it has to
+// apply the provider's dns_backup setting before that strategy asks a backup
+// DoH server anything.
+func TestFetchSnStatusHonorsDnsBackupOff(t *testing.T) {
+	dir := snStatusStateDir(t)
+	if err := os.WriteFile(filepath.Join(dir, "provider_state.json"),
+		[]byte(`{"version":2,"values":{"dns_backup":"off"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	origAPI := newSnStatusAPI
+	t.Cleanup(func() {
+		newSnStatusAPI = origAPI
+		connect.SetDohBackupEnabled(true)
+	})
+	seen := false
+	newSnStatusAPI = func(context.Context, string, string) snStatusAPI {
+		seen = true
+		if connect.DohBackupEnabled() {
+			t.Error("sn-status built its strategy with backups on while dns_backup is off")
+		}
+		return healthySnStatusMock()
+	}
+	connect.SetDohBackupEnabled(true)
+	info, err := FetchSnStatus(Provider{Unit: "test.service", StateDir: dir})
+	if err != nil {
+		t.Fatalf("FetchSnStatus: %v", err)
+	}
+	if info == nil {
+		t.Fatal("FetchSnStatus returned no info")
+	}
+	if !seen {
+		t.Fatal("sn-status test never reached the API seam; the setting was not applied before strategy build")
 	}
 }

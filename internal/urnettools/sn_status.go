@@ -206,6 +206,7 @@ func FetchSnStatus(p Provider) (*SnStatusInfo, error) {
 	// status read fail, they show as a warning line.
 	var warnings []string
 	epochKnown := false
+	applyDnsBackupSetting(stateDir)
 	api := newSnStatusAPI(context.Background(), apiUrl, byJwt)
 
 	// 1. Fetch Network Ranking
