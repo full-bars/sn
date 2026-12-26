@@ -127,6 +127,37 @@ func TestFetchSnStatusHonorsDnsBackupOff(t *testing.T) {
 		t.Fatal("FetchSnStatus returned no info")
 	}
 	if !seen {
-		t.Fatal("sn-status test never reached the API seam; the setting was not applied before strategy build")
+		t.Fatalf("sn-status test never reached the API seam; the setting was not applied before strategy build")
+	}
+}
+
+// When the saved setting cannot be read, sn-status keeps the default on and
+// warns instead of silently ignoring the error.
+func TestFetchSnStatusWarnsWhenDnsBackupSettingUnreadable(t *testing.T) {
+	dir := snStatusStateDir(t)
+	if err := os.WriteFile(filepath.Join(dir, "provider_state.json"), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	origAPI := newSnStatusAPI
+	t.Cleanup(func() {
+		newSnStatusAPI = origAPI
+		connect.SetDohBackupEnabled(true)
+	})
+	newSnStatusAPI = func(context.Context, string, string) snStatusAPI {
+		if !connect.DohBackupEnabled() {
+			t.Error("sn-status turned backups off while dns_backup could not be read")
+		}
+		return healthySnStatusMock()
+	}
+	connect.SetDohBackupEnabled(true)
+	info, err := FetchSnStatus(Provider{Unit: "test.service", StateDir: dir})
+	if err != nil {
+		t.Fatalf("FetchSnStatus: %v", err)
+	}
+	if info == nil {
+		t.Fatal("FetchSnStatus returned no info")
+	}
+	if !strings.Contains(info.Error, "dns_backup setting could not be read") {
+		t.Fatalf("warning missing from info.Error: %q", info.Error)
 	}
 }

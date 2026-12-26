@@ -438,6 +438,51 @@ func TestProxyDoctorPlatformHonorsDnsBackupOff(t *testing.T) {
 	}
 }
 
+// When the saved setting cannot be read, proxy doctor keeps the default on and
+// reports a warning instead of silently ignoring the error.
+func TestProxyDoctorPlatformWarnsWhenDnsBackupSettingUnreadable(t *testing.T) {
+	f := newDoctorPlatformFixture(t, true)
+	if err := os.WriteFile(filepath.Join(f.stateDir, "provider_state.json"), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writePlatformState(t, f.stateDir, "", map[string]map[string]any{
+		"198.51.100.10:1080": platformProxyEntry(1, "up", "file"),
+	})
+	writePlatformTraffic(t, f.stateDir, f.clock.Now(), []platformTrafficRow{{1, "198.51.100.10:1080", "0 B / 0 B"}})
+	const clientID = "10000000-0000-0000-0000-000000000001"
+	writePlatformClientStore(t, f.stateDir, map[string]map[string]any{
+		"198.51.100.10:1080": platformStoreEntry(clientID, testPlatformNetworkID),
+	})
+	srv := newPlatformTestServer(t, f.token, platformServeGeneral(1, false, 1, 0, 0),
+		func(client string, _ int, w http.ResponseWriter, _ *http.Request) {
+			writePlatformJSON(w, http.StatusOK, platformStatusBody(client, "none", platformAdmissionPass(), platformAppearances(0)))
+		})
+	f.useServer(srv)
+
+	origNewStrategy := proxyDoctorPlatformNewStrategy
+	t.Cleanup(func() {
+		proxyDoctorPlatformNewStrategy = origNewStrategy
+		connect.SetDohBackupEnabled(true)
+	})
+	seen := false
+	proxyDoctorPlatformNewStrategy = func(ctx context.Context) *connect.ClientStrategy {
+		seen = true
+		if !connect.DohBackupEnabled() {
+			t.Error("proxy doctor turned backups off while dns_backup could not be read")
+		}
+		return origNewStrategy(ctx)
+	}
+	connect.SetDohBackupEnabled(true)
+	out, err := f.run()
+	doctorWantExit(t, err, 2)
+	if !seen {
+		t.Fatalf("proxy doctor never built a strategy; test did not reach the warning:\n%s", out)
+	}
+	if !strings.Contains(out, "warning: dns_backup setting could not be read") {
+		t.Fatalf("warning missing from proxy doctor output:\n%s", out)
+	}
+}
+
 func TestProxyDoctorPlatform_SkipsWhenNoIdle(t *testing.T) {
 	t.Run("no up proxies", func(t *testing.T) {
 		f := newDoctorPlatformFixture(t, true)
