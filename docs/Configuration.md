@@ -226,16 +226,26 @@ version.
 
 When none of the default DoH servers sends a response, the miner asks the
 backup DoH servers: AliDNS, DNSPod, Yandex, DNS4EU and AdGuard. They are on
-by default. All of them except DNSPod are also asked over IPv6. A backup is not asked while a default server
-works, even one that answers with an error. Each server asked learns the
-names.
+by default. On a host that uses IPv6, all of them except DNSPod are also
+asked over IPv6. A backup is not asked while a default server works, even one
+that answers with an error. Each server asked learns the names. AliDNS,
+DNSPod and Yandex are asked only for names the provider itself needs. Names
+the extender looks up for others use only DNS4EU and AdGuard as backups.
 
 Run `urnet-tools set dns-backup off` to turn the backup servers off. The
-change applies live and is saved, so it holds across restarts: the provider
-turns the backups off before its first lookup after a restart. Run
-`urnet-tools set dns-backup on` to turn them back on. `off` is a stored
+change applies live and is saved. A restarted provider replays it before its
+first lookup, and one-shot commands such as auth, claim, wallet, sn-status
+and proxy doctor read it when they start. `claim-daemon` reads the setting
+only when it starts, so restart it after a change. A request already sent
+still finishes, and an answer already cached is used for up to a minute.
+Run `urnet-tools set dns-backup on` to turn them back on. `off` is a stored
 value, not a clear, so `urnet-tools unset dns-backup` clears the key and
 returns to the default.
+
+The setting belongs to one operator state directory. With `--all-operators`,
+each operator child has its own state directory and setting: `off` in the base
+directory does not reach the children, and a new operator starts with the
+default on.
 
 ### Transport datagrams
 

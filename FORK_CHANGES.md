@@ -23,7 +23,10 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 **Behavior**:
 - The pinned connect asks AliDNS, DNSPod, Yandex, DNS4EU and AdGuard when none of the default DoH servers responds. They are on by default.
 - `urnet-tools set dns-backup off|on` applies live through the control socket and persists across restarts.
-- The persisted value is replayed at startup before the first lookup, so an off turns off all five after a restart. `off` is a stored value; `urnet-tools unset dns-backup` restores the on default.
+- The persisted value is replayed at provider startup before the first lookup, and one-shot commands read it when they start. The setting is per operator state directory under `--all-operators`. `off` is a stored value; `urnet-tools unset dns-backup` restores the on default.
+- `claim-daemon` reads the setting only when it starts. A request already sent still finishes, and an answer already cached is used for up to a minute.
+- `urnet-tools sn-status` and `urnet-tools proxy doctor` honor the saved or queued setting.
+- A change made during a hot swap is reloaded by the successor at takeover.
 
 **How to Identify in New Upstream**: search for `dns_backup` in `miner/`.
 
