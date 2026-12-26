@@ -548,11 +548,13 @@ func (s *controlState) dropClaimedFile(claim controlClaimFile) error {
 // not commit either (a later start would then refuse to apply the surviving
 // file).
 type controlValuesSnapshot struct {
-	values         map[string]string
-	meta           map[string]configMeta
-	claims         *controlAppliedClaims
-	superseded     []supersededControlOp
-	supersededKeys []supersededKeyOp
+	values            map[string]string
+	meta              map[string]configMeta
+	claims            *controlAppliedClaims
+	superseded        []supersededControlOp
+	supersededKeys    []supersededKeyOp
+	passthroughValues map[string]string
+	passthroughMeta   map[string]configMeta
 }
 
 // snapshotValues copies values, meta and receipts under the read lock. The
@@ -562,14 +564,22 @@ func (s *controlState) snapshotValues() controlValuesSnapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	snap := controlValuesSnapshot{
-		values: make(map[string]string, len(s.values)),
-		meta:   make(map[string]configMeta, len(s.meta)),
+		values:            make(map[string]string, len(s.values)),
+		meta:              make(map[string]configMeta, len(s.meta)),
+		passthroughValues: make(map[string]string, len(s.passthroughValues)),
+		passthroughMeta:   make(map[string]configMeta, len(s.passthroughMeta)),
 	}
 	for k, v := range s.values {
 		snap.values[k] = v
 	}
 	for k, m := range s.meta {
 		snap.meta[k] = m
+	}
+	for k, v := range s.passthroughValues {
+		snap.passthroughValues[k] = v
+	}
+	for k, m := range s.passthroughMeta {
+		snap.passthroughMeta[k] = m
 	}
 	if s.appliedClaims != nil {
 		snap.claims = &controlAppliedClaims{

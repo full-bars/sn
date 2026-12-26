@@ -165,7 +165,10 @@ type controlState struct {
 // replaceAllWithMetaAndClaims swaps the persisted record of this state for a
 // freshly loaded one while keeping the same pointer, so concurrent readers of
 // globalControlState see the new values and provenance without a data race.
-func (s *controlState) replaceAllWithMetaAndClaims(values map[string]string, meta map[string]configMeta, claims *controlAppliedClaims, superseded []supersededControlOp, supersededKeys []supersededKeyOp) {
+// The passthrough sections ride along: a rollback by hot swap can hand over a
+// key this build does not know, and the next save must write its new value
+// rather than the spawn-time one.
+func (s *controlState) replaceAllWithMetaAndClaims(values map[string]string, meta map[string]configMeta, claims *controlAppliedClaims, superseded []supersededControlOp, supersededKeys []supersededKeyOp, passthroughValues map[string]string, passthroughMeta map[string]configMeta) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.values = values
@@ -173,6 +176,8 @@ func (s *controlState) replaceAllWithMetaAndClaims(values map[string]string, met
 	s.appliedClaims = claims
 	s.superseded = superseded
 	s.supersededKeys = supersededKeys
+	s.passthroughValues = passthroughValues
+	s.passthroughMeta = passthroughMeta
 }
 
 // setLifetimeContext records the run context a control command's background
