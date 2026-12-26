@@ -347,8 +347,11 @@ func TestDnsBackupReplayStartupOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	helper := string(hsSrc)
-	fn := strings.Index(helper, "func (self providerRunSettings) replayStartupControlSettings(state *controlState) {")
+	if !strings.Contains(string(hsSrc), "self.replayStartupControlSettings(globalControlState)") {
+		t.Fatal("hot swap takeover no longer replays startup control settings")
+	}
+	helper := text
+	fn := strings.Index(helper, "func (self providerRunSettings) replayStartupControlSettings(controlState *controlState) {")
 	if fn < 0 {
 		t.Fatal("replayStartupControlSettings helper missing")
 	}
@@ -356,7 +359,7 @@ func TestDnsBackupReplayStartupOrder(t *testing.T) {
 	if end := strings.Index(body, "\n}\n"); end >= 0 {
 		body = body[:end]
 	}
-	if !strings.Contains(body, "replayDnsBackupAtStartup(state)") {
+	if !strings.Contains(body, "replayDnsBackupAtStartup(controlState)") {
 		t.Fatal("replayStartupControlSettings no longer replays dns_backup")
 	}
 }
