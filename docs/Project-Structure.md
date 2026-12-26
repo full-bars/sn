@@ -49,6 +49,7 @@ The package is large. These are the main files of the newer features.
 | `proxy_identity_prune.go` | Drops the source tag and the H3 launch record of a proxy that left the pool. |
 | `proxy_slot_udp.go` | The UDP of one proxy slot: when the proxy is checked, what the slot carries meanwhile and the retry schedule. The check itself is in `proxy_udp_check.go`. |
 | `tls_hello.go` | The `tls-hello` setting. |
+| `dns_settings.go` | The `dns-backup` setting: replay at startup and for one-shot commands. |
 | `head_status.go`, `head_status_defaults.go` | `provider head-status` and its default chain endpoints. |
 | `sn_wait.go` | The estimate of when a claim can open, for `provider claim` and `provider sn-status`. |
 | `lifetime_metrics.go`, `lifetime_clients.go`, `lifetime_journal.go` | Lifetime traffic, unique client counts and their handoff between processes. |
