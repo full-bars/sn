@@ -347,8 +347,24 @@ func TestDnsBackupReplayStartupOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(hsSrc), "self.replayStartupControlSettings(globalControlState)") {
-		t.Fatal("hot swap takeover no longer replays startup control settings")
+	hs := string(hsSrc)
+	takeover := strings.Index(hs, "func (self providerRunSettings) hotSwapTakeoverCandidate")
+	if takeover < 0 {
+		t.Fatal("hotSwapTakeoverCandidate missing from hotswap.go")
+	}
+	takeoverBody := hs[takeover:]
+	if end := strings.Index(takeoverBody, "\n}\n"); end >= 0 {
+		takeoverBody = takeoverBody[:end]
+	}
+	if !strings.Contains(takeoverBody, "applyLiveControlChangesOnTakeover(") {
+		t.Fatal("hot swap takeover no longer applies live control changes after the reload")
+	}
+	if strings.Contains(takeoverBody, "mergePendingOverridesAtStartup") ||
+		strings.Contains(takeoverBody, "replayStartupControlSettings") {
+		t.Fatal("hot swap takeover must not run the startup merge or startup replays on a running provider")
+	}
+	if strings.Count(hs, "func applyLiveControlChangesOnTakeover(") != 1 {
+		t.Fatal("applyLiveControlChangesOnTakeover helper missing")
 	}
 	helper := text
 	fn := strings.Index(helper, "func (self providerRunSettings) replayStartupControlSettings(controlState *controlState) {")

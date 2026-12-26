@@ -43,6 +43,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1674,17 +1675,25 @@ func (self providerRunSettings) hotSwapTakeoverCandidate(ctx context.Context, ca
 	// Reload persisted control state now, not the snapshot loaded at candidate
 	// spawn time: the parent still owned provider_state.json and could accept
 	// a set for the whole pre-flight and drain window. Adopt the reloaded
-	// values, metadata, receipts and superseded records in place so concurrent
-	// readers of globalControlState keep the same pointer, then merge the
-	// queue and replay the startup settings, dns_backup included.
+	// values, metadata, receipts, superseded records and unknown-key
+	// passthrough in place so concurrent readers of globalControlState keep
+	// the same pointer. The queue is left to controlSocket.start below, which
+	// merges it and runs each op's live effect exactly as on a normal start.
+	// Each live key whose value moved while this process was only a candidate
+	// gets its normal live effect here: the startup replays ran before the
+	// slots started and must not run again on a running provider.
+	before := globalControlState.snapshotValues()
+	carrierChanged := false
 	if reloaded, err := loadControlState(); err != nil {
 		tlog("[control] candidate failed to reload provider_state.json on takeover, keeping pre-flight snapshot: %s\n", err)
 	} else {
 		snap := reloaded.snapshotValues()
-		globalControlState.replaceAllWithMetaAndClaims(snap.values, snap.meta, snap.claims, snap.superseded, snap.supersededKeys)
+		globalControlState.replaceAllWithMetaAndClaims(
+			snap.values, snap.meta, snap.claims, snap.superseded, snap.supersededKeys,
+			snap.passthroughValues, snap.passthroughMeta,
+		)
+		carrierChanged = applyLiveControlChangesOnTakeover(before.values, snap.values)
 	}
-	mergePendingOverridesAtStartup(globalControlState)
-	self.replayStartupControlSettings(globalControlState)
 
 	// The parent flushed its final audit entries before the takeover message;
 	// this ring was loaded at spawn time and predates that write, so pull them
@@ -1730,6 +1739,14 @@ func (self providerRunSettings) hotSwapTakeoverCandidate(ctx context.Context, ca
 		// verification.
 		markHotSwapTakeover()
 	}
+	if carrierChanged {
+		// A carrier restart drains roles and binds sockets, so it waits until
+		// the control socket is bound and answering instead of holding the
+		// takeover there.
+		if err := globalExtenderToggle.restartCarriersIfChanged(); err != nil {
+			tlog("⚠️ [control] carrier live apply failed: %s\n", err)
+		}
+	}
 	startHotSwapSignalListener(ctx, cancel, self.opts)
 	setHotSwapTrigger(func() error {
 		return hotSwapHandoff(ctx, cancel, self.opts)
@@ -1738,6 +1755,46 @@ func (self providerRunSettings) hotSwapTakeoverCandidate(ctx context.Context, ca
 	// process and has finished starting. READY is idempotent for a unit that
 	// is already active.
 	announceStartupComplete()
+}
+
+// applyLiveControlChangesOnTakeover runs the live effect of every live-applied
+// control key whose value moved between the candidate's spawn snapshot and the
+// reloaded state. It returns whether an extender carrier key changed, so the
+// caller can restart the carriers once the control socket is bound. metrics
+// and metrics_listen are skipped because startMetricsAfterTakeover reads the
+// reloaded state immediately after.
+func applyLiveControlChangesOnTakeover(before, after map[string]string) (carrierChanged bool) {
+	keys := make([]string, 0, len(controlLiveEffectKeys))
+	for key := range controlLiveEffectKeys {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if key == "metrics" || key == "metrics_listen" {
+			continue
+		}
+		oldValue, hadOld := before[key]
+		newValue, hasNew := after[key]
+		if hadOld == hasNew && (!hadOld || oldValue == newValue) {
+			continue
+		}
+		var err error
+		if !hasNew {
+			if carrierChangeOnClear(key, oldValue, hadOld) {
+				carrierChanged = true
+			}
+			err = applyControlLiveDefault(key)
+		} else {
+			if carrierChangeOnSet(key, newValue, oldValue, hadOld) {
+				carrierChanged = true
+			}
+			err = applyControlLiveSideEffect(key, newValue)
+		}
+		if err != nil {
+			tlog("⚠️ [control] takeover live apply failed for %s, takes effect on restart: %s\n", key, err)
+		}
+	}
+	return carrierChanged
 }
 
 // ResetHotSwapStateForTest resets draining state and closers for test isolation.
