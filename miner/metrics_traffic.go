@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/urfoundation/sn/miner/bandwidth"
+	"github.com/urnetwork/connect"
 )
 
 // metrics_traffic.go emits the v33 connect handler's traffic families from
@@ -146,10 +147,31 @@ func writeTrafficMetrics(b *strings.Builder) {
 		fmt.Fprintf(b, "urnet_traffic_v6_bytes_total{kind=\"billable\",direction=\"out\"} %d\n", reading.BillableTxV6)
 		fmt.Fprintf(b, "urnet_traffic_v6_bytes_total{kind=\"total\",direction=\"in\"} %d\n", reading.TotalRxV6)
 		fmt.Fprintf(b, "urnet_traffic_v6_bytes_total{kind=\"total\",direction=\"out\"} %d\n", reading.TotalTxV6)
+		writeClientIPv6Metrics(b)
 		fmt.Fprintf(b, "# HELP urnet_clients_active Aggregate active clients across all proxies.\n")
 		fmt.Fprintf(b, "# TYPE urnet_clients_active gauge\n")
 		fmt.Fprintf(b, "urnet_clients_active %d\n", reading.Clients)
 	}
+}
+
+// writeClientIPv6Metrics writes the clients' IPv6 dial counts, by proxy class.
+func writeClientIPv6Metrics(b *strings.Builder) {
+	capable, other := connect.ClientIpv6Dials()
+	fmt.Fprintf(b, "# HELP urnet_client_ipv6_dials_total Clients' IPv6 dials through a proxy by proxy class and result.\n")
+	fmt.Fprintf(b, "# TYPE urnet_client_ipv6_dials_total counter\n")
+	for _, c := range []struct {
+		class string
+		n     connect.ClientIpv6DialCounts
+	}{{"capable", capable}, {"other", other}} {
+		fmt.Fprintf(b, "urnet_client_ipv6_dials_total{proxy=\"%s\",result=\"ok\"} %d\n", c.class, c.n.OK)
+		fmt.Fprintf(b, "urnet_client_ipv6_dials_total{proxy=\"%s\",result=\"failed\"} %d\n", c.class, c.n.Failed)
+	}
+	fmt.Fprintf(b, "# HELP urnet_client_ipv6_would_refuse_total Clients' IPv6 dials the former per-proxy rule would have refused.\n")
+	fmt.Fprintf(b, "# TYPE urnet_client_ipv6_would_refuse_total counter\n")
+	fmt.Fprintf(b, "urnet_client_ipv6_would_refuse_total{proxy=\"capable\"} %d\nurnet_client_ipv6_would_refuse_total{proxy=\"other\"} %d\n", capable.WouldRefuse, other.WouldRefuse)
+	fmt.Fprintf(b, "# HELP urnet_client_ipv6_rescued_total Refused-before dials that connected.\n")
+	fmt.Fprintf(b, "# TYPE urnet_client_ipv6_rescued_total counter\n")
+	fmt.Fprintf(b, "urnet_client_ipv6_rescued_total{proxy=\"capable\"} %d\nurnet_client_ipv6_rescued_total{proxy=\"other\"} %d\n", capable.Rescued, other.Rescued)
 }
 
 // controlIdentityKeyedBandwidth maps the run's bandwidth registry (keyed by the

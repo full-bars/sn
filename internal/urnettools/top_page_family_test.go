@@ -620,3 +620,19 @@ func TestTopFamilySplitIndependentScales(t *testing.T) {
 		t.Fatalf("IPv6 curve did not reach top of its upload half (row %d = %q):\n%s", v6Title+3, topPlotRow, text)
 	}
 }
+
+// The count line shows only for a provider that reports the counts, and only
+// when the chart keeps enough rows.
+func TestTopFamilyClientRow(t *testing.T) {
+	m := &topModel{snap: &NodeSnapshot{}}
+	if got := m.familyClientRow(20); got != "" {
+		t.Fatalf("row without counts: %q", got)
+	}
+	m.snap.Proxies.ClientIPv6 = &SnapshotClientIPv6{OK: 12, Failed: 1, Rescued: 3}
+	if got := m.familyClientRow(20); !strings.Contains(got, "12 ok, 1 failed, 3 rescued") {
+		t.Fatalf("row = %q", got)
+	}
+	if got := m.familyClientRow(familyClientMinChart); got != "" {
+		t.Fatalf("a small chart kept the row: %q", got)
+	}
+}

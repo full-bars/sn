@@ -237,9 +237,9 @@ func formatTrafficStateFile(r proxyHealthReport, now time.Time) string {
 	fmt.Fprintf(&b, " URNETWORK PROXY TRAFFIC REPORT\n")
 	fmt.Fprintf(&b, " Updated: %s\n", now.UTC().Format(time.RFC3339))
 	fmt.Fprintf(&b, "======================================================================================================\n")
-	fmt.Fprintf(&b, "+------------------+-----------------------+---------+---------+-------------------+-------------------+\n")
-	fmt.Fprintf(&b, "| PROXY ID         | IP ADDRESS            | CLIENTS | MAX AGE | BILLABLE (TX/RX)  | TOTAL (TX/RX)     |\n")
-	fmt.Fprintf(&b, "+------------------+-----------------------+---------+---------+-------------------+-------------------+\n")
+	fmt.Fprintf(&b, "+------------------+-----------------------+---------+---------+-------------------+-------------------+-------------------+-------------------+\n")
+	fmt.Fprintf(&b, "| PROXY ID         | IP ADDRESS            | CLIENTS | MAX AGE | BILLABLE (TX/RX)  | TOTAL (TX/RX)     | IPV6 BILLABLE     | IPV6 TOTAL        |\n")
+	fmt.Fprintf(&b, "+------------------+-----------------------+---------+---------+-------------------+-------------------+-------------------+-------------------+\n")
 
 	type proxyEntry struct {
 		Proxy string
@@ -266,7 +266,10 @@ func formatTrafficStateFile(r proxyHealthReport, now time.Time) string {
 	for _, e := range entries {
 		billableStr := fmt.Sprintf("%s / %s", formatBytes(e.Bw.BillableTx.Load()), formatBytes(e.Bw.BillableRx.Load()))
 		totalStr := fmt.Sprintf("%s / %s", formatBytes(e.Bw.TotalTx.Load()), formatBytes(e.Bw.TotalRx.Load()))
-		fmt.Fprintf(&b, "| %-16s | %-21s | %-7d | %-7s | %-17s | %-17s |\n", e.Proxy, e.IP, e.Bw.Clients.Load(), formatAgeDuration(e.Bw.MaxAge()), billableStr, totalStr)
+		// The IPv6 columns are part of the totals.
+		billableV6Str := fmt.Sprintf("%s / %s", formatBytes(e.Bw.BillableTxV6.Load()), formatBytes(e.Bw.BillableRxV6.Load()))
+		totalV6Str := fmt.Sprintf("%s / %s", formatBytes(e.Bw.TotalTxV6.Load()), formatBytes(e.Bw.TotalRxV6.Load()))
+		fmt.Fprintf(&b, "| %-16s | %-21s | %-7d | %-7s | %-17s | %-17s | %-17s | %-17s |\n", e.Proxy, e.IP, e.Bw.Clients.Load(), formatAgeDuration(e.Bw.MaxAge()), billableStr, totalStr, billableV6Str, totalV6Str)
 	}
 
 	return b.String()
@@ -838,6 +841,8 @@ type proxyHealthReport struct {
 // traffic report the miner writes is still empty.
 type proxyBandwidth struct {
 	TotalRx, TotalTx, BillableRx, BillableTx atomic.Uint64
+	TotalRxV6, TotalTxV6                     atomic.Uint64
+	BillableRxV6, BillableTxV6               atomic.Uint64
 	Clients                                  atomic.Int64
 	LatencyNs                                atomic.Int64
 	SocksLatencyNs                           atomic.Int64

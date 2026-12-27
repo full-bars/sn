@@ -293,7 +293,7 @@ func (s *controlRuntimeState) trafficReading() trafficReading {
 			continue
 		}
 		live[index] = struct{}{}
-		lanes := lanes(bw)
+		lanes := bw.ReportLanes()
 		reading.BillableRx += lanes.BillableRx
 		reading.BillableTx += lanes.BillableTx
 		reading.TotalRx += lanes.TotalRx

@@ -13,6 +13,8 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Added
 
+- **IPv6 traffic per proxy is saved.** The IPv6 part of each proxy's totals now survives restarts. `proxy_traffic.state` shows it in the `IPV6 BILLABLE` and `IPV6 TOTAL` columns. Traffic from before this version counts as IPv4.
+- **Count of users' IPv6 connections through proxies.** The provider counts how many worked, failed, and were rescued because a user's IPv6 dial is always tried. It shows on the urtop IPv4 / IPv6 page with the billable IPv6 bytes, in `/metrics` as `urnet_client_ipv6_*`, and in the important log as `[ipv6][client]`. The counts survive restarts.
 - **Top 200 spots need no command.** When a network claims a Top 200 spot from the app, a chosen provider checks the fleet binding and signs it with its own client key. The fleet hotkey is never on the host. `--no-fleet-auto-sign` or `URNETWORK_FLEET_AUTO_SIGN=0` turns it off. `provider fleet leave` returns the device to the pool.
 - **Backup DoH servers have a switch.** `urnet-tools set dns-backup on|off` (default on) turns the backup servers off for the provider and for one-shot commands. It applies live.
 - **A create that gets no answer keeps a guard file.** Before a create request, the miner writes `<credential>.registration.allocation`. The next start does not create a second client while the file exists, and logs `client_allocation_unresolved`. The operator checks the network's client list, then deletes the file if no client was created. A clear refusal removes the file.

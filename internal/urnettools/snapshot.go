@@ -285,6 +285,21 @@ type SnapshotProxies struct {
 	Scan *SnapshotProxyScan `json:"scan,omitempty"`
 	// Direct is the box's native capability, never counted as a proxy.
 	Direct *SnapshotDirectCapability `json:"direct,omitempty"`
+	// ClientIPv6 counts clients' IPv6 dials through proxies, over restarts.
+	// Nil from a provider that does not count them.
+	ClientIPv6 *SnapshotClientIPv6 `json:"client_ipv6,omitempty"`
+}
+
+// SnapshotClientIPv6 sums those dials. Rescued are the ones the former
+// per-proxy rule would have refused that connected.
+type SnapshotClientIPv6 struct {
+	OK      uint64 `json:"ok"`
+	Failed  uint64 `json:"failed"`
+	Rescued uint64 `json:"rescued"`
+	// Bytes and DirectBytes are the billable IPv6 traffic through the current
+	// proxies and on the direct connection, over restarts.
+	Bytes       uint64 `json:"billable_bytes"`
+	DirectBytes uint64 `json:"direct_billable_bytes"`
 }
 
 // SnapshotProxyScan mirrors the provider's one-shot scan state.

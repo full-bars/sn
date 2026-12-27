@@ -202,9 +202,9 @@ func TestRetiredRecordsAtOneIndexKeepTheirIPv6Bytes(t *testing.T) {
 	}
 }
 
-// The IPv6 counters keep the provider lifetime rule: they start at zero on
-// every start and are never written to the counter store, so a restart resumes
-// the base totals and begins the IPv6 share again.
+// The process-wide IPv6 series keep the provider lifetime rule: they start at
+// zero on every start. The store keeps the IPv6 part of each proxy's totals, so
+// a restart resumes them on the proxy and still begins the series again.
 func TestIPv6TrafficTotalsStartAtZeroOnAProviderRestart(t *testing.T) {
 	withTempHome(t)
 	path := filepath.Join(t.TempDir(), "counters.json")
@@ -233,8 +233,8 @@ func TestIPv6TrafficTotalsStartAtZeroOnAProviderRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read store: %v", err)
 	}
-	if strings.Contains(strings.ToLower(string(raw)), "v6") {
-		t.Fatalf("the counter store carries an IPv6 field:\n%s", raw)
+	if !strings.Contains(string(raw), `"total_rx_v6": 400`) {
+		t.Fatalf("the counter store lost the proxy's IPv6 total:\n%s", raw)
 	}
 
 	// Restart: a fresh store restores the base totals and the IPv6 share
@@ -253,5 +253,17 @@ func TestIPv6TrafficTotalsStartAtZeroOnAProviderRestart(t *testing.T) {
 	r := controlRuntime.trafficReading()
 	if r.TotalRx != 2_000 || r.BillableRx != 500 {
 		t.Fatalf("the restarted provider resumed base totals %d/%d, want 2000/500", r.TotalRx, r.BillableRx)
+	}
+
+	// The proxy returns with its IPv6 totals, and the series stay at zero.
+	registry = bandwidth.NewRegistry()
+	registry.SetSeed(metricsCounterProxySeedFunc)
+	back := registry.Register(7)
+	controlRuntime.setBandwidthRegistry(registry)
+	if lanes := back.TrafficLanes(); lanes.TotalRxV6 != 400 || lanes.BillableRxV6 != 100 {
+		t.Fatalf("the returning proxy resumed IPv6 at %+v, want 400/100", lanes)
+	}
+	if got := readTrafficV6(); got != (trafficV6{}) {
+		t.Fatalf("restored IPv6 bytes counted as this process: %+v", got)
 	}
 }

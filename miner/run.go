@@ -1686,6 +1686,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	v6Pins := newV6PinController(v6Verdicts, newV6LedgerPersister(v6LedgerPath, v6Verdicts, !self.hotSwapCandidate))
 	setProcessV6Pins(v6Pins)
 	defer setProcessV6Pins(nil)
+	startClientIPv6Count(ctx, v6Verdicts)
 	stopV6Pins := v6Pins.start(ctx)
 	defer func() {
 		stopControlAndScan()
