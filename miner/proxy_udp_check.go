@@ -816,6 +816,17 @@ func (self *proxyUDPCheckStore) checkDetached(settings *connect.ProxySettings, n
 	return run
 }
 
+// proxyUDPUnfinishedReason names why a check ended with no UDP exit. Only our
+// own two errors are printed as they are.
+func proxyUDPUnfinishedReason(err error) string {
+	for _, known := range []error{errStunCheckCutShort, errStunUnconfirmed} {
+		if errors.Is(err, known) {
+			return known.Error()
+		}
+	}
+	return dialFailureClass(err)
+}
+
 // logProxyUDPResult says so once per change of answer for an identity, so a
 // fleet of proxies produces one line each, not one per attempt. The slot is
 // named in the same `slot=proxy:<addr>` form every other provider line uses,
@@ -834,6 +845,11 @@ func logProxyUDPResult(settings *connect.ProxySettings, previous *proxyUDPResult
 	case proxyUDPNoRelay:
 		tlog("[proxy][udp] slot=%s udp relay unavailable (%s); h3 and client udp disabled for this slot, tcp only; action: check proxy credentials\n", slot, dialFailureClass(result.Err))
 	default:
+		if result.UDPExit == "" {
+			// no UDP exit was learned, so say nothing about the relay
+			tlog("[proxy][udp] slot=%s udp check not finished (%s); h3 allowed, checking again soon\n", slot, proxyUDPUnfinishedReason(result.Err))
+			return
+		}
 		tlog("[proxy][udp] slot=%s udp relay works (exit %s) but the tcp exit could not be learned (%s); h3 allowed, checking again soon\n", slot, result.UDPExit, dialFailureClass(result.Err))
 	}
 }
