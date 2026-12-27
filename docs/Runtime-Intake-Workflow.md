@@ -20,6 +20,7 @@ The scheduled workflow `.github/workflows/runtime-intake.yml` automates detectio
 - Privilege separation across two jobs with top-level `permissions: {}`:
   - `prepare-and-test` runs with `contents: read`, `persist-credentials: false`, and no `GH_TOKEN` while building and testing upstream commits, then uploads verified git bundles and PR bodies as a short-lived artifact.
   - `propose-prs` runs with `contents: write` and `pull-requests: write`, re-checks `scripts/sync-tripwire.sh` without executing any upstream code, checks open PRs (failing closed on API errors), pushes `chore/runtime-<n>-intake`, and opens the pull request.
+  - `report-failure` runs when either job fails. It has `issues: write` only. It opens an issue with the `ERROR:` lines and the run link, so a runtime that needs a manual port is not only a red run. It does not open a second issue while one with the same title is open.
 - Never pushes to `main` or `master`, and never creates tags.
 - Manual `workflow_dispatch` inputs are passed through environment variables rather than interpolated directly into shell commands, and `--runtime` is validated as digits only.
 - Repository setting requirement: under `Settings > Actions > General > Workflow permissions`, enable **Allow GitHub Actions to create and approve pull requests** so `GITHUB_TOKEN` can open pull requests. Because pushes and pull requests created by `GITHUB_TOKEN` do not trigger other GitHub Actions workflows automatically, run any required status checks on the intake branch manually or via `workflow_dispatch` before merging.

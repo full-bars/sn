@@ -72,7 +72,7 @@ jobs:
           if [ -n "${INPUT_RUNTIME:-}" ]; then
             args+=(--runtime "$INPUT_RUNTIME")
           fi
-          bash scripts/runtime-intake.sh "${args[@]}"
+          bash scripts/runtime-intake.sh "${args[@]}" 2>&1 | tee "${RUNNER_TEMP}/runtime-intake.log"
           count=0
           for bundle in "$out_dir"/runtime-*.bundle; do
             [ -f "$bundle" ] || continue
@@ -86,6 +86,15 @@ jobs:
               printf '\n---\n\n' >> "$GITHUB_STEP_SUMMARY"
             done
           fi
+
+      - name: Keep the log of a failed intake
+        if: ${{ failure() && !inputs.dry_run }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-intake-log
+          path: ${{ runner.temp }}/runtime-intake.log
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Upload verified intake bundles
         if: ${{ !inputs.dry_run && steps.prepare.outputs.prepared_count != '0' }}
@@ -124,3 +133,52 @@ jobs:
             --base-ref origin/main \
             --base-branch main \
             --propose-from "${RUNNER_TEMP}/runtime-intake-in"
+
+  # A failed intake opens an issue, so a runtime that needs a manual port is
+  # not only a red run. One open issue per title.
+  report-failure:
+    needs: [prepare-and-test, propose-prs]
+    if: ${{ always() && !inputs.dry_run && (needs.prepare-and-test.result == 'failure' || needs.propose-prs.result == 'failure') }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Download the intake log
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: runtime-intake-log
+          path: ${{ runner.temp }}/log
+
+      - name: Open an issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          log="${RUNNER_TEMP}/log/runtime-intake.log"
+          errors=""
+          if [ -f "$log" ]; then
+            errors="$(grep '^ERROR:' "$log" | head -20 || true)"
+          fi
+          runtimes="$(printf '%s\n' "$errors" | grep -oE 'runtime [0-9]+' | grep -oE '[0-9]+' | sort -un | paste -sd, - || true)"
+          title="Runtime intake failed: manual port needed${runtimes:+ for runtime $runtimes}"
+          open="$(gh issue list --state open --limit 100 --json title -q '.[].title')"
+          if printf '%s\n' "$open" | grep -Fxq -- "$title"; then
+            echo "an open issue already exists"
+            exit 0
+          fi
+          body="${RUNNER_TEMP}/issue.md"
+          {
+            echo "The runtime intake did not open a pull request. A runtime may need a manual port."
+            echo
+            echo "Run: ${RUN_URL}"
+            if [ -n "$errors" ]; then
+              echo
+              echo '```'
+              printf '%s\n' "$errors"
+              echo '```'
+            fi
+          } > "$body"
+          gh issue create --title "$title" --body-file "$body"
