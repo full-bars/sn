@@ -628,9 +628,6 @@ func (s *clientJWTStore) flushChecked(upserts map[string]clientJWTEntry, deletes
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	if check != nil && !check(baseline) {
-		return fmt.Errorf("identity ownership changed")
-	}
 	// Re-apply the same staleness filter loadLocked used at startup. Without
 	// this, the raw on-disk reload above resurrects every entry that was
 	// pruned in memory at load time: this flush is for an unrelated key, but
@@ -661,6 +658,9 @@ func (s *clientJWTStore) flushChecked(upserts map[string]clientJWTEntry, deletes
 		return err
 	}
 	if diskBytes != nil && bytes.Equal(data, diskBytes) {
+		if check != nil && !check(baseline) {
+			return fmt.Errorf("identity ownership changed")
+		}
 		s.entries = merged
 		return nil
 	}
@@ -691,6 +691,8 @@ func (s *clientJWTStore) flushChecked(upserts map[string]clientJWTEntry, deletes
 		os.Remove(tmpPath)
 		return err
 	}
+	// The durable store write is complete before check runs: a check that also
+	// changes custody runs once, and a failed write never changes custody.
 	if check != nil && !check(baseline) {
 		os.Remove(tmpPath)
 		return fmt.Errorf("identity ownership changed")
