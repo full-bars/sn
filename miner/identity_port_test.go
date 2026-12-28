@@ -673,3 +673,37 @@ func TestRecoveryRenewalRateLimitRecordsHold(t *testing.T) {
 		t.Fatalf("renewal 429 hold = %+v err=%v", b, err)
 	}
 }
+
+// An unsuccessful renewal with no account token mints through custody instead
+// of returning a saved token that names another client.
+func TestRecoveryUnsuccessfulRenewalReachesMint(t *testing.T) {
+	setHotRestart(t, true)
+	dir := shortStateDir(t)
+	t.Setenv("URNETWORK_STATE_DIR", dir)
+	defer withGlobalStore(t, filepath.Join(dir, ".client_jwts.json"))()
+	now := time.Now()
+	network := connect.NewId().String()
+	storedID := connect.NewId()
+	claimedID := connect.NewId()
+	saved := createFakeJWTWithClaims(map[string]interface{}{
+		"network_id": network,
+		"client_id":  claimedID.String(),
+		"exp":        float64(now.Add(time.Hour).Unix()),
+	})
+	entry := clientJWTEntry{ByClientJWT: saved, ClientID: storedID.String(), NetworkID: network, MintedAt: now}
+	if err := loadGlobalClientJWTStore().Put("direct", entry); err != nil {
+		t.Fatal(err)
+	}
+	mint := newFakeMint()
+	cfg := clientJWTProvideConfig{
+		ClientJwtPath: filepath.Join(dir, ".provider.jwt"),
+		IdentityKey:   "direct",
+		ApiUrl:        "https://api.invalid.example",
+		Description:   "test",
+		Mint:          mint.mint,
+	}
+	got, gotID, reused, err := provideClientJWT(context.Background(), cfg)
+	if err != nil || reused || mint.calls != 1 || got != mint.jwt || gotID != mint.id {
+		t.Fatalf("provideClientJWT = token=%q id=%v reused=%v err=%v mints=%d, want the custody mint", got, gotID, reused, err, mint.calls)
+	}
+}

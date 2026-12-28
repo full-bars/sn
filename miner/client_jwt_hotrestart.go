@@ -501,6 +501,7 @@ func provideClientJWT(ctx context.Context, cfg clientJWTProvideConfig) (byClient
 					// A verdict: the stored identity cannot be renewed. Mint through
 					// custody.
 					tlog("🔥 [hot-restart] %s: renewal of identity %s failed, minting fresh\n", identityDisplay, parsedId)
+					break
 				}
 				if parseErr == nil && parsedId != (connect.Id{}) {
 					// Self-heal: stamp the current network_id onto legacy entries
