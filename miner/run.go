@@ -1071,6 +1071,7 @@ func provideWith(opts docopt.Opts, start bool) {
 		fmt.Fprintf(os.Stderr, "signed close evidence unavailable: %v\n", domainErr)
 	}
 	settings := providerRunSettings{apiUrl: apiUrl, connectUrl: connectUrl, port: port, proxySettings: allProxySettings, proxySourceOf: proxyManager.proxySourceOf(), memoryPlan: memoryPlan, maxMemory: maxMemory, testEgressDialer: testEgressDialer, allowClientRegistration: allowClientRegistration, explicitClientRegistration: explicitClientRegistration, adoptLegacyProviderKey: adoptLegacyProviderKey, noLegacyImport: noLegacyImport, legacyImportBudget: legacyImportBudget, quarantineRejectedSignIn: quarantineRejectedSignIn, identityRecovery: newIdentityRecovery(), hotSwapIPC: hotSwapIPC, hotSwapCandidate: isHotSwapCandidate, opts: opts}
+	settings.identityRecovery.noReplace = adoptLegacyProviderKey
 	// Exit DNS check (exit_dns.go) and finding log for the running miner.
 	settings.exitDnsCheck = defaultMinerExitDnsCheckSettings()
 	settings.findingLog = os.Stderr

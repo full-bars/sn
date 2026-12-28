@@ -109,3 +109,29 @@ func TestIdentityRecoveryOffSwitchSpendsNothing(t *testing.T) {
 		t.Fatal("a parked slot wrote a budget", err)
 	}
 }
+
+// Adoption mode may not allocate a client, so a rejected slot stays parked and
+// takes no replacement turn.
+func TestIdentityRecoveryNoReplaceParksARejectedSlot(t *testing.T) {
+	networkJwtPath, clientJwtPath := testRecoveryDir(t)
+	if err := clientauth.MarkRejected(clientJwtPath, networkJwtPath); err != nil {
+		t.Fatal(err)
+	}
+	recovery := newIdentityRecovery()
+	recovery.noReplace = true
+	recovery.sleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// the slot parks: the run ends it
+	slot := recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: clientJwtPath, key: "slot", waiting: cancel}
+	err := recovery.supervise(ctx, slot, func(context.Context, bool) error {
+		t.Fatal("a rejected slot was launched")
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatal("unexpected end", err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(networkJwtPath), identityRecoveryFileName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a replacement turn was taken", err)
+	}
+}

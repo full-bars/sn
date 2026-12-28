@@ -28,6 +28,8 @@ const providerClientRole = "provider-v1"
 // The caller owns Close after every device and authentication worker has joined.
 // Seed returns a copy; the retained key is never rewritten by a device callback.
 type ProviderClientKeyOwner struct {
+	// adoptLegacyKey owners refresh only and register no replacement
+	adoptLegacyKey  bool
 	store           *registrationStore
 	seed            []byte
 	created         bool
@@ -70,7 +72,7 @@ func openProviderClientKey(ctx context.Context, keyPath string, options Provider
 	if err != nil {
 		return nil, err
 	}
-	self := &ProviderClientKeyOwner{store: store}
+	self := &ProviderClientKeyOwner{store: store, adoptLegacyKey: options.AdoptLegacyKey}
 	defer func() {
 		if returnErr != nil {
 			returnErr = errors.Join(returnErr, self.Close())
@@ -363,9 +365,13 @@ func (self *ProviderClientKeyOwner) RegisterFreshClientJwt(ctx context.Context, 
 // legacy provide-intent route, which allocates a new client, and clears the
 // tombstone only after the new credential is durable. The caller owns the
 // decision and its rate limit: one lost reply can leave one extra client.
+// An owner that adopted a legacy key may refresh only, so it refuses.
 func (self *ProviderClientKeyOwner) ReplaceRejectedClientJwt(ctx context.Context, api *sdk.Api, networkPath, clientPath, slot string) (string, connect.Id, error) {
 	if self == nil || self.store == nil || len(self.seed) != ed25519.SeedSize || !providerClientCredentialName(filepath.Base(clientPath)) || api == nil {
 		return "", connect.Id{}, errors.New("provider registration lacks its retained custody owner")
+	}
+	if self.adoptLegacyKey {
+		return "", connect.Id{}, &RegistrationRefusedError{Code: "client_revoked"}
 	}
 	endpoint, err := api.NetworkClientRegistrationEndpoint()
 	if err != nil {
