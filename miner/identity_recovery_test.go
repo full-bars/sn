@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -176,5 +177,29 @@ func TestIdentityRecoveryWaitBoundsSleepByPoll(t *testing.T) {
 				t.Fatalf("first wait = %v, want bounded by poll %v", waits, recovery.poll)
 			}
 		})
+	}
+}
+
+// The pause message follows the sign-in on disk, not a stale rejection: a new
+// sign-in stops reporting the pause.
+func TestIdentityRecoveryProgressDropsStaleSignInPause(t *testing.T) {
+	networkJwtPath, clientJwtPath := testRecoveryDir(t)
+	recovery := newIdentityRecovery()
+	recovery.now = func() time.Time { return time.Unix(1900000000, 0) }
+	if err := clientauth.WriteToken(networkJwtPath, "sign-in-A"); err != nil {
+		t.Fatal(err)
+	}
+	slot := recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: clientJwtPath, key: "slot", turn: &recoveryTurn{digest: signInDigest(networkJwtPath)}}
+	recovery.noteRejected(slot.key)
+	recovery.noteResult(slot, &clientauth.NetworkCredentialRejectedError{})
+	if line := recovery.progressLine(); !strings.Contains(line, "paused until a new sign-in") {
+		t.Fatalf("current rejection was not reported paused: %q", line)
+	}
+	if err := clientauth.WriteToken(networkJwtPath, "sign-in-B"); err != nil {
+		t.Fatal(err)
+	}
+	line := recovery.progressLine()
+	if strings.Contains(line, "paused") || !strings.Contains(line, "remaining") {
+		t.Fatalf("a new sign-in kept the stale pause: %q", line)
 	}
 }

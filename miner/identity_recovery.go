@@ -181,8 +181,10 @@ type identityRecovery struct {
 	dispatch sync.Mutex
 
 	stateLock sync.Mutex
-	// the network sign-in the platform rejected, as a digest
-	rejectedSignIn string
+	// the network sign-in the platform rejected, as a digest and the file it
+	// was read from
+	rejectedSignIn     string
+	rejectedSignInPath string
 	// this run's rejected slots, true once replaced, for the progress line
 	rejected      map[string]bool
 	firstReplaced time.Time
@@ -756,6 +758,7 @@ func (self *identityRecovery) noteResult(slot recoverySlot, err error) {
 		// until a new sign-in replaces the file.
 		self.stateLock.Lock()
 		self.rejectedSignIn = slot.turn.digest
+		self.rejectedSignInPath = slot.networkJwtPath
 		self.stateLock.Unlock()
 		self.giveBackTurn(slot)
 		recoveryDeferred.Add(1)
@@ -836,7 +839,7 @@ func (self *identityRecovery) progressLine() string {
 	case remaining == 0:
 	case !enabled:
 		line += ", paused because identity-self-heal is off"
-	case self.rejectedSignIn != "":
+	case self.rejectedSignIn != "" && self.rejectedSignInPath != "" && self.rejectedSignIn == signInDigest(self.rejectedSignInPath):
 		line += ", paused until a new sign-in (run the auth command)"
 	default:
 		pace := self.spacing
