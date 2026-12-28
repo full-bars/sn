@@ -129,6 +129,7 @@ var (
 type seamSessions struct {
 	ActivePQE, ActiveClas       int64
 	PQELifetime, ClasLifetime   int64
+	TLSOnlyLifetime             int64
 	PQEHour, PQEDay, PQEWeek    int64
 	ClasHour, ClasDay, ClasWeek int64
 	// HasWindows is true when the hour, day and week figures were read
@@ -143,6 +144,7 @@ func minerSeamSessions() *seamSessions {
 	return &seamSessions{
 		ActivePQE: counts.ActivePQE, ActiveClas: counts.ActiveClas,
 		PQELifetime: counts.PQELifetime, ClasLifetime: counts.ClasLifetime,
+		TLSOnlyLifetime: counts.TLSOnlyLifetime,
 	}
 }
 
@@ -175,6 +177,7 @@ type seamContracts struct {
 // seamLifetime is one persisted all-time reading.
 type seamLifetime struct {
 	SessionsPQE, SessionsClas uint64
+	PeersTLSOnly              uint64
 	// ContractsAcquired is the persisted all-time acquired total. There is no
 	// denied total here: the miner has no denial source (see the
 	// metricsSeamContracts hook), so the store's field is kept only to

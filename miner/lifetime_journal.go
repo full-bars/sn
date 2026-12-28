@@ -57,6 +57,8 @@ type lifetimeTotals struct {
 	ProxiesLost   uint64 `json:"proxies_lost"`
 	BillableBytes uint64 `json:"billable_bytes"`
 	MovedBytes    uint64 `json:"moved_bytes"`
+	// TLSOnlyPeers counts peers served without end to end encryption
+	TLSOnlyPeers uint64 `json:"tls_only_peers,omitempty"`
 }
 
 func (t *lifetimeTotals) add(d lifetimeTotals) {
@@ -66,6 +68,7 @@ func (t *lifetimeTotals) add(d lifetimeTotals) {
 	t.ContractsDeny += d.ContractsDeny
 	t.ProxiesRecov += d.ProxiesRecov
 	t.ProxiesLost += d.ProxiesLost
+	t.TLSOnlyPeers += d.TLSOnlyPeers
 	// The traffic fold saturates these two, so a replayed delta must too or a
 	// total near the ceiling wraps to a small value on one path only.
 	t.BillableBytes = saturatingAddUint64(t.BillableBytes, d.BillableBytes)
@@ -79,6 +82,7 @@ func (t *lifetimeTotals) addOperationalOnly(d lifetimeTotals) {
 	t.ContractsDeny += d.ContractsDeny
 	t.ProxiesRecov += d.ProxiesRecov
 	t.ProxiesLost += d.ProxiesLost
+	t.TLSOnlyPeers += d.TLSOnlyPeers
 }
 
 // lifetimeAppliedMap tracks replayed handoff delta IDs -> applied unix time.

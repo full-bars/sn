@@ -210,6 +210,8 @@ The `urnet_lifetime_*` family reads the persisted store, so the values survive a
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `urnet_lifetime_sessions_total` | counter | `encryption` | Lifetime sessions opened, split by `pqe` and `classical` |
+| `urnet_peers_tls_only_total` | counter | none | Peers served without end-to-end encryption, this process |
+| `urnet_lifetime_peers_tls_only_total` | counter | none | The same, kept across restarts |
 | `urnet_lifetime_contracts_total` | counter | `result` | Lifetime contract outcomes. Only `acquired` is exported: the miner has no denial source, so a denied series would read as zero when nothing was refused |
 | `urnet_lifetime_proxies_total` | counter | `event` | Lifetime proxy transitions, `recovered` and `lost` |
 | `urnet_lifetime_billable_bytes_total` | counter | | Lifetime billable bytes transferred |
