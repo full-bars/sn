@@ -494,3 +494,36 @@ func TestProviderFreshRegistrationRefusesNonProviderScope(t *testing.T) {
 		t.Fatalf("refused fresh scopes reached the API: legacy=%d allocations=%d", legacy, allocations)
 	}
 }
+
+// Adoption permits refresh only. It authorizes no replacement client.
+func TestAdoptedProviderKeyRefusesToReplaceARejectedClient(t *testing.T) {
+	fixture := newFreshRegistrationFixture(t)
+	keyPath := filepath.Join(fixture.dir, ".provider.key")
+	for name, body := range map[string][]byte{
+		".provider.key":  bytes.Repeat([]byte{23}, ed25519.SeedSize),
+		".provider.cert": []byte("synthetic provider certificate"),
+		".provider.jwt":  []byte(freshRegistrationToken(t, testClientId, "provider")),
+	} {
+		if err := os.WriteFile(filepath.Join(fixture.dir, name), body, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owner, err := OpenProviderClientKey(t.Context(), keyPath, ProviderClientKeyOptions{AdoptLegacyKey: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	if err := MarkRejected(fixture.clientPath, fixture.networkPath); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = owner.ReplaceRejectedClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct")
+	var refused *RegistrationRefusedError
+	if !errors.As(err, &refused) {
+		t.Fatal("adoption replaced a rejected client", err)
+	}
+	fixture.stateLock.Lock()
+	defer fixture.stateLock.Unlock()
+	if fixture.allocations != 0 {
+		t.Fatal("adoption allocated a client", fixture.allocations)
+	}
+}

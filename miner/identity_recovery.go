@@ -46,6 +46,9 @@ type identityRecovery struct {
 	restartDelay, restartDelayMax time.Duration
 	now                           func() time.Time
 	sleep                         func(context.Context, time.Duration) error
+	// noReplace parks a rejected slot for the rest of the run: legacy key
+	// adoption may not allocate a client
+	noReplace bool
 
 	// one replacement request at a time, so a refusal is seen by the next one
 	dispatch sync.Mutex
@@ -136,6 +139,11 @@ func (self *identityRecovery) supervise(ctx context.Context, slot recoverySlot, 
 		if clientIdentityRejected(slot.clientJwtPath) {
 			slot.waiting()
 			waitingForIdentity(slot.key)
+			if self.noReplace {
+				tlog("[identity] %s: the platform rejected this client identity; --adopt-legacy-provider-key does not register a new one, so restart without it to replace the identity\n", proxyKeyDisplay(slot.key))
+				<-ctx.Done()
+				return ctx.Err()
+			}
 			tlog("[identity] %s: the platform rejected this client identity; the slot waits for its turn to register a new one (no restart needed)\n", proxyKeyDisplay(slot.key))
 			if err := self.waitTurn(ctx, slot); err != nil {
 				return err
