@@ -166,12 +166,13 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 			HistorySeq:             seq,
 			HistoryBps:             history,
 		},
-		Clients:      clients,
-		Proxies:      proxies,
-		ProxiesKnown: proxiesKnown,
-		CountsKnown:  haveCounters,
-		Restart:      restart,
-		Resources:    collectMinerResources(),
+		Clients:          clients,
+		Proxies:          proxies,
+		ProxiesKnown:     proxiesKnown,
+		CountsKnown:      haveCounters,
+		Restart:          restart,
+		Resources:        collectMinerResources(),
+		IdentityRecovery: identityRecoveryStatus(),
 	}
 	// The running pool's identity provenance, when a provide run has started.
 	// A provider that has not run yet omits the block rather than claiming

@@ -45,6 +45,12 @@ func writeRemovalClient(t *testing.T, path, clientId string) {
 	}
 }
 
+func removalTestContext(t *testing.T) context.Context {
+	return context.WithValue(t.Context(), providerRegistrationHooksKey{}, providerRegistrationHooks{
+		confirmationSleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
+	})
+}
+
 // A proxied slot confirms removal over its own proxy and never dials the host
 // address.
 func TestRemovalCheckUsesTheSlotsProxy(t *testing.T) {
@@ -57,14 +63,22 @@ func TestRemovalCheckUsesTheSlotsProxy(t *testing.T) {
 	routes := newRemovalRouteTable()
 	routes.remember(identities, []*connect.ProxySettings{nil, proxy})
 
-	check := newRemovalCheck(t.Context(), apiUrl, filepath.Join(dir, "jwt"), routes.routeFor)
-	if !check(clientPath) {
+	var checks int
+	check := newRemovalCheck(removalTestContext(t), apiUrl, filepath.Join(dir, "jwt"), func(path string) (*connect.ProxySettings, bool) {
+		checks++
+		settings, ok := routes.routeFor(path)
+		if !ok || settings != proxy {
+			t.Fatalf("check %d did not select the slot proxy", checks)
+		}
+		return settings, ok
+	})
+	if !check(nil, clientPath) {
 		t.Fatal("the proxied slot did not confirm the removal over its proxy")
 	}
-	if requests.Load() == 0 {
-		t.Fatal("the removal check sent no request")
+	if checks != 2 || requests.Load() < 2 {
+		t.Fatalf("got %d checks and %d requests, want both confirmations", checks, requests.Load())
 	}
-	if atomic.LoadInt64(relayed) == 0 {
+	if atomic.LoadInt64(relayed) < 2 {
 		t.Fatal("the proxied slot's removal check dialed directly")
 	}
 }
@@ -83,7 +97,7 @@ func TestRemovalCheckProxiedSlotFailsClosedWhenProxyIsDown(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
 	defer cancel()
 	check := newRemovalCheck(ctx, apiUrl, filepath.Join(dir, "jwt"), routes.routeFor)
-	if check(clientPath) {
+	if check(nil, clientPath) {
 		t.Fatal("a slot with a dead proxy confirmed removal")
 	}
 	if requests.Load() != 0 {
@@ -97,8 +111,8 @@ func TestRemovalCheckNeverFallsBackForUnknownProxySlot(t *testing.T) {
 	dir, apiUrl, requests := removalCheckFixture(t)
 	clientPath := filepath.Join(dir, ".provider-0123456789abcdef.jwt")
 	writeRemovalClient(t, clientPath, "00000000-0000-0000-0000-000000000202")
-	check := newRemovalCheck(t.Context(), apiUrl, filepath.Join(dir, "jwt"), newRemovalRouteTable().routeFor)
-	if check(clientPath) {
+	check := newRemovalCheck(removalTestContext(t), apiUrl, filepath.Join(dir, "jwt"), newRemovalRouteTable().routeFor)
+	if check(nil, clientPath) {
 		t.Fatal("an unknown proxy slot confirmed removal")
 	}
 	if requests.Load() != 0 {
@@ -112,12 +126,12 @@ func TestRemovalCheckDirectSlotHonoursDirectOff(t *testing.T) {
 	clientPath := filepath.Join(dir, ".provider.jwt")
 	writeRemovalClient(t, clientPath, "00000000-0000-0000-0000-000000000203")
 	routes := newRemovalRouteTable()
-	check := newRemovalCheck(t.Context(), apiUrl, filepath.Join(dir, "jwt"), routes.routeFor)
+	check := newRemovalCheck(removalTestContext(t), apiUrl, filepath.Join(dir, "jwt"), routes.routeFor)
 
 	if err := os.WriteFile(filepath.Join(dir, "direct"), []byte("off"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if check(clientPath) {
+	if check(nil, clientPath) {
 		t.Fatal("the direct slot confirmed removal with direct off")
 	}
 	if requests.Load() != 0 {
@@ -127,7 +141,7 @@ func TestRemovalCheckDirectSlotHonoursDirectOff(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "direct"), []byte("on"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !check(clientPath) {
+	if !check(nil, clientPath) {
 		t.Fatal("the direct slot did not confirm removal with direct on")
 	}
 	if requests.Load() == 0 {

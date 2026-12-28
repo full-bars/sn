@@ -78,6 +78,11 @@ func (self *providerAuthenticationCallbacks) AuthLogout() {
 	}
 	if err != nil {
 		self.retainFailure(err)
+		self.restart.Store(true)
+		self.cancel()
+		self.diagnostics.observe(providerRejectionSaveFailed, self.provider, true, err, 0, nil)
+		self.diagnostics.observe(providerAuthenticationRejected, self.provider, true, nil, 0, nil)
+		return
 	}
 	// Fork hook: a rejected credential must not be reused on the next start
 	// either. The custody tombstone already blocks the durable-registration
@@ -108,15 +113,10 @@ func (self *providerAuthenticationCallbacks) AuthLogout() {
 			tlog("⚠️ [import] failed to withdraw stored proof on auth logout for %s: %v\n", filepath.Base(self.clientJwtPath), noteErr)
 		}
 	}
-	if self.clientJwtPath != "" {
-		if noteErr := noteLegacyImportProofRejected(filepath.Dir(self.clientJwtPath), filepath.Base(self.clientJwtPath), "client_revoked"); noteErr != nil {
-			tlog("⚠️ [import] failed to withdraw stored proof on auth logout for %s: %v\n", filepath.Base(self.clientJwtPath), noteErr)
-		}
-	}
 	self.restart.Store(true)
 	self.cancel()
-	if err != nil {
-		self.diagnostics.observe(providerRejectionSaveFailed, self.provider, true, err, 0, nil)
+	if self.identityKey != "" {
+		noteRecoveryRejected(self.identityKey)
 	}
 	self.diagnostics.observe(providerAuthenticationRejected, self.provider, true, nil, 0, nil)
 }

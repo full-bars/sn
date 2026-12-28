@@ -2,11 +2,13 @@ package clientauth
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/hex"
 	"errors"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 )
@@ -64,7 +66,7 @@ func (self *replacementHandoffFixture) assertAdopted(t *testing.T, token string,
 	if _, err := os.Stat(self.clientPath + ".rejected"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("the tombstone was left behind", err)
 	}
-	for _, name := range []string{".registration", ".registration.started"} {
+	for _, name := range []string{".registration", ".registration.started", ".registration.allocation"} {
 		if _, err := os.Stat(self.clientPath + name); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("abandoned custody %s was left behind: %v", name, err)
 		}
@@ -83,7 +85,7 @@ func (self *replacementHandoffFixture) assertAdopted(t *testing.T, token string,
 
 func TestProviderReplacementRecordsHandoffAndAdoptsIt(t *testing.T) {
 	fixture := newReplacementHandoffFixture(t)
-	token, id, err := fixture.owner.ReplaceRejectedClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct")
+	token, id, err := fixture.owner.ReplaceRejectedClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct", func(string, []byte) (string, error) { return "", nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +106,7 @@ func TestInterruptedReplacementHandoffIsAdoptedWithoutAllocation(t *testing.T) {
 		for _, recover := range []string{"replace", "load"} {
 			t.Run(step+"/"+recover, func(t *testing.T) {
 				fixture := newReplacementHandoffFixture(t)
-				hooks := registrationHooks{replaceRejected: true, afterFreshStep: func(got string) error {
+				hooks := registrationHooks{replaceRejected: true, beforeReplace: func(string, []byte) (string, error) { return "", nil }, afterFreshStep: func(got string) error {
 					if got == step {
 						return stop
 					}
@@ -124,7 +126,7 @@ func TestInterruptedReplacementHandoffIsAdoptedWithoutAllocation(t *testing.T) {
 				var id connect.Id
 				var err error
 				if recover == "replace" {
-					token, id, err = fixture.owner.ReplaceRejectedClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct")
+					token, id, err = fixture.owner.ReplaceRejectedClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct", func(string, []byte) (string, error) { return "", nil })
 				} else {
 					token, id, err = fixture.owner.LoadOrRegisterClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct", false)
 				}
@@ -145,7 +147,7 @@ func TestReplacementHandoffCompletionResumesAfterInterruption(t *testing.T) {
 	for _, step := range steps {
 		t.Run(step, func(t *testing.T) {
 			fixture := newReplacementHandoffFixture(t)
-			first := registrationHooks{replaceRejected: true, afterFreshStep: func(got string) error {
+			first := registrationHooks{replaceRejected: true, beforeReplace: func(string, []byte) (string, error) { return "", nil }, afterFreshStep: func(got string) error {
 				if got == "credential" {
 					return stop
 				}
@@ -154,7 +156,7 @@ func TestReplacementHandoffCompletionResumesAfterInterruption(t *testing.T) {
 			if _, _, err := registerFreshClientJwtWithCustody(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "provider", fixture.scope, true, fixture.owner.store, first, false); !errors.Is(err, stop) {
 				t.Fatalf("initial interruption = %v", err)
 			}
-			second := registrationHooks{replaceRejected: true, afterFreshStep: func(got string) error {
+			second := registrationHooks{replaceRejected: true, beforeReplace: func(string, []byte) (string, error) { return "", nil }, afterFreshStep: func(got string) error {
 				if got == step {
 					return stop
 				}
@@ -166,7 +168,7 @@ func TestReplacementHandoffCompletionResumesAfterInterruption(t *testing.T) {
 			if versioned, legacy, allocated, _ := fixture.counts(); versioned != 0 || legacy != 1 || allocated != 1 {
 				t.Fatalf("completion interruption allocated again: versioned=%d legacy=%d allocations=%d", versioned, legacy, allocated)
 			}
-			token, id, err := fixture.owner.ReplaceRejectedClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct")
+			token, id, err := fixture.owner.ReplaceRejectedClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct", func(string, []byte) (string, error) { return "", nil })
 			if err != nil {
 				t.Fatalf("final recovery: %v", err)
 			}
@@ -214,5 +216,30 @@ func TestInterruptedFreshRegistrationHandoffIsAdopted(t *testing.T) {
 	}
 	if versioned, legacy, allocated, _ := fixture.counts(); versioned != 1 || legacy != 1 || allocated != 2 {
 		t.Fatalf("retained start allocated again: versioned=%d legacy=%d allocations=%d", versioned, legacy, allocated)
+	}
+}
+
+// The server may have created a client before the handoff could be written.
+// A later recovery turn must not send a new allocation in that case.
+func TestReplacementLostReplyBlocksAnotherAllocation(t *testing.T) {
+	f := newReplacementHandoffFixture(t)
+	f.legacyLostReply = true
+	check := func(string, []byte) (string, error) { return "", nil }
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, _, err := f.owner.ReplaceRejectedClientJwt(ctx, f.api, f.networkPath, f.clientPath, "direct", check); err == nil {
+		t.Fatal("lost response reported success")
+	}
+	_, posts, allocated, _ := f.counts()
+	if posts == 0 || allocated == 0 {
+		t.Fatal("request never reached the server")
+	}
+	f.stateLock.Lock()
+	f.legacyLostReply = false
+	f.stateLock.Unlock()
+	_, _, err := f.owner.ReplaceRejectedClientJwt(t.Context(), f.api, f.networkPath, f.clientPath, "direct", check)
+	_, again, total, _ := f.counts()
+	if !IsClientAllocationUnresolved(err) || again != posts || total != allocated || !f.allocationMarkerAtRequest() {
+		t.Fatalf("after a lost reply, requests %d -> %d and allocations %d -> %d, error %v", posts, again, allocated, total, err)
 	}
 }

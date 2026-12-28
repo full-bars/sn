@@ -191,12 +191,26 @@ func readNetworkCredentialLineage(path string) ([]string, error) {
 
 // networkCredentialMarkerBlocks reports whether a rejection marker still
 // blocks recreating its client while the network token file has fingerprint:
-// a "blocked" marker always does, a fingerprint marker does while it names the
-// current file or a file of the current file's renewal lineage. An unreadable
-// lineage blocks, and its error is returned for the caller to surface.
+// a "blocked" marker and a structured removal proof without a sign-in
+// fingerprint always do, while a fingerprint or a structured proof tied to
+// the sign-in blocks only while it names the current file or a file of the
+// current file's renewal lineage. An unreadable lineage blocks, and its error
+// is returned for the caller to surface.
 func networkCredentialMarkerBlocks(networkPath, fingerprint, marker string) (bool, error) {
 	if marker == "blocked" || marker == fingerprint {
 		return true, nil
+	}
+	if strings.HasPrefix(marker, "{") {
+		var proof RemovalProof
+		if json.Unmarshal([]byte(marker), &proof) != nil || proof.NetworkFingerprint == "" {
+			// An unreadable marker or a confirmed removal awaiting reissue
+			// blocks any sign-in.
+			return true, nil
+		}
+		if proof.NetworkFingerprint == fingerprint {
+			return true, nil
+		}
+		marker = proof.NetworkFingerprint
 	}
 	members, err := readNetworkCredentialLineage(networkPath)
 	if err != nil {

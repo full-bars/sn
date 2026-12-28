@@ -685,3 +685,54 @@ func TestExplicitSignInStopsWithItsContext(t *testing.T) {
 		t.Fatal("an empty token was written")
 	}
 }
+
+// A structured rejection marker is tied to the network sign-in that saw the
+// rejection: renewals keep it blocking, an explicit sign-in unblocks it as it
+// does for a fingerprint marker.
+func TestSignInUnblocksStructuredRejectionMarker(t *testing.T) {
+	bootstrap := &networkTokenBootstrapServer{replacement: freshRegistrationToken(t, testClientId, "replacement")}
+	server := bootstrap.serve(t)
+	dir := networkTokenTestDir(t)
+	networkPath := filepath.Join(dir, "jwt")
+	clientPath := filepath.Join(dir, "client.jwt")
+	if err := WriteNetworkToken(networkPath, "network-jwt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteToken(clientPath, freshRegistrationToken(t, testClientId, "rejected")); err != nil {
+		t.Fatal(err)
+	}
+	defer SetRemovalCheck(func(string) bool { return true })()
+	if err := MarkRejected(clientPath, networkPath); err != nil {
+		t.Fatal(err)
+	}
+	marker, err := ReadToken(rejectionPath(clientPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(marker, "{") {
+		t.Fatalf("marker is not structured: %q", marker)
+	}
+	api, closeApi := testApi(t, server.URL)
+	defer closeApi()
+	if _, _, err := LoadOrCreateClientJwt(context.Background(), api, networkPath, clientPath, "test"); err == nil || !strings.Contains(err.Error(), "run the auth command") {
+		t.Fatalf("structured rejection did not block: %v", err)
+	}
+	if ok, err := RenewNetworkToken(networkPath, "network-jwt", "network-jwt-renewed"); err != nil || !ok {
+		t.Fatalf("renewal: ok=%t err=%v", ok, err)
+	}
+	if _, _, err := LoadOrCreateClientJwt(context.Background(), api, networkPath, clientPath, "test"); err == nil || !strings.Contains(err.Error(), "run the auth command") {
+		t.Fatalf("a renewed sign-in unblocked the structured marker: %v", err)
+	}
+	if got := bootstrap.bootstrapCount(); got != 0 {
+		t.Fatalf("a blocked slot reached the bootstrap (%d)", got)
+	}
+	if err := WriteNetworkToken(networkPath, "new-network-jwt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadOrCreateClientJwt(context.Background(), api, networkPath, clientPath, "test"); err != nil {
+		t.Fatalf("an explicit sign-in did not unblock the structured marker: %v", err)
+	}
+	if got := bootstrap.bootstrapCount(); got != 1 {
+		t.Fatalf("bootstraps = %d, want 1 with the new sign-in", got)
+	}
+}

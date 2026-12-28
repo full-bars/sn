@@ -1634,7 +1634,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// client does not exist, over the slot's own route.
 	removalRoutes := newRemovalRouteTable()
 	removalRoutes.remember(slotIdentities, providers)
-	defer clientauth.SetRemovalCheck(newRemovalCheck(ctx, self.apiUrl, networkJwtPath, removalRoutes.routeFor))()
+	defer clientauth.SetRemovalCheckContext(newRemovalCheck(ctx, self.apiUrl, networkJwtPath, removalRoutes.routeFor))()
 	stopRenewal := startNetworkTokenRenewal(ctx, self.apiUrl, networkTokenRenewalProxy(providers), self.testEgressDialer, networkJwtPath, output, self.quarantineRejectedSignIn, func(clientauth.NetworkTokenQuarantine) {
 		// the supervisor signs in again once this child has exited
 		quarantined.Store(true)
@@ -1751,7 +1751,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		return err
 	})
 	retryFailedProxy := retrier.retry
-	provideSlot := func(slotCtx context.Context, index uint64, proxySettings *connect.ProxySettings, replaceIdentity bool) (returnErr error) {
+	provideSlot := func(slotCtx context.Context, index uint64, proxySettings *connect.ProxySettings, replaceIdentity *recoveryTurn) (returnErr error) {
 		// Registered before every cleanup defer below, so it runs after them,
 		// the lifetime fold included: the in-place handoff waits on this count
 		// before its final flush.
@@ -1947,19 +1947,37 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		// a new one; a capture launch must present its recorded client.
 		identityRejected := self.identityRecovery != nil && captureRefusal == nil && retained == nil && clientIdentityRejected(clientJwtPath)
 		replaceRejected := func(mintCtx context.Context) (string, connect.Id, error) {
-			if !replaceIdentity {
+			if replaceIdentity == nil {
 				return "", connect.Id{}, &clientauth.RegistrationRefusedError{Code: "client_revoked"}
 			}
-			release, err := self.identityRecovery.sendTurn(mintCtx, networkJwtPath, clientJwtPath)
-			if err != nil {
-				return "", connect.Id{}, err
+			reserved := recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: clientJwtPath, key: identityKey, turn: replaceIdentity}
+			var release func()
+			defer func() {
+				if release != nil {
+					release()
+				}
+			}()
+			check := func(account string, marker []byte) (string, error) {
+				if replaceIdentity.sent {
+					return "", errProviderSlotRestart
+				}
+				restored, unlock, err := self.identityRecovery.checkReplacement(mintCtx, reserved, account, marker, func(ctx context.Context, id connect.Id) (string, error) {
+					return renewClientJWTFn(ctx, self.apiUrl, account, id, minerProviderDescription(), clientStrategy)
+				})
+				release = unlock
+				return restored, err
 			}
-			defer release()
-			token, id, err := authenticateProviderReplacement(mintCtx, api, networkJwtPath, clientJwtPath, keyOwner, slot, self.registrationRetry, output, index)
-			self.identityRecovery.noteResult(networkJwtPath, proxySettings, err)
+			token, id, err := authenticateProviderReplacement(mintCtx, api, networkJwtPath, clientJwtPath, keyOwner, slot, check, self.registrationRetry, output, index)
+			if replaceIdentity.sent {
+				self.identityRecovery.noteResult(reserved, err)
+			} else if err == nil {
+				// A same-ID reissue can serve for the rest of this launch.
+				self.identityRecovery.giveBackTurn(reserved)
+			}
 			return token, id, err
 		}
-		byClientJwt, clientId, reused, err := provideClientJWT(withProxyAdmissionHold(proxyCtx, admission), clientJWTProvideConfig{
+		provideCfg := clientJWTProvideConfig{
+			Replacement:            identityRejected,
 			Api:                    api,
 			NetworkJwtPath:         networkJwtPath,
 			ClientJwtPath:          clientJwtPath,
@@ -1990,8 +2008,97 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 				}
 				return authenticateProviderFresh(mintCtx, api, networkJwtPath, clientJwtPath, keyOwner, slot, mintPermitted(mintCtx), self.registrationRetry, output, index)
 			},
-		})
+		}
+		provideCtx := withProxyAdmissionHold(proxyCtx, admission)
+		var byClientJwt string
+		var clientId connect.Id
+		var reused bool
+		deferredFailures := 0
+	provideLoop:
+		for {
+			if err = admission.reacquire(proxyCtx, deferredFailures); err != nil {
+				break
+			}
+			byClientJwt, clientId, reused, err = provideClientJWT(provideCtx, provideCfg)
+			admission.release()
+			if err == nil || proxyCtx.Err() != nil {
+				break
+			}
+			var damaged *damagedStoredIdentity
+			if self.identityRecovery != nil && captureRefusal == nil && retained == nil && errors.As(err, &damaged) {
+				account, readErr := readNetworkJWT(networkJwtPath)
+				if readErr == nil {
+					renewFn := func(rctx context.Context, bearer string, clientID connect.Id) (string, error) {
+						checkCtx, cancel := context.WithTimeout(rctx, proxyJWTRenewTimeout)
+						defer cancel()
+						token, renewErr := renewClientJWTFn(checkCtx, self.apiUrl, bearer, clientID, minerProviderDescription(), clientStrategy)
+						globalAuthRateLimiter.ReportResult(renewErr)
+						return token, renewErr
+					}
+					decision, salvaged, confirmErr := handleDamagedSavedIdentity(
+						provideCtx, damaged, account, networkJwtPath, identityKey, loadGlobalClientJWTStore(), renewFn, sessionRecoverySleep,
+						func() bool {
+							latest, latestErr := readNetworkJWT(networkJwtPath)
+							return latestErr == nil && latest == account && identityCurrent(proxyCtx, identityKey) && !isHotSwapDraining.Load()
+						},
+					)
+					switch decision {
+					case salvagedDamagedIdentity:
+						tlog("[identity] %s: saved login renewed after a gone reply (client_id %s)\n", proxyKeyDisplay(identityKey), salvaged.ClientID)
+						continue
+					case retryDamagedIdentity:
+						tlog("[identity] %s: saved login confirmation deferred (%s), keeping saved identity\n", proxyKeyDisplay(identityKey), redactLaunchError(fmt.Sprint(confirmErr), proxySettings))
+						deferredFailures++
+						retryDelay := startupRenewalRetryDelay(confirmErr, deferredFailures)
+						if wait := self.identityRecovery.currentWait(recoverySlot{networkJwtPath: networkJwtPath, key: identityKey}); wait > retryDelay {
+							retryDelay = wait
+						}
+						select {
+						case <-proxyCtx.Done():
+							err = proxyCtx.Err()
+							break provideLoop
+						case <-time.After(retryDelay):
+							continue
+						}
+					case replaceDamagedIdentity:
+						// The second answer confirmed the platform no longer has this
+						// client. Record the rejection so the slot heals under the
+						// recovery budget instead of registering here.
+						rejectErr := damaged.reject(provideCtx, loadGlobalClientJWTStore(), identityKey, keyOwner, networkJwtPath, account)
+						if rejectErr != nil {
+							tlog("[identity] %s: could not record a confirmed missing client: %v\n", proxyKeyDisplay(identityKey), rejectErr)
+							err = errProviderSlotRestart
+							break provideLoop
+						}
+						recoveryConfirmed.Add(1)
+						noteRecoveryRejected(identityKey)
+						err = errProviderSlotRestart
+						break provideLoop
+					}
+				}
+			}
+			var deferred *storedRenewalFailure
+			if errors.As(err, &deferred) {
+				tlog("[identity] %s: saved login renewal deferred (%s), keeping saved identity\n", proxyKeyDisplay(identityKey), redactLaunchError(fmt.Sprint(deferred.error), proxySettings))
+				deferredFailures++
+				retryDelay := startupRenewalRetryDelay(deferred.error, deferredFailures)
+				if wait := self.identityRecovery.currentWait(recoverySlot{networkJwtPath: networkJwtPath, key: identityKey}); wait > retryDelay {
+					retryDelay = wait
+				}
+				select {
+				case <-proxyCtx.Done():
+					err = proxyCtx.Err()
+					break provideLoop
+				case <-time.After(retryDelay):
+					continue
+				}
+			}
+			break
+		}
 		admission.release()
+		if self.identityRecovery != nil && errors.Is(err, errProviderSlotRestart) {
+			return errProviderSlotRestart
+		}
 		captureDenied := false
 		if err != nil {
 			// Creation withheld for a capture launch surfaces as the
@@ -2280,6 +2387,9 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			if workProfile != nil || contractProfile != nil {
 				output.observe(captureEvent, index, true, err, 0, nil)
 			}
+			if self.identityRecovery != nil && slotCtx.Err() == nil && callbacks.restart.Load() {
+				return errProviderSlotRestart
+			}
 			return err
 		}
 		defer func() {
@@ -2358,6 +2468,9 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			if proxySettings != nil {
 				recordProxyLaunchFailure(proxySettings.Key(), "client key registration: "+err.Error(), time.Now())
 			}
+			if self.identityRecovery != nil && slotCtx.Err() == nil && callbacks.restart.Load() {
+				return errProviderSlotRestart
+			}
 			return err
 		}
 		defer progress.retire(providerRegistrationSlot(slotIdentities, proxySettings), progressGeneration)
@@ -2396,11 +2509,11 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// Every launch of a slot goes through here: one that stopped on a rejected
 	// identity starts again, after a recovery turn, with a new one.
 	provideWithProxy := func(slotCtx context.Context, index uint64, proxySettings *connect.ProxySettings) error {
-		launch := func(launchCtx context.Context, replaceIdentity bool) error {
+		launch := func(launchCtx context.Context, replaceIdentity *recoveryTurn) error {
 			return provideSlot(launchCtx, index, proxySettings, replaceIdentity)
 		}
 		if self.identityRecovery == nil || workProfile != nil || contractProfile != nil {
-			return launch(slotCtx, false)
+			return launch(slotCtx, nil)
 		}
 		clientJwtPath, err := providerClientJwtPath(slotIdentities, proxySettings)
 		if err != nil {

@@ -108,6 +108,8 @@ type controlResponse struct {
 	// HostCapability is what the provider measured about this host's
 	// reachability, answered by "status". Absent from older providers.
 	HostCapability *HostCapability `json:"host_capability,omitempty"`
+	// IdentityRecovery counts identity self-heal events since start.
+	IdentityRecovery map[string]uint64 `json:"identity_recovery,omitempty"`
 	// Snapshot is the live node snapshot, answered by "snapshot". Absent
 	// from providers that predate the command.
 	Snapshot *NodeSnapshot `json:"snapshot,omitempty"`

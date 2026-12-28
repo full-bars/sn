@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urfoundation/sn/clientauth"
 	"github.com/urnetwork/connect"
 	"golang.org/x/net/proxy"
 )
@@ -255,16 +257,14 @@ func TestClientJWTStoreCorruptFileSnapshotsRawBytes(t *testing.T) {
 		t.Fatal("a corrupt store must read as empty")
 	}
 
-	matches, _ := filepath.Glob(filepath.Join(home, ".client_jwts.json-*.bak"))
-	if len(matches) != 1 {
-		t.Fatalf("expected the corrupt bytes to be snapshotted, got %d backups", len(matches))
-	}
-	got, err := os.ReadFile(matches[0])
+	// The damaged copy is kept outside the timestamped backup rotation so
+	// repeated reads cannot evict a good backup.
+	got, err := os.ReadFile(path + ".corrupt")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(got) != string(corrupt) {
-		t.Errorf("snapshot = %q, want the raw corrupt bytes %q", got, corrupt)
+		t.Errorf("damaged copy = %q, want the raw corrupt bytes %q", got, corrupt)
 	}
 }
 
@@ -422,10 +422,9 @@ func TestProvideClientJWTRenewsOnExpiredEntry(t *testing.T) {
 	}
 }
 
-func TestProvideClientJWTFallsThroughOnRenewalVerdict(t *testing.T) {
-	// A renewal the platform answered with a verdict (e.g. the client no
-	// longer exists) must fall through to a fresh mint; the expired entry is
-	// left in place until the mint replaces it.
+func TestProvideClientJWTKeepsLoginOnRenewalVerdict(t *testing.T) {
+	// A renewal the platform answered with a verdict leaves the saved login in
+	// place; only a missing-client answer confirmed twice may replace it.
 	setHotRestart(t, true)
 	restoreStore := withGlobalStore(t, filepath.Join(t.TempDir(), "store.json"))
 	defer restoreStore()
@@ -453,29 +452,23 @@ func TestProvideClientJWTFallsThroughOnRenewalVerdict(t *testing.T) {
 	renewClientJWTFn = func(_ context.Context, _, _ string, _ connect.Id, _ string, _ *connect.ClientStrategy) (string, error) {
 		return "", errFakeRenew
 	}
-	freshJwt := createFakeJWTWithClaims(map[string]interface{}{
-		"client_id": "00000000-0000-0000-0000-000000000002",
-		"exp":       float64(time.Now().Add(time.Hour).Unix()),
-	})
-	mint := &fakeMint{jwt: freshJwt, id: connect.Id{2}}
+	mint := newFakeMint()
 	cfg.Mint = mint.mint
 
-	byJwt, _, reused, err := provideClientJWT(context.Background(), cfg)
-	if err != nil {
-		t.Fatalf("provideClientJWT err = %v", err)
+	_, _, reused, err := provideClientJWT(context.Background(), cfg)
+	var deferred *storedRenewalFailure
+	if !errors.As(err, &deferred) {
+		t.Fatalf("provideClientJWT err = %v, want a deferred renewal failure", err)
 	}
 	if reused {
 		t.Fatal("a refused renewal must not report the identity as reused")
 	}
-	if mint.calls != 1 {
-		t.Fatalf("mint called %d times, want 1", mint.calls)
-	}
-	if byJwt != freshJwt {
-		t.Errorf("returned jwt = %q, want the fresh mint %q", byJwt, freshJwt)
+	if mint.calls != 0 {
+		t.Fatalf("mint called %d times, want 0 (the saved login must be kept)", mint.calls)
 	}
 	stored, ok := loadGlobalClientJWTStore().Get("direct")
-	if !ok || stored.ByClientJWT != freshJwt {
-		t.Fatalf("mint must persist its fresh identity, got %+v ok=%v", stored, ok)
+	if !ok || stored.ByClientJWT != expiredJwt || stored.ClientID != testClientId {
+		t.Fatalf("saved login changed: %+v ok=%v", stored, ok)
 	}
 }
 
@@ -852,11 +845,26 @@ func TestProvideClientJWTRejectsJWTClaimThatDisagreesWithStore(t *testing.T) {
 		"exp":       float64(time.Now().Add(time.Hour).Unix()),
 	})
 	_ = loadGlobalClientJWTStore().Put("direct", clientJWTEntry{ByClientJWT: entryJWT, ClientID: testClientId, NetworkID: "net-1", MintedAt: time.Now()})
+	renewedJwt := createFakeJWTWithClaims(map[string]interface{}{
+		"client_id": testClientId,
+		"exp":       float64(time.Now().Add(time.Hour).Unix()),
+	})
+	origFn := renewClientJWTFn
+	defer func() { renewClientJWTFn = origFn }()
+	renewClientJWTFn = func(_ context.Context, _, _ string, clientId connect.Id, _ string, _ *connect.ClientStrategy) (string, error) {
+		if clientId.String() != testClientId {
+			t.Fatalf("renewal called for %s, want the stored client id %s", clientId, testClientId)
+		}
+		return renewedJwt, nil
+	}
 	mint := newFakeMint()
 	cfg.Mint = mint.mint
 	_, id, reused, err := provideClientJWT(context.Background(), cfg)
-	if err != nil || reused || id != mint.id || mint.calls != 1 {
-		t.Fatalf("provideClientJWT = id %v reused %v err %v mint calls %d; want fresh mint", id, reused, err, mint.calls)
+	if err != nil || !reused || id.String() != testClientId || mint.calls != 0 {
+		t.Fatalf("provideClientJWT = id %v reused %v err %v mint calls %d; want same-ID renewal", id, reused, err, mint.calls)
+	}
+	if stored, _ := loadGlobalClientJWTStore().Get("direct"); stored.ByClientJWT != renewedJwt {
+		t.Fatal("renewed login was not persisted")
 	}
 }
 
@@ -1301,8 +1309,9 @@ func TestProvideClientJWTWillNotReuseWhenCustodyIsUnreadable(t *testing.T) {
 // instead of reusing the JWT that never reached disk.
 func TestProvideClientJWTDoesNotReuseFailedPersistence(t *testing.T) {
 	setHotRestart(t, true)
-	// A regular file where the store's directory should be makes every flush
-	// fail at MkdirAll, deterministically and without relying on permissions.
+	// A regular file where the store's directory should be makes the store
+	// unreadable and unwritable, deterministically and without relying on
+	// permissions.
 	blocker := filepath.Join(t.TempDir(), "blocker")
 	if err := os.WriteFile(blocker, []byte("x"), 0600); err != nil {
 		t.Fatal(err)
@@ -1316,38 +1325,18 @@ func TestProvideClientJWTDoesNotReuseFailedPersistence(t *testing.T) {
 		"network_id": "net-1",
 	})
 	cfg := clientJWTTestConfig(t, networkJwt, nil)
-
-	failedJwt := createFakeJWTWithClaims(map[string]interface{}{
-		"client_id": testClientId,
-		"exp":       float64(time.Now().Add(time.Hour).Unix()),
-	})
-	clientId, err := connect.ParseId(testClientId)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mint := &fakeMint{jwt: failedJwt, id: clientId}
+	mint := newFakeMint()
 	cfg.Mint = mint.mint
 
-	if _, _, _, err := provideClientJWT(context.Background(), cfg); err == nil {
-		t.Fatal("provideClientJWT err = nil, want the persist failure")
+	for i := 0; i < 2; i++ {
+		_, _, reused, err := provideClientJWT(context.Background(), cfg)
+		var deferred *storedRenewalFailure
+		if !errors.As(err, &deferred) || reused {
+			t.Fatalf("attempt %d: reused=%v err=%v, want a deferred unreadable-store failure", i+1, reused, err)
+		}
 	}
-
-	retryJwt := createFakeJWTWithClaims(map[string]interface{}{
-		"client_id": testClientId,
-		"exp":       float64(time.Now().Add(2 * time.Hour).Unix()),
-	})
-	mint.jwt = retryJwt
-	// The retry also fails to persist while the store is blocked; only the
-	// reuse decision is under test here.
-	byJwt, _, reused, _ := provideClientJWT(context.Background(), cfg)
-	if reused {
-		t.Fatal("retry reused the entry whose write failed")
-	}
-	if mint.calls != 2 {
-		t.Fatalf("mint calls = %d, want 2", mint.calls)
-	}
-	if byJwt == failedJwt {
-		t.Fatal("retry returned the jwt that never persisted")
+	if mint.calls != 0 {
+		t.Fatalf("mint calls = %d, want 0 while the store cannot be read", mint.calls)
 	}
 }
 
@@ -1409,10 +1398,15 @@ func TestProvideClientJWTCustodyMismatchLogOmitsProxyKey(t *testing.T) {
 // line, so the error text is operator output and must not carry the raw key.
 func TestProvideClientJWTStorePutErrorOmitsProxyKey(t *testing.T) {
 	setHotRestart(t, true)
-	storePath := filepath.Join(t.TempDir(), "store.json")
-	if err := os.Mkdir(storePath, 0700); err != nil {
+	storeDir := t.TempDir()
+	storePath := filepath.Join(storeDir, "store.json")
+	if err := os.WriteFile(storePath, []byte("{}"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(storeDir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(storeDir, 0700) })
 	restoreStore := withGlobalStore(t, storePath)
 	defer restoreStore()
 	logs := captureHeartbeatLog(t)
@@ -1483,5 +1477,25 @@ func TestAuthLogoutEvictionFailureLogOmitsProxyKey(t *testing.T) {
 	}
 	if strings.ContainsRune(out, '\x1f') || strings.Contains(out, user) {
 		t.Fatalf("eviction log leaks the proxy key: %q", out)
+	}
+}
+
+func TestAuthLogoutFailedCustodyPreservesLogin(t *testing.T) {
+	path, client := testRecoveryDir(t)
+	defer withGlobalStore(t, filepath.Join(filepath.Dir(path), "store"))()
+	entry := clientJWTEntry{ClientID: testClientId, ByClientJWT: "saved", MintedAt: time.Unix(2100000000, 0)}
+	if err := loadGlobalClientJWTStore().Put("direct", entry); err != nil {
+		t.Fatal(err)
+	}
+	output, err := newProviderDiagnostics(t.Context(), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.close()
+	callbacks := &providerAuthenticationCallbacks{diagnostics: output, clientJwtPath: client, networkJwtPath: path, identityKey: "direct", cancel: func() {}, custody: &clientauth.ProviderClientKeyOwner{}}
+	callbacks.AuthLogout()
+	saved, ok := loadGlobalClientJWTStore().Get("direct")
+	if callbacks.failure() == nil || !ok || !saved.sameAs(entry) {
+		t.Fatal("a failed custody operation discarded the saved login")
 	}
 }

@@ -49,6 +49,8 @@ type NodeSnapshot struct {
 	// Actions are the provider's newest operator and capacity actions, oldest
 	// first. Nil from a provider that predates them.
 	Actions []SnapshotAction `json:"actions,omitempty"`
+	// IdentityRecovery counts identity self-heal events since start.
+	IdentityRecovery map[string]uint64 `json:"identity_recovery,omitempty"`
 }
 
 // SnapshotAction is one entry of the provider's operator feed. Seq counts up for

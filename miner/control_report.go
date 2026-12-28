@@ -48,9 +48,11 @@ type nodeSnapshot struct {
 	// ProxiesKnown is false when the proxy state could not be read. The
 	// counts are then zeros that mean "unknown", not "no proxies", and a
 	// sample must not publish them as if they were measurements.
-	ProxiesKnown bool            `json:"-"`
-	Pressure     float64         `json:"pressure"`
-	Restart      snapshotRestart `json:"restart"`
+	ProxiesKnown bool `json:"-"`
+	// IdentityRecovery counts identity self-heal events since start.
+	IdentityRecovery map[string]uint64 `json:"identity_recovery,omitempty"`
+	Pressure         float64           `json:"pressure"`
+	Restart          snapshotRestart   `json:"restart"`
 
 	Resources snapshotResources `json:"resources"`
 

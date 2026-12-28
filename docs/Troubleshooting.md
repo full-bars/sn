@@ -249,7 +249,7 @@ More container setup help is in [Docker Deployment](https://github.com/full-bars
 | Exit 79 | The node parked after 30 refusals over at least two hours. Fix the credentials, then restart the unit or container. |
 | A command says you are not logged in | The token in `~/.urnetwork/jwt` belongs to one user. Run the command as the user that runs the miner. |
 | `client_limit_refused` | The network's client limit is reached. Remove an unused device or disconnect a client, then start again. The provider's key is intact, so no recovery flag is needed. |
-| `[identity] ... the platform rejected this client identity` | The platform removed this client, for example from the website. Only this slot stops. It registers a new identity by itself. The miner spaces new identities for the account (one at most every 5 seconds, one per slot per day). To keep a removed client off, remove its proxy or run `urnet-tools set identity-self-heal off` (or set `URNETWORK_IDENTITY_SELF_HEAL=0`). |
+| `[identity] ... the platform rejected this client identity` | The platform removed this client, for example from the website. Only this slot stops. It confirms the loss with a second check, then registers a new identity by itself. The miner spaces new identities for the account (one at most every 5 seconds, one per slot per day, with a hold after a refusal). To keep a removed client off, remove its proxy or run `urnet-tools set identity-self-heal off` (or set `URNETWORK_IDENTITY_SELF_HEAL=0`). |
 | `[identity] replacing rejected identities: ...` | Progress of that replacement: rejected, replaced, remaining and a rough time left. It is printed while the figures change. |
 | `[notes] known errors since the last total: ...` | How often each known error appeared in the last 10 minutes. The first such line in the log ends with a note that says what it means. |
 | `client_allocation_unresolved` | A request for a new client got no answer, so the provider will not create a second one. Check the network's client list. If it holds no client for this provider, delete the `.registration.allocation` file beside the credential, for example `~/.urnetwork/.provider.jwt.registration.allocation`, and start again. Keep the file while a client may exist. |
@@ -478,3 +478,11 @@ See [Firewall and common failure causes](https://github.com/full-bars/sn/wiki/Ex
 - [Capture Diagnostics](https://github.com/full-bars/sn/wiki/Capture-Diagnostics): `urnet-tools diag` messages
 - [Proxy Management](https://github.com/full-bars/sn/wiki/Proxy-Management) and [Adding Proxies](https://github.com/full-bars/sn/wiki/Adding-Proxies)
 - [Log message reference](https://github.com/full-bars/sn/blob/main/docs/Log-Message-Reference.md)
+
+## A slot stays offline after I remove clients on the website
+
+Leave the miner running. A saved login can still have weeks left before it expires. The platform can close a WebSocket after it opens. You may see no HTTP 401. When the platform refuses the login, the miner asks to renew that client ID. A proxy that was offline can do this when it connects again.
+
+Check `urnet-tools status --json` for `identity_recovery`. The counters show confirmed checks, deferred attempts, create requests and stored replacements since startup. Check the `[identity]` lines for the reason a slot waits. Check the client limit and available disk space. Keep the account file and the saved logins in place. A restart does not clear the recovery budget.
+
+Replacements are paced about 5 seconds apart, so a removal of hundreds of clients can finish in under an hour unless the platform refuses new clients. A refusal holds every slot for 5 minutes and doubles up to 1 hour while refusals continue. The miner saves the new login before it rebuilds the affected session. The old login stays on disk until the confirmation completes. That session can drop connections. The slot keeps its local totals. The new client has its own platform history.

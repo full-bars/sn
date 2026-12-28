@@ -516,7 +516,7 @@ func TestAdoptedProviderKeyRefusesToReplaceARejectedClient(t *testing.T) {
 	if err := MarkRejected(fixture.clientPath, fixture.networkPath); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = owner.ReplaceRejectedClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct")
+	_, _, err = owner.ReplaceRejectedClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct", func(string, []byte) (string, error) { return "", nil })
 	var refused *RegistrationRefusedError
 	if !errors.As(err, &refused) {
 		t.Fatal("adoption replaced a rejected client", err)
@@ -525,5 +525,177 @@ func TestAdoptedProviderKeyRefusesToReplaceARejectedClient(t *testing.T) {
 	defer fixture.stateLock.Unlock()
 	if fixture.allocations != 0 {
 		t.Fatal("adoption allocated a client", fixture.allocations)
+	}
+}
+
+// A rejection the caller already confirmed (for example from the second
+// startup check) removes the credential, writes its tombstone, and allows the
+// paced replacement to register a new client and clear the tombstone.
+func TestRejectConfirmedClientJwtAllowsReplacement(t *testing.T) {
+	fixture := newFreshRegistrationFixture(t)
+	keyPath := filepath.Join(fixture.dir, ".provider.key")
+	if err := os.WriteFile(keyPath, bytes.Repeat([]byte{23}, ed25519.SeedSize), 0600); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := OpenProviderClientKey(t.Context(), keyPath, ProviderClientKeyOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	expected := freshRegistrationToken(t, "00000000-0000-0000-0000-000000000777", "provider")
+	if err := WriteToken(fixture.clientPath, expected); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.RejectConfirmedClientJwt(fixture.clientPath, "", RemovalProof{}, func() bool { return true }); !errors.Is(err, ErrRemovalNotConfirmed) {
+		t.Fatal("rejected an installed login", err)
+	}
+	if _, err := os.Stat(rejectionPath(fixture.clientPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("unexpected rejection marker", err)
+	}
+	if err := owner.RejectConfirmedClientJwt(fixture.clientPath, expected, RemovalProof{}, func() bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(fixture.clientPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("credential remains after rejection: %v", err)
+	}
+	if _, err := os.Stat(rejectionPath(fixture.clientPath)); err != nil {
+		t.Fatalf("tombstone missing: %v", err)
+	}
+	token, _, err := owner.ReplaceRejectedClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct", func(string, []byte) (string, error) { return "", nil })
+	if err != nil || token == "" {
+		t.Fatalf("replacement failed: %q %v", token, err)
+	}
+	if _, err := os.Stat(rejectionPath(fixture.clientPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("tombstone outlived the replacement: %v", err)
+	}
+	if stored, err := ReadToken(fixture.clientPath); err != nil || stored != token {
+		t.Fatalf("replacement credential = %q err=%v", stored, err)
+	}
+}
+
+// The path-based confirmed rejection keeps the same contract for callers
+// without a provider key owner.
+func TestMarkConfirmedRejectedRemovesCredential(t *testing.T) {
+	dir := t.TempDir()
+	networkPath := filepath.Join(dir, "jwt")
+	clientPath := filepath.Join(dir, ".provider.jwt")
+	if err := WriteToken(networkPath, freshRegistrationToken(t, "", "bootstrap")); err != nil {
+		t.Fatal(err)
+	}
+	expected := freshRegistrationToken(t, "00000000-0000-0000-0000-000000000778", "provider")
+	if err := WriteToken(clientPath, expected); err != nil {
+		t.Fatal(err)
+	}
+	if err := MarkConfirmedRejected(clientPath, "", RemovalProof{}, func() bool { return true }); !errors.Is(err, ErrRemovalNotConfirmed) {
+		t.Fatal("rejected an installed login", err)
+	}
+	if _, err := os.Stat(rejectionPath(clientPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("unexpected rejection marker", err)
+	}
+	if err := MarkConfirmedRejected(clientPath, expected, RemovalProof{}, func() bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(clientPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("credential remains: %v", err)
+	}
+	if _, err := os.Stat(rejectionPath(clientPath)); err != nil {
+		t.Fatalf("tombstone missing: %v", err)
+	}
+}
+
+// A confirmed rejection writes the tombstone before removing the credential.
+// A stop between those two removals leaves the rejected credential and its
+// matching existing-client marker next to the tombstone. A fresh-mode start
+// must refuse that state: the credential is the rejected client, not a
+// completed replacement, and no client may be allocated over it.
+func TestProviderFreshRegistrationRefusesRejectedCredentialWithTombstone(t *testing.T) {
+	fixture := newFreshRegistrationFixture(t)
+	owner := fixture.clientKeyOwner(t)
+
+	tokenA, idA, err := owner.RegisterFreshClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The state RejectClientJwt leaves when it stops after the tombstone
+	// write: the credential and its marker are still present.
+	if err := WriteToken(fixture.clientPath+".rejected", string(removalMarker(tokenA, "blocked", ""))); err != nil {
+		t.Fatal(err)
+	}
+	_, legacyBefore, allocationsBefore, _ := fixture.counts()
+	_, _, err = owner.RegisterFreshClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct", true)
+	var refused *RegistrationRefusedError
+	if !errors.As(err, &refused) || refused.Code != "client_revoked" {
+		t.Fatalf("fresh registration over a rejected credential = %v, want client_revoked", err)
+	}
+	if _, legacy, allocations, _ := fixture.counts(); legacy != legacyBefore || allocations != allocationsBefore {
+		t.Fatalf("refused fresh recovery allocated: legacy=%d allocations=%d", legacy, allocations)
+	}
+	if stored, err := ReadToken(fixture.clientPath); err != nil || stored != tokenA {
+		t.Fatalf("rejected credential = %q err=%v, want it kept", stored, err)
+	}
+	if _, err := os.Stat(fixture.clientPath + ".rejected"); err != nil {
+		t.Fatalf("tombstone disappeared without proof of replacement: %v", err)
+	}
+	if _, err := os.Stat(fixture.clientPath + ".registration.existing"); err != nil {
+		t.Fatalf("existing-client marker changed: %v", err)
+	}
+	// A plain legacy tombstone cannot name the rejected client either, so it
+	// stays ambiguous and refused.
+	if err := WriteToken(fixture.clientPath+".rejected", "blocked"); err != nil {
+		t.Fatal(err)
+	}
+	var ambiguous *RegistrationRefusedError
+	if _, _, err := owner.RegisterFreshClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct", true); !errors.As(err, &ambiguous) || ambiguous.Code != "client_revoked" {
+		t.Fatalf("fresh registration over an ambiguous tombstone = %v, want client_revoked", err)
+	}
+	if stored, err := ReadToken(fixture.clientPath); err != nil || stored != tokenA {
+		t.Fatalf("ambiguous recovery changed the credential: %q err=%v", stored, err)
+	}
+	if savedId, err := ClientIdFromJwt(tokenA); err != nil || savedId != idA {
+		t.Fatalf("fixture credential changed identity: %v %v", savedId, err)
+	}
+}
+
+// A replacement that saved its credential and marker but failed to remove the
+// old tombstone leaves both. A later fresh-mode start finishes that cleanup
+// by presenting the durable replacement credential, which names a different
+// client than the tombstoned one, instead of refusing the slot or allocating
+// a second client.
+func TestProviderFreshRegistrationRecoversInterruptedReplacement(t *testing.T) {
+	fixture := newFreshRegistrationFixture(t)
+	owner := fixture.clientKeyOwner(t)
+	tokenA, idA, err := owner.RegisterFreshClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A confirmed rejection removed A's credential and left its tombstone;
+	// the paced replacement then registered B and saved its custody.
+	if err := WriteToken(fixture.clientPath+".rejected", string(removalMarker(tokenA, "blocked", ""))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(fixture.clientPath); err != nil {
+		t.Fatal(err)
+	}
+	tokenB, idB, err := owner.ReplaceRejectedClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct", func(string, []byte) (string, error) { return "", nil })
+	if err != nil || idB == idA || tokenB == tokenA {
+		t.Fatalf("replacement = token=%q id=%v err=%v", tokenB, idB, err)
+	}
+	// The replacement stopped before it removed A's tombstone.
+	if err := WriteToken(fixture.clientPath+".rejected", string(removalMarker(tokenA, "blocked", ""))); err != nil {
+		t.Fatal(err)
+	}
+	_, legacyBefore, allocationsBefore, _ := fixture.counts()
+	restored, restoredId, err := owner.RegisterFreshClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct", true)
+	if err != nil || restored != tokenB || restoredId != idB {
+		t.Fatalf("fresh recovery = token=%q id=%v err=%v, want the saved replacement", restored, restoredId, err)
+	}
+	if _, legacy, allocations, _ := fixture.counts(); legacy != legacyBefore || allocations != allocationsBefore {
+		t.Fatalf("fresh recovery allocated: legacy=%d allocations=%d", legacy, allocations)
+	}
+	if _, err := os.Stat(fixture.clientPath + ".rejected"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("tombstone outlived recovery: %v", err)
+	}
+	if stored, err := ReadToken(fixture.clientPath); err != nil || stored != tokenB {
+		t.Fatalf("credential = %q err=%v, want the saved replacement", stored, err)
 	}
 }

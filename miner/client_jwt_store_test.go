@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+
+	"github.com/urfoundation/sn/clientauth"
 	"golang.org/x/net/proxy"
 )
 
@@ -291,5 +293,115 @@ func TestAdoptLegacyPrunesLoginsForProxiesNoLongerDesired(t *testing.T) {
 	reloaded := newClientJWTStore(path)
 	if _, ok := reloaded.Get(droppedKey); ok {
 		t.Error("the removed proxy's login survived on disk")
+	}
+}
+
+func TestClientJWTStoreCorruptRetriesPreserveBackup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store")
+	good := path + "-20000101.bak"
+	if err := os.WriteFile(good, []byte(`{"direct":{"client_id":"saved"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := newClientJWTStore(path)
+	for i := 0; i < clientJWTMaxBackups; i++ {
+		if _, _, err := s.login("slot"); err == nil {
+			t.Fatal("accepted corruption")
+		}
+		files, _ := filepath.Glob(path + "-*.bak")
+		for _, file := range files {
+			if err := os.Chtimes(file, time.Unix(1, 0), time.Unix(1, 0)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := os.Stat(good); err != nil {
+		t.Fatal("last good backup evicted", err)
+	}
+	if data, err := os.ReadFile(path + ".corrupt"); err != nil || string(data) != "{" {
+		t.Fatal("lost damaged bytes", err)
+	}
+	if err := os.Rename(good, path); err != nil {
+		t.Fatal(err)
+	}
+	if entry, ok, err := s.login("direct"); err != nil || !ok || entry.ClientID != "saved" {
+		t.Fatal("failed to reload restored file", err)
+	}
+}
+
+func TestClientJWTStoreRefusesUnreadableStoreOverwrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store")
+	for _, data := range []string{"", "null", "{"} {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		s := newClientJWTStore(path)
+		if err := s.Put("slot", clientJWTEntry{ByClientJWT: "token", ClientID: testClientId}); err == nil {
+			t.Fatal("Put overwrote an unreadable store")
+		}
+		if raw, err := os.ReadFile(path); err != nil || string(raw) != data {
+			t.Fatal("lost original bytes")
+		}
+		if err := s.rotateSameIdentity("slot", clientJWTEntry{ByClientJWT: "token", ClientID: testClientId}, func() bool { return true }); err == nil {
+			t.Fatal("renewal overwrote an unreadable store")
+		}
+		if raw, err := os.ReadFile(path); err != nil || string(raw) != data {
+			t.Fatal("lost original bytes on renewal")
+		}
+	}
+}
+
+// A confirmed damage rejection commits its custody change once, with the
+// durable store write, and leaves custody untouched when the store cannot be
+// written.
+func TestDamagedRejectCommitsCustodyWithTheStore(t *testing.T) {
+	for _, mode := range []string{"success", "store-write-fails"} {
+		t.Run(mode, func(t *testing.T) {
+			storeDir, clientDir := t.TempDir(), t.TempDir()
+			networkPath := filepath.Join(clientDir, "jwt")
+			clientPath := filepath.Join(clientDir, ".provider.jwt")
+			network, id := connect.NewId().String(), connect.NewId()
+			account := createFakeJWTWithClaims(map[string]any{"network_id": network, "exp": 2200000000})
+			token := createFakeJWTWithClaims(map[string]any{"network_id": network, "client_id": id.String(), "device_id": connect.NewId().String(), "exp": 2200000000})
+			if err := clientauth.WriteToken(networkPath, account); err != nil {
+				t.Fatal(err)
+			}
+			if err := clientauth.WriteToken(clientPath, token); err != nil {
+				t.Fatal(err)
+			}
+			storePath := filepath.Join(storeDir, ".client_jwts.json")
+			defer withGlobalStore(t, storePath)()
+			entry := clientJWTEntry{ByClientJWT: token, ClientID: id.String(), NetworkID: network, MintedAt: time.Unix(2100000000, 0)}
+			if err := loadGlobalClientJWTStore().Put("slot", entry); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "store-write-fails" {
+				lock, err := os.OpenFile(storePath+".lock", os.O_CREATE|os.O_RDWR, 0600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lock.Close()
+				if err := os.Chmod(storeDir, 0500); err != nil {
+					t.Fatal(err)
+				}
+				defer os.Chmod(storeDir, 0700)
+			}
+			d := &damagedStoredIdentity{Entry: entry, ClientPath: clientPath, Custody: token, Confirm: true, Account: account}
+			err := d.reject(t.Context(), loadGlobalClientJWTStore(), "slot", nil, networkPath, account)
+			_, credentialErr := clientauth.ReadToken(clientPath)
+			_, markerErr := clientauth.ReadToken(clientPath + ".rejected")
+			_, saved := loadGlobalClientJWTStore().Get("slot")
+			if mode == "success" {
+				if err != nil || credentialErr == nil || markerErr != nil || saved {
+					t.Fatalf("success: err=%v credentialErr=%v markerErr=%v saved=%t", err, credentialErr, markerErr, saved)
+				}
+				return
+			}
+			if err == nil || credentialErr != nil || markerErr == nil || !saved {
+				t.Fatalf("store failure changed custody: err=%v credentialErr=%v markerErr=%v saved=%t", err, credentialErr, markerErr, saved)
+			}
+		})
 	}
 }

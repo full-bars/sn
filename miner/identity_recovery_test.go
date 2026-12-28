@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
+
 	"github.com/urfoundation/sn/clientauth"
 )
 
@@ -52,7 +54,7 @@ func TestIdentityRecoveryPacesReplacements(t *testing.T) {
 	}
 
 	now = now.Add(recovery.spacing)
-	recovery.noteResult(networkJwtPath, nil, &clientauth.RegistrationRefusedError{Code: "client_limit"})
+	recovery.noteResult(recoverySlot{networkJwtPath: networkJwtPath, key: "direct", turn: &recoveryTurn{}}, &clientauth.RegistrationRefusedError{Code: "client_limit"})
 	third := recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: clientJwtPath + "-third", key: "third"}
 	if granted, wait := recovery.reserve(third); granted || wait != recovery.refusedHold {
 		t.Fatal("a client limit refusal did not hold the account", granted, wait)
@@ -68,8 +70,8 @@ func TestIdentityRecoverySuperviseRestartsOnlyARejectedSlot(t *testing.T) {
 	slot := recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: clientJwtPath, key: "slot", waiting: func() {}}
 	stop := errors.New("unrelated failure")
 	var permits []bool
-	err := recovery.supervise(t.Context(), slot, func(_ context.Context, replace bool) error {
-		permits = append(permits, replace)
+	err := recovery.supervise(t.Context(), slot, func(_ context.Context, replace *recoveryTurn) error {
+		permits = append(permits, replace != nil)
 		switch len(permits) {
 		case 1:
 			if err := clientauth.MarkRejected(clientJwtPath, networkJwtPath); err != nil {
@@ -86,85 +88,6 @@ func TestIdentityRecoverySuperviseRestartsOnlyARejectedSlot(t *testing.T) {
 	})
 	if !errors.Is(err, stop) || len(permits) != 3 || permits[0] || !permits[1] || permits[2] {
 		t.Fatal("unexpected launches", permits, err)
-	}
-}
-
-// A new sign-in spends the rejection marker for both the gate and the progress
-// line, and a successful registration clears it too.
-func TestIdentityRecoverySignInRejectionClearsOnNewSignIn(t *testing.T) {
-	networkJwtPath, _ := testRecoveryDir(t)
-	recovery := newIdentityRecovery()
-	recovery.now = func() time.Time { return time.Unix(1_900_000_000, 0) }
-	recovery.noteRejected("a")
-	recovery.noteResult(networkJwtPath, nil, &clientauth.NetworkCredentialRejectedError{})
-	if !recovery.signInRejected(networkJwtPath) {
-		t.Fatal("the rejected sign-in was not recorded")
-	}
-	if line := recovery.progressLine(); !strings.Contains(line, "paused until a new sign-in") {
-		t.Fatalf("progress line did not report the sign-in pause: %q", line)
-	}
-	if err := os.WriteFile(networkJwtPath, []byte("signed-in-again"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if line := recovery.progressLine(); strings.Contains(line, "paused") || !strings.Contains(line, "left") {
-		t.Fatalf("progress line kept the old sign-in pause after the credential changed: %q", line)
-	}
-	if recovery.signInRejected(networkJwtPath) {
-		t.Fatal("the recovery gate stayed closed after the credential changed")
-	}
-	recovery.stateLock.Lock()
-	cleared := recovery.rejectedSignIn == "" && recovery.rejectedSignInPath == ""
-	recovery.stateLock.Unlock()
-	if !cleared {
-		t.Fatal("the rejection marker outlived the credential change")
-	}
-
-	recovery.noteResult(networkJwtPath, nil, &clientauth.NetworkCredentialRejectedError{})
-	if !recovery.signInRejected(networkJwtPath) {
-		t.Fatal("the second rejected sign-in was not recorded")
-	}
-	recovery.noteResult(networkJwtPath, nil, nil)
-	if recovery.signInRejected(networkJwtPath) {
-		t.Fatal("a successful registration kept the sign-in pause")
-	}
-}
-
-// A turn reserved while self-heal was on must not send after the operator turns
-// the switch off, and the unused turn returns to the budget.
-func TestQueuedTurnStopsWhenSelfHealIsTurnedOff(t *testing.T) {
-	networkJwtPath, clientJwtPath := testRecoveryDir(t)
-	previous, had := globalControlState.get(identityRecoveryControlKey)
-	if err := globalControlState.set(identityRecoveryControlKey, "on"); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if had {
-			_ = globalControlState.set(identityRecoveryControlKey, previous)
-		} else {
-			_ = globalControlState.clear(identityRecoveryControlKey)
-		}
-	})
-	now := time.Unix(1_900_000_000, 0)
-	recovery := newIdentityRecovery()
-	recovery.now = func() time.Time { return now }
-	recovery.spacingJitter = 0
-	slot := recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: clientJwtPath, key: "slot"}
-	if granted, wait := recovery.reserve(slot); !granted {
-		t.Fatal("the first turn was refused", wait)
-	}
-	if err := globalControlState.set(identityRecoveryControlKey, "off"); err != nil {
-		t.Fatal(err)
-	}
-	release, err := recovery.sendTurn(t.Context(), networkJwtPath, clientJwtPath)
-	if !errors.Is(err, errProviderSlotRestart) || release != nil {
-		t.Fatalf("a suppressed turn still reached the request: release=%v err=%v", release != nil, err)
-	}
-	if err := globalControlState.set(identityRecoveryControlKey, "on"); err != nil {
-		t.Fatal(err)
-	}
-	now = now.Add(recovery.spacing)
-	if granted, wait := recovery.reserve(slot); !granted {
-		t.Fatal("the suppressed turn was not given back to the slot", wait)
 	}
 }
 
@@ -204,7 +127,7 @@ func TestIdentityRecoveryNoReplaceParksARejectedSlot(t *testing.T) {
 	defer cancel()
 	// the slot parks: the run ends it
 	slot := recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: clientJwtPath, key: "slot", waiting: cancel}
-	err := recovery.supervise(ctx, slot, func(context.Context, bool) error {
+	err := recovery.supervise(ctx, slot, func(context.Context, *recoveryTurn) error {
 		t.Fatal("a rejected slot was launched")
 		return nil
 	})
@@ -213,5 +136,251 @@ func TestIdentityRecoveryNoReplaceParksARejectedSlot(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(networkJwtPath), identityRecoveryFileName)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("a replacement turn was taken", err)
+	}
+}
+
+// A long slot cooldown or hold is rechecked at every poll, so a sign-in swap
+// is seen without waiting out the old account's budget.
+func TestIdentityRecoveryWaitBoundsSleepByPoll(t *testing.T) {
+	for _, mode := range []string{"cooldown", "hold"} {
+		t.Run(mode, func(t *testing.T) {
+			networkJwtPath, clientJwtPath := testRecoveryDir(t)
+			now := time.Unix(1900000000, 0)
+			recovery := newIdentityRecovery()
+			recovery.now = func() time.Time { return now }
+			recovery.spacingJitter = 0
+			recovery.poll = 2 * time.Minute
+			slot := recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: clientJwtPath, key: "slot", turn: &recoveryTurn{}}
+			if mode == "cooldown" {
+				if granted, _ := recovery.reserve(slot); !granted {
+					t.Fatal("no first reservation")
+				}
+				now = now.Add(recovery.spacing)
+			} else {
+				recovery.noteResult(slot, &connect.HttpStatusError{StatusCode: 429, RetryAfter: 24 * time.Hour})
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var waits []time.Duration
+			recovery.sleep = func(ctx context.Context, wait time.Duration) error {
+				waits = append(waits, wait)
+				if len(waits) == 1 {
+					return nil
+				}
+				cancel()
+				return ctx.Err()
+			}
+			if err := recovery.waitTurn(ctx, slot); !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+			if len(waits) == 0 || waits[0] < recovery.poll || waits[0] > recovery.poll+recoverySpacing {
+				t.Fatalf("first wait = %v, want bounded by poll %v", waits, recovery.poll)
+			}
+		})
+	}
+}
+
+// The pause message follows the sign-in on disk, not a stale rejection: a new
+// sign-in stops reporting the pause.
+func TestIdentityRecoveryProgressDropsStaleSignInPause(t *testing.T) {
+	networkJwtPath, clientJwtPath := testRecoveryDir(t)
+	recovery := newIdentityRecovery()
+	recovery.now = func() time.Time { return time.Unix(1900000000, 0) }
+	if err := clientauth.WriteToken(networkJwtPath, "sign-in-A"); err != nil {
+		t.Fatal(err)
+	}
+	slot := recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: clientJwtPath, key: "slot", turn: &recoveryTurn{digest: signInDigest(networkJwtPath)}}
+	recovery.noteRejected(slot.key)
+	recovery.noteResult(slot, &clientauth.NetworkCredentialRejectedError{})
+	if line := recovery.progressLine(); !strings.Contains(line, "paused until a new sign-in") {
+		t.Fatalf("current rejection was not reported paused: %q", line)
+	}
+	if err := clientauth.WriteToken(networkJwtPath, "sign-in-B"); err != nil {
+		t.Fatal(err)
+	}
+	line := recovery.progressLine()
+	if strings.Contains(line, "paused") || !strings.Contains(line, "remaining") {
+		t.Fatalf("a new sign-in kept the stale pause: %q", line)
+	}
+}
+
+// A slot whose supervisor returns is no longer waiting: its waiting key and
+// year-9999 exemption are gone, so a later launch of it is judged normally.
+func TestIdentityRecoverySuperviseClearsWaitingState(t *testing.T) {
+	networkJwtPath, clientJwtPath := testRecoveryDir(t)
+	if err := clientauth.MarkRejected(clientJwtPath, networkJwtPath); err != nil {
+		t.Fatal(err)
+	}
+	key := "clear-waiting"
+	t.Cleanup(func() { identityRecoveryClear(key) })
+	recovery := newIdentityRecovery()
+	recovery.noReplace = true
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	slot := recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: clientJwtPath, key: key, waiting: func() {}}
+	err := recovery.supervise(ctx, slot, func(context.Context, *recoveryTurn) error {
+		t.Fatal("a parked slot was launched")
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if _, ok := identityWaitingKeys.Load(key); ok || identityRecoveryExempted(key, time.Now()) {
+		t.Fatal("waiting state outlived the ended slot")
+	}
+}
+
+// A response from the old account never changes the new account's budget.
+func TestIdentityRecoveryBudgetIgnoresAnotherNetworkResult(t *testing.T) {
+	dir := shortStateDir(t)
+	path := filepath.Join(dir, "jwt")
+	networkA, networkB := connect.NewId().String(), connect.NewId().String()
+	accountA := createFakeJWTWithClaims(map[string]any{"network_id": networkA, "exp": 2200000000})
+	accountB := createFakeJWTWithClaims(map[string]any{"network_id": networkB, "exp": 2200000000})
+	if err := clientauth.WriteToken(path, accountA); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1900000000, 0)
+	recovery := newIdentityRecovery()
+	recovery.now = func() time.Time { return now }
+	recovery.spacingJitter = 0
+	slot := recoverySlot{networkJwtPath: path, key: "slot", turn: &recoveryTurn{}}
+	if granted, _ := recovery.reserve(slot); !granted {
+		t.Fatal("no reservation for A")
+	}
+	if err := clientauth.WriteToken(path, accountB); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(recoveryBudgetPathFor(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovery.noteResult(slot, nil)
+	recovery.noteResult(slot, &connect.HttpStatusError{StatusCode: 429, RetryAfter: time.Hour})
+	recovery.noteResult(slot, errors.New("lost answer"))
+	after, err := os.ReadFile(recoveryBudgetPathFor(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("A's results changed the stored budget after a sign-in swap:\nbefore %s\nafter %s", before, after)
+	}
+}
+
+// A refusal hold from one network does not block a turn on another, and the
+// progress estimate does not include it.
+func TestRecoveryRefusalHoldIsScopedToItsNetwork(t *testing.T) {
+	dir := shortStateDir(t)
+	path := filepath.Join(dir, "jwt")
+	networkA, networkB := connect.NewId().String(), connect.NewId().String()
+	accountA := createFakeJWTWithClaims(map[string]any{"network_id": networkA, "exp": 2200000000})
+	accountB := createFakeJWTWithClaims(map[string]any{"network_id": networkB, "exp": 2200000000})
+	if err := clientauth.WriteToken(path, accountA); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1900000000, 0)
+	recovery := newIdentityRecovery()
+	recovery.now = func() time.Time { return now }
+	recovery.spacingJitter = 0
+	slotA := recoverySlot{networkJwtPath: path, key: "a", turn: &recoveryTurn{}}
+	if granted, _ := recovery.reserve(slotA); !granted {
+		t.Fatal("no reservation for A")
+	}
+	recovery.noteResult(slotA, &connect.HttpStatusError{StatusCode: 429, RetryAfter: 30 * time.Minute})
+	if err := clientauth.WriteToken(path, accountB); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(recovery.spacing)
+	slotB := recoverySlot{networkJwtPath: path, key: "b", turn: &recoveryTurn{}}
+	if granted, _ := recovery.reserve(slotB); !granted {
+		t.Fatal("A's refusal hold blocked B's reservation")
+	}
+	release, err := recovery.sendTurn(t.Context(), slotB, func() bool { return true })
+	if err != nil {
+		t.Fatalf("A's refusal hold blocked B's turn: %v", err)
+	}
+	release()
+	recovery.noteRejected("b")
+	if line := recovery.progressLine(); !strings.Contains(line, "remaining") || strings.Contains(line, "30m") {
+		t.Fatalf("progress estimate included another network's hold: %q", line)
+	}
+}
+
+func TestIdentityRecoverySignInRejectionClearsOnNewSignIn(t *testing.T) {
+	networkJwtPath, clientJwtPath := testRecoveryDir(t)
+	slot := recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: clientJwtPath, key: "a", turn: &recoveryTurn{digest: signInDigest(networkJwtPath)}}
+	recovery := newIdentityRecovery()
+	recovery.now = func() time.Time { return time.Unix(1_900_000_000, 0) }
+	recovery.noteRejected("a")
+	recovery.noteResult(slot, &clientauth.NetworkCredentialRejectedError{})
+	if !recovery.signInRejected(networkJwtPath) {
+		t.Fatal("the rejected sign-in was not recorded")
+	}
+	if line := recovery.progressLine(); !strings.Contains(line, "paused until a new sign-in") {
+		t.Fatalf("progress line did not report the sign-in pause: %q", line)
+	}
+	if err := os.WriteFile(networkJwtPath, []byte("signed-in-again"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if line := recovery.progressLine(); strings.Contains(line, "paused") || !strings.Contains(line, "left") {
+		t.Fatalf("progress line kept the old sign-in pause after the credential changed: %q", line)
+	}
+	if recovery.signInRejected(networkJwtPath) {
+		t.Fatal("the recovery gate stayed closed after the credential changed")
+	}
+	recovery.stateLock.Lock()
+	cleared := recovery.rejectedSignIn == "" && recovery.rejectedSignInPath == ""
+	recovery.stateLock.Unlock()
+	if !cleared {
+		t.Fatal("the rejection marker outlived the credential change")
+	}
+
+	slot.turn.digest = signInDigest(networkJwtPath)
+	recovery.noteResult(slot, &clientauth.NetworkCredentialRejectedError{})
+	if !recovery.signInRejected(networkJwtPath) {
+		t.Fatal("the second rejected sign-in was not recorded")
+	}
+	recovery.noteResult(slot, nil)
+	if recovery.signInRejected(networkJwtPath) {
+		t.Fatal("a successful registration kept the sign-in pause")
+	}
+}
+
+// A turn reserved while self-heal was on must not send after the operator turns
+// the switch off, and the unused turn returns to the budget.
+func TestQueuedTurnStopsWhenSelfHealIsTurnedOff(t *testing.T) {
+	networkJwtPath, clientJwtPath := testRecoveryDir(t)
+	previous, had := globalControlState.get(identityRecoveryControlKey)
+	if err := globalControlState.set(identityRecoveryControlKey, "on"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if had {
+			_ = globalControlState.set(identityRecoveryControlKey, previous)
+		} else {
+			_ = globalControlState.clear(identityRecoveryControlKey)
+		}
+	})
+	now := time.Unix(1_900_000_000, 0)
+	recovery := newIdentityRecovery()
+	recovery.now = func() time.Time { return now }
+	recovery.spacingJitter = 0
+	slot := recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: clientJwtPath, key: "slot", turn: &recoveryTurn{}}
+	if granted, wait := recovery.reserve(slot); !granted {
+		t.Fatal("the first turn was refused", wait)
+	}
+	if err := globalControlState.set(identityRecoveryControlKey, "off"); err != nil {
+		t.Fatal(err)
+	}
+	release, err := recovery.sendTurn(t.Context(), slot, func() bool { return true })
+	if !errors.Is(err, errProviderSlotRestart) || release != nil {
+		t.Fatalf("a suppressed turn still reached the request: release=%v err=%v", release != nil, err)
+	}
+	if err := globalControlState.set(identityRecoveryControlKey, "on"); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(recovery.spacing)
+	if granted, wait := recovery.reserve(slot); !granted {
+		t.Fatal("the suppressed turn was not given back to the slot", wait)
 	}
 }

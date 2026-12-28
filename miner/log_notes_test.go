@@ -3,6 +3,7 @@ package miner
 import (
 	"bytes"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -91,6 +92,12 @@ func TestIdentityRecoveryProgressLine(t *testing.T) {
 		t.Fatalf("repeated: %q", line)
 	}
 	// a hold the platform asked for is part of the wait
+	recovery.holdPath, _ = testRecoveryDir(t)
+	recovery.holdNetwork = "00000000-0000-0000-0000-000000000301"
+	account := createFakeJWTWithClaims(map[string]any{"network_id": recovery.holdNetwork, "exp": 2200000000})
+	if err := os.WriteFile(recovery.holdPath, []byte(account), 0600); err != nil {
+		t.Fatal(err)
+	}
 	recovery.holdUntil = now.Add(10 * time.Minute)
 	want = "[identity] replacing rejected identities: 4 rejected, 1 replaced, 3 remaining, about 10m15s left"
 	if line := recovery.progressLine(); line != want {

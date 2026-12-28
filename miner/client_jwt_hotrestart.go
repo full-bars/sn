@@ -25,6 +25,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	gojwt "github.com/golang-jwt/jwt/v5"
@@ -40,6 +41,10 @@ import (
 // retry a deferred renewal; the miner authenticates each slot once per run, so
 // a couple of quick retries keep a blip from failing the slot.
 const clientJWTRenewAttempts = 3
+
+// proxyJWTRenewTimeout bounds one renewal call so a hung transport cannot
+// block a slot or the recovery loop.
+const proxyJWTRenewTimeout = 30 * time.Second
 
 // clientJWTRenewRetryDelay is the pause between those retries. A var so tests
 // can shorten it.
@@ -263,7 +268,7 @@ func renewClientJWT(ctx context.Context, apiUrl, byJwt string, clientId connect.
 		return "", fmt.Errorf("empty result from auth-client renewal API")
 	}
 	if result.Result.Error != nil {
-		return "", fmt.Errorf("auth-client renewal rejected: %s", result.Result.Error.Message)
+		return "", renewalRejection(result.Result)
 	}
 	if result.Result.ByClientJwt == "" {
 		return "", fmt.Errorf("empty by_client_jwt in renewal response")
@@ -281,6 +286,8 @@ func renewClientJWT(ctx context.Context, apiUrl, byJwt string, clientId connect.
 // the fresh-identity path (the miner's durable registration custody,
 // authenticateProvider); the caller closes over everything else it needs.
 type clientJWTProvideConfig struct {
+	// Replacement delegates budget accounting to the recovery supervisor.
+	Replacement bool
 	// Api is the slot's API session. The reuse path binds it to the reused
 	// client JWT so the rest of the slot runs under the stored identity.
 	Api *sdk.Api
@@ -331,6 +338,47 @@ func minerProviderDescription() string {
 	return fmt.Sprintf("provider %s %s", runtime.GOOS, RequireVersion())
 }
 
+// missingClientRenewals counts consecutive missing-client renewal answers for
+// one saved login. A client bearer can get the same answer for an active
+// sibling, so only an owning account sign-in makes the answer evidence of
+// loss. The first answer keeps the saved login; a repeated answer for the same
+// client reaches the startup confirmation path instead of deferring forever.
+var missingClientRenewals struct {
+	mu   sync.Mutex
+	seen map[string]missingClientRenewal
+}
+
+type missingClientRenewal struct {
+	clientID string
+	network  string
+	count    int
+}
+
+func missingClientRenewalKey(identityKey, clientPath string) string {
+	return identityKey + "\x00" + clientPath
+}
+
+func noteMissingClientAnswer(key, clientID, network string) int {
+	missingClientRenewals.mu.Lock()
+	defer missingClientRenewals.mu.Unlock()
+	if missingClientRenewals.seen == nil {
+		missingClientRenewals.seen = make(map[string]missingClientRenewal)
+	}
+	answer := missingClientRenewals.seen[key]
+	if answer.clientID != clientID || answer.network != network {
+		answer = missingClientRenewal{clientID: clientID, network: network}
+	}
+	answer.count++
+	missingClientRenewals.seen[key] = answer
+	return answer.count
+}
+
+func clearMissingClientAnswers(key string) {
+	missingClientRenewals.mu.Lock()
+	delete(missingClientRenewals.seen, key)
+	missingClientRenewals.mu.Unlock()
+}
+
 // provideClientJWT returns the client JWT and client id for one proxy slot.
 //
 // With hot restart enabled (the v33 default; URNETWORK_HOT_RESTART=0 disables
@@ -358,6 +406,12 @@ func provideClientJWT(ctx context.Context, cfg clientJWTProvideConfig) (byClient
 	// identityKey is the raw store key and only for lookups; every log line
 	// and error text uses the redacted form.
 	identityDisplay := proxyKeyDisplay(identityKey)
+	missingKey := missingClientRenewalKey(identityKey, cfg.ClientJwtPath)
+	defer func() {
+		if returnErr == nil {
+			clearMissingClientAnswers(missingKey)
+		}
+	}()
 
 	networkJwt := ""
 	if cfg.NetworkJwtPath != "" {
@@ -394,14 +448,20 @@ func provideClientJWT(ctx context.Context, cfg clientJWTProvideConfig) (byClient
 	}
 
 	if hotRestartEnabled() && !preserveLegacy {
-		if entry, ok := loadGlobalClientJWTStore().Get(identityKey); ok && !clientJWTRejected(cfg.ClientJwtPath) {
+		entry, ok, loadErr := loadGlobalClientJWTStore().login(identityKey)
+		if loadErr != nil {
+			return "", connect.Id{}, false, &storedRenewalFailure{loadErr}
+		}
+		if ok && !clientJWTRejected(cfg.ClientJwtPath) {
 			// A custody credential that exists but cannot be read, or that carries
 			// no client id, is not evidence the stored identity is still ours.
 			// Only an absent file is pass-through; anything else has to agree.
+			custodyJWT := ""
 			custodyClientID := ""
 			custodyDisagrees := false
 			if cfg.ClientJwtPath != "" {
-				custodyJWT, readErr := clientauth.ReadToken(cfg.ClientJwtPath)
+				var readErr error
+				custodyJWT, readErr = clientauth.ReadToken(cfg.ClientJwtPath)
 				switch {
 				case readErr == nil:
 					custodyClientID = jwtClientId(custodyJWT)
@@ -428,6 +488,8 @@ func provideClientJWT(ctx context.Context, cfg clientJWTProvideConfig) (byClient
 				description = minerProviderDescription()
 			}
 
+			parseErr := error(nil)
+			parsedId := connect.Id{}
 			switch {
 			case custodyDisagrees || (custodyClientID != "" && custodyClientID != entry.ClientID):
 				tlog("🔥 [hot-restart] %s: stored client %s disagrees with custody client %s, minting through custody\n", identityDisplay, entry.ClientID, custodyClientID)
@@ -435,81 +497,107 @@ func provideClientJWT(ctx context.Context, cfg clientJWTProvideConfig) (byClient
 			case !storeEntryPresentsRetainedClient(entry, cfg.Retained):
 				// A capture launch must present the client its profile
 				// recorded, and the store is only a cache of what custody
-				// settled, never a second authority. Every write on the
-				// reuse path — the renewal Put, the network_id self-heal
-				// below, and the credential rewrite in bindReusedClientJWT
-				// — would make the slot present an identity this launch
-				// never recorded. Fall through to the custody mint, which
-				// compares the same retained client against what the slot
-				// actually owns and refuses when it cannot present it.
+				// settled, never a second authority.
 				tlog("🔥 [hot-restart] %s: stored client %s is not the client this launch must present (%s), minting through custody\n", identityDisplay, entry.ClientID, cfg.Retained.ClientId.String())
 
 			case !haveCurrentNetworkId || (entry.NetworkID != "" && entry.NetworkID != currentNetworkId):
 				tlog("🔥 [hot-restart] %s: network_id mismatch (stored=%q current=%q have_current=%v), minting fresh\n", identityDisplay, entry.NetworkID, currentNetworkId, haveCurrentNetworkId)
 
-			case jwtContainsClientId(entry.ByClientJWT) && jwtClientId(entry.ByClientJWT) != entry.ClientID:
-				tlog("🔥 [hot-restart] %s: stored JWT client_id %q disagrees with store client_id %q, minting fresh\n", identityDisplay, jwtClientId(entry.ByClientJWT), entry.ClientID)
-
-			case validateJWTExpiry(entry.ByClientJWT) != nil:
-				// Stored client JWT expired: renew-with-same-client_id before
-				// falling through to fresh mint, so the operator's identities
-				// (and their server-side reliability reputation) survive even
-				// when the JWT has aged out of its 24h window.
-				renewedJwt, renewedId, ok, err := renewStoredClientJWT(ctx, cfg, identityKey, entry, networkJwt, description, currentNetworkId)
-				if err != nil {
-					return "", connect.Id{}, false, err
-				}
-				if ok {
-					bindReusedClientJWT(cfg, renewedJwt)
-					return renewedJwt, renewedId, true, nil
-				}
-				// A verdict (the platform refused the identity) falls through
-				// to the fresh mint.
-
-			case !jwtContainsClientId(entry.ByClientJWT):
-				// Stored JWT missing the client_id claim: prioritize salvaging
-				// the identity via renewal instead of minting fresh if the
-				// stored client_id is valid.
-				renewedJwt, renewedId, ok, err := renewStoredClientJWT(ctx, cfg, identityKey, entry, networkJwt, description, currentNetworkId)
-				if err != nil {
-					return "", connect.Id{}, false, err
-				}
-				if ok {
-					bindReusedClientJWT(cfg, renewedJwt)
-					return renewedJwt, renewedId, true, nil
-				}
-				// Salvage refused: mint fresh.
-
 			default:
-				parsedId, parseErr := connect.ParseId(entry.ClientID)
-				if parseErr != nil {
-					tlog("🔥 [hot-restart] %s: stored client_id %q failed to parse (%v), minting fresh\n", identityDisplay, entry.ClientID, parseErr)
-					break
+				network := accountNetworkId(entry.ByClientJWT)
+				if network != "" && network != currentNetworkId {
+					return "", connect.Id{}, false, &storedRenewalFailure{errors.New("saved token belongs to a different network")}
 				}
-				// Self-heal: stamp the current network_id onto legacy entries
-				// (stored with NetworkID="") so a future account/network swap
-				// is detected by the mismatch guard above instead of silently
-				// reusing a stale identity. Only fires for entries whose
-				// NetworkID differs from the current one — after the first
-				// reuse they match, so this is a one-time write per proxy at
-				// startup, not per-auth.
-				if entry.NetworkID != currentNetworkId {
-					if putErr := loadGlobalClientJWTStore().Put(identityKey, clientJWTEntry{
-						ByClientJWT: entry.ByClientJWT,
-						ClientID:    entry.ClientID,
-						NetworkID:   currentNetworkId,
-						MintedAt:    entry.MintedAt,
-					}); putErr != nil {
-						tlog("⚠️ [jwt-store] failed to self-heal network_id for %s: %v\n", identityDisplay, putErr)
+				claim := jwtClientId(entry.ByClientJWT)
+				parsedId, parseErr = connect.ParseId(entry.ClientID)
+				if parseErr != nil || parsedId == (connect.Id{}) {
+					// A damaged index can still have an intact login for this network.
+					parsedId, parseErr = connect.ParseId(claim)
+					if parseErr != nil || parsedId == (connect.Id{}) || accountNetworkId(entry.ByClientJWT) != currentNetworkId {
+						return "", connect.Id{}, false, &damagedStoredIdentity{ClientPath: cfg.ClientJwtPath, Custody: custodyJWT, Entry: entry, Reason: "unreadable saved client ID"}
+					}
+					original := entry
+					entry.ClientID = parsedId.String()
+					if err := loadGlobalClientJWTStore().repairLogin(identityKey, original, entry); err != nil {
+						return "", connect.Id{}, false, &storedRenewalFailure{err}
 					}
 				}
-				// Stamp the reuse (in memory, throttled to once a day) so an entry
-				// that is in use never looks idle to the prune.
-				loadGlobalClientJWTStore().Touch(identityKey)
-				bindReusedClientJWT(cfg, entry.ByClientJWT)
-				return entry.ByClientJWT, parsedId, true, nil
+				if validateJWTExpiry(entry.ByClientJWT) != nil || claim != entry.ClientID || parseJWTExpiryTime(entry.ByClientJWT) == nil {
+					// Stored client JWT expired or lacks its client id: renew with the
+					// same client_id before falling through to mint, so the operator's
+					// identity survives. A missing client answer keeps the saved login
+					// until a second check confirms it is gone.
+					renewedJwt, renewedId, ok, renewErr := renewStoredClientJWT(ctx, cfg, identityKey, entry, networkJwt, description, currentNetworkId)
+					if renewErr == nil && ok {
+						identityRecoveryClear(identityKey)
+						bindReusedClientJWT(cfg, renewedJwt)
+						return renewedJwt, renewedId, true, nil
+					}
+					if errors.Is(renewErr, errClientMissing) {
+						// Only an owning account sign-in (no client claim) can
+						// establish that the platform no longer has this
+						// client. A client bearer for a sibling can receive
+						// the same missing answer while the client is alive,
+						// so it never proves loss and stays deferred.
+						owning := ""
+						if parsedId != (connect.Id{}) {
+							owning = recoveryNetwork(networkJwt, entry.ByClientJWT, parsedId, time.Now())
+						}
+						if claim == entry.ClientID && accountNetworkId(entry.ByClientJWT) == currentNetworkId {
+							if owning == "" {
+								loadGlobalClientJWTStore().Touch(identityKey)
+								return "", connect.Id{}, false, &storedRenewalFailure{errClientMissing}
+							}
+							// The first answer keeps the saved login on doubt;
+							// a repeated answer for the same client reaches the
+							// confirmation path instead of deferring forever.
+							if noteMissingClientAnswer(missingKey, entry.ClientID, owning) < 2 {
+								loadGlobalClientJWTStore().Touch(identityKey)
+								return "", connect.Id{}, false, &storedRenewalFailure{errClientMissing}
+							}
+							return "", connect.Id{}, false, &damagedStoredIdentity{ClientPath: cfg.ClientJwtPath, Custody: custodyJWT, Entry: entry, Reason: "saved client is gone and its renewal answered missing again", Account: networkJwt, Confirm: true}
+						}
+						return "", connect.Id{}, false, &damagedStoredIdentity{ClientPath: cfg.ClientJwtPath, Custody: custodyJWT, Entry: entry, Reason: "saved client is gone and its token lacks matching claims", Account: networkJwt, Confirm: true}
+					}
+					if renewErr != nil {
+						return "", connect.Id{}, false, &storedRenewalFailure{renewErr}
+					}
+					// A verdict: the stored identity cannot be renewed. Mint through
+					// custody.
+					tlog("🔥 [hot-restart] %s: renewal of identity %s failed, minting fresh\n", identityDisplay, parsedId)
+					break
+				}
+				if parseErr == nil && parsedId != (connect.Id{}) {
+					// Self-heal: stamp the current network_id onto legacy entries
+					// (stored with NetworkID="") so a future account/network swap
+					// is detected by the mismatch guard above instead of silently
+					// reusing a stale identity.
+					if entry.NetworkID != currentNetworkId {
+						if putErr := loadGlobalClientJWTStore().rotateSameIdentity(identityKey, clientJWTEntry{
+							ByClientJWT: entry.ByClientJWT,
+							ClientID:    entry.ClientID,
+							NetworkID:   currentNetworkId,
+							MintedAt:    entry.MintedAt,
+						}, func() bool { return ctx == nil || identityCurrent(ctx, identityKey) }); putErr != nil {
+							tlog("⚠️ [jwt-store] failed to self-heal network_id for %s: %v\n", identityDisplay, putErr)
+						}
+					}
+					// Stamp the reuse (in memory, throttled to once a day) so an entry
+					// that is in use never looks idle to the prune.
+					loadGlobalClientJWTStore().Touch(identityKey)
+					bindReusedClientJWT(cfg, entry.ByClientJWT)
+					return entry.ByClientJWT, parsedId, true, nil
+				}
 			}
 		}
+	}
+
+	// A refusal pauses creates across the account. Same-ID renewals above
+	// remain available during the hold.
+	if wait, err := recoveryHoldWait(cfg.NetworkJwtPath, time.Now()); err != nil {
+		return "", connect.Id{}, false, &storedRenewalFailure{err}
+	} else if wait > 0 {
+		return "", connect.Id{}, false, &storedRenewalFailure{errIdentityLimit}
 	}
 
 	// URNETWORK_HOT_RESTART=0 is the operator's fresh-identity contract: the
@@ -526,6 +614,9 @@ func provideClientJWT(ctx context.Context, cfg clientJWTProvideConfig) (byClient
 	}
 	byClientJwt, clientId, err := mint(ctx)
 	if err != nil {
+		if retryAfter, refused := recoveryRefusal(err); refused && !cfg.Replacement {
+			recordRecoveryHold(cfg.NetworkJwtPath, retryAfter, time.Now())
+		}
 		return "", connect.Id{}, false, err
 	}
 	if preserveLegacy {
@@ -542,6 +633,9 @@ func provideClientJWT(ctx context.Context, cfg clientJWTProvideConfig) (byClient
 	}); putErr != nil {
 		tlog("⚠️ [jwt-store] failed to persist client JWT for %s: %v\n", identityDisplay, putErr)
 		return "", connect.Id{}, false, fmt.Errorf("failed to persist minted client JWT for %s: %w", identityDisplay, putErr)
+	}
+	if !cfg.Replacement {
+		resetRecoveryRefusals(cfg.NetworkJwtPath, time.Now())
 	}
 	return byClientJwt, clientId, false, nil
 }
@@ -594,27 +688,33 @@ func renewStoredClientJWT(
 	hold := proxyAdmissionHoldFrom(ctx)
 	var lastErr error
 	for attempt := 1; attempt <= clientJWTRenewAttempts; attempt++ {
-		renewCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		renewCtx, cancel := context.WithTimeout(ctx, proxyJWTRenewTimeout)
 		renewedJwt, renewErr := renewClientJWTWithSlotStrategy(renewCtx, cfg, networkJwt, parsedId, description)
 		cancel()
 		if renewErr == nil {
-			if putErr := loadGlobalClientJWTStore().Put(identityKey, clientJWTEntry{
+			if err := validateRenewedLogin(renewedJwt, parsedId, currentNetworkId, time.Now()); err != nil {
+				return "", connect.Id{}, false, err
+			}
+			if err := loadGlobalClientJWTStore().rotateSameIdentity(identityKey, clientJWTEntry{
 				ByClientJWT: renewedJwt,
 				ClientID:    parsedId.String(),
 				NetworkID:   currentNetworkId,
 				MintedAt:    time.Now(),
-			}); putErr != nil {
-				tlog("⚠️ [jwt-store] failed to persist renewed client JWT for %s: %v\n", identityDisplay, putErr)
+			}, func() bool { return ctx == nil || identityCurrent(ctx, identityKey) }); err != nil {
+				tlog("⚠️ [jwt-store] failed to persist renewed client JWT for %s: %v\n", identityDisplay, err)
 			}
 			tlog("🔥 [hot-restart] %s: renewed identity %s\n", identityDisplay, parsedId)
 			return renewedJwt, parsedId, true, nil
 		}
+		if retryAfter, refused := renewalRefusal(renewErr); refused {
+			recordRecoveryHold(cfg.NetworkJwtPath, retryAfter, time.Now())
+		}
 		lastErr = renewErr
 		if !isRenewalTransient(renewErr) {
 			// A verdict from the platform: the stored identity cannot be
-			// renewed. Mint fresh (the custody path owns any tombstone).
-			tlog("🔥 [hot-restart] %s: renewal of identity %s failed (%v), minting fresh\n", identityDisplay, parsedId, renewErr)
-			return "", connect.Id{}, false, nil
+			// renewed. The caller decides whether to keep or replace it.
+			tlog("🔥 [hot-restart] %s: renewal of identity %s failed (%v)\n", identityDisplay, parsedId, renewErr)
+			return "", connect.Id{}, false, renewErr
 		}
 		if attempt < clientJWTRenewAttempts {
 			tlog("🔥 [hot-restart] %s: renewal of identity %s failed without a verdict (%v); retrying in %s\n", identityDisplay, parsedId, renewErr, clientJWTRenewRetryDelay)

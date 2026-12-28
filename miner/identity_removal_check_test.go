@@ -9,7 +9,6 @@ import (
 	"time"
 
 	gojwt "github.com/golang-jwt/jwt/v5"
-	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 
 	"github.com/urfoundation/sn/clientauth"
@@ -64,21 +63,21 @@ func TestQueuedReplacementStopsAtALaterHold(t *testing.T) {
 	now := time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)
 	recovery.now = func() time.Time { return now }
 	directory := t.TempDir()
-	slot := recoverySlot{networkJwtPath: filepath.Join(directory, "jwt"), clientJwtPath: filepath.Join(directory, ".provider.jwt")}
+	slot := recoverySlot{turn: &recoveryTurn{}, networkJwtPath: filepath.Join(directory, "jwt"), clientJwtPath: filepath.Join(directory, ".provider.jwt")}
 	if err := os.WriteFile(slot.networkJwtPath, []byte("sign-in"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if granted, _ := recovery.reserve(slot); !granted {
 		t.Fatal("no turn")
 	}
-	if recovery.held(slot.networkJwtPath, slot.clientJwtPath) {
+	if recovery.held(slot) {
 		t.Fatal("its own spacing counted as a hold")
 	}
-	recovery.updateBudget(slot.networkJwtPath, func(budget *identityRecoveryBudget, now time.Time) bool {
-		budget.Hold, budget.Next = now.Add(time.Hour), now.Add(time.Hour)
+	_, _ = updateRecoveryBudget(slot.networkJwtPath, recovery.now, func(budget *identityRecoveryBudget, now time.Time) bool {
+		budget.Hold, budget.HoldUntil, budget.Next = now.Add(time.Hour), now.Add(time.Hour), now.Add(time.Hour)
 		return true
 	})
-	if !recovery.held(slot.networkJwtPath, slot.clientJwtPath) {
+	if !recovery.held(slot) {
 		t.Fatal("a refusal after the turn was ignored")
 	}
 	now = now.Add(time.Hour)
@@ -113,10 +112,8 @@ func TestOnlyTheOwningNetworkCanConfirm(t *testing.T) {
 
 func TestMissingLoginIsNotConfirmed(t *testing.T) {
 	directory := t.TempDir()
-	check := newRemovalCheck(t.Context(), "http://127.0.0.1:1", filepath.Join(directory, "jwt"), func(string) (*connect.ProxySettings, bool) {
-		return nil, true
-	})
-	if check(filepath.Join(directory, ".provider.jwt")) {
+	check := newRemovalCheck(t.Context(), "http://127.0.0.1:1", filepath.Join(directory, "jwt"), nil)
+	if check(t.Context(), filepath.Join(directory, ".provider.jwt")) {
 		t.Fatal("a missing file confirmed a removal")
 	}
 }
@@ -137,17 +134,17 @@ func TestConnectionLimitHoldDoesNotDelayTheFirstRegistration(t *testing.T) {
 	recovery := newIdentityRecovery()
 	recovery.now = func() time.Time { return now }
 	directory := t.TempDir()
-	slot := recoverySlot{networkJwtPath: filepath.Join(directory, "jwt"), clientJwtPath: filepath.Join(directory, ".provider.jwt")}
+	slot := recoverySlot{turn: &recoveryTurn{}, networkJwtPath: filepath.Join(directory, "jwt"), clientJwtPath: filepath.Join(directory, ".provider.jwt")}
 	if err := os.WriteFile(slot.networkJwtPath, []byte("sign-in"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if granted, wait := recovery.reserve(slot); !granted {
 		t.Fatal("a connection hold delayed the first registration", wait)
 	}
-	if recovery.held(slot.networkJwtPath, slot.clientJwtPath) {
+	if recovery.held(slot) {
 		t.Fatal("a connection hold stopped the request")
 	}
-	recovery.noteResult(slot.networkJwtPath, nil, &clientauth.RegistrationRefusedError{Code: "client_limit"})
+	recovery.noteResult(slot, &clientauth.RegistrationRefusedError{Code: "client_limit"})
 	slot.clientJwtPath += ".2"
 	if granted, _ := recovery.reserve(slot); granted {
 		t.Fatal("a refused registration did not hold the next slot")
