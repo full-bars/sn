@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -154,6 +155,9 @@ func TestRejectedNetworkSignInBlocksReplacement(t *testing.T) {
 			return nil
 		}
 	}
+	// installed before the run, so no recovery goroutine races the assignment
+	var clockOffset atomic.Int64
+	recovery.now = func() time.Time { return time.Now().Add(time.Duration(clockOffset.Load())) }
 	run := startIdentityRecoveryRun(t, recovery)
 	run.fixture.stateLock.Lock()
 	run.fixture.status = http.StatusUnauthorized
@@ -185,7 +189,7 @@ func TestRejectedNetworkSignInBlocksReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	// the failed request spent this slot's turn of the day
-	recovery.now = func() time.Time { return time.Now().Add(48 * time.Hour) }
+	clockOffset.Store(int64(48 * time.Hour))
 	if slot := run.next(t); slot.index != 1 {
 		t.Fatal("another slot restarted", slot.index)
 	}
