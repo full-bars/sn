@@ -48,11 +48,8 @@ func newLegacyClientGoneCheck() *legacyClientGoneCheck {
 	}
 }
 
-// clientGoneMessage is the server's answer to a reissue for a client that the
-// network does not have.
-const clientGoneMessage = "Client does not exist."
-
-const clientGoneSpacing = 200 * time.Millisecond
+// clientGoneMessage and clientGoneSpacing are declared in
+// identity_removal_check.go and shared by both removal checks.
 
 // askSavedClientGone asks for a reissue of the client on the slot's own route.
 // A reissued token is discarded.
