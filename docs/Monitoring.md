@@ -4,7 +4,7 @@ Every provider can serve Prometheus metrics at `/metrics`. This page covers enab
 
 ## Enable the metrics endpoint
 
-The provider listens on auto ports by default. It tries ports 9100, 9101, 9102, and 9103 in order and binds the first free one. On a container the listener binds `0.0.0.0` when every address the container holds is private or unique-local; on a native host it binds `127.0.0.1` plus a Tailscale auto-bind when a tailnet interface is present. A container that shares a publicly addressed network keeps loopback plus Tailscale, so the endpoint never lands on a public interface.
+The provider listens on auto ports by default. It tries ports 9100, 9101, 9102, and 9103 in order and binds the first free one. On a container the listener binds `0.0.0.0` when every address the container holds is private or unique-local; on a native host it binds `127.0.0.1` plus a Tailscale auto-bind when a tailnet interface is present. A container that shares a publicly addressed network keeps loopback plus Tailscale, so the endpoint never lands on a public interface. If another program holds the Tailscale port and forwards it to the miner (`tailscale serve` does this), the start-up line says `/metrics` is already reachable there.
 
 Control the endpoint with the manager tool:
 

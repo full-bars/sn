@@ -97,6 +97,7 @@ func metricsHandler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		noteMetricsProbe(r)
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		body := minerExtraMetrics()
 
