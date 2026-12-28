@@ -17,6 +17,7 @@ import (
 
 	"github.com/urfoundation/sn/crv4"
 	"github.com/urfoundation/sn/ss58"
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 )
 
@@ -334,5 +335,154 @@ func TestMinerFleetRedactsAdjacentWalletAddresses(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), addr) || strings.Contains(err.Error(), hexKey) {
 		t.Fatalf("CLI error leaked wallet address: %v", err)
+	}
+}
+
+// Finding 3 (blocking): a directory named like a client state file fails the
+// sibling scan closed.
+func TestMinerFleetSiblingScanRejectsDirectoryNamedForClient(t *testing.T) {
+	dir := fleetHardeningDir(t)
+	net := fleetReviewNet(t)
+	fleetHardeningPinnedState(t, fleetHardeningStatePath(dir, fleetAutoClientA), fleetAutoClientA, net, false)
+	if err := os.Mkdir(fleetHardeningStatePath(dir, fleetAutoClientB), 0700); err != nil {
+		t.Fatal(err)
+	}
+	pin, err := loadProviderFleetSiblingColdkeyPins(dir, fleetAutoId(t, "00000000-0000-0000-0000-0000000000ff"), fleetAutoId(t, net))
+	if err == nil {
+		t.Fatalf("expected a directory named like a client state to fail the scan, got pin %+v", pin)
+	}
+}
+
+// Finding 2 (blocking): a wallet check written while the pin lock is held stops
+// the consent pin and the signature.
+func TestMinerFleetWalletChangeUnderPinLockStopsPinAndSign(t *testing.T) {
+	t.Setenv(fleetWalletCheckDirEnv, "")
+	seed, clientKey := fleetAutoKey(t)
+	dir, err := providerStateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := newFleetAutoServer(t)
+	server.offer(fleetAutoClientA, fleetAutoWork(t, fleetAutoSeed(0x51), fleetAutoSeed(0x71), fleetAutoClientA, clientKey, 2, true))
+	device := fleetAutoDevice(t, server, fleetAutoClientA, seed)
+	device.SetExpectedColdkey(func() (*sdk.SaltedColdkeyHash, error) {
+		return loadProviderFleetExpectedColdkey(dir)
+	})
+	clientA := fleetAutoId(t, fleetAutoClientA)
+	device.SetSiblingColdkeyPin(providerFleetSiblingLock(dir), func(nid connect.Id) ([]*sdk.SaltedColdkeyHash, error) {
+		return loadProviderFleetSiblingColdkeyPins(dir, clientA, nid)
+	})
+	var keyB [32]byte
+	keyB[0] = 0x42
+	hashB, err := sdk.HashColdkey(keyB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawB, err := json.Marshal(hashB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	walletPath := filepath.Join(dir, providerFleetStateDirName, providerFleetPayoutWalletFile)
+	var writeOnce sync.Once
+	device.SetSiblingPinCommitLock(func(fn func() error) error {
+		return providerFleetWithPinLock(dir, func() error {
+			writeOnce.Do(func() {
+				if err := os.WriteFile(walletPath, rawB, 0600); err != nil {
+					t.Error(err)
+				}
+			})
+			return fn()
+		})
+	})
+	result, err := device.CheckSync(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Action != sdk.SnFleetDeviceActionRefused || result.RefusalCode != sdk.SnFleetRefusalColdkeyChanged || !result.ExpectedColdkeyMismatch {
+		t.Fatalf("expected configured-check refusal, got %+v", result)
+	}
+	for _, sent := range server.signaturesOf(fleetAutoClientA) {
+		if sent["client_signature"] != "" {
+			t.Fatalf("sent a signature under stale policy: %+v", sent)
+		}
+	}
+	if _, err := os.Stat(fleetHardeningStatePath(dir, fleetAutoClientA)); !os.IsNotExist(err) {
+		t.Fatalf("saved a pin under stale policy: %v", err)
+	}
+}
+
+// Finding 2 (blocking): the pin lock lives in the shared wallet directory, so
+// an operator child serializes on the same file the wallet writer takes.
+func TestMinerFleetPinLockUsesSharedWalletDirForOperatorChild(t *testing.T) {
+	base := fleetHardeningDir(t)
+	child := filepath.Join(base, "operators", "example.com")
+	if err := os.MkdirAll(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := providerFleetWithPinLock(child, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(base, providerFleetStateDirName, "pin.lock")); err != nil {
+		t.Fatalf("the pin lock is not in the shared wallet directory: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(child, providerFleetStateDirName, "pin.lock")); !os.IsNotExist(err) {
+		t.Fatalf("the operator child took its own pin lock: %v", err)
+	}
+}
+
+// A first pin, signature and resend through the production pin lock and store.
+func TestMinerFleetPinLockCommitsConsentThenSignsAndResends(t *testing.T) {
+	t.Setenv(fleetWalletCheckDirEnv, "")
+	seed, clientKey := fleetAutoKey(t)
+	dir, err := providerStateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := newFleetAutoServer(t)
+	server.offer(fleetAutoClientA, fleetAutoWork(t, fleetAutoSeed(0x51), fleetAutoSeed(0x71), fleetAutoClientA, clientKey, 2, true))
+	device := fleetAutoDevice(t, server, fleetAutoClientA, seed)
+	clientA := fleetAutoId(t, fleetAutoClientA)
+	device.SetExpectedColdkey(func() (*sdk.SaltedColdkeyHash, error) {
+		return loadProviderFleetExpectedColdkey(dir)
+	})
+	device.SetSiblingColdkeyPin(providerFleetSiblingLock(dir), func(nid connect.Id) ([]*sdk.SaltedColdkeyHash, error) {
+		return loadProviderFleetSiblingColdkeyPins(dir, clientA, nid)
+	})
+	device.SetSiblingPinCommitLock(func(fn func() error) error {
+		return providerFleetWithPinLock(dir, fn)
+	})
+	first, err := device.CheckSync(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Action != sdk.SnFleetDeviceActionSigned || first.SendFailed {
+		t.Fatalf("first check: %+v", first)
+	}
+	statePath := fleetHardeningStatePath(dir, fleetAutoClientA)
+	saved, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentFirst := server.signaturesOf(fleetAutoClientA)
+	if len(sentFirst) != 1 || sentFirst[0]["client_signature"] == "" {
+		t.Fatalf("first check sent %+v", sentFirst)
+	}
+	second, err := device.CheckSync(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Action != sdk.SnFleetDeviceActionResent || second.SendFailed {
+		t.Fatalf("second check: %+v", second)
+	}
+	after, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(saved) {
+		t.Fatalf("the resend changed the saved state")
+	}
+	sent := server.signaturesOf(fleetAutoClientA)
+	if len(sent) != 2 || sent[1]["client_signature"] != sentFirst[0]["client_signature"] {
+		t.Fatalf("resend sent %+v", sent)
 	}
 }

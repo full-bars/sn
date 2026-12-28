@@ -380,9 +380,6 @@ func loadProviderFleetSiblingColdkeyPins(stateDir string, selfClientId connect.I
 		return nil, err
 	}
 	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
 		name := entry.Name()
 		if !strings.HasSuffix(name, ".json") || name == providerFleetPayoutWalletFile {
 			continue
@@ -411,9 +408,11 @@ func loadProviderFleetSiblingColdkeyPins(stateDir string, selfClientId connect.I
 }
 
 // providerFleetWithPinLock runs fn while holding one lock shared by every
-// process that commits a first pin in this state directory.
+// process that commits a first pin or changes the payout wallet check. The
+// lock lives in the shared wallet directory (providerFleetExpectedColdkeyDir)
+// so an operator child serializes on the same file the wallet writer takes.
 func providerFleetWithPinLock(stateDir string, fn func() error) error {
-	dir := filepath.Join(stateDir, providerFleetStateDirName)
+	dir := filepath.Join(providerFleetExpectedColdkeyDir(stateDir), providerFleetStateDirName)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
@@ -754,9 +753,6 @@ func (self *providerFleetHome) reconcileSavedFleetStates(reachable map[connect.I
 	}
 	var failures []error
 	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
 		name := entry.Name()
 		if !strings.HasSuffix(name, ".json") || name == providerFleetPayoutWalletFile {
 			continue
@@ -953,9 +949,6 @@ func (self *providerFleetHome) resetUnreachableFleetStates(reachable map[connect
 		return 0, []error{fmt.Errorf("%s: read saved fleet states: %w", stateDir, err)}
 	}
 	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
 		name := entry.Name()
 		if !strings.HasSuffix(name, ".json") || name == providerFleetPayoutWalletFile {
 			continue
