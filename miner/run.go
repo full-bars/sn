@@ -1241,6 +1241,9 @@ func (self providerRunSettings) replayStartupControlSettings(controlState *contr
 	// restart resets them to the library defaults unless the persisted values
 	// are replayed before any provider builds a transport.
 	replayP2PSourcePolicyAtStartup(controlState)
+	// The log level is process state in connect, so a restart returns to
+	// normal unless the persisted level is replayed before anything logs.
+	replayLogLevelAtStartup(controlState)
 }
 
 // Each invocation owns its output, status server and provider children. The
@@ -2632,6 +2635,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 					return nil, err
 				}
 				index := reloadSlotIndex.Add(1) - 1
+				registerBackendSlot(int(index), settings)
 				// The census was fixed at start (its ConfigHash is published to
 				// monitors), so admit the slot outside it: it serves, its
 				// progress just is not part of that census.
@@ -2661,6 +2665,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 				return nil, nil, err
 			}
 			index := reloadSlotIndex.Add(1) - 1
+			registerBackendSlot(int(index), settings)
 			progress.admitLateSlot(providerRegistrationSlot(slotIdentities, settings))
 			if !join.add() {
 				return nil, nil, errors.New("the run is ending")
@@ -2757,6 +2762,9 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	launchSlot := func(slot proxyLaunchSlot) {
 		index := slot.Index
 		proxySettings := slot.Settings
+		// The backend health summary counts requests against this slot, so
+		// the slot carries its index and the slot table carries its name.
+		registerBackendSlot(int(index), proxySettings)
 		baseDelay := slot.Delay
 		staggerDuration := slot.Stagger
 		// A proxy slot gets its own context, handed to the reloader: the

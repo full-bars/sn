@@ -811,6 +811,8 @@ func (self *providerBringUpTracker) slotStopped(index uint64) {
 	reused, minted := self.runningIdentityCounts()
 	line := providerBringUpLine(self.running, self.pendingLocked(), self.failed, reused, minted, len(self.reached))
 	self.mu.Unlock()
+	// The slot left the pool, so the backend health summary stops counting it.
+	unregisterBackendSlot(int(index))
 	if final {
 		tlog("%s\n", line)
 		self.stop()

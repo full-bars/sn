@@ -471,6 +471,27 @@ See [Firewall and common failure causes](https://github.com/full-bars/sn/wiki/Ex
 
 ---
 
+## The log is too noisy
+
+On a host with many proxies, most log bytes are the successful `[net][s]select` line and the contract lines.
+
+1. Run `urnet-tools set log-level quiet`. The change is live. No restart is needed.
+2. Watch the `[health][backend]` summary. It comes every 5 minutes.
+3. To get all lines back, run `urnet-tools set log-level normal`.
+
+Errors, warnings and state changes still show. The `[health][backend]` warning when a proxy stops reaching the backend shows at both log levels. At `normal` it comes at most once every 5 minutes.
+
+If you see `[health][backend] ... no good backend request`, the named proxy failed 3 or more API requests in 5 minutes and none worked. Read the error at the end of the line:
+
+- `HTTP 401` or `403`: the platform refused the proxy's identity.
+- `HTTP 429`: the platform is rate limiting.
+- `HTTP 5xx` or `Timeout`: a platform or proxy problem. If many proxies fail at once, the platform is the likely cause.
+- A proxy dial error: check that proxy with `urnet-tools proxy health`.
+
+See the [log message reference](https://github.com/full-bars/sn/blob/main/docs/Log-Message-Reference.md) for each hidden line and its replacement.
+
+---
+
 ## Other guides with troubleshooting sections
 
 - [Hot Restart](https://github.com/full-bars/sn/wiki/Hot-Restart#troubleshooting)

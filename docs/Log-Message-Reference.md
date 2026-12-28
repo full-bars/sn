@@ -133,6 +133,30 @@ This page lists the log line prefixes the provider emits. Prefixes mirror the su
 - **Registration backoff.** `"event":"retry_wait"` carries the wait before the next try in `retry_ms`. The wait starts between half a second and one second and doubles up to five minutes. A longer `Retry-After` from the server raises it, up to one hour.
 - **UDP state records.** `"domain":"proxy","event":"proxy_udp_enabled"` and `"event":"proxy_udp_tcp_only"` follow the two `[proxy][udp]` slot lines above.
 
+## Quiet log level and `[health][backend]`
+
+The default log level is `normal`. `urnet-tools set log-level quiet` hides the lines that fill most of a large log, and the change is live. `urnet-tools set log-level normal` brings them back. `URNETWORK_LOG_LEVEL` sets the startup default, and a saved setting wins over the variable.
+
+| Hidden line | Where you find the same facts in quiet mode |
+| :--- | :--- |
+| `[net][s]select: <dialer> dur=<ms>` (a request that worked) | `[health][backend]` summary every 5 minutes: proxies that talk to the backend, requests `ok` and `errors`. A `[health][backend]` warning when a proxy has no good request. |
+| `[contract] acquired` | Summary `contracts opened=N (bytes)`. |
+| `[contract] closed` | Summary `closed=N acked=bytes`. |
+| `contract set <id>` | Summary `opened=N`. |
+| `pool[...] tag=N ...` | No replacement: the lines are V(1) and absent by default anyway. |
+
+Errors, warnings and state changes are never hidden.
+
+```
+❤️ [health][backend] last 5m: 1990 of 2007 proxies talk to the backend normally, 3 failing, 12 idle (no requests, not a failure), 2 transport down, 0 starting, 0 held, 0 with few errors; requests ok=5120 errors=14; contracts opened=1200 (1.20 GB) closed=1180 acked=310.00 MB denied=4; traffic rx=2.10 GB tx=1.90 GB; failing: proxy[5] (203.0.113.10:1080) for 12m: HTTP 401 Unauthorized
+⚠️ [health][backend] 40 proxies have no good backend request (causes: 40x Timeout): proxy[1] (...) for 5m: ...; and 35 more
+✅ [health][backend] 40 reach the backend again: proxy[1] (...); and 35 more
+```
+
+A slot is failing when it has 3 errors with no success between them and the first is 5 minutes old or more. An idle slot that makes no request is never failing. A request with no answer, an HTTP 401, 403, 429 or 5xx counts as an error.
+
+The summary is written at the `quiet` level only. The failing and recovery lines show at both levels. At `quiet` a line is written as soon as a check sees the change, up to one line of each kind every 30 seconds. At `normal` the lines are coalesced to at most one warning and one recovery line every 5 minutes: the warning names the slots that are still failing, with the full age of the failure, and a slot that fails and recovers between two lines is not named. `[health][backend]` lines also go to the important log.
+
 ## Command output
 
 These lines come from commands you run. They are not in the provider log.

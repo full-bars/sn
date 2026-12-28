@@ -179,6 +179,10 @@ single source of truth.
 > provider log names the cause. See the [log message
 > reference](https://github.com/full-bars/sn/blob/main/docs/Log-Message-Reference.md).
 
+### Log level
+
+`urnet-tools set log-level quiet` hides the high volume lines the connect client writes, live and persisted: the successful `[net][s]select` line, the `[contract] acquired` and `contract set` lines and the pool tag lines. A `[health][backend]` summary comes every 5 minutes instead. `urnet-tools set log-level normal` brings the lines back. `off` clears the key back to `URNETWORK_LOG_LEVEL`, which is `normal` when unset. A `[health][backend]` warning when a proxy stops reaching the backend shows at both levels, and at `normal` it is coalesced to at most one warning and one recovery line every 5 minutes. Errors, warnings and state changes stay. See the [log message reference](https://github.com/full-bars/sn/blob/main/docs/Log-Message-Reference.md).
+
 ### Memory and listen address keys
 
 These runtime keys apply through the control socket, like the other `urnet-tools set` keys.
