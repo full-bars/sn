@@ -39,7 +39,7 @@ type identityRecovery struct {
 	// the least time between two replacements of one slot
 	slotCooldown time.Duration
 	// how long the account waits after a client limit or rate limit refusal
-	refusedHold time.Duration
+	refusedHold, refusedHoldMax time.Duration
 	// how often a parked slot checks the off switch and a rejected sign-in
 	poll time.Duration
 	// the first and longest wait before a slot starts again
@@ -53,6 +53,8 @@ type identityRecovery struct {
 	stateLock sync.Mutex
 	// the network sign-in the platform rejected, as a digest
 	rejectedSignIn string
+	// refusals in a row, which lengthen the hold
+	refusals int
 	// holdUntil is the latest refusal hold; lastSent the last request, under dispatch
 	holdUntil, lastSent time.Time
 }
@@ -62,7 +64,8 @@ func newIdentityRecovery() *identityRecovery {
 		spacing:         5 * time.Second,
 		spacingJitter:   time.Second,
 		slotCooldown:    24 * time.Hour,
-		refusedHold:     time.Hour,
+		refusedHold:     5 * time.Minute,
+		refusedHoldMax:  time.Hour,
 		poll:            5 * time.Minute,
 		restartDelay:    30 * time.Second,
 		restartDelayMax: 30 * time.Minute,
@@ -207,12 +210,12 @@ func (self *identityRecovery) updateBudget(networkJwtPath string, change func(*i
 	return renameSynced(tmp, path) == nil
 }
 
-// reserve takes one replacement turn, or says how long to wait for one.
+// reserve takes one replacement turn, or says how long to wait for one. A
+// client limit hold on a connection does not stop it: one slot may hold for
+// hours on an old notice. The first request finds out, and a refusal allocates
+// nothing and holds every slot.
 func (self *identityRecovery) reserve(slot recoverySlot) (bool, time.Duration) {
 	wait := self.poll
-	if until := clientLimitHeldUntil(self.now()); !until.IsZero() {
-		return false, max(until.Sub(self.now()), time.Second)
-	}
 	sum := sha256.Sum256([]byte(slot.clientJwtPath))
 	name := hex.EncodeToString(sum[:])
 	granted := self.updateBudget(slot.networkJwtPath, func(budget *identityRecoveryBudget, now time.Time) bool {
@@ -246,7 +249,6 @@ func (self *identityRecovery) held(networkJwtPath, clientJwtPath string) bool {
 	holdUntil := self.holdUntil
 	self.stateLock.Unlock()
 	refused := self.now().Before(holdUntil) ||
-		!clientLimitHeldUntil(self.now()).IsZero() ||
 		self.signInRejected(networkJwtPath)
 	read, held := false, false
 	self.updateBudget(networkJwtPath, func(budget *identityRecoveryBudget, now time.Time) bool {
@@ -284,6 +286,9 @@ func (self *identityRecovery) noteResult(networkJwtPath string, proxySettings *c
 	key := jwtStoreKey(proxySettings)
 	switch {
 	case err == nil:
+		self.stateLock.Lock()
+		self.refusals = 0
+		self.stateLock.Unlock()
 		tlog("[identity] %s: registered a new client identity\n", proxyKeyDisplay(key))
 		return
 	case clientauth.IsNetworkCredentialRejected(err):
@@ -295,19 +300,28 @@ func (self *identityRecovery) noteResult(networkJwtPath string, proxySettings *c
 		tlog("[identity] the platform rejected the network sign-in; run the auth command, then rejected slots register again\n")
 		return
 	}
-	hold := time.Duration(0)
+	hold, retryAfter, turnedAway := time.Duration(0), time.Duration(0), false
 	// any completed refusal (client limit, session limit) would meet the next
 	// slot too
 	var refused *clientauth.RegistrationRefusedError
 	if clientauth.IsClientLimitRefused(err) || errors.As(err, &refused) {
-		hold = self.refusedHold
+		turnedAway = true
 	}
 	var status *connect.HttpStatusError
 	var limited *connect.HttpRateLimitedError
 	if errors.As(err, &limited) {
-		hold = max(self.refusedHold, limited.RetryAfter)
+		turnedAway, retryAfter = true, limited.RetryAfter
 	} else if errors.As(err, &status) && (status.StatusCode == 429 || status.RetryAfter > 0) {
-		hold = max(self.refusedHold, status.RetryAfter)
+		turnedAway, retryAfter = true, status.RetryAfter
+	}
+	if turnedAway {
+		// a short first hold, doubled while the platform keeps refusing; a
+		// longer wait that the platform asks for wins
+		self.stateLock.Lock()
+		hold = min(self.refusedHold<<min(self.refusals, 8), self.refusedHoldMax)
+		self.refusals++
+		self.stateLock.Unlock()
+		hold = max(hold, retryAfter)
 	}
 	if hold <= 0 {
 		tlog("[identity] %s: could not register a new client identity; the slot tries again later: %v\n", proxyKeyDisplay(key), err)
@@ -342,25 +356,6 @@ func signInDigest(networkJwtPath string) string {
 	}
 	sum := sha256.Sum256([]byte(strings.TrimSpace(string(raw))))
 	return hex.EncodeToString(sum[:])
-}
-
-// clientLimitHeldUntil is the latest live client limit hold of any identity.
-func clientLimitHeldUntil(now time.Time) time.Time {
-	latest := time.Time{}
-	path, err := clientLimitHoldPath()
-	if err != nil {
-		return latest
-	}
-	holds := clientLimitHoldFile{}
-	if readOptionalHoldJSON(path, &holds) != nil {
-		return latest
-	}
-	for _, unix := range holds {
-		if until := time.Unix(unix, 0); until.After(now) && until.After(latest) {
-			latest = until
-		}
-	}
-	return latest
 }
 
 func recoveryJitter(window time.Duration) time.Duration {
