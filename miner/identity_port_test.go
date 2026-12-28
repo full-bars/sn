@@ -285,7 +285,7 @@ func TestRecoveryRefusalHoldSurvivesSuccess(t *testing.T) {
 }
 
 func TestRecoveryStartupCustody(t *testing.T) {
-	for _, mode := range []string{"mismatched", "bad-id", "wrong-network", "corrupt", "hold"} {
+	for _, mode := range []string{"mismatched", "bad-id", "empty-token", "wrong-network", "corrupt", "hold"} {
 		t.Run(mode, func(t *testing.T) {
 			setHotRestart(t, true)
 			dir := shortStateDir(t)
@@ -320,6 +320,8 @@ func TestRecoveryStartupCustody(t *testing.T) {
 				})
 			case "bad-id":
 				entry.ClientID = "broken"
+			case "empty-token":
+				entry.ByClientJWT = ""
 			case "wrong-network":
 				entry.ByClientJWT = createFakeJWTWithClaims(map[string]interface{}{
 					"network_id": connect.NewId().String(),
@@ -361,9 +363,9 @@ func TestRecoveryStartupCustody(t *testing.T) {
 			}
 			got, gotID, reused, err := provideClientJWT(context.Background(), cfg)
 			switch mode {
-			case "mismatched":
+			case "mismatched", "empty-token":
 				if err != nil || !reused || gotID != id || got != oldToken || renewals == 0 || mint.calls != 0 {
-					t.Fatalf("mismatched: token=%q id=%v reused=%v err=%v renewals=%d mints=%d", got, gotID, reused, err, renewals, mint.calls)
+					t.Fatalf("%s: token=%q id=%v reused=%v err=%v renewals=%d mints=%d", mode, got, gotID, reused, err, renewals, mint.calls)
 				}
 			case "bad-id":
 				if err != nil || !reused || gotID != id || got != oldToken || mint.calls != 0 {
@@ -577,4 +579,97 @@ func TestRecoveryProgressLineNamesCounts(t *testing.T) {
 		t.Fatalf("progress line = %q", line)
 	}
 	identityRecoveryClear("direct")
+}
+
+// A missing-client answer for a login whose own token names the same client
+// and network keeps the saved login on doubt; a sibling bearer can get the
+// same answer while the client is alive.
+func TestRecoveryMissingClientKeepsLoginOnDoubt(t *testing.T) {
+	setHotRestart(t, true)
+	dir := shortStateDir(t)
+	t.Setenv("URNETWORK_STATE_DIR", dir)
+	networkPath := filepath.Join(dir, "jwt")
+	restoreStore := withGlobalStore(t, filepath.Join(dir, ".client_jwts.json"))
+	defer restoreStore()
+	now := time.Now()
+	network := connect.NewId().String()
+	account := createFakeJWTWithClaims(map[string]interface{}{"network_id": network, "exp": float64(now.Add(48 * time.Hour).Unix())})
+	if err := os.WriteFile(networkPath, []byte(account), 0600); err != nil {
+		t.Fatal(err)
+	}
+	id := connect.NewId()
+	expired := createFakeJWTWithClaims(map[string]interface{}{
+		"network_id": network,
+		"client_id":  id.String(),
+		"exp":        float64(now.Add(-time.Hour).Unix()),
+	})
+	if err := loadGlobalClientJWTStore().Put("direct", clientJWTEntry{ByClientJWT: expired, ClientID: id.String(), NetworkID: network, MintedAt: now.Add(-25 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	orig := renewClientJWTFn
+	defer func() { renewClientJWTFn = orig }()
+	renewClientJWTFn = func(context.Context, string, string, connect.Id, string, *connect.ClientStrategy) (string, error) {
+		return "", errClientMissing
+	}
+	mint := newFakeMint()
+	cfg := clientJWTProvideConfig{
+		NetworkJwtPath: networkPath,
+		ClientJwtPath:  filepath.Join(dir, ".provider.jwt"),
+		IdentityKey:    "direct",
+		ApiUrl:         "https://api.invalid.example",
+		Description:    "test",
+		Mint:           mint.mint,
+	}
+	got, gotID, reused, err := provideClientJWT(context.Background(), cfg)
+	if err != nil || !reused || got != expired || gotID != id || mint.calls != 0 {
+		t.Fatalf("provideClientJWT = token=%q id=%v reused=%v err=%v mints=%d, want the saved login kept", got, gotID, reused, err, mint.calls)
+	}
+}
+
+// A 429 on a same-ID renewal records an account refusal hold for new clients.
+func TestRecoveryRenewalRateLimitRecordsHold(t *testing.T) {
+	setHotRestart(t, true)
+	dir := shortStateDir(t)
+	t.Setenv("URNETWORK_STATE_DIR", dir)
+	networkPath := filepath.Join(dir, "jwt")
+	restoreStore := withGlobalStore(t, filepath.Join(dir, ".client_jwts.json"))
+	defer restoreStore()
+	now := time.Now()
+	network := connect.NewId().String()
+	account := createFakeJWTWithClaims(map[string]interface{}{"network_id": network, "exp": float64(now.Add(48 * time.Hour).Unix())})
+	if err := os.WriteFile(networkPath, []byte(account), 0600); err != nil {
+		t.Fatal(err)
+	}
+	id := connect.NewId()
+	expired := createFakeJWTWithClaims(map[string]interface{}{
+		"network_id": network,
+		"client_id":  id.String(),
+		"exp":        float64(now.Add(-time.Hour).Unix()),
+	})
+	if err := loadGlobalClientJWTStore().Put("direct", clientJWTEntry{ByClientJWT: expired, ClientID: id.String(), NetworkID: network, MintedAt: now.Add(-25 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	orig := renewClientJWTFn
+	defer func() { renewClientJWTFn = orig }()
+	renewClientJWTFn = func(context.Context, string, string, connect.Id, string, *connect.ClientStrategy) (string, error) {
+		return "", &connect.HttpStatusError{StatusCode: 429, RetryAfter: 7 * time.Second}
+	}
+	mint := newFakeMint()
+	cfg := clientJWTProvideConfig{
+		NetworkJwtPath: networkPath,
+		ClientJwtPath:  filepath.Join(dir, ".provider.jwt"),
+		IdentityKey:    "direct",
+		ApiUrl:         "https://api.invalid.example",
+		Description:    "test",
+		Mint:           mint.mint,
+	}
+	_, _, reused, err := provideClientJWT(context.Background(), cfg)
+	var deferred *storedRenewalFailure
+	if !errors.As(err, &deferred) || reused || mint.calls != 0 {
+		t.Fatalf("provideClientJWT = reused=%v err=%v mints=%d, want deferred", reused, err, mint.calls)
+	}
+	b, err := readRecoveryBudgetFile(recoveryBudgetPathFor(networkPath), time.Now())
+	if err != nil || b.Refusals != 1 || !b.HoldUntil.After(time.Now()) {
+		t.Fatalf("renewal 429 hold = %+v err=%v", b, err)
+	}
 }

@@ -527,3 +527,64 @@ func TestAdoptedProviderKeyRefusesToReplaceARejectedClient(t *testing.T) {
 		t.Fatal("adoption allocated a client", fixture.allocations)
 	}
 }
+
+// A rejection the caller already confirmed (for example from the second
+// startup check) removes the credential, writes its tombstone, and allows the
+// paced replacement to register a new client and clear the tombstone.
+func TestRejectConfirmedClientJwtAllowsReplacement(t *testing.T) {
+	fixture := newFreshRegistrationFixture(t)
+	keyPath := filepath.Join(fixture.dir, ".provider.key")
+	if err := os.WriteFile(keyPath, bytes.Repeat([]byte{23}, ed25519.SeedSize), 0600); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := OpenProviderClientKey(t.Context(), keyPath, ProviderClientKeyOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	if err := WriteToken(fixture.clientPath, freshRegistrationToken(t, "00000000-0000-0000-0000-000000000777", "provider")); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.RejectConfirmedClientJwt(fixture.clientPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(fixture.clientPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("credential remains after rejection: %v", err)
+	}
+	if _, err := os.Stat(rejectionPath(fixture.clientPath)); err != nil {
+		t.Fatalf("tombstone missing: %v", err)
+	}
+	token, _, err := owner.ReplaceRejectedClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct")
+	if err != nil || token == "" {
+		t.Fatalf("replacement failed: %q %v", token, err)
+	}
+	if _, err := os.Stat(rejectionPath(fixture.clientPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("tombstone outlived the replacement: %v", err)
+	}
+	if stored, err := ReadToken(fixture.clientPath); err != nil || stored != token {
+		t.Fatalf("replacement credential = %q err=%v", stored, err)
+	}
+}
+
+// The path-based confirmed rejection keeps the same contract for callers
+// without a provider key owner.
+func TestMarkConfirmedRejectedRemovesCredential(t *testing.T) {
+	dir := t.TempDir()
+	networkPath := filepath.Join(dir, "jwt")
+	clientPath := filepath.Join(dir, ".provider.jwt")
+	if err := WriteToken(networkPath, freshRegistrationToken(t, "", "bootstrap")); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteToken(clientPath, freshRegistrationToken(t, "00000000-0000-0000-0000-000000000778", "provider")); err != nil {
+		t.Fatal(err)
+	}
+	if err := MarkConfirmedRejected(clientPath, networkPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(clientPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("credential remains: %v", err)
+	}
+	if _, err := os.Stat(rejectionPath(clientPath)); err != nil {
+		t.Fatalf("tombstone missing: %v", err)
+	}
+}
