@@ -431,9 +431,11 @@ func TestRecoveryHoldIgnoresRenewalIssuedForAnotherNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := &damagedStoredIdentity{Entry: entry, Confirm: true, Account: accountA}
+	renewed := false
 	decision, _, err := handleDamagedSavedIdentity(
 		t.Context(), d, accountA, networkPath, "slot", loadGlobalClientJWTStore(),
 		func(context.Context, string, connect.Id) (string, error) {
+			renewed = true
 			// The sign-in changes to another network while the renewal is out.
 			if err := clientauth.WriteToken(networkPath, accountB); err != nil {
 				t.Fatal(err)
@@ -443,6 +445,9 @@ func TestRecoveryHoldIgnoresRenewalIssuedForAnotherNetwork(t *testing.T) {
 		func(context.Context, time.Duration) error { return nil },
 		func() bool { return true },
 	)
+	if !renewed {
+		t.Fatal("renewal callback did not run")
+	}
 	if decision != retryDamagedIdentity || err == nil {
 		t.Fatalf("decision = %d err = %v, want retry with an error", decision, err)
 	}
