@@ -252,7 +252,7 @@ func loadOrRegisterClientJwtInDirectory(ctx context.Context, api *sdk.Api, netwo
 	if err == nil || directory == nil || retained != nil || !allowCreate || scope.ClientRole != "provider-v1" || !IsClientLimitRefused(err) {
 		return token, id, err
 	}
-	return registerFreshClientJwtWithCustody(ctx, api, networkPath, clientPath, description, scope, allowCreate, directory, hooks, true)
+	return registerFreshClientJwtWithCustody(ctx, api, networkPath, clientPath, description, scope, allowCreate, directory, hooks)
 }
 
 // Measurement custody may borrow its separately owned, read-only bootstrap

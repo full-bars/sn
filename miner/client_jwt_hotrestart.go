@@ -184,6 +184,20 @@ func clientJWTRejected(clientJwtPath string) bool {
 	return err == nil
 }
 
+// A handoff may still sit beside the previous valid credential. Let
+// registration reconcile it before any cached login can be served.
+func pendingClientCustody(path string) bool {
+	if path == "" {
+		return false
+	}
+	for _, suffix := range []string{".rejected", ".registration.handoff"} {
+		if _, err := os.Lstat(path + suffix); !os.IsNotExist(err) {
+			return true
+		}
+	}
+	return false
+}
+
 // renewalTransientError marks a renewal that failed before the platform gave a
 // verdict on the identity: a dropped connection, a timeout, a 5xx/408/429
 // answer or a cancelled context. It says nothing about whether the client
@@ -452,7 +466,7 @@ func provideClientJWT(ctx context.Context, cfg clientJWTProvideConfig) (byClient
 		if loadErr != nil {
 			return "", connect.Id{}, false, &storedRenewalFailure{loadErr}
 		}
-		if ok && !clientJWTRejected(cfg.ClientJwtPath) {
+		if ok && !pendingClientCustody(cfg.ClientJwtPath) {
 			// A custody credential that exists but cannot be read, or that carries
 			// no client id, is not evidence the stored identity is still ours.
 			// Only an absent file is pass-through; anything else has to agree.

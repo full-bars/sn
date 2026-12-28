@@ -976,43 +976,44 @@ func TestProvideClientJWTHotRestartOffRequiresFreshMint(t *testing.T) {
 }
 
 func TestProvideClientJWTRejectedMarkerBypassesReuse(t *testing.T) {
-	// A tombstoned credential (clientauth.MarkRejected) must never be
-	// reused, even when a store entry still exists: the tombstone exists to
-	// force explicit recovery.
-	setHotRestart(t, true)
-	restoreStore := withGlobalStore(t, filepath.Join(t.TempDir(), "store.json"))
-	defer restoreStore()
-	t.Setenv("URNETWORK_STATE_DIR", shortStateDir(t))
+	for _, suffix := range []string{".rejected", ".registration.handoff"} {
+		t.Run(suffix, func(t *testing.T) {
+			setHotRestart(t, true)
+			restoreStore := withGlobalStore(t, filepath.Join(t.TempDir(), "store.json"))
+			defer restoreStore()
+			t.Setenv("URNETWORK_STATE_DIR", shortStateDir(t))
 
-	networkJwt := createFakeJWTWithClaims(map[string]interface{}{
-		"client_id":  testClientId,
-		"network_id": "net-1",
-	})
-	cfg := clientJWTTestConfig(t, networkJwt, nil)
+			networkJwt := createFakeJWTWithClaims(map[string]interface{}{
+				"client_id":  testClientId,
+				"network_id": "net-1",
+			})
+			cfg := clientJWTTestConfig(t, networkJwt, nil)
 
-	goodJwt := createFakeJWTWithClaims(map[string]interface{}{
-		"client_id": testClientId,
-		"exp":       float64(time.Now().Add(time.Hour).Unix()),
-	})
-	_ = loadGlobalClientJWTStore().Put("direct", clientJWTEntry{
-		ByClientJWT: goodJwt,
-		ClientID:    testClientId,
-		NetworkID:   "net-1",
-		MintedAt:    time.Now(),
-	})
-	if err := os.WriteFile(cfg.ClientJwtPath+".rejected", []byte("blocked"), 0600); err != nil {
-		t.Fatal(err)
-	}
+			goodJwt := createFakeJWTWithClaims(map[string]interface{}{
+				"client_id": testClientId,
+				"exp":       float64(time.Now().Add(time.Hour).Unix()),
+			})
+			_ = loadGlobalClientJWTStore().Put("direct", clientJWTEntry{
+				ByClientJWT: goodJwt,
+				ClientID:    testClientId,
+				NetworkID:   "net-1",
+				MintedAt:    time.Now(),
+			})
+			if err := os.WriteFile(cfg.ClientJwtPath+suffix, []byte("blocked"), 0600); err != nil {
+				t.Fatal(err)
+			}
 
-	mint := newFakeMint()
-	cfg.Mint = mint.mint
+			mint := newFakeMint()
+			cfg.Mint = mint.mint
 
-	_, _, reused, err := provideClientJWT(context.Background(), cfg)
-	if err != nil {
-		t.Fatalf("provideClientJWT err = %v", err)
-	}
-	if reused || mint.calls != 1 {
-		t.Fatalf("reused=%v mint=%d, want a fresh mint past the tombstone", reused, mint.calls)
+			_, _, reused, err := provideClientJWT(context.Background(), cfg)
+			if err != nil {
+				t.Fatalf("provideClientJWT err = %v", err)
+			}
+			if reused || mint.calls != 1 {
+				t.Fatalf("reused=%v mint=%d, want registration to reconcile custody", reused, mint.calls)
+			}
+		})
 	}
 }
 

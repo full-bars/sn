@@ -355,7 +355,7 @@ func (self *ProviderClientKeyOwner) RegisterFreshClientJwt(ctx context.Context, 
 	}
 	public := ed25519.NewKeyFromSeed(self.seed).Public().(ed25519.PublicKey)
 	scope := RegistrationScope{Endpoint: endpoint, ClientKey: "0x" + hex.EncodeToString(public), ClientRole: providerClientRole, ClientSlot: slot}
-	return registerFreshClientJwtWithCustody(ctx, api, networkPath, clientPath, "provider", scope, allowCreate, self.store, registrationHooks{}, false)
+	return registerFreshClientJwtWithCustody(ctx, api, networkPath, clientPath, "provider", scope, allowCreate, self.store, registrationHooks{})
 }
 
 // ReplaceRejectedClientJwt registers a new client for a slot whose saved
@@ -381,7 +381,7 @@ func (self *ProviderClientKeyOwner) ReplaceRejectedClientJwt(ctx context.Context
 	}
 	public := ed25519.NewKeyFromSeed(self.seed).Public().(ed25519.PublicKey)
 	scope := RegistrationScope{Endpoint: endpoint, ClientKey: "0x" + hex.EncodeToString(public), ClientRole: providerClientRole, ClientSlot: slot}
-	return registerFreshClientJwtWithCustody(ctx, api, networkPath, clientPath, "provider", scope, true, self.store, registrationHooks{replaceRejected: true, beforeReplace: check}, false)
+	return registerFreshClientJwtWithCustody(ctx, api, networkPath, clientPath, "provider", scope, true, self.store, registrationHooks{replaceRejected: true, beforeReplace: check})
 }
 
 // A completed refresh can update only a credential in the key owner's original

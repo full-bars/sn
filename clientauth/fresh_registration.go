@@ -31,13 +31,12 @@ import (
 // creation call is the v33 fresh mint, and the new client becomes the slot's
 // adopted custody (an existing-client marker, never a versioned record).
 //
-// Guard the automatic provide-intent fallback and replacements, not the hot-restart-off
-// contract. A legacy allocation keeps no server registration row, so a reply
+// A legacy allocation keeps no server registration row, so a reply
 // that never arrives cannot be reconstructed: the guarded call publishes an
 // unresolved-allocation marker before its request, and only a completed refusal
 // or a completed mint removes it. An unknown outcome leaves it for the next
 // start, which refuses to mint another client for the slot.
-func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networkPath, clientPath, description string, scope RegistrationScope, allowCreate bool, directory *registrationStore, hooks registrationHooks, guarded bool) (_ string, _ connect.Id, returnErr error) {
+func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networkPath, clientPath, description string, scope RegistrationScope, allowCreate bool, directory *registrationStore, hooks registrationHooks) (_ string, _ connect.Id, returnErr error) {
 	if ctx == nil || api == nil || directory == nil {
 		return "", connect.Id{}, errors.New("fresh registration has no operation owner")
 	}
@@ -86,9 +85,7 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 
 	clientName := filepath.Base(clientPath)
 	recordName := clientName + ".registration"
-	anchorName := recordName + ".started"
 	legacyName := recordName + ".existing"
-	handoffName := recordName + ".handoff"
 	unresolvedName := unresolvedAllocationName(clientName)
 
 	// The retained credential is deliberately not read: refreshing it is the
@@ -150,13 +147,10 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 	}
 	// A previous request may have allocated a client without returning its
 	// credential. A new turn must not start another operation in that case.
-	if hooks.replaceRejected {
-		guarded = true
-		if _, err := owner.read(unresolvedName); err == nil {
-			return "", connect.Id{}, &RegistrationRefusedError{Code: "client_allocation_unresolved"}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return "", connect.Id{}, err
-		}
+	if _, err := owner.read(unresolvedName); err == nil {
+		return "", connect.Id{}, &RegistrationRefusedError{Code: "client_allocation_unresolved"}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", connect.Id{}, err
 	}
 	// The legacy route allocates a new client on every call, which is the only
 	// route that can: the versioned scope already owns one client. Provide
@@ -172,28 +166,24 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 			return "", connect.Id{}, err
 		}
 		if restored != "" {
-			id, err := ClientIdFromJwt(restored)
+			handoff := freshRegistrationHandoff{Schema: freshRegistrationHandoffSchema, Scope: scope, ReplaceRejected: true, Reissued: true, ByClientJwt: restored}
+			adopted, err := handoff.publish(owner, clientPath, hooks)
 			if err != nil {
 				return "", connect.Id{}, err
 			}
-			if err := owner.write(clientName, []byte(restored)); err != nil {
-				return "", connect.Id{}, err
-			}
-			if err := owner.remove(filepath.Base(rejectionPath(clientPath))); err != nil {
-				return "", connect.Id{}, err
-			}
-			api.SetByJwt(restored)
-			return restored, id, nil
+			api.SetByJwt(adopted.token)
+			return adopted.token, adopted.id, nil
 		}
 	}
 	// A legacy allocation keeps no server registration row: a reply that never
 	// arrives cannot be reconstructed, so the unresolved state is durable
 	// before the request. Only an answer that proves nothing was allocated, or
 	// a completed mint that publishes its custody below, removes it.
-	if guarded {
-		if err := owner.write(unresolvedName, []byte("unresolved")); err != nil {
-			return "", connect.Id{}, err
-		}
+	if err := owner.write(unresolvedName, []byte("unresolved")); err != nil {
+		return "", connect.Id{}, err
+	}
+	if err := hooks.freshStep("guard"); err != nil {
+		return "", connect.Id{}, err
 	}
 	result, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{
 		DeviceDescription: description,
@@ -206,7 +196,7 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 		var limited *connect.HttpRateLimitedError
 		var status *connect.HttpStatusError
 		rateLimited := errors.As(err, &limited) || errors.As(err, &status) && status.StatusCode == 429
-		if guarded && (IsNetworkCredentialRejected(rejection) || rateLimited) {
+		if IsNetworkCredentialRejected(rejection) || rateLimited {
 			// The server answered the request it received, so the create never
 			// ran and the marker has nothing to protect.
 			if clearErr := owner.remove(unresolvedName); clearErr != nil {
@@ -224,12 +214,10 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 			code = "client_limit"
 		}
 		refused := &RegistrationRefusedError{Code: code, Message: result.Error.Message}
-		if guarded {
-			// A completed refusal allocated nothing, so the next start may try
-			// the fallback again.
-			if clearErr := owner.remove(unresolvedName); clearErr != nil {
-				return "", connect.Id{}, errors.Join(refused, clearErr)
-			}
+		// A completed refusal allocated nothing, so the next start may try
+		// the fallback again.
+		if clearErr := owner.remove(unresolvedName); clearErr != nil {
+			return "", connect.Id{}, errors.Join(refused, clearErr)
 		}
 		return "", connect.Id{}, refused
 	}
@@ -256,75 +244,11 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 	// at any point is finished by the next attempt adopting this client, never
 	// by allocating another.
 	handoff := freshRegistrationHandoff{Schema: freshRegistrationHandoffSchema, Scope: scope, ReplaceRejected: hooks.replaceRejected, ByClientJwt: result.ByClientJwt}
-	handoffRaw, err := json.Marshal(handoff)
+	adopted, err := handoff.publish(owner, clientPath, hooks)
 	if err != nil {
 		return "", connect.Id{}, err
 	}
-	if err := owner.write(handoffName, handoffRaw); err != nil {
-		return "", connect.Id{}, err
-	}
-	if err := hooks.freshStep("handoff"); err != nil {
-		return "", connect.Id{}, err
-	}
-	// The abandoned versioned registration and its anchor are removed first:
-	// the new identity is adopted custody (the server has no versioned
-	// operation for it), and a record can never coexist with the
-	// existing-client custody published below ("registration has both
-	// original creation and existing-client custody"), neither now nor after
-	// the next write is interrupted.
-	for _, name := range []string{recordName, anchorName} {
-		if err := owner.remove(name); err != nil {
-			return "", connect.Id{}, err
-		}
-	}
-	// The credential is installed before its existing-client marker, so an
-	// interrupted handoff resumes from the record above with either no
-	// credential or the new credential already durable.
-	if err := owner.write(clientName, []byte(result.ByClientJwt)); err != nil {
-		return "", connect.Id{}, err
-	}
-	if err := hooks.freshStep("credential"); err != nil {
-		return "", connect.Id{}, err
-	}
-	marker, err := existingClientCustodyMarker(scope, fresh)
-	if err != nil {
-		return "", connect.Id{}, err
-	}
-	if err := owner.write(legacyName, marker); err != nil {
-		return "", connect.Id{}, err
-	}
-	if err := hooks.freshStep("marker"); err != nil {
-		return "", connect.Id{}, err
-	}
-	// The tombstone goes last before the record clears: an interrupted
-	// replacement is finished from the handoff record.
-	if hooks.replaceRejected {
-		if err := owner.remove(filepath.Base(rejectionPath(clientPath))); err != nil {
-			return "", connect.Id{}, err
-		}
-		if err := hooks.freshStep("tombstone"); err != nil {
-			return "", connect.Id{}, err
-		}
-	}
-	api.SetByJwt(result.ByClientJwt)
-	if guarded {
-		// The mint is complete and its custody is published: the next start
-		// adopts this credential instead of minting, so the unresolved state
-		// is spent.
-		if err := owner.remove(unresolvedName); err != nil {
-			return "", connect.Id{}, err
-		}
-		if err := hooks.freshStep("allocation"); err != nil {
-			return "", connect.Id{}, err
-		}
-	}
-	if err := owner.remove(handoffName); err != nil {
-		return "", connect.Id{}, err
-	}
-	id, err := connect.ParseId(fresh.clientId)
-	if err != nil {
-		return "", connect.Id{}, &RegistrationResponseIdentityError{}
-	}
+	api.SetByJwt(adopted.token)
 	outcome := IdentityOutcomeMintedNew
 	outcomeReason := ""
 	if hooks.replaceRejected || legacyErr == nil || hooks.decision != nil && hooks.decision.replacedSavedIdentity {
@@ -334,7 +258,7 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 		}
 	}
 	hooks.reportIdentity(outcome, outcomeReason)
-	return result.ByClientJwt, id, nil
+	return adopted.token, adopted.id, nil
 }
 
 // recoverInterruptedReplacement finishes a replacement that wrote its
@@ -411,6 +335,7 @@ const freshRegistrationHandoffSchema = "urnetwork-fresh-registration-handoff-v1"
 type freshRegistrationHandoff struct {
 	Schema          string            `json:"schema"`
 	Scope           RegistrationScope `json:"scope"`
+	Reissued        bool              `json:"reissued,omitempty"`
 	ReplaceRejected bool              `json:"replace_rejected,omitempty"`
 	ByClientJwt     string            `json:"by_client_jwt"`
 }
@@ -453,54 +378,80 @@ func completeFreshRegistrationHandoff(scope RegistrationScope, owner *registrati
 	if handoff.Scope != scope {
 		return nil, errors.New("fresh registration handoff differs from its original scope")
 	}
+	return handoff.install(owner, clientPath, hooks, "recover-")
+}
+
+func (handoff freshRegistrationHandoff) publish(owner *registrationStore, clientPath string, hooks registrationHooks) (*freshHandoffAdoption, error) {
+	raw, err := json.Marshal(handoff)
+	if err != nil {
+		return nil, err
+	}
+	if err := owner.write(filepath.Base(clientPath)+".registration.handoff", raw); err != nil {
+		return nil, err
+	}
+	if err := hooks.freshStep("handoff"); err != nil {
+		return nil, err
+	}
+	return handoff.install(owner, clientPath, hooks, "")
+}
+
+// First installation and every replay use exactly the same durable order.
+// A same-client reissue keeps its original registration and anchor.
+func (handoff freshRegistrationHandoff) install(owner *registrationStore, clientPath string, hooks registrationHooks, prefix string) (*freshHandoffAdoption, error) {
+	clientName := filepath.Base(clientPath)
+	recordName := clientName + ".registration"
 	identity, err := registrationIdentity(handoff.ByClientJwt)
 	if err != nil || !validRegistrationIdentityId(identity.clientId) || !validRegistrationIdentityId(identity.deviceId) {
 		return nil, &RegistrationResponseIdentityError{}
 	}
-	marker, err := existingClientCustodyMarker(scope, identity)
+	marker, err := existingClientCustodyMarker(handoff.Scope, identity)
 	if err != nil {
 		return nil, err
+	}
+	id, err := connect.ParseId(identity.clientId)
+	if err != nil {
+		return nil, &RegistrationResponseIdentityError{}
+	}
+	if !handoff.Reissued {
+		for _, leaf := range []struct{ name, step string }{{recordName, "record"}, {recordName + ".started", "anchor"}} {
+			if err := owner.remove(leaf.name); err != nil {
+				return nil, err
+			}
+			if err := hooks.freshStep(prefix + leaf.step); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if err := owner.write(clientName, []byte(handoff.ByClientJwt)); err != nil {
 		return nil, err
 	}
-	if err := hooks.freshStep("recover-credential"); err != nil {
+	if err := hooks.freshStep(prefix + "credential"); err != nil {
 		return nil, err
 	}
-	for _, name := range []string{recordName, recordName + ".started"} {
-		if err := owner.remove(name); err != nil {
+	if !handoff.Reissued {
+		if err := owner.write(recordName+".existing", marker); err != nil {
 			return nil, err
 		}
-	}
-	if err := hooks.freshStep("recover-record"); err != nil {
-		return nil, err
-	}
-	if err := owner.write(recordName+".existing", marker); err != nil {
-		return nil, err
-	}
-	if err := hooks.freshStep("recover-marker"); err != nil {
-		return nil, err
+		if err := hooks.freshStep(prefix + "marker"); err != nil {
+			return nil, err
+		}
 	}
 	if handoff.ReplaceRejected {
 		if err := owner.remove(filepath.Base(rejectionPath(clientPath))); err != nil {
 			return nil, err
 		}
-		if err := hooks.freshStep("recover-tombstone"); err != nil {
+		if err := hooks.freshStep(prefix + "tombstone"); err != nil {
 			return nil, err
 		}
 	}
 	if err := owner.remove(unresolvedAllocationName(clientName)); err != nil {
 		return nil, err
 	}
-	if err := hooks.freshStep("recover-allocation"); err != nil {
+	if err := hooks.freshStep(prefix + "allocation"); err != nil {
 		return nil, err
 	}
-	if err := owner.remove(handoffName); err != nil {
+	if err := owner.remove(recordName + ".handoff"); err != nil {
 		return nil, err
-	}
-	id, err := connect.ParseId(identity.clientId)
-	if err != nil {
-		return nil, &RegistrationResponseIdentityError{}
 	}
 	return &freshHandoffAdoption{token: handoff.ByClientJwt, id: id, replaceRejected: handoff.ReplaceRejected}, nil
 }

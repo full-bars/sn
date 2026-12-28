@@ -66,6 +66,7 @@ type freshRegistrationFixture struct {
 	versionedClient string
 	versionedPosts  int
 	legacyPosts     int
+	legacyClients   map[string]string
 	allocations     int
 	refreshed       []string
 	legacyRequest   *sdk.AuthNetworkClientArgs
@@ -165,8 +166,21 @@ func (self *freshRegistrationFixture) serveHttp(w http.ResponseWriter, r *http.R
 		legacyRefusal := self.legacyRefusal
 		lostReply := self.legacyLostReply
 		client := ""
-		if legacyRefusal == nil {
+		if legacyRefusal == nil && self.legacyClients == nil {
 			client = self.allocateLocked()
+		} else if legacyRefusal == nil {
+			// The SDK retries a lost reply with the same operation key.
+			// Mirror the auth-client route's replay for this fixture's
+			// single principal, counting every POST but only distinct mints.
+			key := r.Header.Get(connect.UrIdempotencyKeyHeader)
+			if key == "" {
+				self.test.Error("missing allocation idempotency key")
+			}
+			client = self.legacyClients[key]
+			if client == "" {
+				client = self.allocateLocked()
+				self.legacyClients[key] = client
+			}
 		}
 		self.stateLock.Unlock()
 		if lostReply {
@@ -486,7 +500,7 @@ func TestProviderFreshRegistrationRefusesNonProviderScope(t *testing.T) {
 	for name, fault := range faults {
 		scope := fixture.scope
 		fault(&scope)
-		if _, _, err := registerFreshClientJwtWithCustody(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "provider", scope, true, owner.store, registrationHooks{}, false); err == nil {
+		if _, _, err := registerFreshClientJwtWithCustody(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "provider", scope, true, owner.store, registrationHooks{}); err == nil {
 			t.Fatalf("fresh registration accepted the %s scope", name)
 		}
 	}

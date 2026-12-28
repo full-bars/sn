@@ -104,7 +104,7 @@ func TestProviderReplacementRecordsHandoffAndAdoptsIt(t *testing.T) {
 // next attempt finishes that handoff without allocating another client.
 func TestInterruptedReplacementHandoffIsAdoptedWithoutAllocation(t *testing.T) {
 	stop := errors.New("synthetic interruption")
-	for _, step := range []string{"handoff", "credential", "marker", "tombstone"} {
+	for _, step := range []string{"handoff", "record", "anchor", "credential", "marker", "tombstone", "allocation"} {
 		for _, recover := range []string{"replace", "load"} {
 			t.Run(step+"/"+recover, func(t *testing.T) {
 				fixture := newReplacementHandoffFixture(t)
@@ -114,7 +114,7 @@ func TestInterruptedReplacementHandoffIsAdoptedWithoutAllocation(t *testing.T) {
 					}
 					return nil
 				}}
-				if _, _, err := registerFreshClientJwtWithCustody(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "provider", fixture.scope, true, fixture.owner.store, hooks, false); !errors.Is(err, stop) {
+				if _, _, err := registerFreshClientJwtWithCustody(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "provider", fixture.scope, true, fixture.owner.store, hooks); !errors.Is(err, stop) {
 					t.Fatalf("replacement interruption = %v, want the synthetic stop", err)
 				}
 				if _, err := os.Stat(fixture.clientPath + ".registration.handoff"); err != nil {
@@ -148,7 +148,7 @@ func TestInterruptedReplacementHandoffIsAdoptedWithoutAllocation(t *testing.T) {
 // record, without asking the API for another client.
 func TestReplacementHandoffCompletionResumesAfterInterruption(t *testing.T) {
 	stop := errors.New("synthetic completion interruption")
-	steps := []string{"recover-credential", "recover-record", "recover-marker", "recover-tombstone", "recover-allocation"}
+	steps := []string{"recover-record", "recover-anchor", "recover-credential", "recover-marker", "recover-tombstone", "recover-allocation"}
 	for _, step := range steps {
 		t.Run(step, func(t *testing.T) {
 			fixture := newReplacementHandoffFixture(t)
@@ -158,7 +158,7 @@ func TestReplacementHandoffCompletionResumesAfterInterruption(t *testing.T) {
 				}
 				return nil
 			}}
-			if _, _, err := registerFreshClientJwtWithCustody(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "provider", fixture.scope, true, fixture.owner.store, first, false); !errors.Is(err, stop) {
+			if _, _, err := registerFreshClientJwtWithCustody(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "provider", fixture.scope, true, fixture.owner.store, first); !errors.Is(err, stop) {
 				t.Fatalf("initial interruption = %v", err)
 			}
 			second := registrationHooks{replaceRejected: true, beforeReplace: func(string, []byte) (string, error) { return "", nil }, afterFreshStep: func(got string) error {
@@ -167,7 +167,7 @@ func TestReplacementHandoffCompletionResumesAfterInterruption(t *testing.T) {
 				}
 				return nil
 			}}
-			if _, _, err := registerFreshClientJwtWithCustody(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "provider", fixture.scope, true, fixture.owner.store, second, false); !errors.Is(err, stop) {
+			if _, _, err := registerFreshClientJwtWithCustody(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "provider", fixture.scope, true, fixture.owner.store, second); !errors.Is(err, stop) {
 				t.Fatalf("completion interruption at %s = %v", step, err)
 			}
 			if versioned, legacy, allocated, _ := fixture.counts(); versioned != 0 || legacy != 1 || allocated != 1 {
@@ -200,7 +200,7 @@ func TestInterruptedFreshRegistrationHandoffIsAdopted(t *testing.T) {
 		}
 		return nil
 	}}
-	if _, _, err := registerFreshClientJwtWithCustody(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "provider", scope, true, owner.store, hooks, false); !errors.Is(err, stop) {
+	if _, _, err := registerFreshClientJwtWithCustody(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "provider", scope, true, owner.store, hooks); !errors.Is(err, stop) {
 		t.Fatalf("fresh interruption = %v", err)
 	}
 	if versioned, legacy, allocated, _ := fixture.counts(); versioned != 1 || legacy != 1 || allocated != 2 {
@@ -261,7 +261,7 @@ func TestFreshRegistrationHandoffRefusesDifferentScope(t *testing.T) {
 		}
 		return nil
 	}}
-	if _, _, err := registerFreshClientJwtWithCustody(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "provider", scope, true, owner.store, hooks, false); !errors.Is(err, stop) {
+	if _, _, err := registerFreshClientJwtWithCustody(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "provider", scope, true, owner.store, hooks); !errors.Is(err, stop) {
 		t.Fatalf("fresh interruption = %v", err)
 	}
 	recordBefore, err := os.ReadFile(fixture.clientPath + ".registration")
@@ -315,6 +315,7 @@ func TestFreshRegistrationHandoffRefusesDifferentScope(t *testing.T) {
 // A later recovery turn must not send a new allocation in that case.
 func TestReplacementLostReplyBlocksAnotherAllocation(t *testing.T) {
 	f := newReplacementHandoffFixture(t)
+	f.legacyClients = make(map[string]string)
 	f.legacyLostReply = true
 	check := func(string, []byte) (string, error) { return "", nil }
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -323,8 +324,8 @@ func TestReplacementLostReplyBlocksAnotherAllocation(t *testing.T) {
 		t.Fatal("lost response reported success")
 	}
 	_, posts, allocated, _ := f.counts()
-	if posts == 0 || allocated == 0 {
-		t.Fatal("request never reached the server")
+	if posts == 0 || allocated != 1 {
+		t.Fatal("want exactly one logical allocation", posts, allocated)
 	}
 	f.stateLock.Lock()
 	f.legacyLostReply = false
@@ -333,5 +334,131 @@ func TestReplacementLostReplyBlocksAnotherAllocation(t *testing.T) {
 	_, again, total, _ := f.counts()
 	if !IsClientAllocationUnresolved(err) || again != posts || total != allocated || !f.allocationMarkerAtRequest() {
 		t.Fatalf("after a lost reply, requests %d -> %d and allocations %d -> %d, error %v", posts, again, allocated, total, err)
+	}
+}
+
+func TestConfirmedStoreRejectionBlocksBootstrapAcrossRestart(t *testing.T) {
+	for _, fail := range []bool{true, false} {
+		f := newFreshRegistrationFixture(t)
+		owner := f.clientKeyOwner(t)
+		stop := errors.New("rename failed")
+		err := RejectStoredLogin(owner, f.clientPath, "", RemovalProof{Client: testClientId}, func() bool { return true }, func() error {
+			if _, err := ReadToken(rejectionPath(f.clientPath)); err != nil {
+				t.Fatal("publish before proof", err)
+			}
+			if fail {
+				return stop
+			}
+			return nil
+		})
+		if fail && !errors.Is(err, stop) || !fail && err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = owner.LoadOrRegisterClientJwt(t.Context(), f.api, f.networkPath, f.clientPath, "direct", true)
+		if !IsClientRevoked(err) {
+			t.Fatal("retained bootstrap bypassed proof", err)
+		}
+		_, _, err = owner.RegisterFreshClientJwt(t.Context(), f.api, f.networkPath, f.clientPath, "direct", true)
+		if !IsClientRevoked(err) {
+			t.Fatal("fresh bootstrap bypassed proof", err)
+		}
+		if v, l, n, _ := f.counts(); v+l+n != 0 {
+			t.Fatal("unexpected registration", v, l, n)
+		}
+	}
+}
+
+func TestReplacementGuardStopsBeforeSend(t *testing.T) {
+	f := newReplacementHandoffFixture(t)
+	stop := errors.New("stop before request")
+	hooks := registrationHooks{replaceRejected: true, beforeReplace: func(string, []byte) (string, error) { return "", nil }, afterFreshStep: func(step string) error {
+		if step == "guard" {
+			return stop
+		}
+		return nil
+	}}
+	if _, _, err := registerFreshClientJwtWithCustody(t.Context(), f.api, f.networkPath, f.clientPath, "provider", f.scope, true, f.owner.store, hooks); !errors.Is(err, stop) {
+		t.Fatal(err)
+	}
+	_, _, err := f.owner.ReplaceRejectedClientJwt(t.Context(), f.api, f.networkPath, f.clientPath, "direct", hooks.beforeReplace)
+	if !IsClientAllocationUnresolved(err) {
+		t.Fatal(err)
+	}
+	if v, l, n, _ := f.counts(); v+l+n != 0 {
+		t.Fatal("unexpected registration", v, l, n)
+	}
+}
+
+func TestReissuedLoginSurvivesInterruptedReplacement(t *testing.T) {
+	for _, step := range []string{"handoff", "credential", "tombstone", "allocation"} {
+		t.Run(step, func(t *testing.T) {
+			f := newReplacementHandoffFixture(t)
+			stop := errors.New("interrupted reissue")
+			token := freshRegistrationToken(t, f.oldId, "reissued")
+			hooks := registrationHooks{replaceRejected: true, beforeReplace: func(string, []byte) (string, error) { return token, nil }, afterFreshStep: func(got string) error {
+				if got == step {
+					return stop
+				}
+				return nil
+			}}
+			if _, _, err := registerFreshClientJwtWithCustody(t.Context(), f.api, f.networkPath, f.clientPath, "provider", f.scope, true, f.owner.store, hooks); !errors.Is(err, stop) {
+				t.Fatal(err)
+			}
+			got, id, err := f.owner.ReplaceRejectedClientJwt(t.Context(), f.api, f.networkPath, f.clientPath, "direct", nil)
+			if err != nil || got != token || id.String() != f.oldId {
+				t.Fatal("lost reissued login", err)
+			}
+			if v, l, n, _ := f.counts(); v+l+n != 0 {
+				t.Fatal("unexpected registration", v, l, n)
+			}
+			if _, err := os.Stat(rejectionPath(f.clientPath)); !os.IsNotExist(err) {
+				t.Fatal("stale rejection", err)
+			}
+		})
+	}
+}
+
+func TestUnscopedHandoffCannotOverwriteCustody(t *testing.T) {
+	f := newReplacementHandoffFixture(t)
+	path := f.clientPath + ".registration.handoff"
+	raw := []byte(`{"schema":"urnetwork-fresh-registration-handoff-v1","replace_rejected":true,"by_client_jwt":"` + freshRegistrationToken(t, testClientId, "unknown scope") + `"}`)
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.owner.ReplaceRejectedClientJwt(t.Context(), f.api, f.networkPath, f.clientPath, "direct", nil); err == nil {
+		t.Fatal("accepted an unscoped handoff")
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(raw, got) {
+		t.Fatal("changed unowned handoff", err)
+	}
+	if _, err := os.Stat(f.clientPath); !os.IsNotExist(err) {
+		t.Fatal("unexpected credential", err)
+	}
+	if _, err := os.Stat(rejectionPath(f.clientPath)); err != nil {
+		t.Fatal("lost rejection", err)
+	}
+	if v, l, n, _ := f.counts(); v+l+n != 0 {
+		t.Fatal("unexpected allocation", v, l, n)
+	}
+}
+
+func TestFreshRestartCannotRepeatUnresolvedAllocation(t *testing.T) {
+	f := newFreshRegistrationFixture(t)
+	owner := f.clientKeyOwner(t)
+	f.legacyClients = make(map[string]string)
+	f.legacyLostReply = true
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, _, err := owner.RegisterFreshClientJwt(ctx, f.api, f.networkPath, f.clientPath, "direct", true); err == nil {
+		t.Fatal("lost reply succeeded")
+	}
+	_, posts, allocated, _ := f.counts()
+	if posts == 0 || allocated != 1 || !f.allocationMarkerAtRequest() {
+		t.Fatal("want one guarded allocation", posts, allocated)
+	}
+	_, _, err := owner.RegisterFreshClientJwt(t.Context(), f.api, f.networkPath, f.clientPath, "direct", true)
+	_, again, total, _ := f.counts()
+	if !IsClientAllocationUnresolved(err) || again != posts || total != allocated {
+		t.Fatal("repeated allocation", err, posts, again, allocated, total)
 	}
 }
