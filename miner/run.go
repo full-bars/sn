@@ -1901,11 +1901,11 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			if !replaceIdentity {
 				return "", connect.Id{}, &clientauth.RegistrationRefusedError{Code: "client_revoked"}
 			}
-			self.identityRecovery.dispatch.Lock()
-			defer self.identityRecovery.dispatch.Unlock()
-			if self.identityRecovery.held(networkJwtPath, clientJwtPath) {
-				return "", connect.Id{}, errProviderSlotRestart
+			release, err := self.identityRecovery.sendTurn(mintCtx, networkJwtPath, clientJwtPath)
+			if err != nil {
+				return "", connect.Id{}, err
 			}
+			defer release()
 			token, id, err := authenticateProviderReplacement(mintCtx, api, networkJwtPath, clientJwtPath, keyOwner, slot, self.registrationRetry, output, index)
 			self.identityRecovery.noteResult(networkJwtPath, proxySettings, err)
 			return token, id, err

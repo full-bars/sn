@@ -337,7 +337,9 @@ func loadOrRegisterClientJwtWithCustody(ctx context.Context, api *sdk.Api, netwo
 		}
 		clearRejected = func() error { return owner.remove(filepath.Base(rejectionPath(clientPath))) }
 		markRejected = func() error {
-			if err := confirmRemoval(clientPath); err != nil {
+			// the check reads the file itself, and the registration lock
+			// held here keeps another process from replacing it
+			if _, err := confirmRemoval(clientPath); err != nil {
 				return err
 			}
 			return errors.Join(owner.remove(filepath.Base(clientPath)), owner.write(filepath.Base(rejectionPath(clientPath)), []byte("blocked")))

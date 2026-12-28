@@ -25,16 +25,18 @@ func newRemovalCheck(ctx context.Context, apiUrl, networkJwtPath string) func(st
 	var lock sync.Mutex
 	return func(clientPath string) bool {
 		token, err := clientauth.ReadToken(clientPath)
-		if err != nil || token == "" {
-			// nothing is saved, so nothing can be lost
-			return true
+		if err != nil {
+			// an unreadable or missing file proves nothing about the client
+			return false
 		}
 		clientId, err := clientauth.ClientIdFromJwt(token)
 		if err != nil {
 			return false
 		}
 		networkJwt, err := clientauth.ReadToken(networkJwtPath)
-		if err != nil || networkJwt == "" {
+		// "does not exist" is also the answer about another network's client,
+		// so it counts only from the network that owns this one
+		if err != nil || !sameNetworkSignIn(networkJwt, token) {
 			return false
 		}
 
@@ -61,6 +63,22 @@ func newRemovalCheck(ctx context.Context, apiUrl, networkJwtPath string) func(st
 		})
 		return err == nil && removalConfirmedBy(result)
 	}
+}
+
+// sameNetworkSignIn reports that networkJwt is a network sign-in (not a
+// client's) of the network that owns clientJwt.
+func sameNetworkSignIn(networkJwt, clientJwt string) bool {
+	if _, isClient := clientIdFromClaims(networkJwt); isClient {
+		return false
+	}
+	network, ok := jwtNetworkId(networkJwt)
+	owner, ownerOk := jwtNetworkId(clientJwt)
+	return ok && ownerOk && network != "" && network == owner
+}
+
+func clientIdFromClaims(byJwt string) (string, bool) {
+	id := jwtClientId(byJwt)
+	return id, id != ""
 }
 
 func removalConfirmedBy(result *sdk.AuthNetworkClientResult) bool {
