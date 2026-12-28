@@ -406,10 +406,12 @@ func provideClientJWT(ctx context.Context, cfg clientJWTProvideConfig) (byClient
 			// A custody credential that exists but cannot be read, or that carries
 			// no client id, is not evidence the stored identity is still ours.
 			// Only an absent file is pass-through; anything else has to agree.
+			custodyJWT := ""
 			custodyClientID := ""
 			custodyDisagrees := false
 			if cfg.ClientJwtPath != "" {
-				custodyJWT, readErr := clientauth.ReadToken(cfg.ClientJwtPath)
+				var readErr error
+				custodyJWT, readErr = clientauth.ReadToken(cfg.ClientJwtPath)
 				switch {
 				case readErr == nil:
 					custodyClientID = jwtClientId(custodyJWT)
@@ -462,7 +464,7 @@ func provideClientJWT(ctx context.Context, cfg clientJWTProvideConfig) (byClient
 					// A damaged index can still have an intact login for this network.
 					parsedId, parseErr = connect.ParseId(claim)
 					if parseErr != nil || parsedId == (connect.Id{}) || accountNetworkId(entry.ByClientJWT) != currentNetworkId {
-						return "", connect.Id{}, false, &damagedStoredIdentity{Entry: entry, Reason: "unreadable saved client ID"}
+						return "", connect.Id{}, false, &damagedStoredIdentity{ClientPath: cfg.ClientJwtPath, Custody: custodyJWT, Entry: entry, Reason: "unreadable saved client ID"}
 					}
 					original := entry
 					entry.ClientID = parsedId.String()
@@ -489,7 +491,7 @@ func provideClientJWT(ctx context.Context, cfg clientJWTProvideConfig) (byClient
 							bindReusedClientJWT(cfg, entry.ByClientJWT)
 							return entry.ByClientJWT, parsedId, true, nil
 						}
-						return "", connect.Id{}, false, &damagedStoredIdentity{Entry: entry, Reason: "saved client is gone and its token lacks matching claims", Account: networkJwt, Confirm: true}
+						return "", connect.Id{}, false, &damagedStoredIdentity{ClientPath: cfg.ClientJwtPath, Custody: custodyJWT, Entry: entry, Reason: "saved client is gone and its token lacks matching claims", Account: networkJwt, Confirm: true}
 					}
 					if renewErr != nil {
 						return "", connect.Id{}, false, &storedRenewalFailure{renewErr}

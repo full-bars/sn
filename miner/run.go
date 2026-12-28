@@ -1951,7 +1951,11 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		deferredFailures := 0
 	provideLoop:
 		for {
+			if err = admission.reacquire(proxyCtx, deferredFailures); err != nil {
+				break
+			}
 			byClientJwt, clientId, reused, err = provideClientJWT(provideCtx, provideCfg)
+			admission.release()
 			if err == nil || proxyCtx.Err() != nil {
 				break
 			}
@@ -1967,7 +1971,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 						return token, renewErr
 					}
 					decision, salvaged, confirmErr := handleDamagedSavedIdentity(
-						proxyCtx, damaged, account, networkJwtPath, identityKey, loadGlobalClientJWTStore(), renewFn, sessionRecoverySleep,
+						provideCtx, damaged, account, networkJwtPath, identityKey, loadGlobalClientJWTStore(), renewFn, sessionRecoverySleep,
 						func() bool {
 							latest, latestErr := readNetworkJWT(networkJwtPath)
 							return latestErr == nil && latest == account && identityCurrent(proxyCtx, identityKey) && !isHotSwapDraining.Load()
@@ -1995,14 +1999,10 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 						// The second answer confirmed the platform no longer has this
 						// client. Record the rejection so the slot heals under the
 						// recovery budget instead of registering here.
-						var rejectErr error
-						if keyOwner != nil {
-							rejectErr = keyOwner.RejectConfirmedClientJwt(clientJwtPath)
-						} else {
-							rejectErr = clientauth.MarkConfirmedRejected(clientJwtPath, networkJwtPath)
-						}
+						rejectErr := damaged.reject(provideCtx, loadGlobalClientJWTStore(), identityKey, keyOwner, networkJwtPath, account)
 						if rejectErr != nil {
 							tlog("[identity] %s: could not record a confirmed missing client: %v\n", proxyKeyDisplay(identityKey), rejectErr)
+							err = errProviderSlotRestart
 							break provideLoop
 						}
 						recoveryConfirmed.Add(1)

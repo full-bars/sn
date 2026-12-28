@@ -955,8 +955,9 @@ type damagedStoredIdentity struct {
 	Reason string
 	// Account holds the account token that received the first gone-client
 	// answer. Confirm asks for one more renewal answer before replacement.
-	Account string
-	Confirm bool
+	Account             string
+	Confirm             bool
+	ClientPath, Custody string
 }
 
 func (e *damagedStoredIdentity) Error() string {
@@ -987,7 +988,34 @@ func handleDamagedSavedIdentity(
 	sleep func(context.Context, time.Duration) error,
 	current func() bool,
 ) (decision damagedIdentityDecision, saved clientJWTEntry, err error) {
+	hold := proxyAdmissionHoldFrom(ctx)
+	hold.release()
+	network := recoveryAccountNetwork(account, time.Now())
+	if network == "" || (damaged.Entry.NetworkID != "" && damaged.Entry.NetworkID != network) ||
+		(damaged.Entry.NetworkID == "" && accountNetworkId(damaged.Entry.ByClientJWT) != network) {
+		return retryDamagedIdentity, clientJWTEntry{}, errors.New("saved login has no owning account")
+	}
+	unchanged := func() bool {
+		if !current() || recoveryAccountNetwork(account, time.Now()) != network {
+			return false
+		}
+		if damaged.ClientPath != "" {
+			token, err := clientauth.ReadToken(damaged.ClientPath)
+			if damaged.Custody == "" {
+				if !os.IsNotExist(err) {
+					return false
+				}
+			} else if err != nil || token != damaged.Custody {
+				return false
+			}
+		}
+		token, exists, ok := store.identityToken(key, damaged.Entry.ClientID, network)
+		return ok && exists && token == damaged.Entry.ByClientJWT
+	}
 	if !damaged.Confirm {
+		if !unchanged() {
+			return retryDamagedIdentity, clientJWTEntry{}, clientauth.ErrRemovalNotConfirmed
+		}
 		return replaceDamagedIdentity, clientJWTEntry{}, nil
 	}
 	// A confirmed loss hands the waiting slot to recoverDamagedIdentity.
@@ -1009,14 +1037,22 @@ func handleDamagedSavedIdentity(
 			return retryDamagedIdentity, clientJWTEntry{}, err
 		}
 	}
-	if !current() {
+	if !unchanged() {
 		return retryDamagedIdentity, clientJWTEntry{}, errors.New("account changed during confirmation")
 	}
+	if err := hold.reacquire(ctx, 1); err != nil {
+		return retryDamagedIdentity, clientJWTEntry{}, err
+	}
+	if !unchanged() {
+		hold.release()
+		return retryDamagedIdentity, clientJWTEntry{}, clientauth.ErrRemovalNotConfirmed
+	}
 	renewedJwt, renewErr := renew(ctx, damaged.Account, clientID)
+	hold.release()
 	if retryAfter, ok := renewalRefusal(renewErr); ok {
 		recordRecoveryHold(networkJwtPath, retryAfter, time.Now())
 	}
-	if !current() {
+	if !unchanged() {
 		return retryDamagedIdentity, clientJWTEntry{}, errors.New("account changed during renewal")
 	}
 	if renewErr == nil {
@@ -1033,7 +1069,7 @@ func handleDamagedSavedIdentity(
 			NetworkID:   networkID,
 			MintedAt:    time.Now(),
 		}
-		if err := store.rotateSameIdentity(key, next, current); err != nil {
+		if err := store.rotate(key, damaged.Entry.ClientID, damaged.Entry.ByClientJWT, true, next, current); err != nil {
 			return retryDamagedIdentity, clientJWTEntry{}, err
 		}
 		return salvagedDamagedIdentity, next, nil
@@ -1091,4 +1127,31 @@ func startupRenewalRetryDelay(err error, attempt int) time.Duration {
 		base = 10 * time.Minute
 	}
 	return base + recoveryJitter(min(base/4, time.Minute))
+}
+
+// reject holds the saved entry stable until custody has compared the token
+// that was present before the first renewal.
+func (d *damagedStoredIdentity) reject(ctx context.Context, store *clientJWTStore, key string, owner *clientauth.ProviderClientKeyOwner, path, account string) error {
+	proof := clientauth.RemovalProof{Network: recoveryAccountNetwork(account, time.Now()), Client: d.Entry.ClientID, Checked: time.Now(), Damaged: !d.Confirm}
+	current := func() bool {
+		latest, err := readNetworkJWT(path)
+		return err == nil && latest == account && proof.Network != "" && recoveryAccountNetwork(latest, time.Now()) == proof.Network && identityCurrent(ctx, key) && !isHotSwapDraining.Load()
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.loadLocked()
+	var rejectErr error
+	err := store.flushChecked(nil, []string{key}, func(disk map[string]clientJWTEntry) bool {
+		saved, ok := disk[key]
+		if !ok || !saved.sameAs(d.Entry) {
+			return false
+		}
+		if owner != nil {
+			rejectErr = owner.RejectConfirmedClientJwt(d.ClientPath, d.Custody, proof, current)
+		} else {
+			rejectErr = clientauth.MarkConfirmedRejected(d.ClientPath, d.Custody, proof, current)
+		}
+		return rejectErr == nil
+	})
+	return errors.Join(rejectErr, err)
 }

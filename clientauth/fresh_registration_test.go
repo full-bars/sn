@@ -542,10 +542,17 @@ func TestRejectConfirmedClientJwtAllowsReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer owner.Close()
-	if err := WriteToken(fixture.clientPath, freshRegistrationToken(t, "00000000-0000-0000-0000-000000000777", "provider")); err != nil {
+	expected := freshRegistrationToken(t, "00000000-0000-0000-0000-000000000777", "provider")
+	if err := WriteToken(fixture.clientPath, expected); err != nil {
 		t.Fatal(err)
 	}
-	if err := owner.RejectConfirmedClientJwt(fixture.clientPath); err != nil {
+	if err := owner.RejectConfirmedClientJwt(fixture.clientPath, "", RemovalProof{}, func() bool { return true }); !errors.Is(err, ErrRemovalNotConfirmed) {
+		t.Fatal("rejected an installed login", err)
+	}
+	if _, err := os.Stat(rejectionPath(fixture.clientPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("unexpected rejection marker", err)
+	}
+	if err := owner.RejectConfirmedClientJwt(fixture.clientPath, expected, RemovalProof{}, func() bool { return true }); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(fixture.clientPath); !errors.Is(err, os.ErrNotExist) {
@@ -575,10 +582,17 @@ func TestMarkConfirmedRejectedRemovesCredential(t *testing.T) {
 	if err := WriteToken(networkPath, freshRegistrationToken(t, "", "bootstrap")); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteToken(clientPath, freshRegistrationToken(t, "00000000-0000-0000-0000-000000000778", "provider")); err != nil {
+	expected := freshRegistrationToken(t, "00000000-0000-0000-0000-000000000778", "provider")
+	if err := WriteToken(clientPath, expected); err != nil {
 		t.Fatal(err)
 	}
-	if err := MarkConfirmedRejected(clientPath, networkPath); err != nil {
+	if err := MarkConfirmedRejected(clientPath, "", RemovalProof{}, func() bool { return true }); !errors.Is(err, ErrRemovalNotConfirmed) {
+		t.Fatal("rejected an installed login", err)
+	}
+	if _, err := os.Stat(rejectionPath(clientPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("unexpected rejection marker", err)
+	}
+	if err := MarkConfirmedRejected(clientPath, expected, RemovalProof{}, func() bool { return true }); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(clientPath); !errors.Is(err, os.ErrNotExist) {

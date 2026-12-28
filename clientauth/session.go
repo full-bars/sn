@@ -131,15 +131,13 @@ func MarkRejected(clientJwtPath string, networkJwtPath string) error {
 
 // MarkConfirmedRejected removes a credential the caller already confirmed the
 // platform no longer has and records the rejection marker.
-func MarkConfirmedRejected(clientJwtPath string, networkJwtPath string) error {
-	if err := RemoveToken(clientJwtPath); err != nil {
+func MarkConfirmedRejected(clientJwtPath, expected string, proof RemovalProof, current func() bool) (returnErr error) {
+	store, err := openRegistrationStore(clientJwtPath)
+	if err != nil {
 		return err
 	}
-	marker := "blocked"
-	if _, fingerprint, err := readNetworkCredential(networkJwtPath); err == nil {
-		marker = fingerprint
-	}
-	return WriteToken(rejectionPath(clientJwtPath), marker)
+	defer func() { returnErr = errors.Join(returnErr, store.close()) }()
+	return rejectExpected(store, clientJwtPath, expected, proof, current)
 }
 
 func clearRejection(clientJwtPath string) error {

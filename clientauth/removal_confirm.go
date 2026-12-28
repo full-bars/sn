@@ -1,8 +1,13 @@
 package clientauth
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
+	"time"
 )
 
 // A refresh refusal alone does not say that a client is gone: an expired or
@@ -47,4 +52,39 @@ func sameCredential(clientPath, confirmed string) error {
 		return ErrRemovalNotConfirmed
 	}
 	return nil
+}
+
+// RemovalProof keeps the client and its owner available for a later reissue.
+// A damaged index can lack a readable ID.
+type RemovalProof struct {
+	Network string
+	Client  string
+	Checked time.Time
+	Damaged bool
+}
+
+func (proof RemovalProof) marker() []byte {
+	data, _ := json.Marshal(proof)
+	return data
+}
+
+// rejectExpected compares custody while holding the registration lock. An
+// empty expected token means that the credential must still be absent.
+func rejectExpected(store *registrationStore, path, expected string, proof RemovalProof, current func() bool) error {
+	name := filepath.Base(path)
+	raw, err := store.read(name)
+	if expected == "" {
+		if !errors.Is(err, os.ErrNotExist) {
+			return ErrRemovalNotConfirmed
+		}
+	} else if err != nil || strings.TrimSpace(string(raw)) != expected {
+		return ErrRemovalNotConfirmed
+	}
+	if !current() {
+		return ErrRemovalNotConfirmed
+	}
+	if err := store.write(filepath.Base(rejectionPath(path)), proof.marker()); err != nil {
+		return err
+	}
+	return store.remove(name)
 }

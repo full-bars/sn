@@ -419,7 +419,7 @@ func (self *ProviderClientKeyOwner) RejectClientJwt(clientPath string) (returnEr
 
 // RejectConfirmedClientJwt removes a credential the caller already confirmed
 // the platform no longer has and writes its rejection tombstone.
-func (self *ProviderClientKeyOwner) RejectConfirmedClientJwt(clientPath string) (returnErr error) {
+func (self *ProviderClientKeyOwner) RejectConfirmedClientJwt(clientPath, expected string, proof RemovalProof, current func() bool) (returnErr error) {
 	if self == nil || self.store == nil || !providerClientCredentialName(filepath.Base(clientPath)) {
 		return errors.New("provider rejection lacks owned credential custody")
 	}
@@ -428,7 +428,7 @@ func (self *ProviderClientKeyOwner) RejectConfirmedClientJwt(clientPath string) 
 		return err
 	}
 	defer func() { returnErr = errors.Join(returnErr, store.close()) }()
-	return errors.Join(store.remove(filepath.Base(clientPath)), store.write(filepath.Base(rejectionPath(clientPath)), []byte("blocked")))
+	return rejectExpected(store, clientPath, expected, proof, current)
 }
 
 // Independent device settings receive their own immutable seed copy.
