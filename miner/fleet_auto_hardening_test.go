@@ -409,12 +409,12 @@ func TestProviderFleetExpectedColdkeyAndSiblingPin(t *testing.T) {
 	const sibling = "00000000-0000-0000-0000-0000000000e1"
 	otherNet := "00000000-0000-0000-0000-000000000303"
 	fleetHardeningPinnedState(t, fleetHardeningStatePath(dir, sibling), sibling, fleetAutoNetworkId, false)
-	pin, err := loadProviderFleetSiblingColdkeyPin(dir, fleetAutoId(t, fleetAutoClientA), fleetAutoId(t, fleetAutoNetworkId))
-	if err != nil || pin == nil {
-		t.Fatalf("expected the sibling pin for the same network, got %v %v", pin, err)
+	pins, err := loadProviderFleetSiblingColdkeyPins(dir, fleetAutoId(t, fleetAutoClientA), fleetAutoId(t, fleetAutoNetworkId))
+	if err != nil || len(pins) != 1 {
+		t.Fatalf("expected the sibling pin for the same network, got %v %v", pins, err)
 	}
-	if pin, err := loadProviderFleetSiblingColdkeyPin(dir, fleetAutoId(t, fleetAutoClientA), fleetAutoId(t, otherNet)); err != nil || pin != nil {
-		t.Fatalf("expected another network's pin ignored, got %v %v", pin, err)
+	if pins, err := loadProviderFleetSiblingColdkeyPins(dir, fleetAutoId(t, fleetAutoClientA), fleetAutoId(t, otherNet)); err != nil || len(pins) != 0 {
+		t.Fatalf("expected another network's pin ignored, got %v %v", pins, err)
 	}
 	brokenDir := t.TempDir()
 	broken := fleetHardeningStatePath(brokenDir, "00000000-0000-0000-0000-0000000000e2")
@@ -424,7 +424,7 @@ func TestProviderFleetExpectedColdkeyAndSiblingPin(t *testing.T) {
 	if err := os.WriteFile(broken, []byte("not json"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadProviderFleetSiblingColdkeyPin(brokenDir, fleetAutoId(t, fleetAutoClientA), fleetAutoId(t, fleetAutoNetworkId)); err == nil {
+	if _, err := loadProviderFleetSiblingColdkeyPins(brokenDir, fleetAutoId(t, fleetAutoClientA), fleetAutoId(t, fleetAutoNetworkId)); err == nil {
 		t.Fatal("expected an unreadable sibling state to fail closed")
 	}
 }

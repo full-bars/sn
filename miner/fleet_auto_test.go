@@ -200,7 +200,11 @@ func (self *fleetAutoServer) serve(w http.ResponseWriter, request *http.Request)
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	if status := self.statuses[client]; status != 0 {
-		http.Error(w, "synthetic refusal", status)
+		body := self.bodies[client]
+		if body == "" {
+			body = "synthetic refusal"
+		}
+		http.Error(w, body, status)
 		return
 	}
 	if body := self.bodies[client]; body != "" {
@@ -1406,27 +1410,30 @@ func TestProviderFleetLeaveSaysWhichCredentialCannotBeRead(t *testing.T) {
 	}
 }
 
-// Leaving needs the client key alone, so a state nobody can read doesn't hold a device
-// in its fleet.
+// Leaving does not replace an unreadable state: signed history and leave
+// evidence survive for explicit recovery.
 func TestProviderFleetLeaveWithAnUnreadableState(t *testing.T) {
-	seed, clientKey := fleetAutoKey(t)
+	seed, _ := fleetAutoKey(t)
 	if err := writeProviderClientKeySeed(seed); err != nil {
 		t.Fatal(err)
 	}
 	fleetAutoWriteSlot(t, fleetAutoClientA, nil)
 	server := newFleetAutoServer(t)
 	server.binding[fleetAutoClientA] = fleetAutoBound()
-	if err := writeProviderFleetFile(fleetAutoStore(t, fleetAutoClientA).path, []byte("not json")); err != nil {
+	statePath := fleetAutoStore(t, fleetAutoClientA).path
+	if err := writeProviderFleetFile(statePath, []byte("not json")); err != nil {
 		t.Fatal(err)
 	}
-	if err := fleetLeave(parseArgsForTest(t, []string{"fleet", "leave", "--api_url=" + server.server.URL}), &bytes.Buffer{}); err != nil {
-		t.Fatal(err)
+	if err := fleetLeave(parseArgsForTest(t, []string{"fleet", "leave", "--api_url=" + server.server.URL}), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "left in place") {
+		t.Fatalf("expected leave to report unreadable state, got %v", err)
 	}
-	leaves := server.leavesOf(fleetAutoClientA)
-	if len(leaves) != 1 {
-		t.Fatalf("leaves %+v", leaves)
+	if leaves := server.leavesOf(fleetAutoClientA); len(leaves) != 0 {
+		t.Fatalf("unreadable state sent a leave: %+v", leaves)
 	}
-	fleetAutoVerifyLeave(t, leaves[0], fleetAutoClientA, clientKey[:])
+	after, err := os.ReadFile(statePath)
+	if err != nil || string(after) != "not json" {
+		t.Fatalf("leave replaced unreadable state: %q %v", after, err)
+	}
 }
 
 // A host that lost its fleet state and kept its key is offered the same binding again:
