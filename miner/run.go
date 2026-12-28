@@ -1070,7 +1070,7 @@ func provideWith(opts docopt.Opts, start bool) {
 	if domainErr != nil {
 		fmt.Fprintf(os.Stderr, "signed close evidence unavailable: %v\n", domainErr)
 	}
-	settings := providerRunSettings{apiUrl: apiUrl, connectUrl: connectUrl, port: port, proxySettings: allProxySettings, proxySourceOf: proxyManager.proxySourceOf(), memoryPlan: memoryPlan, maxMemory: maxMemory, testEgressDialer: testEgressDialer, allowClientRegistration: allowClientRegistration, explicitClientRegistration: explicitClientRegistration, adoptLegacyProviderKey: adoptLegacyProviderKey, noLegacyImport: noLegacyImport, legacyImportBudget: legacyImportBudget, quarantineRejectedSignIn: quarantineRejectedSignIn, hotSwapIPC: hotSwapIPC, hotSwapCandidate: isHotSwapCandidate, opts: opts}
+	settings := providerRunSettings{apiUrl: apiUrl, connectUrl: connectUrl, port: port, proxySettings: allProxySettings, proxySourceOf: proxyManager.proxySourceOf(), memoryPlan: memoryPlan, maxMemory: maxMemory, testEgressDialer: testEgressDialer, allowClientRegistration: allowClientRegistration, explicitClientRegistration: explicitClientRegistration, adoptLegacyProviderKey: adoptLegacyProviderKey, noLegacyImport: noLegacyImport, legacyImportBudget: legacyImportBudget, quarantineRejectedSignIn: quarantineRejectedSignIn, identityRecovery: newIdentityRecovery(), hotSwapIPC: hotSwapIPC, hotSwapCandidate: isHotSwapCandidate, opts: opts}
 	// Exit DNS check (exit_dns.go) and finding log for the running miner.
 	settings.exitDnsCheck = defaultMinerExitDnsCheckSettings()
 	settings.findingLog = os.Stderr
@@ -1723,7 +1723,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		return err
 	})
 	retryFailedProxy := retrier.retry
-	provideWithProxy := func(slotCtx context.Context, index uint64, proxySettings *connect.ProxySettings) (returnErr error) {
+	provideSlot := func(slotCtx context.Context, index uint64, proxySettings *connect.ProxySettings, replaceIdentity bool) (returnErr error) {
 		// Registered before every cleanup defer below, so it runs after them,
 		// the lifetime fold included: the in-place handoff waits on this count
 		// before its final flush.
@@ -1900,6 +1900,18 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		// hot restart off, the fresh mint below registers a new client with a
 		// new client_id and never reads the retained credential (v33 off).
 		identityKey := jwtStoreKey(proxySettings)
+		// A slot whose client the platform rejected has no credential and a
+		// tombstone. Only a granted recovery turn (replaceIdentity) may register
+		// a new one; a capture launch must present its recorded client.
+		identityRejected := self.identityRecovery != nil && captureRefusal == nil && retained == nil && clientIdentityRejected(clientJwtPath)
+		replaceRejected := func(mintCtx context.Context) (string, connect.Id, error) {
+			if !replaceIdentity {
+				return "", connect.Id{}, &clientauth.RegistrationRefusedError{Code: "client_revoked"}
+			}
+			token, id, err := authenticateProviderReplacement(mintCtx, api, networkJwtPath, clientJwtPath, keyOwner, slot, self.registrationRetry, output, index)
+			self.identityRecovery.noteResult(networkJwtPath, proxySettings, err)
+			return token, id, err
+		}
 		byClientJwt, clientId, reused, err := provideClientJWT(withProxyAdmissionHold(proxyCtx, admission), clientJWTProvideConfig{
 			Api:                    api,
 			NetworkJwtPath:         networkJwtPath,
@@ -1915,6 +1927,9 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			// for another client is never reused or written over the slot.
 			Retained: retained,
 			Mint: func(mintCtx context.Context) (string, connect.Id, error) {
+				if identityRejected {
+					return replaceRejected(mintCtx)
+				}
 				return authenticateProvider(mintCtx, api, networkJwtPath, clientJwtPath, keyOwner, slot, allowCreate, self.registrationRetry, retained, output, index, func(outcome clientauth.IdentityOutcome, reason string) {
 					// The registration path is the only observer of what happened
 					// to this slot's identity; hand it to the start's aggregate
@@ -1923,6 +1938,9 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 				})
 			},
 			FreshMint: func(mintCtx context.Context) (string, connect.Id, error) {
+				if identityRejected {
+					return replaceRejected(mintCtx)
+				}
 				return authenticateProviderFresh(mintCtx, api, networkJwtPath, clientJwtPath, keyOwner, slot, allowCreate, self.registrationRetry, output, index)
 			},
 		})
@@ -1976,7 +1994,12 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			// (proxy_manager_auth.go) records this identity's failed
 			// authentication, and gives up on it once it reaches the ceiling.
 			// Its result names the retry half of the per-slot auth line below.
-			giveUp := noteProviderAuthFailure(proxySettings, err)
+			// A removed identity or a full account says nothing about the
+			// proxy, so neither counts against it.
+			var giveUp providerAuthGiveUpInfo
+			if !identityRejected && !clientauth.IsClientRevoked(err) {
+				giveUp = noteProviderAuthFailure(proxySettings, err)
+			}
 			// Fork hook: the shared limiter learns from the completed
 			// attempt (v33 main.go reports after the failure accounting, so
 			// a first-ever success is already "proven" when it lands).
@@ -2067,11 +2090,20 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			}
 		}
 
-		callbacks := &providerAuthenticationCallbacks{diagnostics: output, provider: index, clientJwtPath: clientJwtPath, networkJwtPath: networkJwtPath, identityKey: identityKey, cancel: cancel, custody: keyOwner}
+		// A rejected identity stops this slot and no other. A capture launch is
+		// complete or nothing, so it keeps stopping the run.
+		slotStop := context.CancelFunc(proxyCancel)
+		if workProfile != nil || contractProfile != nil {
+			slotStop = cancel
+		}
+		callbacks := &providerAuthenticationCallbacks{diagnostics: output, provider: index, clientJwtPath: clientJwtPath, networkJwtPath: networkJwtPath, identityKey: identityKey, cancel: slotStop, custody: keyOwner}
 		boundRefresh := &providerBoundRefresh{original: byClientJwt, callbacks: callbacks}
 		refreshSub := api.AddJwtRefreshListener(boundRefresh)
 		integritySub := api.AddClientRefreshIntegrityListener(boundRefresh)
 		logoutSub := api.AddAuthLogoutListener(callbacks)
+		if hooks, ok := slotCtx.Value(providerRegistrationHooksKey{}).(providerRegistrationHooks); ok && hooks.afterCallbacks != nil {
+			hooks.afterCallbacks(index, callbacks)
+		}
 		defer func() {
 			// Callbacks can cancel, but only this enclosing owner joins them.
 			returnErr = errors.Join(returnErr, api.CloseAndWait(context.Background()))
@@ -2299,7 +2331,42 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		select {
 		case <-proxyCtx.Done():
 		}
+		if self.identityRecovery != nil && slotCtx.Err() == nil && callbacks.restart.Load() {
+			return errProviderSlotRestart
+		}
 		return nil
+	}
+
+	// Every launch of a slot goes through here: one that stopped on a rejected
+	// identity starts again, after a recovery turn, with a new one.
+	provideWithProxy := func(slotCtx context.Context, index uint64, proxySettings *connect.ProxySettings) error {
+		launch := func(launchCtx context.Context, replaceIdentity bool) error {
+			return provideSlot(launchCtx, index, proxySettings, replaceIdentity)
+		}
+		if self.identityRecovery == nil || workProfile != nil || contractProfile != nil {
+			return launch(slotCtx, false)
+		}
+		clientJwtPath, err := providerClientJwtPath(slotIdentities, proxySettings)
+		if err != nil {
+			return err
+		}
+		networkJwtPath, err := providerStatePath("jwt")
+		if err != nil {
+			return err
+		}
+		return self.identityRecovery.supervise(slotCtx, recoverySlot{
+			networkJwtPath: networkJwtPath,
+			clientJwtPath:  clientJwtPath,
+			key:            jwtStoreKey(proxySettings),
+			waiting: func() {
+				// A parked slot is not running, and a parked direct slot must
+				// not hold the proxies for its extender verdict.
+				bringUp.slotStopped(index)
+				if proxySettings == nil {
+					publishExtenderHeadStartRole(false)
+				}
+			},
+		}, launch)
 	}
 
 	// The native direct slot's handle. Its launch stays exactly the startup

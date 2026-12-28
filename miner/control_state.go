@@ -220,6 +220,7 @@ func (s *controlState) endMutation() { s.serveGate.RUnlock() }
 // are persisted but have no consumer here.
 var controlKeys = map[string]bool{
 	"extender":                    true,
+	"identity_self_heal":          true,
 	"node_name":                   true,
 	"fast_auth":                   true,
 	"baseline":                    true,

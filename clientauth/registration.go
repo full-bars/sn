@@ -180,8 +180,10 @@ func existingClientCustodyMarker(scope RegistrationScope, identity registrationT
 // Test hooks can fail only after actual durable ownership boundaries. They do
 // not replace a read, write, identity validation, server allocation or fsync.
 type registrationHooks struct {
-	afterRequest func() error
-	afterBinding func() error
+	// replaceRejected lets the fresh mint replace a tombstoned client.
+	replaceRejected bool
+	afterRequest    func() error
+	afterBinding    func() error
 	// identity receives this attempt's decision about the slot's client
 	// identity. Nil is silent, which is what every caller that does not report
 	// identity health wants.

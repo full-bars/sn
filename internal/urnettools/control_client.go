@@ -182,6 +182,8 @@ var controlKeyCanonical = map[string]string{
 	"extender_udp443":             "extender_udp443",
 	"extender-udp4053":            "extender_udp4053",
 	"extender_udp4053":            "extender_udp4053",
+	"identity-self-heal":          "identity_self_heal",
+	"identity_self_heal":          "identity_self_heal",
 	"extender-udp53":              "extender_udp53",
 	"extender_udp53":              "extender_udp53",
 	"node-name":                   "node_name",
@@ -311,7 +313,7 @@ func validateControlValue(canonicalKey, value string) error {
 		if !validPprofControlValue(value) {
 			return fmt.Errorf("pprof: must be on, off or a loopback ip:port such as 127.0.0.1:6060 (got %q)", value)
 		}
-	case "extender", "fast_auth", "proxy_self_heal", "proxy_audit", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "extender_udp443", "extender_udp4053", "extender_udp53", "p2p_forged_source_drop", "dns_backup":
+	case "extender", "fast_auth", "proxy_self_heal", "proxy_audit", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "extender_udp443", "extender_udp4053", "extender_udp53", "p2p_forged_source_drop", "dns_backup", "identity_self_heal":
 		switch strings.ToLower(value) {
 		case "on", "off":
 		default:

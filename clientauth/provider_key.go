@@ -356,6 +356,26 @@ func (self *ProviderClientKeyOwner) RegisterFreshClientJwt(ctx context.Context, 
 	return registerFreshClientJwtWithCustody(ctx, api, networkPath, clientPath, "provider", scope, allowCreate, self.store, registrationHooks{}, false)
 }
 
+// ReplaceRejectedClientJwt registers a new client for a slot whose saved
+// client the server rejected (the sticky tombstone is present and the
+// credential is gone). The versioned registration route cannot be used: the
+// server keeps the slot's scope bound to the removed client. This takes the
+// legacy provide-intent route, which allocates a new client, and clears the
+// tombstone only after the new credential is durable. The caller owns the
+// decision and its rate limit: one lost reply can leave one extra client.
+func (self *ProviderClientKeyOwner) ReplaceRejectedClientJwt(ctx context.Context, api *sdk.Api, networkPath, clientPath, slot string) (string, connect.Id, error) {
+	if self == nil || self.store == nil || len(self.seed) != ed25519.SeedSize || !providerClientCredentialName(filepath.Base(clientPath)) || api == nil {
+		return "", connect.Id{}, errors.New("provider registration lacks its retained custody owner")
+	}
+	endpoint, err := api.NetworkClientRegistrationEndpoint()
+	if err != nil {
+		return "", connect.Id{}, err
+	}
+	public := ed25519.NewKeyFromSeed(self.seed).Public().(ed25519.PublicKey)
+	scope := RegistrationScope{Endpoint: endpoint, ClientKey: "0x" + hex.EncodeToString(public), ClientRole: providerClientRole, ClientSlot: slot}
+	return registerFreshClientJwtWithCustody(ctx, api, networkPath, clientPath, "provider", scope, true, self.store, registrationHooks{replaceRejected: true}, false)
+}
+
 // A completed refresh can update only a credential in the key owner's original
 // directory. The enclosing API callback still validates its original identity.
 func (self *ProviderClientKeyOwner) PersistClientJwt(clientPath, token string) (returnErr error) {

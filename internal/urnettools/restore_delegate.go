@@ -254,6 +254,7 @@ var setKeyHelps = []string{
 	"  extender            on|off        enable or disable the extender role (default: on)",
 	"  extender-udp443     on|off        QUIC carrier on UDP 443 (default: on)",
 	"  extender-udp4053    on|off        DNS carrier on UDP 4053 (default: on)",
+	"  identity-self-heal  on|off        register a new identity for a rejected slot (default: on)",
 	"  extender-udp53      on|off        DNS carrier on UDP 53 (default: on, requires bind permission)",
 	"  node-name           <string>      dashboard node name (default: hostname). The miner has no node label: it persists this value but never sends it, so it has no effect there",
 	"  fast-auth           on|off        bypass the auth rate limiter",
@@ -302,7 +303,7 @@ var setKeyHelps = []string{
 // off.
 func treatsOffAsClear(canonicalKey string) bool {
 	switch canonicalKey {
-	case "extender", "extender_udp443", "extender_udp4053", "extender_udp53", "hot_restart", "ramlogs", "proxy_self_heal", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "dns_backup", "pprof", "p2p_source_binding", "p2p_forged_source_drop":
+	case "extender", "extender_udp443", "extender_udp4053", "extender_udp53", "hot_restart", "ramlogs", "proxy_self_heal", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "dns_backup", "pprof", "p2p_source_binding", "p2p_forged_source_drop", "identity_self_heal":
 		return false
 	}
 	return true
