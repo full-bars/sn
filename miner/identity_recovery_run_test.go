@@ -169,6 +169,9 @@ func TestRejectedNetworkSignInBlocksReplacement(t *testing.T) {
 	for !recovery.signInRejected(networkJwtPath) {
 		select {
 		case <-polls:
+		case err := <-run.done:
+			run.done <- err
+			t.Fatalf("the run ended before the sign-in rejection was recorded: %v", err)
 		case <-deadline:
 			t.Fatal("the sign-in rejection was not recorded")
 		}
@@ -177,7 +180,14 @@ func TestRejectedNetworkSignInBlocksReplacement(t *testing.T) {
 		<-polls
 	}
 	for i := 0; i < 20; i++ {
-		<-polls
+		select {
+		case <-polls:
+		case err := <-run.done:
+			run.done <- err
+			t.Fatalf("the run ended while the recovery worker still owed polls: %v", err)
+		case <-deadline:
+			t.Fatal("the recovery worker stopped polling while the sign-in is rejected")
+		}
 	}
 	if _, legacy, _, _ := run.fixture.counts(); legacy != 1 {
 		t.Fatal("a rejected sign-in was asked again", legacy)
