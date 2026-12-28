@@ -37,12 +37,15 @@ func TestRecoveryStartupOwner(t *testing.T) {
 				d.Entry.ClientID = "bad"
 			}
 			gate := newProxyAdmissionGate(newAuthRateLimiter(1000, 1000, 10))
+			admissions, renewals := 0, 0
+			var decisions []damagedIdentityDecision
 			var park func(int)
 			park = func(n int) {
 				h, err := admitProviderSignIn(t.Context(), gate, 0)
 				if err != nil {
 					t.Fatal(err)
 				}
+				admissions++
 				defer h.release()
 				if n == 0 {
 					return
@@ -52,6 +55,7 @@ func TestRecoveryStartupOwner(t *testing.T) {
 					if !h.held() {
 						t.Fatal("renewal skipped admission")
 					}
+					renewals++
 					return "", errClientMissing
 				}, func(context.Context, time.Duration) error {
 					switch mode {
@@ -69,14 +73,29 @@ func TestRecoveryStartupOwner(t *testing.T) {
 					}
 					return nil
 				}, func() bool { return true })
+				decisions = append(decisions, decision)
 				if mode != "parked" && decision != retryDamagedIdentity {
 					t.Fatal("unsafe rejection")
 				}
 			}
 			if mode == "parked" {
 				park(5)
+				if admissions != 6 || renewals != 5 {
+					t.Fatalf("parked admissions=%d renewals=%d, want 6 and 5", admissions, renewals)
+				}
+				if len(decisions) != 5 {
+					t.Fatalf("parked decisions=%d, want 5", len(decisions))
+				}
+				for _, decision := range decisions {
+					if decision != replaceDamagedIdentity {
+						t.Fatalf("parked decision=%v, want replace", decision)
+					}
+				}
 			} else {
 				park(1)
+				if admissions != 1 || renewals != 0 {
+					t.Fatalf("%s admissions=%d renewals=%d, want 1 and 0", mode, admissions, renewals)
+				}
 			}
 		})
 	}
