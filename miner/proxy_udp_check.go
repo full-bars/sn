@@ -237,6 +237,11 @@ func parseStunMappedAddress(response []byte, transaction [12]byte) (net.IP, bool
 	return nil, false
 }
 
+var (
+	errStunCheckCutShort = errors.New("the STUN check ran out of time")
+	errStunUnconfirmed   = errors.New("no current STUN address could be asked")
+)
+
 // udpExitViaProxy asks a STUN server, through the proxy's UDP relay, which
 // address it sees the datagram from.
 func udpExitViaProxy(deps proxyUDPCheckDeps, ctx context.Context, settings *connect.ProxySettings) (string, error) {
@@ -245,33 +250,92 @@ func udpExitViaProxy(deps proxyUDPCheckDeps, ctx context.Context, settings *conn
 		return "", err
 	}
 	defer pc.Close()
-	buffer := make([]byte, 2048)
+	return udpExitViaRelay(deps, ctx, pc, defaultProxyIPv4STUNCache)
+}
+
+func udpExitViaRelay(deps proxyUDPCheckDeps, ctx context.Context, pc net.PacketConn, cache *proxyIPv4STUNCache) (string, error) {
+	start := cache.now()
+	asked := map[string]string{}
 	for _, server := range deps.stunServers {
-		destination, err := net.ResolveUDPAddr("udp4", server)
+		destination, err := resolveProxyIPv4UDPAddrWith(ctx, server, cache.lookup)
 		if err != nil {
 			continue
 		}
-		request, transaction := newStunBindingRequest()
-		for attempt := 0; attempt < deps.stunAttempts; attempt++ {
-			if ctx.Err() != nil {
-				return "", ctx.Err()
+		asked[server] = destination.String()
+		exit, err := stunExitFrom(deps, ctx, pc, destination)
+		if exit != "" || (err != nil && ctx.Err() == nil) {
+			return exit, err
+		}
+	}
+	// Nothing answered. A kept address may be stale, and a verdict against the
+	// proxy would last for days, so look again and ask any address that moved.
+	confirmed := true
+	var added time.Time
+	refresh := func(ctx context.Context, network string, host string) ([]net.IP, error) {
+		ips, at, err := cache.get(ctx, network, host, proxyIPv4STUNCacheMinAge)
+		added = at
+		return ips, err
+	}
+	for _, server := range deps.stunServers {
+		added = time.Time{}
+		destination, err := resolveProxyIPv4UDPAddrWith(ctx, server, refresh)
+		if err != nil {
+			if asked[server] != "" {
+				confirmed = false
 			}
-			if _, err := pc.WriteTo(request, destination); err != nil {
-				return "", err
+			continue
+		}
+		if destination.String() == asked[server] {
+			// kept from before this check and too new to look up again
+			if !added.IsZero() && added.Before(start) {
+				confirmed = false
 			}
-			pc.SetReadDeadline(time.Now().Add(deps.replyTimeout))
-			for {
-				n, _, err := pc.ReadFrom(buffer)
-				if err != nil {
-					break
-				}
-				if ip, ok := parseStunMappedAddress(buffer[:n], transaction); ok {
-					return ip.String(), nil
-				}
+			continue
+		}
+		asked[server] = destination.String()
+		exit, err := stunExitFrom(deps, ctx, pc, destination)
+		if exit != "" || (err != nil && ctx.Err() == nil) {
+			return exit, err
+		}
+	}
+	// Time ran out, no address could be asked, or one could not be confirmed:
+	// none of these says anything about the proxy.
+	if ctx.Err() != nil {
+		return "", errStunCheckCutShort
+	}
+	if len(asked) == 0 || !confirmed {
+		return "", errStunUnconfirmed
+	}
+	return "", errors.New("the relay never answered a STUN request")
+}
+
+// stunExitFrom asks one STUN address. An empty exit with no error means silence.
+func stunExitFrom(deps proxyUDPCheckDeps, ctx context.Context, pc net.PacketConn, destination *net.UDPAddr) (string, error) {
+	buffer := make([]byte, 2048)
+	request, transaction := newStunBindingRequest()
+	for attempt := 0; attempt < deps.stunAttempts; attempt++ {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if _, err := pc.WriteTo(request, destination); err != nil {
+			return "", err
+		}
+		deadline := time.Now().Add(deps.replyTimeout)
+		if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+			deadline = ctxDeadline
+		}
+		pc.SetReadDeadline(deadline)
+		for {
+			n, _, err := pc.ReadFrom(buffer)
+			if err != nil {
+				break
+			}
+			if ip, ok := parseStunMappedAddress(buffer[:n], transaction); ok {
+				return ip.String(), nil
 			}
 		}
 	}
-	return "", errors.New("the relay never answered a STUN request")
+	return "", nil
 }
 
 // tcpExitViaProxy asks a plain-HTTP address service, through the same proxy
@@ -358,6 +422,9 @@ func checkProxyUDPWith(deps proxyUDPCheckDeps, ctx context.Context, settings *co
 		defer cancel()
 	}
 	udpExit, err := udpExitViaProxy(deps, ctx, settings)
+	if errors.Is(err, errStunCheckCutShort) || errors.Is(err, errStunUnconfirmed) {
+		return proxyUDPResult{Status: proxyUDPUnknown, Err: err}
+	}
 	if err != nil {
 		// Only a typed UDP ASSOCIATE refusal is a property of the proxy that
 		// also rules out IPv6 UDP. A dial error, handshake error, local socket
@@ -749,6 +816,17 @@ func (self *proxyUDPCheckStore) checkDetached(settings *connect.ProxySettings, n
 	return run
 }
 
+// proxyUDPUnfinishedReason names why a check ended with no UDP exit. Only our
+// own two errors are printed as they are.
+func proxyUDPUnfinishedReason(err error) string {
+	for _, known := range []error{errStunCheckCutShort, errStunUnconfirmed} {
+		if errors.Is(err, known) {
+			return known.Error()
+		}
+	}
+	return dialFailureClass(err)
+}
+
 // logProxyUDPResult says so once per change of answer for an identity, so a
 // fleet of proxies produces one line each, not one per attempt. The slot is
 // named in the same `slot=proxy:<addr>` form every other provider line uses,
@@ -767,6 +845,11 @@ func logProxyUDPResult(settings *connect.ProxySettings, previous *proxyUDPResult
 	case proxyUDPNoRelay:
 		tlog("[proxy][udp] slot=%s udp relay unavailable (%s); h3 and client udp disabled for this slot, tcp only; action: check proxy credentials\n", slot, dialFailureClass(result.Err))
 	default:
+		if result.UDPExit == "" {
+			// no UDP exit was learned, so say nothing about the relay
+			tlog("[proxy][udp] slot=%s udp check not finished (%s); h3 allowed, checking again soon\n", slot, proxyUDPUnfinishedReason(result.Err))
+			return
+		}
 		tlog("[proxy][udp] slot=%s udp relay works (exit %s) but the tcp exit could not be learned (%s); h3 allowed, checking again soon\n", slot, result.UDPExit, dialFailureClass(result.Err))
 	}
 }

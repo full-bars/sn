@@ -6,6 +6,8 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Added
 
+- **Fewer DNS lookups from the proxy UDP check.** The IPv4 address of the STUN server is kept for 60 seconds. An unanswered check looks it up again early.
+- **An unfinished STUN check gives no verdict.** When the check runs out of time, or DNS gives no current STUN address, the proxy is not marked as having no relay.
 - **Backup DoH servers.** When none of the default DoH servers sends a response, the provider asks AliDNS, DNSPod, Yandex, DNS4EU and AdGuard, also over IPv6 where they offer it. This helps on networks that block the default servers. A backup is not asked while a default server works, even one that answers with an error. Each server asked learns the name. AliDNS, DNSPod and Yandex are asked only for names the provider itself needs. An answer from a backup is kept for one minute at most, because a network can forge it.
 - **`/metrics` counts provider sign-in attempts by outcome.** `urnet_auth_outcomes_total` reports successes, rejections, rate limits and other errors since process start.
 - **The OpenBSD installer links `provider` into `/usr/local/bin` alongside `urnet-tools`.** `link_tool` creates `/usr/local/bin/provider -> /usr/local/libexec/urnetwork-provider/bin/urnetwork` when the binary exists, leaving any real `provider` file untouched.
