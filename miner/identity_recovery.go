@@ -315,12 +315,34 @@ func (self *identityRecovery) sendTurn(ctx context.Context, networkJwtPath, clie
 			return nil, err
 		}
 	}
+	// The switch can be turned off while this turn waited for its reservation,
+	// the dispatch lock or the spacing delay. No request may start once it is
+	// off, and the unused turn goes back so the slot is not parked for a day.
+	if !identityRecoveryEnabled() {
+		self.refundTurn(networkJwtPath, clientJwtPath)
+		self.dispatch.Unlock()
+		return nil, errProviderSlotRestart
+	}
 	if self.held(networkJwtPath, clientJwtPath) {
 		self.dispatch.Unlock()
 		return nil, errProviderSlotRestart
 	}
 	self.lastSent = self.now()
 	return self.dispatch.Unlock, nil
+}
+
+// refundTurn gives back the slot's cooldown for a turn whose request never
+// left.
+func (self *identityRecovery) refundTurn(networkJwtPath, clientJwtPath string) {
+	sum := sha256.Sum256([]byte(clientJwtPath))
+	name := hex.EncodeToString(sum[:])
+	self.updateBudget(networkJwtPath, func(budget *identityRecoveryBudget, now time.Time) bool {
+		if _, ok := budget.Slots[name]; !ok {
+			return false
+		}
+		delete(budget.Slots, name)
+		return true
+	})
 }
 
 // noteResult records what a replacement request taught about the account.

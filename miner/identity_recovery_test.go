@@ -129,6 +129,45 @@ func TestIdentityRecoverySignInRejectionClearsOnNewSignIn(t *testing.T) {
 	}
 }
 
+// A turn reserved while self-heal was on must not send after the operator turns
+// the switch off, and the unused turn returns to the budget.
+func TestQueuedTurnStopsWhenSelfHealIsTurnedOff(t *testing.T) {
+	networkJwtPath, clientJwtPath := testRecoveryDir(t)
+	previous, had := globalControlState.get(identityRecoveryControlKey)
+	if err := globalControlState.set(identityRecoveryControlKey, "on"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if had {
+			_ = globalControlState.set(identityRecoveryControlKey, previous)
+		} else {
+			_ = globalControlState.clear(identityRecoveryControlKey)
+		}
+	})
+	now := time.Unix(1_900_000_000, 0)
+	recovery := newIdentityRecovery()
+	recovery.now = func() time.Time { return now }
+	recovery.spacingJitter = 0
+	slot := recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: clientJwtPath, key: "slot"}
+	if granted, wait := recovery.reserve(slot); !granted {
+		t.Fatal("the first turn was refused", wait)
+	}
+	if err := globalControlState.set(identityRecoveryControlKey, "off"); err != nil {
+		t.Fatal(err)
+	}
+	release, err := recovery.sendTurn(t.Context(), networkJwtPath, clientJwtPath)
+	if !errors.Is(err, errProviderSlotRestart) || release != nil {
+		t.Fatalf("a suppressed turn still reached the request: release=%v err=%v", release != nil, err)
+	}
+	if err := globalControlState.set(identityRecoveryControlKey, "on"); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(recovery.spacing)
+	if granted, wait := recovery.reserve(slot); !granted {
+		t.Fatal("the suppressed turn was not given back to the slot", wait)
+	}
+}
+
 // The off switch parks a rejected slot without spending a turn.
 func TestIdentityRecoveryOffSwitchSpendsNothing(t *testing.T) {
 	networkJwtPath, clientJwtPath := testRecoveryDir(t)
