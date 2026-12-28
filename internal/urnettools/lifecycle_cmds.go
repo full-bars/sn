@@ -136,6 +136,15 @@ func cmdUninstall(args []string, force, dryRun bool) error {
 	if err := guardSystemdProvider(p); err != nil {
 		return err
 	}
+	removeBinary, removeState := os.Remove, os.RemoveAll
+	if !dryRun {
+		var closePlan func()
+		removeBinary, removeState, closePlan, err = prepareUninstall(p)
+		if err != nil {
+			return fmt.Errorf("uninstall preflight: %w (nothing was removed)", err)
+		}
+		defer closePlan()
+	}
 	ok, err := confirmGate("uninstall (remove binary, state, and unit) for "+providerLabel(p), p, force, dryRun)
 	if err != nil {
 		return err
@@ -144,7 +153,7 @@ func cmdUninstall(args []string, force, dryRun bool) error {
 		return nil
 	}
 
-	return uninstallProvider(p)
+	return uninstallProviderPrepared(p, removeBinary, removeState)
 }
 
 // stopProviderServiceFn is the seam for the platform service stop, so the
@@ -175,8 +184,20 @@ var (
 var runningProviderProcessesFn = runningProviderProcesses
 
 // uninstallProvider does the work after target selection and confirmation:
-// stop whatever supervises the provider, disable the unit, then remove files.
+// pass the path preflight, stop whatever supervises the provider, disable
+// the unit, then remove files.
 func uninstallProvider(p Provider) error {
+	removeBinary, removeState, closePlan, err := prepareUninstall(p)
+	if err != nil {
+		return fmt.Errorf("uninstall preflight: %w (nothing was removed)", err)
+	}
+	defer closePlan()
+	return uninstallProviderPrepared(p, removeBinary, removeState)
+}
+
+// uninstallProviderPrepared carries out the uninstall with the removal
+// functions pinned by prepareUninstall.
+func uninstallProviderPrepared(p Provider, removeBinary, removeState func(string) error) error {
 	// Stop the supervisor first. On Windows the provider is a per-user
 	// supervisor that restarts its miner, so killing only the miner (or just
 	// deleting files) fails with "Access is denied". If it will not stop it is
@@ -242,7 +263,7 @@ func uninstallProvider(p Provider) error {
 	removedAny := false
 	hadErrors := false
 	if safeRemoveTarget(p.Binary) {
-		if err := os.Remove(p.Binary); err != nil {
+		if err := removeBinary(p.Binary); err != nil {
 			fmt.Fprintf(os.Stderr, "uninstall: warning: could not remove binary %s: %v\n", p.Binary, err)
 			hadErrors = true
 		} else {
@@ -250,7 +271,7 @@ func uninstallProvider(p Provider) error {
 		}
 	}
 	if safeRemoveTarget(p.StateDir) {
-		if err := os.RemoveAll(p.StateDir); err != nil {
+		if err := removeState(p.StateDir); err != nil {
 			fmt.Fprintf(os.Stderr, "uninstall: warning: could not remove state dir %s: %v\n", p.StateDir, err)
 			hadErrors = true
 		} else {

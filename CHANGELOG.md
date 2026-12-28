@@ -4,6 +4,10 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ## [Unreleased]
 
+### Security
+
+- Root uninstall on Unix checks both removal paths before stopping the provider and keeps directory handles open so a changed link cannot redirect cleanup.
+
 ### Added
 
 - **Fewer DNS lookups from the proxy UDP check.** The IPv4 address of the STUN server is kept for 60 seconds. An unanswered check looks it up again early.
