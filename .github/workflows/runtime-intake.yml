@@ -164,8 +164,9 @@ jobs:
           fi
           runtimes="$(printf '%s\n' "$errors" | grep -oE 'runtime [0-9]+' | grep -oE '[0-9]+' | sort -un | paste -sd, - || true)"
           title="Runtime intake failed: manual port needed${runtimes:+ for runtime $runtimes}"
-          open="$(gh issue list --state open --limit 100 --json title -q '.[].title')"
-          if printf '%s\n' "$open" | grep -Fxq -- "$title"; then
+          # every open issue: a list capped at one page misses an older one
+          open="$(gh api --paginate "repos/${GH_REPO}/issues?state=open&per_page=100" -q '.[] | select(.pull_request | not) | .title')"
+          if grep -Fxq -- "$title" <<< "$open"; then
             echo "an open issue already exists"
             exit 0
           fi
