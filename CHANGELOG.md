@@ -18,6 +18,8 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Fixed
 
+- **Retention telemetry has its own log.** The retention writer appends to `proxy_retention.log` (rotated at 20 MB, one generation kept), so `proxy_health.log` keeps the dead, recovered and never-up history. The miner does not emit retention events yet.
+
 - **Secure DNS (DoH) works on a host with no certificate store.** Some routers and minimal containers have none, so every secure lookup failed there. DoH now uses a built-in copy of Mozilla's public roots on such a host. Other hosts keep using the system roots.
 - **DoH redirects stay on the same server.** Redirects to another host or port, or to plain HTTP, fail that server.
 - **A warning when names fall back to plain DNS.** After 5 names in a row are resolved by plain DNS with no DoH response, the provider logs `[doh]secure DNS keeps failing`, at most once in 10 minutes.

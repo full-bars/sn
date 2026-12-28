@@ -14,6 +14,20 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 
 ---
 
+## Retention telemetry log split (2026-12-28)
+
+**Purpose**: Keep retention telemetry from filling `proxy_health.log` once the miner emits it.
+
+**Files changed**: `miner/proxy_manager_health_log.go`, `CHANGELOG.md`. **Files added**: `miner/retention_log_split_test.go`.
+
+**Behavior**:
+- The retention writer appends `RETAIN` rows to `proxy_retention.log`, rotated at 20 MB to `.1`. `proxy_health.log` keeps only proxy health transitions.
+- The pinned connect has no `SendBufferSettings.RetentionEventCallback`, so the miner emits no retention rows yet. `proxy_retention.log` is ready for that wiring.
+
+**How to Identify in New Upstream**: search for `proxyRetentionLogPath` and `proxy_retention.log`.
+
+---
+
 ## Records of removed proxies are released (2026-12-23)
 
 **Purpose**: Stop the growth of per-proxy records in pools that are fed from URL lists.
