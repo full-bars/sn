@@ -251,6 +251,8 @@ type recoverySlot struct {
 	networkJwtPath, clientJwtPath, key string
 	// waiting runs each time the slot parks
 	waiting func()
+	// starting runs before every launch, including the first one after a park
+	starting func()
 }
 
 // identityRecoveryExempt holds, per slot key, until when the quality pass must
@@ -334,6 +336,9 @@ func (self *identityRecovery) supervise(ctx context.Context, slot recoverySlot, 
 		}
 		if slot.turn != nil || restarts > 0 {
 			identitySettling(slot.key, self.now())
+		}
+		if slot.starting != nil {
+			slot.starting()
 		}
 		err := launch(ctx, slot.turn)
 		if slot.turn != nil && !slot.turn.sent {

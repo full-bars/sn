@@ -2561,6 +2561,11 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 					publishExtenderHeadStartRole(false)
 				}
 			},
+			starting: func() {
+				// A parked slot left the backend slot table with its tally
+				// entry; a resumed launch belongs there again.
+				registerBackendSlot(int(index), proxySettings)
+			},
 		}, launch)
 	}
 
@@ -2642,6 +2647,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 				// progress just is not part of that census.
 				progress.admitLateSlot(providerRegistrationSlot(slotIdentities, settings))
 				if !join.add() {
+					unregisterBackendSlot(int(index))
 					return nil, errors.New("the run is ending")
 				}
 				slotCtx, slotCancel := context.WithCancel(ctx)
@@ -2669,6 +2675,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			registerBackendSlot(int(index), settings)
 			progress.admitLateSlot(providerRegistrationSlot(slotIdentities, settings))
 			if !join.add() {
+				unregisterBackendSlot(int(index))
 				return nil, nil, errors.New("the run is ending")
 			}
 			slotCtx, slotCancel := context.WithCancel(ctx)

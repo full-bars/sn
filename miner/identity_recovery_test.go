@@ -91,6 +91,42 @@ func TestIdentityRecoverySuperviseRestartsOnlyARejectedSlot(t *testing.T) {
 	}
 }
 
+// A slot that parks for identity recovery and launches again must run the
+// starting hook on every launch, so its backend health record comes back too.
+func TestIdentityRecoverySuperviseRunsStartingOnEveryLaunch(t *testing.T) {
+	networkJwtPath, clientJwtPath := testRecoveryDir(t)
+	recovery := newIdentityRecovery()
+	recovery.sleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+	stop := errors.New("slot done")
+	launches, starting := 0, 0
+	slot := recoverySlot{
+		networkJwtPath: networkJwtPath,
+		clientJwtPath:  clientJwtPath,
+		key:            "slot",
+		waiting:        func() {},
+		starting:       func() { starting++ },
+	}
+	err := recovery.supervise(t.Context(), slot, func(_ context.Context, _ *recoveryTurn) error {
+		launches++
+		if launches == 1 {
+			if err := clientauth.MarkRejected(clientJwtPath, networkJwtPath); err != nil {
+				t.Fatal(err)
+			}
+			return errProviderSlotRestart
+		}
+		if err := os.Remove(clientJwtPath + ".rejected"); err != nil {
+			t.Fatal(err)
+		}
+		return stop
+	})
+	if !errors.Is(err, stop) {
+		t.Fatalf("unexpected end: %v", err)
+	}
+	if launches != 2 || starting != launches {
+		t.Fatalf("starting ran %d times for %d launches, want one hook per launch", starting, launches)
+	}
+}
+
 // The off switch parks a rejected slot without spending a turn.
 func TestIdentityRecoveryOffSwitchSpendsNothing(t *testing.T) {
 	networkJwtPath, clientJwtPath := testRecoveryDir(t)

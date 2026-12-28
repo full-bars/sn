@@ -104,6 +104,33 @@ func TestProviderBringUpHeartbeatCadenceAndFinalTally(t *testing.T) {
 	}
 }
 
+// A slot whose worker failed still leaves the backend health table on exit.
+func TestProviderBringUpFailedSlotLeavesBackendTable(t *testing.T) {
+	t.Setenv("URNETWORK_STATE_DIR", shortStateDir(t))
+	resetControlRuntimeForTest()
+	t.Cleanup(resetControlRuntimeForTest)
+	captureProviderBringUpLog(t)
+
+	const index = 424203
+	registerBackendSlot(index, &connect.ProxySettings{Address: "192.0.2.13:1080"})
+	t.Cleanup(func() { unregisterBackendSlot(index) })
+	tracker := newProviderBringUpTracker(1)
+	tracker.workerFailed(index)
+	tracker.slotStopped(index)
+
+	for _, state := range proxyBackendStates() {
+		if state.Index == index {
+			t.Fatalf("a failed slot stayed in the backend health table: %+v", state)
+		}
+	}
+	tracker.mu.Lock()
+	failed, stopped := tracker.failed, tracker.stopped
+	tracker.mu.Unlock()
+	if failed != 1 || stopped != 0 {
+		t.Fatalf("failed=%d stopped=%d, want 1/0", failed, stopped)
+	}
+}
+
 func TestProviderBringUpStartStopIdempotent(t *testing.T) {
 	captureProviderBringUpLog(t)
 	tracker := newProviderBringUpTracker(0)
