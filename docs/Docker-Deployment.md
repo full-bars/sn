@@ -86,6 +86,8 @@ The JWT is stored inside the container at `/root/.urnetwork/jwt`. Mount a named 
 
 All examples below mount a config volume at `/root/.urnetwork`. With this volume in place, the startup script detects the existing JWT and skips authentication on later starts. Auth codes are only consumed once: on first run or after manually removing the config volume.
 
+On start the container checks the stored JWT. A stored token that fails the local check is removed. The container then needs a new sign-in.
+
 > If you already run a provider, keep using its existing volume name instead of `urnetwork_data`. A different name creates a new empty volume and a new provider identity.
 
 > [!WARNING]
@@ -436,6 +438,29 @@ docker run -d \
 
 > [!NOTE]
 > Because Auto-Tune may enable RAM logging if it detects a slow disk, omit `--log-driver` and `--log-opt` from this command to avoid conflicts.
+
+## ⚙️ Settings in a container
+
+Set an environment variable with `-e` on `docker run`, or under `environment:` in Compose. The provider reads it when it starts. To change it, create the container again.
+
+| Setting | Container value | Default |
+| :--- | :--- | :--- |
+| `URNETWORK_LOG_LEVEL` | `-e URNETWORK_LOG_LEVEL=quiet` or `normal` | `normal` |
+| `URNETWORK_FLEET_AUTO_SIGN` | `-e URNETWORK_FLEET_AUTO_SIGN=0` stops Top 200 auto-signing | on |
+| `URNETWORK_IDENTITY_SELF_HEAL` | `-e URNETWORK_IDENTITY_SELF_HEAL=0` keeps a removed client from being replaced | on |
+| `URNETWORK_PORT_MAPPING` | `-e URNETWORK_PORT_MAPPING=0` stops the router port mapping | on |
+
+Some settings have no environment variable. Change them with `urnet-tools` inside the running container. The change applies live and is saved in the state volume:
+
+```sh
+docker exec <container> urnet-tools set dns-backup off
+docker exec <container> urnet-tools set log-level normal
+docker exec -it <container> urnet-tools fleet wallet set
+```
+
+- **Backup DoH servers.** `dns-backup` has no environment variable. Use `docker exec <container> urnet-tools set dns-backup off` to turn them off.
+- **Payout wallet check.** `fleet wallet set` asks for the wallet address, so use `docker exec -it`.
+- **Quiet level.** We do not recommend `quiet` while you are troubleshooting. It hides lines that can help find the problem. Run `urnet-tools set log-level normal` first. It applies without a restart.
 
 ## 🔄 Automatic Updates
 

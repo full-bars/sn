@@ -172,6 +172,7 @@ The record covers releases of silent clients, connect budget cuts, attempt caps,
 | `urnet_client_ipv6_would_refuse_total` | counter | `proxy` | IPv6 connections that the former per-proxy rule would have refused |
 | `urnet_client_ipv6_rescued_total` | counter | `proxy` | Connections the former rule would have refused that connected |
 | `urnet_auth_outcomes_total` | counter | `result` | Provider sign-in attempts by `ok`, `rejected`, `rate_limited` or `error`. `rejected` is a refused credential, a client limit or a revoked client. `rate_limited` is a 429. Every other failure counts as `error`. Counts from process start |
+| `urnet_identity_recovery_total` | counter | `event` | Automatic client identity recovery, by `event`: `confirmed`, `deferred`, `attempted`, `replaced` and `rejected`. Counts from process start |
 | `urnet_extender_carrier_requests_total` | counter | `carrier`, `outcome` | Cumulative extender requests by carrier (`tcp-443`, `udp-443`, `udp-4053`, `udp-53`) and outcome (`served`, `refused`) |
 | `urnet_extender_carrier_refused_total` | counter | `carrier`, `stage` | Cumulative extender requests refused by carrier and refusal stage |
 | `urnet_extender_carrier_bytes_total` | counter | `carrier`, `direction`, `family` | Bytes this extender relayed by carrier and address family (`v4`, `v6`) (`tcp-443`, `udp-443`, `udp-4053`, `udp-53`), cumulative since the provider started. `direction="in"` is from clients, `out` is to clients. These are relayed bytes, not earnings: the network credits contracts. |

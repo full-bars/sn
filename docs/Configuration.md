@@ -41,6 +41,8 @@ Quick jump:
 | `URNETWORK_TLS_HELLO` | `chrome` | Default TLS ClientHello for new connect TCP dials. Set to `go` when a network device mishandles the Chrome hello. A stored or queued `tls_hello` control value takes precedence. |
 | `URNETWORK_NODE_NAME` | - | **Not implemented in this line.** Nothing in the tree reads this variable, and the miner publishes no node name, so setting it changes nothing. See [Node-Identity.md](https://github.com/full-bars/sn/wiki/Node-Identity). |
 | `HOST_HOSTNAME` | - | **Not read by this image.** Only the removed vnStat-era scripts used it. |
+| `URNETWORK_FLEET_AUTO_SIGN` | `1` (on) | Set to `0` to stop the provider from asking for and signing a Top 200 fleet binding. The same as `provide --no-fleet-auto-sign`. `provider fleet leave` returns the device to the pool. See [TOP200-ONE-TAP.md](https://github.com/full-bars/sn/blob/main/docs/TOP200-ONE-TAP.md). |
+| `URNETWORK_PORT_MAPPING` | `1` (on) | Set to `0`, `false`, `off` or `no` to stop the router port mapping of the extender for a run and for the service it installs. Same as `provide --no-port-mapping`. See [Extender.md](https://github.com/full-bars/sn/blob/main/docs/Extender.md#router-port-mapping). |
 
 ### ⚡ Performance & Hardware Profiles
 
@@ -83,6 +85,7 @@ The startup runtime-tuning line reports the live GOGC value. If it differs from 
 | `/metrics` endpoint | auto (`9100`-`9103`) | The Prometheus metrics endpoint is enabled by default. In auto mode the listener binds loopback plus every Tailscale IPv4 address on bare metal, and every interface inside a container only when every address it holds is private or unique-local (a container that shares a publicly addressed network stays on loopback plus Tailscale), trying the first free port in `9100`-`9103`. Scrape `http://<host>:<port>/metrics` from Prometheus or any compatible collector. Override the bind address with `URNETWORK_METRICS=ip:port`; disable with `urnet-tools metrics off`. |
 | `URNETWORK_PUBLIC_IP` | `<auto-detected>` in Docker, otherwise unset | A public address this host is reachable from, for example the NAT gateway in front of a home link. The Docker startup scripts set it from `ip.me`. The provider adds it to the [provider-local guard](#-provider-local-destinations), so a remote client cannot reach the router or the host through that address. Accepts one address or a comma-separated list of IPv4 and IPv6 addresses; an entry that does not parse is ignored. It does not change the actual egress IP. Node labels are not implemented in this line; see [Node-Identity.md](https://github.com/full-bars/sn/wiki/Node-Identity). |
 | `URNETWORK_HEALTH_INTERVAL` | `5m` | How often the health heartbeat pulses: one `[health]` log line per pulse, plus the `heartbeat:` line it publishes into `proxy_health.state` (the stamp an external monitor checks to tell a wedged process from a quiet one — a heartbeat older than its own `stale_after` means the pulse loop stopped). Carries uptime, heap/sys MiB, goroutine, proxy and client counts. Accepts Go duration strings such as `10m` or `1h`. Minimum `1m`: a smaller duration is raised to `1m`, and only an unparseable value falls back to `5m`. |
+| `URNETWORK_LOG_LEVEL` | `normal` | Startup log level: `quiet` or `normal`. A saved `urnet-tools set log-level` value wins over it. `quiet` hides the high volume per-request and per-contract lines. See [Log level](#log-level). |
 | `URNETWORK_PPROF` | - | An explicit override of the diagnostics address, for example `127.0.0.1:6060`. Loopback diagnostics are on by default at `127.0.0.1:6060` through the `pprof` setting (`urnet-tools set pprof off` turns them off, `urnet-tools set pprof 127.0.0.1:7000` moves them). When this variable is set it decides the address and the `pprof` setting waits. Only literal loopback IPs are accepted. |
 | `URNETWORK_PROXY_BENCHMARK` | - | **Not implemented in this line.** Nothing in the tree reads this variable, so setting it enables no per-proxy latency probes. |
 | `URNETWORK_PROXY_BENCHMARK_ENDPOINT` | - | **Not implemented in this line.** Nothing in the tree reads this variable. |
@@ -182,6 +185,10 @@ single source of truth.
 ### Log level
 
 `urnet-tools set log-level quiet` hides the high volume lines the connect client writes, live and persisted: the successful `[net][s]select` line, the `[contract] acquired` and `contract set` lines and the pool tag lines. A `[health][backend]` summary comes every 5 minutes instead. `urnet-tools set log-level normal` brings the lines back. `off` clears the key back to `URNETWORK_LOG_LEVEL`, which is `normal` when unset. A `[health][backend]` warning when a proxy stops reaching the backend shows at both levels, and at `normal` it is coalesced to at most one warning and one recovery line every 5 minutes. Errors, warnings and state changes stay. See the [log message reference](https://github.com/full-bars/sn/blob/main/docs/Log-Message-Reference.md).
+
+To start quiet, set `URNETWORK_LOG_LEVEL=quiet` in the service environment.
+
+We do not recommend `quiet` while you are troubleshooting. It hides lines that can help find the problem. Run `urnet-tools set log-level normal` first. It applies without a restart.
 
 ### Memory and listen address keys
 

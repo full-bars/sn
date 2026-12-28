@@ -132,10 +132,21 @@ This page lists the log line prefixes the provider emits. Prefixes mirror the su
 - **Client allocation unresolved.** `"event":"client_allocation_unresolved"` means an earlier request for a client never got an answer, so the provider will not create a second one. Check the network's client list. Delete the `.registration.allocation` file beside the credential only when no client exists.
 - **Registration backoff.** `"event":"retry_wait"` carries the wait before the next try in `retry_ms`. The wait starts between half a second and one second and doubles up to five minutes. A longer `Retry-After` from the server raises it, up to one hour.
 - **UDP state records.** `"domain":"proxy","event":"proxy_udp_enabled"` and `"event":"proxy_udp_tcp_only"` follow the two `[proxy][udp]` slot lines above.
+- **Replacement progress.** `[identity] replacing rejected identities: <n> rejected, <n> replaced, <n> remaining` prints once a minute while a client identity is being replaced, and when the count changes. It adds `, about <time> left` when a replacement can run. It says `paused because identity-self-heal is off` or `paused until a new sign-in (run the auth command)` when one cannot.
+- **Plain notes on known errors.** The first time a known error shows, a note in parentheses is added after its line. No line is removed or reworded. The notes cover a peer that hung up during setup, a dial paused after repeated failures, a peer blocked by the node filter, a certificate that did not match its listing, and a slot that already has its own identity.
+- **Notes summary.** `[notes] known errors since the last total: 3x hung up during setup, 2x blocked by our filter` prints every 10 minutes. It counts each known error since the last summary. It prints nothing when no known error appeared.
+- **Quiet level on.** `⚙️ [control] log level quiet: per-request and per-contract lines are hidden. Errors and state changes stay. [health][backend] sums up every <interval>.` prints when `quiet` is set live or at start.
+- **DNS backup setting unreadable.** `⚠️ [control] dns_backup setting could not be read: <error>; in force: <on|off>` means the stored value could not be read. The provider uses the value shown.
+- **Top 200 fleet binding.** Each line starts with `provider <n>`, the provider number. Examples: `signed its Top 200 fleet binding, generation <n>`, `sent its saved Top 200 fleet binding again, generation <n>`, and `signs no Top 200 fleet binding (<code>): <message>`. A refusal adds `The reset is: provider fleet reset` when that reset applies. The line prints once per change, not on every check.
+- **Run ended without a stop request.** `provider stopped without a stop request; exiting 1 so the service restarts it` goes to stderr. The log also gets `SHUTDOWN: the run ended without a stop request; exiting 1`. A requested stop still exits 0.
+- **Release signature.** `release signature verified` prints from `urnet-tools update` when the signature of the release was checked. See [RELEASE_SIGNATURES.md](https://github.com/full-bars/sn/blob/main/docs/RELEASE_SIGNATURES.md).
+- **Retention log.** The provider has a `proxy_retention.log` writer, but this release writes no rows to it. The pinned connect does not yet send the retention events. `proxy_health.log` keeps only health transitions.
 
 ## Quiet log level and `[health][backend]`
 
 The default log level is `normal`. `urnet-tools set log-level quiet` hides the lines that fill most of a large log, and the change is live. `urnet-tools set log-level normal` brings them back. `URNETWORK_LOG_LEVEL` sets the startup default, and a saved setting wins over the variable.
+
+We do not recommend `quiet` while you are troubleshooting. It hides lines that can help find the problem. Run `urnet-tools set log-level normal` first.
 
 | Hidden line | Where you find the same facts in quiet mode |
 | :--- | :--- |

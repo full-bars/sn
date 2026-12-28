@@ -93,6 +93,15 @@ A failed or stuck final flush is waited for. While the new process is running, t
 
 HotSwap is declined on Windows in this release, before any candidate is started. The bundled Windows supervisor waits on the original miner command and returns when it exits cleanly, so after a takeover the new provider would not be supervised: the service could stop while a provider is still running, or leave no provider at all. The CLI preflight reports the decline before it contacts the provider, and the provider refuses the handoff itself with `hot-swap not supported: supervisor adoption is not implemented on Windows in this release, so the running provider stays as it is`. Unix behaviour is unchanged.
 
+## macOS and FreeBSD
+
+HotSwap is declined on macOS and FreeBSD. The update does not start a candidate, so it does not hot swap. It uses a service restart instead.
+
+- **macOS.** The launchd plist keeps the service alive without an abandon-process-group setting. When the old process exits, launchd would kill the successor too, so the update declines the hot swap.
+- **FreeBSD.** The rc script runs the provider under `daemon(8)`, which does not track the successor. The update declines the hot swap.
+
+Run `urnet-tools update` as usual. On macOS, the decline message says to restart the provider manually after the update. Check that the provider runs after the update.
+
 ## What it costs
 
 Measured on a node with about 1,300 established proxy connections, hotswapping in both directions between two releases:

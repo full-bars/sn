@@ -243,6 +243,8 @@ irm https://raw.githubusercontent.com/full-bars/sn/refs/heads/main/scripts/Provi
 | Startup (optional) | Task Scheduler logon task `urnetwork-autostart` |
 | PATH | User PATH updated to include `%LOCALAPPDATA%\urnetwork\provider\` |
 
+The autostart task has no time limit. It starts and keeps running on battery power. After a crash it restarts the provider one minute later, up to 999 times.
+
 ### Windows post-install commands
 
 ```powershell
