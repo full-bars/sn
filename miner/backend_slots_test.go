@@ -82,3 +82,59 @@ func TestRegisterBackendSlotForgetsOnKeyChange(t *testing.T) {
 		t.Fatalf("same identity lost its health record: %v", failing)
 	}
 }
+
+// proxyBackendStates feeds the quiet summary and the normal level warnings.
+// An identity that is still connecting, or was never observed, is starting,
+// not down. A held identity is held. Only "up" is up.
+func TestProxyBackendStatesMarksStartingSlots(t *testing.T) {
+	const base = 424210
+	addresses := []string{
+		"192.0.2.21:1080",
+		"192.0.2.22:1080",
+		"192.0.2.23:1080",
+		"192.0.2.24:1080",
+		"192.0.2.25:1080",
+	}
+	t.Cleanup(func() {
+		for i := range addresses {
+			unregisterBackendSlot(base + i)
+		}
+		proxyLiveHealthRegistry.Lock()
+		for _, address := range addresses {
+			delete(proxyLiveHealthRegistry.byKey, address)
+		}
+		proxyLiveHealthRegistry.Unlock()
+	})
+
+	proxyLiveHealthRegistry.Lock()
+	proxyLiveHealthRegistry.byKey[addresses[0]] = proxyLiveHealthEntry{Health: "connecting"}
+	proxyLiveHealthRegistry.byKey[addresses[1]] = proxyLiveHealthEntry{}
+	proxyLiveHealthRegistry.byKey[addresses[2]] = proxyLiveHealthEntry{PlatformHoldUntil: time.Now().Add(time.Hour)}
+	proxyLiveHealthRegistry.byKey[addresses[3]] = proxyLiveHealthEntry{Health: "up"}
+	proxyLiveHealthRegistry.byKey[addresses[4]] = proxyLiveHealthEntry{Health: "recently_offline"}
+	proxyLiveHealthRegistry.Unlock()
+	for i, address := range addresses {
+		registerBackendSlot(base+i, &connect.ProxySettings{Address: address})
+	}
+
+	byIndex := map[int]connect.BackendProxyState{}
+	for _, state := range proxyBackendStates() {
+		byIndex[state.Index] = state
+	}
+	check := func(index int, want connect.BackendProxyState) {
+		t.Helper()
+		got, ok := byIndex[index]
+		if !ok {
+			t.Fatalf("proxyBackendStates omitted slot %d", index)
+		}
+		if got.Starting != want.Starting || got.Up != want.Up || got.Held != want.Held {
+			t.Fatalf("slot %d state = %+v, want starting=%v up=%v held=%v",
+				index, got, want.Starting, want.Up, want.Held)
+		}
+	}
+	check(base, connect.BackendProxyState{Starting: true})
+	check(base+1, connect.BackendProxyState{Starting: true})
+	check(base+2, connect.BackendProxyState{Held: true})
+	check(base+3, connect.BackendProxyState{Up: true})
+	check(base+4, connect.BackendProxyState{})
+}

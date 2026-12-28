@@ -88,7 +88,11 @@ func proxyBackendStates() []connect.BackendProxyState {
 			Index:   index,
 			Address: slot.address,
 			Up:      entry.Health == "up",
-			Held:    held,
+			// An identity in its first connect, or one nothing has observed
+			// yet, is starting, not down. A held identity is counted as held
+			// instead.
+			Starting: entry.Health == "connecting" || (entry.Health == "" && !held),
+			Held:     held,
 		})
 	}
 	return states
