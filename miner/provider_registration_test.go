@@ -267,6 +267,11 @@ func (self *providerRegistrationFixture) serveHttp(w http.ResponseWriter, r *htt
 		_ = json.NewEncoder(w).Encode(map[string]string{"by_jwt": providerRegistrationTestToken(self.test, client, "refreshed")})
 		return
 	}
+	// the removal check asks to reissue one client: this platform removed it
+	if r.URL.Path == "/network/auth-client" && bytes.Contains(body, []byte(`"client_id"`)) {
+		_, _ = io.WriteString(w, `{"error":{"message":"Client does not exist."}}`)
+		return
+	}
 	versioned := r.URL.Path == "/network/register-client-v1"
 	if (!versioned && r.URL.Path != "/network/auth-client") || r.Method != http.MethodPost {
 		self.stateLock.Lock()

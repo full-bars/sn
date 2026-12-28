@@ -47,6 +47,9 @@ type identityRecovery struct {
 	now                           func() time.Time
 	sleep                         func(context.Context, time.Duration) error
 
+	// one replacement request at a time, so a refusal is seen by the next one
+	dispatch sync.Mutex
+
 	stateLock sync.Mutex
 	// the network sign-in the platform rejected, as a digest
 	rejectedSignIn string
@@ -117,7 +120,7 @@ func (self *identityRecovery) supervise(ctx context.Context, slot recoverySlot, 
 		if ctx.Err() != nil {
 			return err
 		}
-		if !clientIdentityRejected(slot.clientJwtPath) && !errors.Is(err, errProviderSlotRestart) {
+		if !clientIdentityRejected(slot.clientJwtPath) && !errors.Is(err, errProviderSlotRestart) && !errors.Is(err, clientauth.ErrRemovalNotConfirmed) {
 			return err
 		}
 		slot.waiting()
@@ -224,6 +227,23 @@ func (self *identityRecovery) reserve(slot recoverySlot) (bool, time.Duration) {
 		return true
 	})
 	return granted, wait
+}
+
+// held reports a hold set after this slot took its turn. The turn is given
+// back, so the slot does not wait a day for a request it never sent.
+func (self *identityRecovery) held(networkJwtPath, clientJwtPath string) bool {
+	sum := sha256.Sum256([]byte(clientJwtPath))
+	name := hex.EncodeToString(sum[:])
+	held := false
+	self.updateBudget(networkJwtPath, func(budget *identityRecoveryBudget, now time.Time) bool {
+		if budget.Next.Sub(now) <= self.spacing+self.spacingJitter {
+			return false
+		}
+		held = true
+		delete(budget.Slots, name)
+		return true
+	})
+	return held
 }
 
 // noteResult records what a replacement request taught about the account.

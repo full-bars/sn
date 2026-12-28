@@ -1597,6 +1597,9 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		return startupRefusal(ctx, err)
 	}
 	var quarantined atomic.Bool
+	// A saved client login is removed only when the platform confirms that the
+	// client does not exist.
+	defer clientauth.SetRemovalCheck(newRemovalCheck(ctx, self.apiUrl, networkJwtPath))()
 	stopRenewal := startNetworkTokenRenewal(ctx, self.apiUrl, networkTokenRenewalProxy(providers), self.testEgressDialer, networkJwtPath, output, self.quarantineRejectedSignIn, func(clientauth.NetworkTokenQuarantine) {
 		// the supervisor signs in again once this child has exited
 		quarantined.Store(true)
@@ -1897,6 +1900,11 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		replaceRejected := func(mintCtx context.Context) (string, connect.Id, error) {
 			if !replaceIdentity {
 				return "", connect.Id{}, &clientauth.RegistrationRefusedError{Code: "client_revoked"}
+			}
+			self.identityRecovery.dispatch.Lock()
+			defer self.identityRecovery.dispatch.Unlock()
+			if self.identityRecovery.held(networkJwtPath, clientJwtPath) {
+				return "", connect.Id{}, errProviderSlotRestart
 			}
 			token, id, err := authenticateProviderReplacement(mintCtx, api, networkJwtPath, clientJwtPath, keyOwner, slot, self.registrationRetry, output, index)
 			self.identityRecovery.noteResult(networkJwtPath, proxySettings, err)

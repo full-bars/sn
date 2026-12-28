@@ -396,6 +396,9 @@ func (self *ProviderClientKeyOwner) RejectClientJwt(clientPath string) (returnEr
 	if self == nil || self.store == nil || !providerClientCredentialName(filepath.Base(clientPath)) {
 		return errors.New("provider rejection lacks owned credential custody")
 	}
+	if err := confirmRemoval(clientPath); err != nil {
+		return err
+	}
 	store, err := openRegistrationStoreForOwner(clientPath, self.store)
 	if err != nil {
 		return err
