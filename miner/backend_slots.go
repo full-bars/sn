@@ -30,20 +30,33 @@ func registerBackendSlot(index int, settings *connect.ProxySettings) {
 		return
 	}
 	settings.Index = index
+	key := settings.Key()
 	backendSlotTable.Lock()
-	defer backendSlotTable.Unlock()
+	previous, existed := backendSlotTable.slots[index]
 	backendSlotTable.slots[index] = backendSlot{
 		address: settings.Address,
-		key:     settings.Key(),
+		key:     key,
+	}
+	backendSlotTable.Unlock()
+	// An index reused for a different identity must not inherit the health
+	// record of the identity it replaced.
+	if existed && previous.key != key {
+		connect.BackendHealth().Forget(index)
 	}
 }
 
 // unregisterBackendSlot drops a slot that stopped. The direct slot (index 0)
-// has no proxy settings and is never registered.
+// has no proxy settings and is never registered. Only a registered slot's
+// health record is forgotten: requests on the direct path are recorded under
+// index 0, and the direct slot stopping is not that path changing identity.
 func unregisterBackendSlot(index int) {
 	backendSlotTable.Lock()
-	defer backendSlotTable.Unlock()
+	_, existed := backendSlotTable.slots[index]
 	delete(backendSlotTable.slots, index)
+	backendSlotTable.Unlock()
+	if existed {
+		connect.BackendHealth().Forget(index)
+	}
 }
 
 // proxyBackendStates lists every launched proxy slot with what the live health
