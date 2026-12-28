@@ -112,6 +112,9 @@ func rejectionPath(clientJwtPath string) string {
 // network JWT, whose different fingerprint permits a deliberate bootstrap on
 // the next start.
 func MarkRejected(clientJwtPath string, networkJwtPath string) error {
+	if err := confirmRemoval(clientJwtPath); err != nil {
+		return err
+	}
 	if err := RemoveToken(clientJwtPath); err != nil {
 		return err
 	}

@@ -5,6 +5,7 @@ package miner
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"hash/fnv"
 	"path/filepath"
 	"strconv"
@@ -67,6 +68,13 @@ func (self *providerAuthenticationCallbacks) AuthLogout() {
 		err = self.custody.RejectClientJwt(self.clientJwtPath)
 	} else {
 		err = clientauth.MarkRejected(self.clientJwtPath, self.networkJwtPath)
+	}
+	if errors.Is(err, clientauth.ErrRemovalNotConfirmed) {
+		// keep the credential and try this slot again later
+		tlog("[identity] %s: %v\n", proxyKeyDisplay(self.identityKey), err)
+		self.restart.Store(true)
+		self.cancel()
+		return
 	}
 	if err != nil {
 		self.retainFailure(err)
