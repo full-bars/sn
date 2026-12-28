@@ -9,8 +9,13 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 - Root uninstall on Unix checks both removal paths before stopping the provider and keeps directory handles open so a changed link cannot redirect cleanup.
 - Root uninstall with `sudo` on macOS and FreeBSD accepts the state under `$HOME` of a stopped install. A symlinked `/usr/local` or `/opt` that only root can change is followed. A relative or unclean binary path is left in place with a warning and the rest is still removed.
 - Root uninstall on Unix removes a binary outside the provider's home only when it is a provider build. A process is found by its name, which any user can set.
+- The fleet payout wallet check (`urnet-tools fleet wallet set` and `clear`) holds the pin lock, and the provider re-reads the check before it signs. Every saved sibling slot of the same network is checked for a different wallet pin. A state file that is not a regular file stops signing.
 
 ### Added
+
+- **Top 200 spots need no command.** When a network claims a Top 200 spot from the app, a chosen provider checks the fleet binding and signs it with its own client key. The fleet hotkey is never on the host. `--no-fleet-auto-sign` or `URNETWORK_FLEET_AUTO_SIGN=0` turns it off. `provider fleet leave` returns the device to the pool.
+- **Backup DoH servers have a switch.** `urnet-tools set dns-backup on|off` (default on) turns the backup servers off for the provider and for one-shot commands. It applies live.
+- **A create that gets no answer keeps a guard file.** Before a create request, the miner writes `<credential>.registration.allocation`. The next start does not create a second client while the file exists, and logs `client_allocation_unresolved`. The operator checks the network's client list, then deletes the file if no client was created. A clear refusal removes the file.
 
 - **Plain notes on known log lines.** The first time a known network or import error appears, the line ends with a short note in parentheses. The line itself is unchanged, and unknown errors have no note. Every 10 minutes a `[notes]` line counts them.
 - **A progress line for identity replacement.** While rejected identities are replaced, the log says how many were rejected, replaced and remain, with a rough time left.
