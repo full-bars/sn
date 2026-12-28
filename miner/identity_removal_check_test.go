@@ -2,6 +2,7 @@ package miner
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -114,5 +115,38 @@ func TestMissingLoginIsNotConfirmed(t *testing.T) {
 	check := newRemovalCheck(t.Context(), "http://127.0.0.1:1", filepath.Join(directory, "jwt"))
 	if check(filepath.Join(directory, ".provider.jwt")) {
 		t.Fatal("a missing file confirmed a removal")
+	}
+}
+
+func TestConnectionLimitHoldDoesNotDelayTheFirstRegistration(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	now := time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)
+	path, err := clientLimitHoldPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(fmt.Sprintf(`{"proxy:x":%d}`, now.Add(time.Hour).Unix())), 0600); err != nil {
+		t.Fatal(err)
+	}
+	recovery := newIdentityRecovery()
+	recovery.now = func() time.Time { return now }
+	directory := t.TempDir()
+	slot := recoverySlot{networkJwtPath: filepath.Join(directory, "jwt"), clientJwtPath: filepath.Join(directory, ".provider.jwt")}
+	if err := os.WriteFile(slot.networkJwtPath, []byte("sign-in"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if granted, wait := recovery.reserve(slot); !granted {
+		t.Fatal("a connection hold delayed the first registration", wait)
+	}
+	if recovery.held(slot.networkJwtPath, slot.clientJwtPath) {
+		t.Fatal("a connection hold stopped the request")
+	}
+	recovery.noteResult(slot.networkJwtPath, nil, &clientauth.RegistrationRefusedError{Code: "client_limit"})
+	slot.clientJwtPath += ".2"
+	if granted, _ := recovery.reserve(slot); granted {
+		t.Fatal("a refused registration did not hold the next slot")
 	}
 }
