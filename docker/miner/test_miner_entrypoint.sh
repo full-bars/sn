@@ -375,6 +375,10 @@ out="$(PELICAN=yes "$UTS" update 2>&1)"; rc=$?
 printf '%s' "$out" > "$tmp/ut-pelican.out"
 t "Pelican mode refuses runtime updates" sh -c "grep -q 'runtime updates are disabled under Pelican' '$tmp/ut-pelican.out' && [ $rc -ne 0 ]"
 
+out="$(HOME="$tmp" "$UTS" set log-level quiet 2>&1)"; rc=$?
+printf '%s' "$out" > "$tmp/ut-set.out"
+t "wrapper set refuses instead of writing a no-op file" sh -c "grep -q 'Go client' '$tmp/ut-set.out' && [ $rc -ne 0 ]"
+
 out="$("$UTS" proxy health 2>&1)"; rc=$?
 printf '%s' "$out" > "$tmp/ut-proxy.out"
 if [ -x /usr/local/bin/proxy-health ]; then
@@ -445,6 +449,18 @@ out="$(run_dispatch idle-update --threshold 1)"
 t "the dispatcher routes idle-update to the shell wrapper" [ "$out" = "$(printf 'wrapper\n<idle-update>\n<--threshold>\n<1>')" ]
 out="$(run_dispatch status --json)"
 t "every other command keeps the Go client" [ "$out" = "$(printf 'go\n<status>\n<--json>')" ]
+out="$(run_dispatch set log-level quiet)"
+t "set routes to Go with container force" [ "$out" = "$(printf 'go\n<set>\n<log-level>\n<quiet>\n<-f>')" ]
+out="$(run_dispatch unset log-level)"
+t "unset routes to Go with container force" [ "$out" = "$(printf 'go\n<unset>\n<log-level>\n<-f>')" ]
+out="$(run_dispatch rename host1)"
+t "rename routes to Go with container force" [ "$out" = "$(printf 'go\n<rename>\n<host1>\n<-f>')" ]
+out="$(run_dispatch fast-auth on)"
+t "fast-auth routes to Go with container force" [ "$out" = "$(printf 'go\n<fast-auth>\n<on>\n<-f>')" ]
+out="$(run_dispatch get log-level)"
+t "get routes to Go without force" [ "$out" = "$(printf 'go\n<get>\n<log-level>')" ]
+out="$(run_dispatch proxy doctor --json)"
+t "proxy doctor routes to Go" [ "$out" = "$(printf 'go\n<proxy>\n<doctor>\n<--json>')" ]
 out="$(run_dispatch)"
 t "a bare dispatcher call runs the Go client" [ "$out" = "go" ]
 
@@ -638,7 +654,7 @@ t "bare help prints the container menu" sh -c 'case "$1" in "urnet-tools in this
 t "container help does not call the Go client" sh -c 'case "$1" in go*) exit 1 ;; esac; exit 0' _ "$out"
 t "container help advertises no command the container refuses" sh -c '! printf "%s\n" "$1" | grep -qE "reinstall|uninstall|self-update|auto-update|auto-start|install-service|self-heal|do-restart"' _ "$out"
 t "container help lists show-ip, history and metrics" sh -c 'for c in show-ip history metrics; do printf "%s\n" "$1" | grep -q "^  $c" || exit 1; done' _ "$out"
-t "container help lists proxy scan" sh -c 'printf "%s\n" "$1" | grep -q "proxy .*scan"' _ "$out"
+t "container help lists proxy scan and doctor" sh -c 'printf "%s\n" "$1" | grep -q "proxy .*scan" && printf "%s\n" "$1" | grep -q "proxy .*doctor"' _ "$out"
 t "a leading option before bare help is refused" refuses "--bogus is not an option of 'help'" --bogus help
 out="$(run_dispatch --help)"
 t "root --help prints the container menu" sh -c 'case "$1" in "urnet-tools in this container"*) exit 0 ;; esac; exit 1' _ "$out"

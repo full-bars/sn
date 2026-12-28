@@ -48,6 +48,27 @@ set -eu
 wrapper="${URNET_TOOLS_WRAPPER:-/app/urnet-tools.sh}"
 go_binary="${URNET_TOOLS_GO_BINARY:-/usr/local/bin/urnet-tools-go}"
 
+go_go() {
+    exec "$go_binary" "$@"
+}
+
+# set/unset/rename/fast-auth are confirm-gated in the Go client, which needs a
+# terminal for the prompt. The container has one provider and scripts run
+# `docker exec` without a TTY; the old wrapper never prompted either. Pass -f
+# unless the caller already did. -n/--dry-run still wins inside the Go client.
+go_go_container() {
+    case "$command" in
+        set|unset|rename|set-node-name|fast-auth|fastauth) ;;
+        *) go_go "$@" ;;
+    esac
+    for arg in "$@"; do
+        case "$arg" in
+            -f|--force|-y|--yes) go_go "$@" ;;
+        esac
+    done
+    go_go "$@" -f
+}
+
 # One line on stderr, then exit. A flag that cannot be honoured is never
 # dropped silently.
 refuse() {
@@ -167,6 +188,7 @@ Provider:
   rename <name>             set the dashboard display name
   usage [graphs]            billable and control traffic
   sn-status [--json]        Subnet 25 status
+  extender [status|on|off]  extender role status and control
   top                       live full-screen view
   direct [on|off|status]    direct IP providing
   show-ip [on|off|status]   public IP on the dashboard label
@@ -177,8 +199,8 @@ Provider:
   version                   provider version
 
 Proxies, sessions and settings:
-  proxy <subcommand>        add, paste, clear, remove, remove-dead, scan,
-                            refresh, health, traffic, trim, audit,
+  proxy <subcommand>        add, paste, clear, remove, remove-dead, scan, doctor,
+                            refresh, health, traffic, trim, audit, ids,
                             exclude, summary, add-source, remove-source
   session save|load <file>  move the identity to another host
   set <key> [<value>|off]   runtime setting
@@ -296,7 +318,7 @@ case "$command" in
         if [ "$command" = proxy ] && [ "$has_leading" -eq 1 ] && leading_selectors_only "$leading_count" "$@"; then
             go_proxy_with_leading_selectors "$leading_count" "$@"
         fi
-        exec "$go_binary" "$@"
+        go_go_container "$@"
         ;;
 esac
 
