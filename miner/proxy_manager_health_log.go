@@ -18,7 +18,9 @@ import (
 // (proxyHealthReport/proxyBandwidth/proxyEvent, declared at the bottom of this
 // file) because the pinned full-bars/connect does not export
 // connect.ProxyHealthReport, connect.ProxyBandwidth or connect.ProxyEvent.
-// Everything that formats or writes the files is byte-for-byte v33.
+// Everything that formats or writes the files is ported from v33, with the
+// retention writer split into proxy_retention.log so a burst of retention
+// rows cannot fill or rotate away proxy_health.log history.
 //
 // The retention half (appendRetentionEvent/flushRetentionEvents and the
 // retentionLogWriter) has no call site in the miner yet: the pinned connect has
