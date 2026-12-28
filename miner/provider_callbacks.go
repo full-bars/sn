@@ -81,6 +81,7 @@ func (self *providerAuthenticationCallbacks) AuthLogout() {
 		self.restart.Store(true)
 		self.cancel()
 		self.diagnostics.observe(providerRejectionSaveFailed, self.provider, true, err, 0, nil)
+		self.diagnostics.observe(providerAuthenticationRejected, self.provider, true, nil, 0, nil)
 		return
 	}
 	// Fork hook: a rejected credential must not be reused on the next start
