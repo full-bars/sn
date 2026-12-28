@@ -4,7 +4,6 @@ package miner
 import (
 	"bytes"
 	"context"
-	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -136,8 +135,8 @@ func TestProviderDiagnosticsCancelBeforeOptionalFailureOffer(t *testing.T) {
 			t.Fatal("provider offered optional output before required cancellation")
 		}
 		if logout {
-			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-				t.Fatal("rejected token remained installed at cancellation")
+			if token, err := clientauth.ReadToken(path); err != nil || token != "synthetic-client" {
+				t.Fatal("failed tombstone lost the original login before cancellation")
 			}
 		} else if info, err := os.Stat(path); err != nil || !info.IsDir() {
 			t.Fatal("failed token replacement changed the refused target")

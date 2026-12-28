@@ -272,14 +272,16 @@ func TestProviderDiagnosticsSdkLogoutRetainsRejection(t *testing.T) {
 		}
 		sub.Close()
 		cancel()
-		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-			t.Fatal("rejected client token remained installed")
-		}
 		if refuseMarker {
+			if token, err := clientauth.ReadToken(path); err != nil || token != initial {
+				t.Fatal("failed rejection tombstone lost the original login")
+			}
 			var pathErr *os.LinkError
 			if !errors.As(callbacks.failure(), &pathErr) {
 				t.Fatal("failed rejection tombstone lost its original cause")
 			}
+		} else if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("rejected client token remained installed after durable rejection")
 		} else if marker, err := clientauth.ReadToken(path + ".rejected"); err != nil || len(marker) != 64 || callbacks.failure() != nil {
 			t.Fatal("SDK rejection did not retain its real bootstrap tombstone")
 		}
