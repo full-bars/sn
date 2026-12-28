@@ -70,8 +70,15 @@ needs a human:
   use its saved identity mints one, saves it, and serves.
 
 `--allow-client-registration` is still accepted so existing units, scripts and
-images keep working. It does nothing for client identities: a slot that cannot
-use its saved identity mints one and serves, whether the flag is there or not.
+images keep working. A new slot needs no flag once the state directory holds the
+provider key. The flag still matters for a first provider key, and for a slot
+with an identity saved by 3.23-fix in `.client_jwts.json`. Without the flag, that
+slot gets a new client only after the platform answers `Client does not exist.`
+for the saved one. The saved entry is first copied to
+`.client_jwts.replaced-<client id>.json`. Any other answer keeps the slot held.
+The miner asks again after 5 minutes, less often each time, up to every 6 hours,
+one request at a time.
+
 One thing it still does, and the name does not say it: when the state directory
 holds a `.provider.key` that exists but cannot be used — the all-zero seed a
 v33-era install can carry, or a key of the wrong length — passing the flag

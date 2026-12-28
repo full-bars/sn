@@ -106,21 +106,21 @@ func providerSlotCreatePermitted(allowClientRegistration bool, legacyImportMint 
 	return captureRefusal == nil && (allowClientRegistration || legacyImportMint)
 }
 
-// legacySavedSlots reports which slots have an identity saved by 3.23-fix in
-// stateDir. A store that cannot be read counts every slot as saved.
-func legacySavedSlots(stateDir string) func(storeKey string) bool {
-	all := func(string) bool { return true }
+// legacySavedSlots returns the identity saved by 3.23-fix in stateDir for a
+// slot. A store that cannot be read counts every slot as saved, with no entry.
+func legacySavedSlots(stateDir string) func(storeKey string) (json.RawMessage, bool) {
+	all := func(string) (json.RawMessage, bool) { return nil, true }
 	raw, err := os.ReadFile(filepath.Join(stateDir, legacyClientJwtStoreName))
 	if errors.Is(err, os.ErrNotExist) {
-		return func(string) bool { return false }
+		return func(string) (json.RawMessage, bool) { return nil, false }
 	}
-	var store map[string]legacyClientJwtEntry
+	var store map[string]json.RawMessage
 	if err != nil || json.Unmarshal(raw, &store) != nil {
 		return all
 	}
-	return func(storeKey string) bool {
-		_, saved := store[storeKey]
-		return saved
+	return func(storeKey string) (json.RawMessage, bool) {
+		entry, saved := store[storeKey]
+		return entry, saved
 	}
 }
 

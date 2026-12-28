@@ -337,7 +337,9 @@ Options:
     -f                               Force overwrite the JWT token store file or proxy value, if exists.
                                      By default, existing values will not be overwritten.
     --api_url=<api_url>              Specify a custom API URL to use.
-	--allow-client-registration       Permit a first provider key, and a new client for a slot with a saved 3.23-fix\n	                                 identity. Other new slots need no flag once the key exists.
+	--allow-client-registration       Permit a first provider key, and a new client for a slot with a saved
+	                                 3.23-fix identity. Without it that slot gets one only after the platform
+	                                 says the saved client does not exist. Other new slots need no flag.
 	--adopt-legacy-provider-key       Assert the retained legacy provider key is original; refresh only, no new client allocation.
 	--no-legacy-import               Disable the automatic import of 3.23-fix saved provider identities from
 	                                 .client_jwts.json; no legacy file is read for import and no sn state file is
@@ -1587,6 +1589,10 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	_, keyErr := os.Stat(keyPath)
 	newSlotsPermitted := keyErr == nil && !captureLaunch && !self.adoptLegacyProviderKey
 	legacySlotSaved := legacySavedSlots(stateDir)
+	clientGone := self.clientGone
+	if clientGone == nil {
+		clientGone = newLegacyClientGoneCheck()
+	}
 	keyOwner, err := clientauth.OpenProviderClientKey(ctx, keyPath, clientauth.ProviderClientKeyOptions{AllowCreate: self.explicitClientRegistration && !captureLaunch, AdoptLegacyKey: self.adoptLegacyProviderKey, SelfRegister: !captureLaunch && !self.adoptLegacyProviderKey && !self.explicitClientRegistration})
 	if err != nil {
 		if ctx.Err() == nil {
@@ -1900,10 +1906,22 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		captureRefusal := captureLaunchIdentityRefusal(workProfile, contractProfile, slot)
 		// The flag, the new-device census and a retained key allocate. A saved
 		// 3.23-fix identity can be a previously owned client, so without the
-		// flag its slot gets no automatic replacement.
+		// flag its slot gets a new client only once the platform says the saved
+		// one does not exist (legacy_client_gone.go).
+		savedEntry, saved := legacySlotSaved(legacyImportStoreKey(proxySettings))
 		slotMayCreate := self.allowClientRegistration || keyOwner.SelfRegistering() ||
-			newSlotsPermitted && !legacySlotSaved(legacyImportStoreKey(proxySettings))
+			newSlotsPermitted && !saved
 		allowCreate := providerSlotCreatePermitted(slotMayCreate, false, captureRefusal)
+		mintPermitted := func(mintCtx context.Context) bool {
+			if allowCreate || !newSlotsPermitted || !saved || captureRefusal != nil {
+				return allowCreate
+			}
+			// a slot that already holds its own login is not new
+			if _, err := os.Stat(clientJwtPath); !errors.Is(err, os.ErrNotExist) {
+				return false
+			}
+			return clientGone.confirm(mintCtx, self.apiUrl, networkJwtPath, stateDir, savedEntry, clientStrategy, slotDisplay)
+		}
 		// Fork hook: the ported v33 hot-restart reuse (client_jwt_hotrestart.go)
 		// sits in front of the durable-registration mint. With hot restart on
 		// (the v33 default), a stored client JWT for this proxy identity is
@@ -1947,7 +1965,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 				if identityRejected {
 					return replaceRejected(mintCtx)
 				}
-				return authenticateProvider(mintCtx, api, networkJwtPath, clientJwtPath, keyOwner, slot, allowCreate, self.registrationRetry, retained, output, index, func(outcome clientauth.IdentityOutcome, reason string) {
+				return authenticateProvider(mintCtx, api, networkJwtPath, clientJwtPath, keyOwner, slot, mintPermitted(mintCtx), self.registrationRetry, retained, output, index, func(outcome clientauth.IdentityOutcome, reason string) {
 					// The registration path is the only observer of what happened
 					// to this slot's identity; hand it to the start's aggregate
 					// rather than re-deriving it from the credential or a line.
@@ -1958,7 +1976,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 				if identityRejected {
 					return replaceRejected(mintCtx)
 				}
-				return authenticateProviderFresh(mintCtx, api, networkJwtPath, clientJwtPath, keyOwner, slot, allowCreate, self.registrationRetry, output, index)
+				return authenticateProviderFresh(mintCtx, api, networkJwtPath, clientJwtPath, keyOwner, slot, mintPermitted(mintCtx), self.registrationRetry, output, index)
 			},
 		})
 		admission.release()

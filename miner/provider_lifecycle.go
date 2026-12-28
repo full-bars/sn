@@ -42,7 +42,8 @@ type providerRunSettings struct {
 	proxyUdp *proxySlotUdpSettings
 	// --allow-client-registration or ALLOW_CLIENT_REGISTRATION. Without it, a
 	// new slot still registers once the directory holds the provider key
-	// (run.go).
+	// (run.go). A slot with a saved 3.23-fix identity then registers only
+	// after the platform says the saved client does not exist.
 	allowClientRegistration bool
 	// the operator's own --allow-client-registration. Device-level identity
 	// decisions (a first key, the automatic legacy import, a capture launch)
@@ -56,6 +57,9 @@ type providerRunSettings struct {
 	// fork-only: automatic import of 3.23-fix saved identities is on by
 	// default; --no-legacy-import disables it entirely
 	noLegacyImport bool
+	// clientGone asks whether a saved 3.23-fix client still exists; nil uses
+	// newLegacyClientGoneCheck (tests)
+	clientGone *legacyClientGoneCheck
 	// fork-only: the total proving budget of the automatic import; 0 takes
 	// the package default (5m). --legacy-import-budget and
 	// URNETWORK_LEGACY_IMPORT_BUDGET override it.
