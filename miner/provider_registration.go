@@ -239,9 +239,9 @@ func authenticateProviderReplacement(ctx context.Context, api *sdk.Api, networkP
 		}
 		return hooks.afterAuthenticated(token, id, keyOwner.Seed())
 	}
-	return retryProviderRegistration(ctx, retrySettings, authenticated, output, index, func(registerCtx context.Context) (string, connect.Id, error) {
+	return providerRegistrationAttempts(ctx, retrySettings, authenticated, output, index, func(registerCtx context.Context) (string, connect.Id, error) {
 		return keyOwner.ReplaceRejectedClientJwt(registerCtx, api, networkPath, clientPath, slot)
-	})
+	}, 1)
 }
 
 // One attempt loop serves both mints. The retained-custody path owns its
@@ -273,16 +273,24 @@ func authenticateProviderWith(ctx context.Context, api *sdk.Api, networkPath, cl
 // ctx carries (withProxyAdmissionHold) is held for the attempts only and given
 // back for the waits between them: a proxy that stays dead must not keep one.
 func retryProviderRegistration(ctx context.Context, retrySettings *providerRegistrationRetrySettings, authenticated func(string, connect.Id) error, output *providerDiagnostics, index uint64, register func(context.Context) (string, connect.Id, error)) (string, connect.Id, error) {
+	return providerRegistrationAttempts(ctx, retrySettings, authenticated, output, index, register, 0)
+}
+
+// providerRegistrationAttempts is retryProviderRegistration with an optional
+// cap. A positive maxAttempts stops after that many requests so one recovery
+// turn cannot satisfy its budget with several replacement requests.
+func providerRegistrationAttempts(ctx context.Context, retrySettings *providerRegistrationRetrySettings, authenticated func(string, connect.Id) error, output *providerDiagnostics, index uint64, register func(context.Context) (string, connect.Id, error), maxAttempts int) (string, connect.Id, error) {
 	hooks, _ := ctx.Value(providerRegistrationHooksKey{}).(providerRegistrationHooks)
 	hold := proxyAdmissionHoldFrom(ctx)
 	if retrySettings == nil {
 		retrySettings = defaultProviderRegistrationRetrySettings()
 	}
-	failures := 0
+	attempts, failures := 0, 0
 	for {
 		attempt, cancel := context.WithTimeout(ctx, 300*time.Second)
 		token, id, err := register(attempt)
 		cancel()
+		attempts++
 		if hooks.afterAttempt != nil {
 			if hookErr := hooks.afterAttempt(err); hookErr != nil {
 				return "", connect.Id{}, errors.Join(err, hookErr)
@@ -310,6 +318,9 @@ func retryProviderRegistration(ctx context.Context, retrySettings *providerRegis
 			return "", connect.Id{}, fmt.Errorf("provider client identity requires recovery: %w", err)
 		}
 		failures += 1
+		if 0 < maxAttempts && maxAttempts <= attempts {
+			return "", connect.Id{}, err
+		}
 		wait := providerRegistrationRetryWait(retrySettings, failures, rand.Int64N, retryAfter)
 		output.observe(providerAuthenticationWait, index, true, err, wait, nil)
 		hold.release()

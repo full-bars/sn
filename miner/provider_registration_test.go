@@ -834,6 +834,21 @@ func TestProviderRegistrationRetryPreservesAllCauses(t *testing.T) {
 	}
 }
 
+// A replacement turn sends one request: a retryable availability failure goes
+// back to identity recovery for the next turn instead of replaying inside this
+// one with the same budget.
+func TestProviderReplacementAttemptReturnsAfterOneRequest(t *testing.T) {
+	unavailable := &sdk.NetworkClientRegistrationUnavailableError{}
+	attempts := 0
+	_, _, err := providerRegistrationAttempts(t.Context(), nil, nil, nil, 0, func(context.Context) (string, connect.Id, error) {
+		attempts += 1
+		return "", connect.Id{}, unavailable
+	}, 1)
+	if attempts != 1 || !errors.Is(err, unavailable) {
+		t.Fatalf("replacement attempts = %d err = %v, want one attempt and the availability failure", attempts, err)
+	}
+}
+
 // A refresh may change bearer bytes, but changing the owned principal or client
 // must cancel before replacing the credential on disk.
 func TestProviderRegistrationRefreshPreservesOriginalIdentity(t *testing.T) {
