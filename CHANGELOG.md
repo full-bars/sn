@@ -24,6 +24,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Fixed
 
+- **The lifetime session counts move again.** The `[lifetime]` line kept the totals it had at the switch to this miner and never added a session. Sessions are counted now, and `/metrics` has `urnet_sessions_pqe`, `urnet_sessions_classical` and `urnet_sessions_opened_total`. Sessions from before this version cannot be added. `classical` counts only completed key exchanges that were not post-quantum, so it is normally close to 0.
 - **Retention telemetry has its own log.** The retention writer appends to `proxy_retention.log` (rotated at 20 MB, one generation kept), so `proxy_health.log` keeps the dead, recovered and never-up history. The miner does not emit retention events yet.
 
 - **Secure DNS (DoH) works on a host with no certificate store.** Some routers and minimal containers have none, so every secure lookup failed there. DoH now uses a built-in copy of Mozilla's public roots on such a host. Other hosts keep using the system roots.

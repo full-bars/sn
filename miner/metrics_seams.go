@@ -31,11 +31,11 @@ import (
 // omits a family while its hook is nil, so a missing series means "not
 // implemented", never a fabricated zero.
 var (
-	// UNSUPPORTED: the pinned SDK does not expose connect's PQE/classical
-	// session split (control_report_miner.go names the same gap for the
-	// snapshot), so the miner has no active or lifetime session counter to
-	// read. urnet_sessions_* stays absent.
-	metricsSeamSessions func() *seamSessions
+	// Wired below from the SDK's process-wide session counts: active and
+	// lifetime, post-quantum and classical. A session is counted when its end
+	// to end key exchange completes. The SDK has no hour, day or week figures,
+	// so urnet_sessions_opened_recent stays absent. nil until a device runs.
+	metricsSeamSessions = minerSeamSessions
 
 	// Wired by contract_metrics.go's init: this process's acquired contracts
 	// and the open book (count, bytes, utilization), all read from the provider
@@ -131,6 +131,19 @@ type seamSessions struct {
 	PQELifetime, ClasLifetime   int64
 	PQEHour, PQEDay, PQEWeek    int64
 	ClasHour, ClasDay, ClasWeek int64
+	// HasWindows is true when the hour, day and week figures were read
+	HasWindows bool
+}
+
+func minerSeamSessions() *seamSessions {
+	counts, ok := minerSnapshotPQECounts()
+	if !ok {
+		return nil
+	}
+	return &seamSessions{
+		ActivePQE: counts.ActivePQE, ActiveClas: counts.ActiveClas,
+		PQELifetime: counts.PQELifetime, ClasLifetime: counts.ClasLifetime,
+	}
 }
 
 // seamContracts is one process-lifetime contract reading: the cumulative

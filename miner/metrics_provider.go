@@ -531,6 +531,9 @@ func writeSeamSessions(b *strings.Builder) {
 	fmt.Fprintf(b, "# TYPE urnet_sessions_opened_total counter\n")
 	fmt.Fprintf(b, "urnet_sessions_opened_total{encryption=\"pqe\"} %d\n", pq.PQELifetime)
 	fmt.Fprintf(b, "urnet_sessions_opened_total{encryption=\"classical\"} %d\n", pq.ClasLifetime)
+	if !pq.HasWindows {
+		return
+	}
 	fmt.Fprintf(b, "# HELP urnet_sessions_opened_recent Sessions opened in the last hour, day, or week.\n")
 	fmt.Fprintf(b, "# TYPE urnet_sessions_opened_recent gauge\n")
 	fmt.Fprintf(b, "urnet_sessions_opened_recent{window=\"hour\",encryption=\"pqe\"} %d\n", pq.PQEHour)
