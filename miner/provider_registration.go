@@ -20,6 +20,7 @@ import (
 // Fault hooks run only after a real attempt or complete authenticated handoff.
 // An added failure cannot replace disk custody, API success or identity checks.
 type providerRegistrationHooks struct {
+	confirmationSleep      func(context.Context, time.Duration) error
 	afterAttempt           func(error) error
 	additionalAttemptError func(error) error
 	afterAuthenticated     func(string, connect.Id, []byte) error
@@ -211,7 +212,7 @@ func authenticateProviderFresh(ctx context.Context, api *sdk.Api, networkPath, c
 // client the platform rejected. It runs under the identity recovery budget
 // (identity_recovery.go), so it makes one request and keeps the shared retry
 // and diagnostics of the other mints.
-func authenticateProviderReplacement(ctx context.Context, api *sdk.Api, networkPath, clientPath string, keyOwner *clientauth.ProviderClientKeyOwner, slot string, retrySettings *providerRegistrationRetrySettings, output *providerDiagnostics, index uint64) (string, connect.Id, error) {
+func authenticateProviderReplacement(ctx context.Context, api *sdk.Api, networkPath, clientPath string, keyOwner *clientauth.ProviderClientKeyOwner, slot string, check clientauth.ReplacementCheck, retrySettings *providerRegistrationRetrySettings, output *providerDiagnostics, index uint64) (string, connect.Id, error) {
 	hooks, _ := ctx.Value(providerRegistrationHooksKey{}).(providerRegistrationHooks)
 	authenticated := func(token string, id connect.Id) error {
 		if hooks.afterAuthenticated == nil {
@@ -220,7 +221,7 @@ func authenticateProviderReplacement(ctx context.Context, api *sdk.Api, networkP
 		return hooks.afterAuthenticated(token, id, keyOwner.Seed())
 	}
 	return retryProviderRegistration(ctx, retrySettings, authenticated, output, index, func(registerCtx context.Context) (string, connect.Id, error) {
-		return keyOwner.ReplaceRejectedClientJwt(registerCtx, api, networkPath, clientPath, slot)
+		return keyOwner.ReplaceRejectedClientJwt(registerCtx, api, networkPath, clientPath, slot, check)
 	})
 }
 

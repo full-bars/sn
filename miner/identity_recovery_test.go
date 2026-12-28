@@ -51,7 +51,7 @@ func TestIdentityRecoveryPacesReplacements(t *testing.T) {
 	}
 
 	now = now.Add(recovery.spacing)
-	recovery.noteResult(networkJwtPath, nil, &clientauth.RegistrationRefusedError{Code: "client_limit"})
+	recovery.noteResult(recoverySlot{networkJwtPath: networkJwtPath, key: "direct"}, &clientauth.RegistrationRefusedError{Code: "client_limit"})
 	third := recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: clientJwtPath + "-third", key: "third"}
 	if granted, wait := recovery.reserve(third); granted || wait != recovery.refusedHold {
 		t.Fatal("a client limit refusal did not hold the account", granted, wait)
@@ -67,8 +67,8 @@ func TestIdentityRecoverySuperviseRestartsOnlyARejectedSlot(t *testing.T) {
 	slot := recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: clientJwtPath, key: "slot", waiting: func() {}}
 	stop := errors.New("unrelated failure")
 	var permits []bool
-	err := recovery.supervise(t.Context(), slot, func(_ context.Context, replace bool) error {
-		permits = append(permits, replace)
+	err := recovery.supervise(t.Context(), slot, func(_ context.Context, replace *recoveryTurn) error {
+		permits = append(permits, replace != nil)
 		switch len(permits) {
 		case 1:
 			if err := clientauth.MarkRejected(clientJwtPath, networkJwtPath); err != nil {
@@ -124,7 +124,7 @@ func TestIdentityRecoveryNoReplaceParksARejectedSlot(t *testing.T) {
 	defer cancel()
 	// the slot parks: the run ends it
 	slot := recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: clientJwtPath, key: "slot", waiting: cancel}
-	err := recovery.supervise(ctx, slot, func(context.Context, bool) error {
+	err := recovery.supervise(ctx, slot, func(context.Context, *recoveryTurn) error {
 		t.Fatal("a rejected slot was launched")
 		return nil
 	})

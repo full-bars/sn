@@ -76,7 +76,7 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 	// divergence this path exists to remove. The rejection tombstone still is
 	// read: a confirmed rejection is sticky in this original custody, and no
 	// automatic restart may clear it by allocating a replacement.
-	_, rejectedErr := owner.read(filepath.Base(rejectionPath(clientPath)))
+	rejection, rejectedErr := owner.read(filepath.Base(rejectionPath(clientPath)))
 	if rejectedErr != nil && !errors.Is(rejectedErr, os.ErrNotExist) {
 		return "", connect.Id{}, rejectedErr
 	}
@@ -136,6 +136,29 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 	// intent matches the v33 fresh mint and keeps a provider install exempt
 	// from the concurrent top-level client limit, which per-restart fresh
 	// identities would otherwise spend.
+	if hooks.replaceRejected {
+		if hooks.beforeReplace == nil {
+			return "", connect.Id{}, ErrRemovalNotConfirmed
+		}
+		restored, err := hooks.beforeReplace(bootstrap, rejection)
+		if err != nil {
+			return "", connect.Id{}, err
+		}
+		if restored != "" {
+			id, err := ClientIdFromJwt(restored)
+			if err != nil {
+				return "", connect.Id{}, err
+			}
+			if err := owner.write(clientName, []byte(restored)); err != nil {
+				return "", connect.Id{}, err
+			}
+			if err := owner.remove(filepath.Base(rejectionPath(clientPath))); err != nil {
+				return "", connect.Id{}, err
+			}
+			api.SetByJwt(restored)
+			return restored, id, nil
+		}
+	}
 	result, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{
 		DeviceDescription: description,
 		DeviceSpec:        "",

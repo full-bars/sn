@@ -516,7 +516,7 @@ func TestAdoptedProviderKeyRefusesToReplaceARejectedClient(t *testing.T) {
 	if err := MarkRejected(fixture.clientPath, fixture.networkPath); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = owner.ReplaceRejectedClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct")
+	_, _, err = owner.ReplaceRejectedClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct", func(string, []byte) (string, error) { return "", nil })
 	var refused *RegistrationRefusedError
 	if !errors.As(err, &refused) {
 		t.Fatal("adoption replaced a rejected client", err)
@@ -561,7 +561,7 @@ func TestRejectConfirmedClientJwtAllowsReplacement(t *testing.T) {
 	if _, err := os.Stat(rejectionPath(fixture.clientPath)); err != nil {
 		t.Fatalf("tombstone missing: %v", err)
 	}
-	token, _, err := owner.ReplaceRejectedClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct")
+	token, _, err := owner.ReplaceRejectedClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct", func(string, []byte) (string, error) { return "", nil })
 	if err != nil || token == "" {
 		t.Fatalf("replacement failed: %q %v", token, err)
 	}

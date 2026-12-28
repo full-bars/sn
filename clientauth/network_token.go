@@ -195,7 +195,7 @@ func readNetworkCredentialLineage(path string) ([]string, error) {
 // current file or a file of the current file's renewal lineage. An unreadable
 // lineage blocks, and its error is returned for the caller to surface.
 func networkCredentialMarkerBlocks(networkPath, fingerprint, marker string) (bool, error) {
-	if marker == "blocked" || marker == fingerprint {
+	if marker == "blocked" || strings.HasPrefix(marker, "{") || marker == fingerprint {
 		return true, nil
 	}
 	members, err := readNetworkCredentialLineage(networkPath)

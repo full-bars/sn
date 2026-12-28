@@ -182,6 +182,7 @@ func existingClientCustodyMarker(scope RegistrationScope, identity registrationT
 type registrationHooks struct {
 	// replaceRejected lets the fresh mint replace a tombstoned client.
 	replaceRejected bool
+	beforeReplace   ReplacementCheck
 	afterRequest    func() error
 	afterBinding    func() error
 	// identity receives this attempt's decision about the slot's client
@@ -339,10 +340,14 @@ func loadOrRegisterClientJwtWithCustody(ctx context.Context, api *sdk.Api, netwo
 		markRejected = func() error {
 			// the check reads the file itself, and the registration lock
 			// held here keeps another process from replacing it
-			if _, err := confirmRemoval(clientPath); err != nil {
+			confirmed, err := confirmRemovalContext(ctx, clientPath)
+			if err != nil {
 				return err
 			}
-			return errors.Join(owner.remove(filepath.Base(clientPath)), owner.write(filepath.Base(rejectionPath(clientPath)), []byte("blocked")))
+			if err := owner.write(filepath.Base(rejectionPath(clientPath)), removalMarker(confirmed, "blocked")); err != nil {
+				return err
+			}
+			return owner.remove(filepath.Base(clientPath))
 		}
 	}
 	clientName, recordName := filepath.Base(clientPath), filepath.Base(clientPath)+".registration"

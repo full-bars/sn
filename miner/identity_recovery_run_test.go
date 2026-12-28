@@ -46,7 +46,7 @@ func startIdentityRecoveryRun(t *testing.T, recovery *identityRecovery) *identit
 	settings.identityRecovery = recovery
 	ctx, cancel := context.WithCancel(t.Context())
 	run := &identityRecoveryRun{fixture: fixture, serving: make(chan servingSlot, 16), done: make(chan error, 1), cancel: cancel, slots: map[uint64]*providerAuthenticationCallbacks{}}
-	hooks := providerRegistrationHooks{afterCallbacks: func(index uint64, callbacks *providerAuthenticationCallbacks) {
+	hooks := providerRegistrationHooks{confirmationSleep: func(ctx context.Context, d time.Duration) error { return ctx.Err() }, afterCallbacks: func(index uint64, callbacks *providerAuthenticationCallbacks) {
 		run.serving <- servingSlot{index: index, callbacks: callbacks}
 	}}
 	go func() {
@@ -84,7 +84,7 @@ func (self *identityRecoveryRun) next(t *testing.T) servingSlot {
 
 func testFastRecovery() *identityRecovery {
 	recovery := newIdentityRecovery()
-	recovery.spacing, recovery.spacingJitter = 0, 0
+	recovery.spacing, recovery.spacingJitter = time.Millisecond, time.Millisecond
 	recovery.restartDelay, recovery.restartDelayMax = time.Millisecond, time.Millisecond
 	recovery.poll = time.Millisecond
 	return recovery
@@ -188,7 +188,7 @@ func TestRejectedNetworkSignInBlocksReplacement(t *testing.T) {
 	if err := clientauth.WriteToken(networkJwtPath, providerRegistrationTestToken(t, "", "signed-in-again")); err != nil {
 		t.Fatal(err)
 	}
-	// the failed request spent this slot's turn of the day
+	// A long hold also forces a same-ID recheck with the new sign-in.
 	clockOffset.Store(int64(48 * time.Hour))
 	if slot := run.next(t); slot.index != 1 {
 		t.Fatal("another slot restarted", slot.index)

@@ -63,7 +63,7 @@ func TestQueuedReplacementStopsAtALaterHold(t *testing.T) {
 	now := time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)
 	recovery.now = func() time.Time { return now }
 	directory := t.TempDir()
-	slot := recoverySlot{networkJwtPath: filepath.Join(directory, "jwt"), clientJwtPath: filepath.Join(directory, ".provider.jwt")}
+	slot := recoverySlot{turn: &recoveryTurn{}, networkJwtPath: filepath.Join(directory, "jwt"), clientJwtPath: filepath.Join(directory, ".provider.jwt")}
 	if err := os.WriteFile(slot.networkJwtPath, []byte("sign-in"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestOnlyTheOwningNetworkCanConfirm(t *testing.T) {
 func TestMissingLoginIsNotConfirmed(t *testing.T) {
 	directory := t.TempDir()
 	check := newRemovalCheck(t.Context(), "http://127.0.0.1:1", filepath.Join(directory, "jwt"))
-	if check(filepath.Join(directory, ".provider.jwt")) {
+	if check(t.Context(), filepath.Join(directory, ".provider.jwt")) {
 		t.Fatal("a missing file confirmed a removal")
 	}
 }
@@ -134,7 +134,7 @@ func TestConnectionLimitHoldDoesNotDelayTheFirstRegistration(t *testing.T) {
 	recovery := newIdentityRecovery()
 	recovery.now = func() time.Time { return now }
 	directory := t.TempDir()
-	slot := recoverySlot{networkJwtPath: filepath.Join(directory, "jwt"), clientJwtPath: filepath.Join(directory, ".provider.jwt")}
+	slot := recoverySlot{turn: &recoveryTurn{}, networkJwtPath: filepath.Join(directory, "jwt"), clientJwtPath: filepath.Join(directory, ".provider.jwt")}
 	if err := os.WriteFile(slot.networkJwtPath, []byte("sign-in"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestConnectionLimitHoldDoesNotDelayTheFirstRegistration(t *testing.T) {
 	if recovery.held(slot) {
 		t.Fatal("a connection hold stopped the request")
 	}
-	recovery.noteResult(slot.networkJwtPath, nil, &clientauth.RegistrationRefusedError{Code: "client_limit"})
+	recovery.noteResult(slot, &clientauth.RegistrationRefusedError{Code: "client_limit"})
 	slot.clientJwtPath += ".2"
 	if granted, _ := recovery.reserve(slot); granted {
 		t.Fatal("a refused registration did not hold the next slot")

@@ -285,6 +285,8 @@ func renewClientJWT(ctx context.Context, apiUrl, byJwt string, clientId connect.
 // the fresh-identity path (the miner's durable registration custody,
 // authenticateProvider); the caller closes over everything else it needs.
 type clientJWTProvideConfig struct {
+	// Replacement delegates budget accounting to the recovery supervisor.
+	Replacement bool
 	// Api is the slot's API session. The reuse path binds it to the reused
 	// client JWT so the rest of the slot runs under the stored identity.
 	Api *sdk.Api
@@ -547,7 +549,7 @@ func provideClientJWT(ctx context.Context, cfg clientJWTProvideConfig) (byClient
 	}
 	byClientJwt, clientId, err := mint(ctx)
 	if err != nil {
-		if retryAfter, refused := recoveryRefusal(err); refused {
+		if retryAfter, refused := recoveryRefusal(err); refused && !cfg.Replacement {
 			recordRecoveryHold(cfg.NetworkJwtPath, retryAfter, time.Now())
 		}
 		return "", connect.Id{}, false, err
@@ -567,7 +569,9 @@ func provideClientJWT(ctx context.Context, cfg clientJWTProvideConfig) (byClient
 		tlog("⚠️ [jwt-store] failed to persist client JWT for %s: %v\n", identityDisplay, putErr)
 		return "", connect.Id{}, false, fmt.Errorf("failed to persist minted client JWT for %s: %w", identityDisplay, putErr)
 	}
-	resetRecoveryRefusals(cfg.NetworkJwtPath, time.Now())
+	if !cfg.Replacement {
+		resetRecoveryRefusals(cfg.NetworkJwtPath, time.Now())
+	}
 	return byClientJwt, clientId, false, nil
 }
 

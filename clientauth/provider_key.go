@@ -366,7 +366,7 @@ func (self *ProviderClientKeyOwner) RegisterFreshClientJwt(ctx context.Context, 
 // tombstone only after the new credential is durable. The caller owns the
 // decision and its rate limit: one lost reply can leave one extra client.
 // An owner that adopted a legacy key may refresh only, so it refuses.
-func (self *ProviderClientKeyOwner) ReplaceRejectedClientJwt(ctx context.Context, api *sdk.Api, networkPath, clientPath, slot string) (string, connect.Id, error) {
+func (self *ProviderClientKeyOwner) ReplaceRejectedClientJwt(ctx context.Context, api *sdk.Api, networkPath, clientPath, slot string, check ReplacementCheck) (string, connect.Id, error) {
 	if self == nil || self.store == nil || len(self.seed) != ed25519.SeedSize || !providerClientCredentialName(filepath.Base(clientPath)) || api == nil {
 		return "", connect.Id{}, errors.New("provider registration lacks its retained custody owner")
 	}
@@ -379,7 +379,7 @@ func (self *ProviderClientKeyOwner) ReplaceRejectedClientJwt(ctx context.Context
 	}
 	public := ed25519.NewKeyFromSeed(self.seed).Public().(ed25519.PublicKey)
 	scope := RegistrationScope{Endpoint: endpoint, ClientKey: "0x" + hex.EncodeToString(public), ClientRole: providerClientRole, ClientSlot: slot}
-	return registerFreshClientJwtWithCustody(ctx, api, networkPath, clientPath, "provider", scope, true, self.store, registrationHooks{replaceRejected: true}, false)
+	return registerFreshClientJwtWithCustody(ctx, api, networkPath, clientPath, "provider", scope, true, self.store, registrationHooks{replaceRejected: true, beforeReplace: check}, false)
 }
 
 // A completed refresh can update only a credential in the key owner's original
@@ -414,7 +414,10 @@ func (self *ProviderClientKeyOwner) RejectClientJwt(clientPath string) (returnEr
 	if err := sameCredential(clientPath, confirmed); err != nil {
 		return err
 	}
-	return errors.Join(store.remove(filepath.Base(clientPath)), store.write(filepath.Base(rejectionPath(clientPath)), []byte("blocked")))
+	if err := store.write(filepath.Base(rejectionPath(clientPath)), removalMarker(confirmed, "blocked")); err != nil {
+		return err
+	}
+	return store.remove(filepath.Base(clientPath))
 }
 
 // RejectConfirmedClientJwt removes a credential the caller already confirmed

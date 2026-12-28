@@ -2,7 +2,6 @@ package miner
 
 import (
 	"context"
-
 	"path/filepath"
 	"testing"
 	"time"

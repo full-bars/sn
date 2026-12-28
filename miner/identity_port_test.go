@@ -213,13 +213,13 @@ func TestRecoveryDispatchSpacingFollowsAdmission(t *testing.T) {
 	r := newIdentityRecovery()
 	r.spacingJitter = 0
 	r.now = func() time.Time { return now }
-	slot := recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: filepath.Join(t.TempDir(), "a"), key: "a"}
+	slot := recoverySlot{turn: &recoveryTurn{}, networkJwtPath: networkJwtPath, clientJwtPath: filepath.Join(t.TempDir(), "a"), key: "a"}
 	if granted, _ := r.reserve(slot); !granted {
 		t.Fatal("no turn")
 	}
 	// The admission gate held the turn for a minute before it could send.
 	now = now.Add(time.Minute)
-	release, err := r.sendTurn(context.Background(), slot)
+	release, err := r.sendTurn(context.Background(), slot, func() bool { return true })
 	if err != nil {
 		t.Fatalf("sendTurn: %v", err)
 	}
@@ -241,12 +241,12 @@ func TestRecoveryDispatchSpacingFollowsAdmission(t *testing.T) {
 	r2 := newIdentityRecovery()
 	r2.spacingJitter = 0
 	r2.now = func() time.Time { return now }
-	slot2 := recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: filepath.Join(t.TempDir(), "b"), key: "b"}
+	slot2 := recoverySlot{turn: &recoveryTurn{}, networkJwtPath: networkJwtPath, clientJwtPath: filepath.Join(t.TempDir(), "b"), key: "b"}
 	if granted, _ := r2.reserve(slot2); !granted {
 		t.Fatal("no turn for second slot")
 	}
 	recordRecoveryHold(networkJwtPath, time.Hour, now)
-	if _, err := r2.sendTurn(context.Background(), slot2); !errors.Is(err, errProviderSlotRestart) {
+	if _, err := r2.sendTurn(context.Background(), slot2, func() bool { return true }); !errors.Is(err, errProviderSlotRestart) {
 		t.Fatalf("sendTurn during hold = %v, want restart", err)
 	}
 	b, err = r2.readBudget(networkJwtPath)

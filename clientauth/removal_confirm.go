@@ -1,6 +1,7 @@
 package clientauth
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -18,12 +19,21 @@ import (
 // ErrRemovalNotConfirmed means the credential was kept.
 var ErrRemovalNotConfirmed = errors.New("the platform did not confirm that this client was removed; the saved login is kept")
 
-var removalCheck atomic.Pointer[func(clientPath string) bool]
+var removalCheck atomic.Pointer[func(context.Context, string) bool]
 
 // SetRemovalCheck installs the check. It returns true only when the platform
 // says that the client saved at clientPath does not exist. With no check every
 // rejection is accepted, as before.
 func SetRemovalCheck(check func(clientPath string) bool) (restore func()) {
+	if check == nil {
+		return SetRemovalCheckContext(nil)
+	}
+	return SetRemovalCheckContext(func(_ context.Context, path string) bool { return check(path) })
+}
+
+// SetRemovalCheckContext lets a startup confirmation yield its admission permit.
+// SDK callbacks use the enclosing run context.
+func SetRemovalCheckContext(check func(context.Context, string) bool) func() {
 	old := removalCheck.Swap(&check)
 	return func() { removalCheck.Store(old) }
 }
@@ -31,13 +41,15 @@ func SetRemovalCheck(check func(clientPath string) bool) (restore func()) {
 // confirmRemoval returns the credential the platform confirmed as removed.
 // The caller checks it again with sameCredential before it deletes. The token
 // is empty when no check is installed.
-func confirmRemoval(clientPath string) (string, error) {
+func confirmRemoval(clientPath string) (string, error) { return confirmRemovalContext(nil, clientPath) }
+
+func confirmRemovalContext(ctx context.Context, clientPath string) (string, error) {
 	check := removalCheck.Load()
 	if check == nil || *check == nil {
 		return "", nil
 	}
 	token, err := ReadToken(clientPath)
-	if err != nil || !(*check)(clientPath) {
+	if err != nil || !(*check)(ctx, clientPath) {
 		return "", ErrRemovalNotConfirmed
 	}
 	return token, sameCredential(clientPath, token)
@@ -88,3 +100,17 @@ func rejectExpected(store *registrationStore, path, expected string, proof Remov
 	}
 	return store.remove(name)
 }
+
+// removalMarker retains the identity from the exact credential checked by
+// confirmRemoval. Older callers without a removal check keep their marker.
+func removalMarker(confirmed, fallback string) []byte {
+	identity, err := registrationIdentity(confirmed)
+	if err != nil || identity.clientId == "" || identity.NetworkId == "" {
+		return []byte(fallback)
+	}
+	return RemovalProof{Client: identity.clientId, Network: identity.NetworkId, Checked: time.Now()}.marker()
+}
+
+// ReplacementCheck runs after custody has read the sign-in and the marker.
+// A reissued login restores this client and cancels creation.
+type ReplacementCheck func(account string, marker []byte) (string, error)
