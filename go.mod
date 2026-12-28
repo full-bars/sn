@@ -232,7 +232,7 @@ replace github.com/urnetwork/proxy => github.com/urnetwork/proxy v0.0.0-20261213
 
 replace github.com/urnetwork/userwireguard => github.com/urnetwork/userwireguard v0.0.3-0.20261114081016-342f0aa66546
 
-replace github.com/urnetwork/sdk => github.com/full-bars/sdk v0.0.0-20261225153827-4a3f474e040e
+replace github.com/urnetwork/sdk => github.com/full-bars/sdk v0.0.0-20261228145751-20d63bec5075
 
 replace github.com/urnetwork/glog => github.com/urnetwork/glog v1.2.10-0.20260921102920-80a11b434ae9
 
@@ -250,11 +250,11 @@ replace github.com/centrifuge/go-substrate-rpc-client/v4 => ./third_party/go-sub
 // behind an arm64-capable go-winio adapter until the upstream import is fixed.
 replace gopkg.in/natefinch/npipe.v2 => ./third_party/npipe
 
-replace github.com/urnetwork/connect => github.com/full-bars/connect v0.0.0-20261225152933-368f19fb3a96
+replace github.com/urnetwork/connect => github.com/full-bars/connect v0.0.0-20261228143118-ced20def6c93
 
 // Replaces in a dependency are ignored, so pin the SCTP fork that connect builds
 // and tests with, at the same commit as the connect pin.
-replace github.com/pion/sctp => github.com/full-bars/connect/sctp v0.0.0-20261225152933-368f19fb3a96
+replace github.com/pion/sctp => github.com/full-bars/connect/sctp v0.0.0-20261228143118-ced20def6c93
 
 replace github.com/urnetwork/quic-go => github.com/urnetwork/quic-go v0.0.0-20261123174147-dea870c3e5e6
 
