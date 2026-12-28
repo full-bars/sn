@@ -53,6 +53,8 @@ type identityRecovery struct {
 	stateLock sync.Mutex
 	// the network sign-in the platform rejected, as a digest
 	rejectedSignIn string
+	// holdUntil is the latest refusal hold; lastSent the last request, under dispatch
+	holdUntil, lastSent time.Time
 }
 
 func newIdentityRecovery() *identityRecovery {
@@ -160,6 +162,7 @@ func (self *identityRecovery) waitTurn(ctx context.Context, slot recoverySlot) e
 type identityRecoveryBudget struct {
 	Next    time.Time            `json:"next"`
 	Network string               `json:"network"`
+	Hold    time.Time            `json:"hold"`
 	Slots   map[string]time.Time `json:"slots"`
 }
 
@@ -171,7 +174,11 @@ func (self *identityRecovery) updateBudget(networkJwtPath string, change func(*i
 		return false
 	}
 	defer unlock()
-	raw, _ := os.ReadFile(networkJwtPath)
+	raw, err := os.ReadFile(networkJwtPath)
+	if err != nil {
+		// without the sign-in the budget cannot be matched to its account
+		return false
+	}
 	network, _ := jwtNetworkId(strings.TrimSpace(string(raw)))
 	budget := identityRecoveryBudget{}
 	data, err := os.ReadFile(path)
@@ -229,21 +236,47 @@ func (self *identityRecovery) reserve(slot recoverySlot) (bool, time.Duration) {
 	return granted, wait
 }
 
-// held reports a hold set after this slot took its turn. The turn is given
-// back, so the slot does not wait a day for a request it never sent.
+// held reports that no request may be sent now, although this slot took its
+// turn earlier. State that cannot be read holds too. The turn is given back, so
+// the slot does not wait a day for a request it never sent.
 func (self *identityRecovery) held(networkJwtPath, clientJwtPath string) bool {
 	sum := sha256.Sum256([]byte(clientJwtPath))
 	name := hex.EncodeToString(sum[:])
-	held := false
+	self.stateLock.Lock()
+	holdUntil := self.holdUntil
+	self.stateLock.Unlock()
+	refused := self.now().Before(holdUntil) ||
+		!clientLimitHeldUntil(self.now()).IsZero() ||
+		self.signInRejected(networkJwtPath)
+	read, held := false, false
 	self.updateBudget(networkJwtPath, func(budget *identityRecoveryBudget, now time.Time) bool {
-		if budget.Next.Sub(now) <= self.spacing+self.spacingJitter {
+		read = true
+		if !refused && !now.Before(budget.Hold) {
 			return false
 		}
 		held = true
 		delete(budget.Slots, name)
 		return true
 	})
-	return held
+	return refused || held || !read
+}
+
+// sendTurn lets one replacement request run at a time, at least spacing after
+// the one before it was sent. The caller calls release after the result.
+func (self *identityRecovery) sendTurn(ctx context.Context, networkJwtPath, clientJwtPath string) (release func(), err error) {
+	self.dispatch.Lock()
+	if wait := self.lastSent.Add(self.spacing).Sub(self.now()); !self.lastSent.IsZero() && wait > 0 {
+		if err := self.sleep(ctx, wait); err != nil {
+			self.dispatch.Unlock()
+			return nil, err
+		}
+	}
+	if self.held(networkJwtPath, clientJwtPath) {
+		self.dispatch.Unlock()
+		return nil, errProviderSlotRestart
+	}
+	self.lastSent = self.now()
+	return self.dispatch.Unlock, nil
 }
 
 // noteResult records what a replacement request taught about the account.
@@ -263,7 +296,10 @@ func (self *identityRecovery) noteResult(networkJwtPath string, proxySettings *c
 		return
 	}
 	hold := time.Duration(0)
-	if clientauth.IsClientLimitRefused(err) {
+	// any completed refusal (client limit, session limit) would meet the next
+	// slot too
+	var refused *clientauth.RegistrationRefusedError
+	if clientauth.IsClientLimitRefused(err) || errors.As(err, &refused) {
 		hold = self.refusedHold
 	}
 	var status *connect.HttpStatusError
@@ -277,7 +313,14 @@ func (self *identityRecovery) noteResult(networkJwtPath string, proxySettings *c
 		tlog("[identity] %s: could not register a new client identity; the slot tries again later: %v\n", proxyKeyDisplay(key), err)
 		return
 	}
+	// kept in memory too, in case the budget cannot be written
+	self.stateLock.Lock()
+	self.holdUntil = self.now().Add(hold)
+	self.stateLock.Unlock()
 	self.updateBudget(networkJwtPath, func(budget *identityRecoveryBudget, now time.Time) bool {
+		if until := now.Add(hold); until.After(budget.Hold) {
+			budget.Hold = until
+		}
 		if until := now.Add(hold); until.After(budget.Next) {
 			budget.Next = until
 		}

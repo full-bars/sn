@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	gojwt "github.com/golang-jwt/jwt/v5"
 	"github.com/urnetwork/sdk"
 
 	"github.com/urfoundation/sn/clientauth"
@@ -62,6 +63,9 @@ func TestQueuedReplacementStopsAtALaterHold(t *testing.T) {
 	recovery.now = func() time.Time { return now }
 	directory := t.TempDir()
 	slot := recoverySlot{networkJwtPath: filepath.Join(directory, "jwt"), clientJwtPath: filepath.Join(directory, ".provider.jwt")}
+	if err := os.WriteFile(slot.networkJwtPath, []byte("sign-in"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if granted, _ := recovery.reserve(slot); !granted {
 		t.Fatal("no turn")
 	}
@@ -69,7 +73,7 @@ func TestQueuedReplacementStopsAtALaterHold(t *testing.T) {
 		t.Fatal("its own spacing counted as a hold")
 	}
 	recovery.updateBudget(slot.networkJwtPath, func(budget *identityRecoveryBudget, now time.Time) bool {
-		budget.Next = now.Add(time.Hour)
+		budget.Hold, budget.Next = now.Add(time.Hour), now.Add(time.Hour)
 		return true
 	})
 	if !recovery.held(slot.networkJwtPath, slot.clientJwtPath) {
@@ -78,5 +82,37 @@ func TestQueuedReplacementStopsAtALaterHold(t *testing.T) {
 	now = now.Add(time.Hour)
 	if granted, wait := recovery.reserve(slot); !granted {
 		t.Fatal("the slot lost its turn for a request it never sent", wait)
+	}
+}
+
+func TestOnlyTheOwningNetworkCanConfirm(t *testing.T) {
+	token := func(claims gojwt.MapClaims) string {
+		signed, err := gojwt.NewWithClaims(gojwt.SigningMethodHS256, claims).SignedString([]byte("test"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signed
+	}
+	client := token(gojwt.MapClaims{"network_id": "a", "client_id": "c"})
+	if !sameNetworkSignIn(token(gojwt.MapClaims{"network_id": "a"}), client) {
+		t.Fatal("the owning network was refused")
+	}
+	for name, signIn := range map[string]string{
+		"another network": token(gojwt.MapClaims{"network_id": "b"}),
+		"no network":      token(gojwt.MapClaims{}),
+		"a client token":  client,
+		"not a token":     "junk",
+	} {
+		if sameNetworkSignIn(signIn, client) {
+			t.Fatal("accepted", name)
+		}
+	}
+}
+
+func TestMissingLoginIsNotConfirmed(t *testing.T) {
+	directory := t.TempDir()
+	check := newRemovalCheck(t.Context(), "http://127.0.0.1:1", filepath.Join(directory, "jwt"))
+	if check(filepath.Join(directory, ".provider.jwt")) {
+		t.Fatal("a missing file confirmed a removal")
 	}
 }

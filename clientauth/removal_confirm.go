@@ -23,10 +23,28 @@ func SetRemovalCheck(check func(clientPath string) bool) (restore func()) {
 	return func() { removalCheck.Store(old) }
 }
 
-func confirmRemoval(clientPath string) error {
+// confirmRemoval returns the credential the platform confirmed as removed.
+// The caller checks it again with sameCredential before it deletes. The token
+// is empty when no check is installed.
+func confirmRemoval(clientPath string) (string, error) {
 	check := removalCheck.Load()
-	if check == nil || *check == nil || (*check)(clientPath) {
+	if check == nil || *check == nil {
+		return "", nil
+	}
+	token, err := ReadToken(clientPath)
+	if err != nil || !(*check)(clientPath) {
+		return "", ErrRemovalNotConfirmed
+	}
+	return token, sameCredential(clientPath, token)
+}
+
+// sameCredential refuses when the saved login is no longer the confirmed one.
+func sameCredential(clientPath, confirmed string) error {
+	if confirmed == "" {
 		return nil
 	}
-	return ErrRemovalNotConfirmed
+	if token, err := ReadToken(clientPath); err != nil || token != confirmed {
+		return ErrRemovalNotConfirmed
+	}
+	return nil
 }

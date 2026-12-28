@@ -93,6 +93,10 @@ func (self *providerAuthenticationCallbacks) AuthLogout() {
 				}
 			}
 		}
+		// a saved entry for another client was not rejected
+		if entry, ok := loadGlobalClientJWTStore().Get(self.identityKey); ok && rejectedID != "" && entry.ClientID != rejectedID {
+			preserveLegacy = true
+		}
 		if !preserveLegacy {
 			if delErr := loadGlobalClientJWTStore().Delete(self.identityKey); delErr != nil {
 				tlog("⚠️ [jwt-store] failed to evict rejected identity for %s: %v\n", proxyKeyDisplay(self.identityKey), delErr)
