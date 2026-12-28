@@ -203,3 +203,29 @@ func TestIdentityRecoveryProgressDropsStaleSignInPause(t *testing.T) {
 		t.Fatalf("a new sign-in kept the stale pause: %q", line)
 	}
 }
+
+// A slot whose supervisor returns is no longer waiting: its waiting key and
+// year-9999 exemption are gone, so a later launch of it is judged normally.
+func TestIdentityRecoverySuperviseClearsWaitingState(t *testing.T) {
+	networkJwtPath, clientJwtPath := testRecoveryDir(t)
+	if err := clientauth.MarkRejected(clientJwtPath, networkJwtPath); err != nil {
+		t.Fatal(err)
+	}
+	key := "clear-waiting"
+	t.Cleanup(func() { identityRecoveryClear(key) })
+	recovery := newIdentityRecovery()
+	recovery.noReplace = true
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	slot := recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: clientJwtPath, key: key, waiting: func() {}}
+	err := recovery.supervise(ctx, slot, func(context.Context, *recoveryTurn) error {
+		t.Fatal("a parked slot was launched")
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if _, ok := identityWaitingKeys.Load(key); ok || identityRecoveryExempted(key, time.Now()) {
+		t.Fatal("waiting state outlived the ended slot")
+	}
+}

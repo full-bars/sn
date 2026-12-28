@@ -305,7 +305,10 @@ func filterIdentityRecoveryExempt(entries []minerDegradedProxyEntry, now time.Ti
 // new launch cannot repair.
 func (self *identityRecovery) supervise(ctx context.Context, slot recoverySlot, launch func(context.Context, *recoveryTurn) error) error {
 	// a slot that ends or is removed is no longer waited for
-	defer self.forgetPending(slot.key)
+	defer func() {
+		self.forgetPending(slot.key)
+		identityRecoveryClear(slot.key)
+	}()
 	restarts := 0
 	for {
 		slot.turn = nil
