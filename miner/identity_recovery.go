@@ -455,6 +455,14 @@ func recoveryBudgetPathFor(networkJwtPath string) string {
 // different account starts with a fresh budget. A corrupt or unreadable budget
 // grants nothing.
 func updateRecoveryBudget(networkJwtPath string, now func() time.Time, change func(*identityRecoveryBudget, time.Time) bool) (bool, error) {
+	return updateRecoveryBudgetForNetwork(networkJwtPath, "", now, change)
+}
+
+// updateRecoveryBudgetForNetwork is updateRecoveryBudget for a result that
+// belongs to expectedNetwork. The check happens under the same lock, after the
+// sign-in file is read and before anything is written: a result from another
+// network never changes this sign-in's budget.
+func updateRecoveryBudgetForNetwork(networkJwtPath, expectedNetwork string, now func() time.Time, change func(*identityRecoveryBudget, time.Time) bool) (bool, error) {
 	path := recoveryBudgetPathFor(networkJwtPath)
 	unlock, err := acquireJWTStoreLock(path)
 	if err != nil {
@@ -467,6 +475,9 @@ func updateRecoveryBudget(networkJwtPath string, now func() time.Time, change fu
 		return false, err
 	}
 	network, _ := jwtNetworkId(strings.TrimSpace(string(raw)))
+	if expectedNetwork != "" && network != expectedNetwork {
+		return false, errRecoveryUnchanged
+	}
 	at := now()
 	budget, err := readRecoveryBudgetFile(path, at)
 	if err != nil {
@@ -764,7 +775,7 @@ func (self *identityRecovery) noteResult(slot recoverySlot, err error) {
 		self.stateLock.Unlock()
 		self.recordSuccess(slot)
 		self.noteReplaced(key)
-		recoveryReplaced.Add(1)
+		noteRecoveryReplaced(key)
 		if line := recoveryProgressLine(); line != "" {
 			tlog("%s\n", line)
 		}
@@ -947,12 +958,14 @@ func recoveryHoldWait(networkJwtPath string, now time.Time) (time.Duration, erro
 
 // recordRecoveryHold records a refusal hold for a create path outside the
 // replacement loop (first registration) or a 429 on an ordinary renewal.
-func recordRecoveryHold(networkJwtPath string, retryAfter time.Duration, now time.Time) {
+// expectedNetwork is the network that issued the request when known, so a
+// later sign-in swap cannot charge its refusal to the new network's budget.
+func recordRecoveryHold(networkJwtPath, expectedNetwork string, retryAfter time.Duration, now time.Time) {
 	if networkJwtPath == "" {
 		return
 	}
 	var hold time.Duration
-	_, err := updateRecoveryBudget(networkJwtPath, func() time.Time { return now }, func(budget *identityRecoveryBudget, at time.Time) bool {
+	ok, err := updateRecoveryBudgetForNetwork(networkJwtPath, expectedNetwork, func() time.Time { return now }, func(budget *identityRecoveryBudget, at time.Time) bool {
 		budget.Refusals++
 		h := recoveryRefusalHold << min(budget.Refusals-1, 8)
 		if h > recoveryRefusalMax {
@@ -971,8 +984,13 @@ func recordRecoveryHold(networkJwtPath string, retryAfter time.Duration, now tim
 		hold = budget.HoldUntil.Sub(at)
 		return true
 	})
-	if err != nil && !errors.Is(err, errRecoveryUnchanged) {
-		tlog("[identity] could not persist network hold\n")
+	if err != nil {
+		if !errors.Is(err, errRecoveryUnchanged) {
+			tlog("[identity] could not persist network hold\n")
+		}
+		return
+	}
+	if !ok {
 		return
 	}
 	tlog("[identity] new client requests paused for %s after a platform refusal\n", formatDuration(hold))
@@ -1116,7 +1134,7 @@ func handleDamagedSavedIdentity(
 	renewedJwt, renewErr := renew(ctx, damaged.Account, clientID)
 	hold.release()
 	if retryAfter, ok := renewalRefusal(renewErr); ok {
-		recordRecoveryHold(networkJwtPath, retryAfter, time.Now())
+		recordRecoveryHold(networkJwtPath, network, retryAfter, time.Now())
 	}
 	if !unchanged() {
 		return retryDamagedIdentity, clientJWTEntry{}, errors.New("account changed during renewal")
@@ -1159,6 +1177,17 @@ var recoveryProgressKeys sync.Map
 func noteRecoveryRejected(key string) {
 	if _, loaded := recoveryProgressKeys.LoadOrStore(key, struct{}{}); !loaded {
 		recoveryRejected.Add(1)
+	}
+}
+
+// recoveryReplacedKeys counts replaced slots once, like recoveryProgressKeys
+// counts rejected slots, so a slot that replaces again later still reports one
+// slot in both counters.
+var recoveryReplacedKeys sync.Map
+
+func noteRecoveryReplaced(key string) {
+	if _, loaded := recoveryReplacedKeys.LoadOrStore(key, struct{}{}); !loaded {
+		recoveryReplaced.Add(1)
 	}
 }
 
@@ -1207,17 +1236,16 @@ func (d *damagedStoredIdentity) reject(ctx context.Context, store *clientJWTStor
 	defer store.mu.Unlock()
 	store.loadLocked()
 	var rejectErr error
-	err := store.flushChecked(nil, []string{key}, func(disk map[string]clientJWTEntry) bool {
+	err := store.flushCheckedCommit(nil, []string{key}, func(disk map[string]clientJWTEntry) bool {
 		saved, ok := disk[key]
-		if !ok || !saved.sameAs(d.Entry) {
-			return false
-		}
+		return ok && saved.sameIdentity(d.Entry)
+	}, func() error {
 		if owner != nil {
 			rejectErr = owner.RejectConfirmedClientJwt(d.ClientPath, d.Custody, proof, current)
 		} else {
 			rejectErr = clientauth.MarkConfirmedRejected(d.ClientPath, d.Custody, proof, current)
 		}
-		return rejectErr == nil
+		return rejectErr
 	})
 	return errors.Join(rejectErr, err)
 }
@@ -1256,7 +1284,7 @@ func (self *identityRecovery) checkReplacement(ctx context.Context, slot recover
 		}
 		if !errors.Is(err, errClientMissing) {
 			if retry, ok := renewalRefusal(err); ok {
-				recordRecoveryHold(slot.networkJwtPath, retry, self.now())
+				recordRecoveryHold(slot.networkJwtPath, proof.Network, retry, self.now())
 			}
 			return "", nil, errProviderSlotRestart
 		}

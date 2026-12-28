@@ -3,6 +3,7 @@ package miner
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -52,6 +53,14 @@ func (e clientJWTEntry) sameAs(o clientJWTEntry) bool {
 	return e.ByClientJWT == o.ByClientJWT && e.ClientID == o.ClientID &&
 		e.NetworkID == o.NetworkID && e.MintedAt.Equal(o.MintedAt) &&
 		e.LastUsedAt.Equal(o.LastUsedAt)
+}
+
+// sameIdentity compares the login itself, ignoring the local last-use stamp:
+// Touch updates that stamp in memory only, so a durable entry read back can be
+// behind it without the login having changed.
+func (e clientJWTEntry) sameIdentity(o clientJWTEntry) bool {
+	return e.ByClientJWT == o.ByClientJWT && e.ClientID == o.ClientID &&
+		e.NetworkID == o.NetworkID && e.MintedAt.Equal(o.MintedAt)
 }
 
 // lastActive is the later of the mint and last-use times.
@@ -576,17 +585,33 @@ func (s *clientJWTStore) flushBatchLocked(upserts map[string]clientJWTEntry, del
 	return s.flushChecked(upserts, deletes, nil)
 }
 
+// errIdentityOwnershipChanged reports a refused write because the durable
+// store no longer holds the entry this caller was allowed to change.
+var errIdentityOwnershipChanged = errors.New("identity ownership changed")
+
 // flushChecked applies upserts and deletes to the durable store under its
 // inter-process lock. An unreadable store is never overwritten, and check,
-// when set, must accept the durable map before and after the write.
+// when set, must accept the durable map before the write.
 func (s *clientJWTStore) flushChecked(upserts map[string]clientJWTEntry, deletes []string, check func(map[string]clientJWTEntry) bool) error {
+	return s.flushCheckedCommit(upserts, deletes, check, nil)
+}
+
+// flushCheckedCommit is flushChecked with commit run only after the durable
+// store replacement succeeds. A failed replacement therefore leaves custody
+// untouched, and a failed commit restores the previous store bytes.
+func (s *clientJWTStore) flushCheckedCommit(upserts map[string]clientJWTEntry, deletes []string, check func(map[string]clientJWTEntry) bool, commit func() error) error {
 	// In-memory-only mode (HOME unavailable at init): nothing to persist.
 	if s.path == "" {
 		if s.entries == nil {
 			s.entries = map[string]clientJWTEntry{}
 		}
 		if check != nil && !check(s.entries) {
-			return fmt.Errorf("identity ownership changed")
+			return errIdentityOwnershipChanged
+		}
+		if commit != nil {
+			if err := commit(); err != nil {
+				return err
+			}
 		}
 		for key, entry := range upserts {
 			s.entries[key] = entry
@@ -659,7 +684,12 @@ func (s *clientJWTStore) flushChecked(upserts map[string]clientJWTEntry, deletes
 	}
 	if diskBytes != nil && bytes.Equal(data, diskBytes) {
 		if check != nil && !check(baseline) {
-			return fmt.Errorf("identity ownership changed")
+			return errIdentityOwnershipChanged
+		}
+		if commit != nil {
+			if err := commit(); err != nil {
+				return err
+			}
 		}
 		s.entries = merged
 		return nil
@@ -691,19 +721,37 @@ func (s *clientJWTStore) flushChecked(upserts map[string]clientJWTEntry, deletes
 		os.Remove(tmpPath)
 		return err
 	}
-	// The durable store write is complete before check runs: a check that also
-	// changes custody runs once, and a failed write never changes custody.
 	if check != nil && !check(baseline) {
 		os.Remove(tmpPath)
-		return fmt.Errorf("identity ownership changed")
+		return errIdentityOwnershipChanged
 	}
 	if err := renameSynced(tmpPath, s.path); err != nil {
 		os.Remove(tmpPath)
 		return err
 	}
+	if commit != nil {
+		if err := commit(); err != nil {
+			if restoreErr := restoreStoreBytes(s.path, diskBytes); restoreErr != nil {
+				return errors.Join(err, fmt.Errorf("restore client login store: %w", restoreErr))
+			}
+			return err
+		}
+	}
 	s.entries = merged
 	s.flushes++
 	return nil
+}
+
+// restoreStoreBytes puts the store file back to the bytes read before a failed
+// commit. A nil data means the file did not exist.
+func restoreStoreBytes(path string, data []byte) error {
+	if data == nil {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	return atomicWriteFileSynced(path, data, 0600)
 }
 
 // rotate writes a replacement only while the disk still holds the entry that
@@ -798,6 +846,6 @@ func (s *clientJWTStore) repairLogin(key string, original, next clientJWTEntry) 
 	s.loadLocked()
 	return s.flushChecked(map[string]clientJWTEntry{key: next}, nil, func(disk map[string]clientJWTEntry) bool {
 		e, ok := disk[key]
-		return ok && e.sameAs(original)
+		return ok && e.sameIdentity(original)
 	})
 }

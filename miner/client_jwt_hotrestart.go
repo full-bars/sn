@@ -615,7 +615,7 @@ func provideClientJWT(ctx context.Context, cfg clientJWTProvideConfig) (byClient
 	byClientJwt, clientId, err := mint(ctx)
 	if err != nil {
 		if retryAfter, refused := recoveryRefusal(err); refused && !cfg.Replacement {
-			recordRecoveryHold(cfg.NetworkJwtPath, retryAfter, time.Now())
+			recordRecoveryHold(cfg.NetworkJwtPath, "", retryAfter, time.Now())
 		}
 		return "", connect.Id{}, false, err
 	}
@@ -701,13 +701,20 @@ func renewStoredClientJWT(
 				NetworkID:   currentNetworkId,
 				MintedAt:    time.Now(),
 			}, func() bool { return ctx == nil || identityCurrent(ctx, identityKey) }); err != nil {
+				if errors.Is(err, errIdentityOwnershipChanged) {
+					// Another writer now owns this slot: the renewed token must
+					// not become the slot's credential or reach the credential file.
+					tlog("🔥 [hot-restart] %s: renewal of identity %s was refused by the store: %v\n", identityDisplay, parsedId, err)
+					return "", connect.Id{}, false, fmt.Errorf("renewal of %s refused by the client store: %w", parsedId, err)
+				}
 				tlog("⚠️ [jwt-store] failed to persist renewed client JWT for %s: %v\n", identityDisplay, err)
 			}
 			tlog("🔥 [hot-restart] %s: renewed identity %s\n", identityDisplay, parsedId)
 			return renewedJwt, parsedId, true, nil
 		}
 		if retryAfter, refused := renewalRefusal(renewErr); refused {
-			recordRecoveryHold(cfg.NetworkJwtPath, retryAfter, time.Now())
+			renewalNetwork, _ := jwtNetworkId(networkJwt)
+			recordRecoveryHold(cfg.NetworkJwtPath, renewalNetwork, retryAfter, time.Now())
 		}
 		lastErr = renewErr
 		if !isRenewalTransient(renewErr) {

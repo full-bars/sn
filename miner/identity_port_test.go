@@ -245,7 +245,7 @@ func TestRecoveryDispatchSpacingFollowsAdmission(t *testing.T) {
 	if granted, _ := r2.reserve(slot2); !granted {
 		t.Fatal("no turn for second slot")
 	}
-	recordRecoveryHold(networkJwtPath, time.Hour, now)
+	recordRecoveryHold(networkJwtPath, "", time.Hour, now)
 	if _, err := r2.sendTurn(context.Background(), slot2, func() bool { return true }); !errors.Is(err, errProviderSlotRestart) {
 		t.Fatalf("sendTurn during hold = %v, want restart", err)
 	}
@@ -264,7 +264,7 @@ func TestRecoveryRefusalHoldSurvivesSuccess(t *testing.T) {
 	r := newIdentityRecovery()
 	r.now = func() time.Time { return now }
 	slot := recoverySlot{networkJwtPath: networkJwtPath, key: "a", turn: &recoveryTurn{}}
-	recordRecoveryHold(networkJwtPath, time.Hour, now)
+	recordRecoveryHold(networkJwtPath, "", time.Hour, now)
 	r.recordSuccess(slot)
 	b, err := r.readBudget(networkJwtPath)
 	if err != nil {
@@ -334,7 +334,7 @@ func TestRecoveryStartupCustody(t *testing.T) {
 				}
 				key = "new"
 			case "hold":
-				recordRecoveryHold(networkPath, time.Hour, now)
+				recordRecoveryHold(networkPath, "", time.Hour, now)
 				key = "new"
 			}
 			if mode != "corrupt" && mode != "hold" {

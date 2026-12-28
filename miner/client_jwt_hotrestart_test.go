@@ -1394,6 +1394,79 @@ func TestProvideClientJWTCustodyMismatchLogOmitsProxyKey(t *testing.T) {
 	}
 }
 
+// A renewal whose store write is refused because another writer owns the slot
+// must not bind or persist the renewed token.
+func TestProvideClientJWTDoesNotBindRenewalRefusedByStoreOwnership(t *testing.T) {
+	setHotRestart(t, true)
+	restoreStore := withGlobalStore(t, filepath.Join(t.TempDir(), "store.json"))
+	defer restoreStore()
+	t.Setenv("URNETWORK_STATE_DIR", shortStateDir(t))
+
+	networkJwt := createFakeJWTWithClaims(map[string]interface{}{
+		"client_id":  testClientId,
+		"network_id": "net-1",
+	})
+	cfg := clientJWTTestConfig(t, networkJwt, nil)
+
+	expiredJwt := createFakeJWTWithClaims(map[string]interface{}{
+		"client_id": testClientId,
+		"exp":       float64(time.Now().Add(-time.Hour).Unix()),
+	})
+	if err := loadGlobalClientJWTStore().Put("direct", clientJWTEntry{
+		ByClientJWT: expiredJwt,
+		ClientID:    testClientId,
+		NetworkID:   "net-1",
+		MintedAt:    time.Now().Add(-25 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	renewedJwt := createFakeJWTWithClaims(map[string]interface{}{
+		"client_id": testClientId,
+		"exp":       float64(time.Now().Add(time.Hour).Unix()),
+	})
+	otherId := connect.NewId().String()
+	otherJwt := createFakeJWTWithClaims(map[string]interface{}{
+		"client_id": otherId,
+		"exp":       float64(time.Now().Add(time.Hour).Unix()),
+	})
+	origFn := renewClientJWTFn
+	defer func() { renewClientJWTFn = origFn }()
+	renewClientJWTFn = func(_ context.Context, _, _ string, clientId connect.Id, _ string, _ *connect.ClientStrategy) (string, error) {
+		if clientId.String() != testClientId {
+			t.Errorf("renewal called with clientId=%q, want %q", clientId.String(), testClientId)
+		}
+		// Another writer saves a different client for this slot while the
+		// renewal is in flight.
+		if err := loadGlobalClientJWTStore().Put("direct", clientJWTEntry{
+			ByClientJWT: otherJwt,
+			ClientID:    otherId,
+			NetworkID:   "net-1",
+			MintedAt:    time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return renewedJwt, nil
+	}
+	mint := newFakeMint()
+	cfg.Mint = mint.mint
+
+	byJwt, id, reused, err := provideClientJWT(context.Background(), cfg)
+	var deferred *storedRenewalFailure
+	if err == nil || !errors.As(err, &deferred) || reused {
+		t.Fatalf("renewal refused by store ownership: jwt=%q id=%s reused=%v err=%v, want a deferred failure", byJwt, id, reused, err)
+	}
+	if mint.calls != 0 {
+		t.Fatalf("mint calls = %d, want 0", mint.calls)
+	}
+	if _, statErr := clientauth.ReadToken(cfg.ClientJwtPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("refused renewal wrote the credential file: %v", statErr)
+	}
+	stored, ok := loadGlobalClientJWTStore().Get("direct")
+	if !ok || stored.ClientID != otherId || stored.ByClientJWT != otherJwt {
+		t.Fatalf("refused renewal replaced the saved client: %+v ok=%v", stored, ok)
+	}
+}
+
 // A failed store write returns an error that run.go prints on the slot-stop
 // line, so the error text is operator output and must not carry the raw key.
 func TestProvideClientJWTStorePutErrorOmitsProxyKey(t *testing.T) {
@@ -1403,10 +1476,16 @@ func TestProvideClientJWTStorePutErrorOmitsProxyKey(t *testing.T) {
 	if err := os.WriteFile(storePath, []byte("{}"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(storeDir, 0500); err != nil {
-		t.Fatal(err)
+	// Fail the final store rename deterministically instead of relying on
+	// directory permissions, which a privileged test process can bypass.
+	previousRename := atomicFileRename
+	atomicFileRename = func(from, to string) error {
+		if to == storePath {
+			return errors.New("injected store rename failure")
+		}
+		return previousRename(from, to)
 	}
-	t.Cleanup(func() { _ = os.Chmod(storeDir, 0700) })
+	t.Cleanup(func() { atomicFileRename = previousRename })
 	restoreStore := withGlobalStore(t, storePath)
 	defer restoreStore()
 	logs := captureHeartbeatLog(t)

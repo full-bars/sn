@@ -1,8 +1,10 @@
 package miner
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -354,10 +356,10 @@ func TestClientJWTStoreRefusesUnreadableStoreOverwrite(t *testing.T) {
 }
 
 // A confirmed damage rejection commits its custody change once, with the
-// durable store write, and leaves custody untouched when the store cannot be
-// written.
+// durable store write, and leaves custody untouched when the store write or
+// its custody commit fails.
 func TestDamagedRejectCommitsCustodyWithTheStore(t *testing.T) {
-	for _, mode := range []string{"success", "store-write-fails"} {
+	for _, mode := range []string{"success", "rename-fails", "commit-fails"} {
 		t.Run(mode, func(t *testing.T) {
 			storeDir, clientDir := t.TempDir(), t.TempDir()
 			networkPath := filepath.Join(clientDir, "jwt")
@@ -377,31 +379,111 @@ func TestDamagedRejectCommitsCustodyWithTheStore(t *testing.T) {
 			if err := loadGlobalClientJWTStore().Put("slot", entry); err != nil {
 				t.Fatal(err)
 			}
-			if mode == "store-write-fails" {
-				lock, err := os.OpenFile(storePath+".lock", os.O_CREATE|os.O_RDWR, 0600)
-				if err != nil {
+			if mode == "rename-fails" {
+				previous := atomicFileRename
+				atomicFileRename = func(from, to string) error {
+					if to == storePath && strings.HasPrefix(filepath.Base(from), ".client_jwts-") {
+						return errors.New("injected final rename failure")
+					}
+					return previous(from, to)
+				}
+				t.Cleanup(func() { atomicFileRename = previous })
+			}
+			if mode == "commit-fails" {
+				// The sign-in changed before the custody commit: the rejection
+				// is refused and the durable store write must roll back.
+				other := createFakeJWTWithClaims(map[string]any{"network_id": connect.NewId().String(), "exp": 2200000000})
+				if err := clientauth.WriteToken(networkPath, other); err != nil {
 					t.Fatal(err)
 				}
-				lock.Close()
-				if err := os.Chmod(storeDir, 0500); err != nil {
-					t.Fatal(err)
-				}
-				defer os.Chmod(storeDir, 0700)
 			}
 			d := &damagedStoredIdentity{Entry: entry, ClientPath: clientPath, Custody: token, Confirm: true, Account: account}
 			err := d.reject(t.Context(), loadGlobalClientJWTStore(), "slot", nil, networkPath, account)
 			_, credentialErr := clientauth.ReadToken(clientPath)
 			_, markerErr := clientauth.ReadToken(clientPath + ".rejected")
 			_, saved := loadGlobalClientJWTStore().Get("slot")
+			_, onDisk := newClientJWTStore(storePath).Get("slot")
 			if mode == "success" {
-				if err != nil || credentialErr == nil || markerErr != nil || saved {
-					t.Fatalf("success: err=%v credentialErr=%v markerErr=%v saved=%t", err, credentialErr, markerErr, saved)
+				if err != nil || credentialErr == nil || markerErr != nil || saved || onDisk {
+					t.Fatalf("success: err=%v credentialErr=%v markerErr=%v saved=%t onDisk=%t", err, credentialErr, markerErr, saved, onDisk)
 				}
 				return
 			}
-			if err == nil || credentialErr != nil || markerErr == nil || !saved {
-				t.Fatalf("store failure changed custody: err=%v credentialErr=%v markerErr=%v saved=%t", err, credentialErr, markerErr, saved)
+			if err == nil || credentialErr != nil || markerErr == nil || !saved || !onDisk {
+				t.Fatalf("%s: err=%v credentialErr=%v markerErr=%v saved=%t onDisk=%t", mode, err, credentialErr, markerErr, saved, onDisk)
 			}
 		})
+	}
+}
+
+// An unflushed in-memory last-use stamp is not an identity change: a confirmed
+// rejection must still reach custody and the store.
+func TestDamagedRejectIgnoresUnflushedLastUseStamp(t *testing.T) {
+	storeDir, clientDir := t.TempDir(), t.TempDir()
+	networkPath := filepath.Join(clientDir, "jwt")
+	clientPath := filepath.Join(clientDir, ".provider.jwt")
+	network, id := connect.NewId().String(), connect.NewId()
+	account := createFakeJWTWithClaims(map[string]any{"network_id": network, "exp": 2200000000})
+	token := createFakeJWTWithClaims(map[string]any{"network_id": network, "client_id": id.String(), "device_id": connect.NewId().String(), "exp": 2200000000})
+	if err := clientauth.WriteToken(networkPath, account); err != nil {
+		t.Fatal(err)
+	}
+	if err := clientauth.WriteToken(clientPath, token); err != nil {
+		t.Fatal(err)
+	}
+	storePath := filepath.Join(storeDir, ".client_jwts.json")
+	defer withGlobalStore(t, storePath)()
+	entry := clientJWTEntry{ByClientJWT: token, ClientID: id.String(), NetworkID: network, MintedAt: time.Unix(2100000000, 0)}
+	if err := loadGlobalClientJWTStore().Put("slot", entry); err != nil {
+		t.Fatal(err)
+	}
+	if !loadGlobalClientJWTStore().Touch("slot") {
+		t.Fatal("Touch did not stamp the saved entry")
+	}
+	stamped, ok, err := loadGlobalClientJWTStore().login("slot")
+	if err != nil || !ok || !stamped.LastUsedAt.After(entry.LastUsedAt) {
+		t.Fatalf("in-memory entry was not stamped: %+v ok=%v err=%v", stamped, ok, err)
+	}
+	if onDisk, ok := newClientJWTStore(storePath).Get("slot"); !ok || !onDisk.LastUsedAt.IsZero() {
+		t.Fatalf("the stamp reached disk before the test: %+v ok=%v", onDisk, ok)
+	}
+	d := &damagedStoredIdentity{Entry: stamped, ClientPath: clientPath, Custody: token, Confirm: true, Account: account}
+	if err := d.reject(t.Context(), loadGlobalClientJWTStore(), "slot", nil, networkPath, account); err != nil {
+		t.Fatalf("reject refused an unflushed last-use stamp: %v", err)
+	}
+	if _, credentialErr := clientauth.ReadToken(clientPath); credentialErr == nil {
+		t.Fatal("reject left the rejected credential in place")
+	}
+	if _, markerErr := clientauth.ReadToken(clientPath + ".rejected"); markerErr != nil {
+		t.Fatalf("reject wrote no rejection marker: %v", markerErr)
+	}
+	if _, ok := loadGlobalClientJWTStore().Get("slot"); ok {
+		t.Fatal("reject left the rejected entry in the store")
+	}
+}
+
+// Repair compares the login identity, not an unflushed last-use stamp.
+func TestRepairLoginIgnoresUnflushedLastUseStamp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".client_jwts.json")
+	store := newClientJWTStore(path)
+	original := clientJWTEntry{ByClientJWT: "client-token", ClientID: "broken", NetworkID: "net-1", MintedAt: time.Unix(2100000000, 0)}
+	if err := store.Put("slot", original); err != nil {
+		t.Fatal(err)
+	}
+	if !store.Touch("slot") {
+		t.Fatal("Touch did not stamp the saved entry")
+	}
+	stamped, ok, err := store.login("slot")
+	if err != nil || !ok || !stamped.LastUsedAt.After(original.LastUsedAt) {
+		t.Fatalf("in-memory entry was not stamped: %+v ok=%v err=%v", stamped, ok, err)
+	}
+	repaired := stamped
+	repaired.ClientID = testClientId
+	if err := store.repairLogin("slot", stamped, repaired); err != nil {
+		t.Fatalf("repair refused an unflushed last-use stamp: %v", err)
+	}
+	saved, ok := newClientJWTStore(path).Get("slot")
+	if !ok || saved.ClientID != testClientId {
+		t.Fatalf("repair did not persist: %+v ok=%v", saved, ok)
 	}
 }

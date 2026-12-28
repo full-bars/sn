@@ -384,3 +384,73 @@ func TestQueuedTurnStopsWhenSelfHealIsTurnedOff(t *testing.T) {
 		t.Fatal("the suppressed turn was not given back to the slot", wait)
 	}
 }
+
+// Rejections and replacements count slots with the same unit: a slot that
+// loses another identity in a later episode is still one rejected slot.
+func TestIdentityRecoveryCountsRejectedAndReplacedBySlot(t *testing.T) {
+	key := "count-unit-" + t.Name()
+	t.Cleanup(func() {
+		recoveryProgressKeys.Delete(key)
+		recoveryReplacedKeys.Delete(key)
+	})
+	networkJwtPath, _ := testRecoveryDir(t)
+	recovery := newIdentityRecovery()
+	recovery.now = func() time.Time { return time.Unix(1_900_000_000, 0) }
+	rejectedBefore := recoveryRejected.Load()
+	replacedBefore := recoveryReplaced.Load()
+	noteRecoveryRejected(key)
+	noteRecoveryRejected(key)
+	slot := recoverySlot{networkJwtPath: networkJwtPath, key: key, turn: &recoveryTurn{}}
+	recovery.noteResult(slot, nil)
+	recovery.noteResult(slot, nil)
+	if got := recoveryRejected.Load() - rejectedBefore; got != 1 {
+		t.Fatalf("rejected count delta = %d, want 1 unique slot", got)
+	}
+	if got := recoveryReplaced.Load() - replacedBefore; got != 1 {
+		t.Fatalf("replaced count delta = %d, want 1 unique slot", got)
+	}
+}
+
+// A 429 on a renewal issued for one network must not hold the budget of a
+// different network now named by the sign-in file.
+func TestRecoveryHoldIgnoresRenewalIssuedForAnotherNetwork(t *testing.T) {
+	dir := shortStateDir(t)
+	networkPath := filepath.Join(dir, "jwt")
+	storePath := filepath.Join(dir, ".client_jwts.json")
+	restoreStore := withGlobalStore(t, storePath)
+	defer restoreStore()
+	networkA, networkB := connect.NewId().String(), connect.NewId().String()
+	accountA := createFakeJWTWithClaims(map[string]any{"network_id": networkA, "exp": float64(time.Now().Add(time.Hour).Unix())})
+	accountB := createFakeJWTWithClaims(map[string]any{"network_id": networkB, "exp": float64(time.Now().Add(time.Hour).Unix())})
+	if err := clientauth.WriteToken(networkPath, accountA); err != nil {
+		t.Fatal(err)
+	}
+	id := connect.NewId()
+	entry := clientJWTEntry{ByClientJWT: "saved-client-token", ClientID: id.String(), NetworkID: networkA, MintedAt: time.Now()}
+	if err := loadGlobalClientJWTStore().Put("slot", entry); err != nil {
+		t.Fatal(err)
+	}
+	d := &damagedStoredIdentity{Entry: entry, Confirm: true, Account: accountA}
+	decision, _, err := handleDamagedSavedIdentity(
+		t.Context(), d, accountA, networkPath, "slot", loadGlobalClientJWTStore(),
+		func(context.Context, string, connect.Id) (string, error) {
+			// The sign-in changes to another network while the renewal is out.
+			if err := clientauth.WriteToken(networkPath, accountB); err != nil {
+				t.Fatal(err)
+			}
+			return "", &connect.HttpStatusError{StatusCode: 429, RetryAfter: 30 * time.Minute}
+		},
+		func(context.Context, time.Duration) error { return nil },
+		func() bool { return true },
+	)
+	if decision != retryDamagedIdentity || err == nil {
+		t.Fatalf("decision = %d err = %v, want retry with an error", decision, err)
+	}
+	budget, err := readRecoveryBudgetFile(recoveryBudgetPathFor(networkPath), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if budget.Refusals != 0 || !budget.holdUntil().IsZero() {
+		t.Fatalf("renewal for another network wrote a hold into this sign-in's budget: %+v", budget)
+	}
+}
