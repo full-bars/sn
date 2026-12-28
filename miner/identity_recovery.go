@@ -55,8 +55,9 @@ type identityRecovery struct {
 	dispatch sync.Mutex
 
 	stateLock sync.Mutex
-	// the network sign-in the platform rejected, as a digest
-	rejectedSignIn string
+	// the network sign-in the platform rejected, as a digest and its file
+	rejectedSignIn     string
+	rejectedSignInPath string
 	// refusals in a row, which lengthen the hold
 	refusals int
 	// this run's rejected slots, true once replaced, for the progress line
@@ -329,6 +330,8 @@ func (self *identityRecovery) noteResult(networkJwtPath string, proxySettings *c
 	case err == nil:
 		self.stateLock.Lock()
 		self.refusals = 0
+		self.rejectedSignIn = ""
+		self.rejectedSignInPath = ""
 		self.stateLock.Unlock()
 		self.noteReplaced(key)
 		tlog("[identity] %s: registered a new client identity\n", proxyKeyDisplay(key))
@@ -338,6 +341,7 @@ func (self *identityRecovery) noteResult(networkJwtPath string, proxySettings *c
 		// until a new sign-in replaces the file.
 		self.stateLock.Lock()
 		self.rejectedSignIn = signInDigest(networkJwtPath)
+		self.rejectedSignInPath = networkJwtPath
 		self.stateLock.Unlock()
 		tlog("[identity] the platform rejected the network sign-in; run the auth command, then rejected slots register again\n")
 		return
@@ -388,7 +392,22 @@ func (self *identityRecovery) noteResult(networkJwtPath string, proxySettings *c
 func (self *identityRecovery) signInRejected(networkJwtPath string) bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	return self.rejectedSignIn != "" && self.rejectedSignIn == signInDigest(networkJwtPath)
+	return self.signInRejectedLocked(networkJwtPath)
+}
+
+// signInRejectedLocked is signInRejected under stateLock. A changed credential
+// spends the rejection, so the recovery gate and the progress line read one
+// state.
+func (self *identityRecovery) signInRejectedLocked(networkJwtPath string) bool {
+	if self.rejectedSignIn == "" {
+		return false
+	}
+	if self.rejectedSignIn != signInDigest(networkJwtPath) {
+		self.rejectedSignIn = ""
+		self.rejectedSignInPath = ""
+		return false
+	}
+	return true
 }
 
 func (self *identityRecovery) noteRejected(key string) {
@@ -441,7 +460,7 @@ func (self *identityRecovery) progressLine() string {
 	case remaining == 0:
 	case !enabled:
 		line += ", paused because identity-self-heal is off"
-	case self.rejectedSignIn != "":
+	case self.signInRejectedLocked(self.rejectedSignInPath):
 		line += ", paused until a new sign-in (run the auth command)"
 	default:
 		pace := self.spacing

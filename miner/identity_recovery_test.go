@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -85,6 +86,46 @@ func TestIdentityRecoverySuperviseRestartsOnlyARejectedSlot(t *testing.T) {
 	})
 	if !errors.Is(err, stop) || len(permits) != 3 || permits[0] || !permits[1] || permits[2] {
 		t.Fatal("unexpected launches", permits, err)
+	}
+}
+
+// A new sign-in spends the rejection marker for both the gate and the progress
+// line, and a successful registration clears it too.
+func TestIdentityRecoverySignInRejectionClearsOnNewSignIn(t *testing.T) {
+	networkJwtPath, _ := testRecoveryDir(t)
+	recovery := newIdentityRecovery()
+	recovery.now = func() time.Time { return time.Unix(1_900_000_000, 0) }
+	recovery.noteRejected("a")
+	recovery.noteResult(networkJwtPath, nil, &clientauth.NetworkCredentialRejectedError{})
+	if !recovery.signInRejected(networkJwtPath) {
+		t.Fatal("the rejected sign-in was not recorded")
+	}
+	if line := recovery.progressLine(); !strings.Contains(line, "paused until a new sign-in") {
+		t.Fatalf("progress line did not report the sign-in pause: %q", line)
+	}
+	if err := os.WriteFile(networkJwtPath, []byte("signed-in-again"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if line := recovery.progressLine(); strings.Contains(line, "paused") || !strings.Contains(line, "left") {
+		t.Fatalf("progress line kept the old sign-in pause after the credential changed: %q", line)
+	}
+	if recovery.signInRejected(networkJwtPath) {
+		t.Fatal("the recovery gate stayed closed after the credential changed")
+	}
+	recovery.stateLock.Lock()
+	cleared := recovery.rejectedSignIn == "" && recovery.rejectedSignInPath == ""
+	recovery.stateLock.Unlock()
+	if !cleared {
+		t.Fatal("the rejection marker outlived the credential change")
+	}
+
+	recovery.noteResult(networkJwtPath, nil, &clientauth.NetworkCredentialRejectedError{})
+	if !recovery.signInRejected(networkJwtPath) {
+		t.Fatal("the second rejected sign-in was not recorded")
+	}
+	recovery.noteResult(networkJwtPath, nil, nil)
+	if recovery.signInRejected(networkJwtPath) {
+		t.Fatal("a successful registration kept the sign-in pause")
 	}
 }
 
