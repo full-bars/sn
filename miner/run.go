@@ -60,6 +60,9 @@ func init() {
 	// provide() the way every other control-socket key works.
 	seedEnvFromControlState()
 	initGlog()
+	if isLongRunningSubcommand(os.Args[1:]) {
+		startLogNotes()
+	}
 
 	// initPprof()
 }
@@ -2050,7 +2053,12 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 				} else if !clientauth.IsRegistrationDisabled(err) {
 					output.observe(providerAuthenticationRecoveryEvent(err), index, true, err, 0, nil)
 				}
-				bringUp.authFailed(index, display, err, providerAuthRetryToken(giveUp))
+				// a rejected identity and a failed proxy are both tried again by
+				// this run, so the line must not say they wait for a restart
+				recovers := self.identityRecovery != nil && workProfile == nil && contractProfile == nil &&
+					(clientIdentityRejected(clientJwtPath) || errors.Is(err, errProviderSlotRestart) || errors.Is(err, clientauth.ErrRemovalNotConfirmed))
+				reloadsAgain := proxySettings != nil && reloader != nil && retrier.canRetry(proxySettings.Key())
+				bringUp.authFailed(index, display, err, providerSlotRetryText(providerAuthRetryToken(giveUp), recovers, reloadsAgain))
 			}
 			return err
 		}
@@ -2370,6 +2378,10 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			return errProviderSlotRestart
 		}
 		return nil
+	}
+
+	if self.identityRecovery != nil {
+		go self.identityRecovery.reportProgress(ctx)
 	}
 
 	// Every launch of a slot goes through here: one that stopped on a rejected

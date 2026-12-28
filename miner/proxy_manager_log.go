@@ -41,6 +41,9 @@ var tabLogClock = time.Now
 func tlog(format string, args ...any) {
 	stamp := "I" + tabLogClock().Format("0102 15:04:05.000000")
 	message := fmt.Sprintf(format, args...)
+	if minerLogNotes != nil {
+		message = minerLogNotes.annotate(message)
+	}
 	// Every line gets the stamp, not just the first: a multi-line message would
 	// otherwise leave its continuation lines unattributable. The I prefix and
 	// the six fractional digits match glog's own lines, so a plain sort of the

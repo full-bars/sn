@@ -882,6 +882,19 @@ type providerAuthGiveUpInfo struct {
 	evicted bool
 }
 
+// providerSlotRetryText corrects the retry token of a slot that this run tries
+// again: recovers is a slot the identity recovery restarts, reloadsAgain a
+// proxy slot the reload retrier launches again.
+func providerSlotRetryText(token string, recovers, reloadsAgain bool) string {
+	switch {
+	case recovers:
+		return "without a restart, when this slot's turn comes"
+	case reloadsAgain && token == providerAuthRetryToken(providerAuthGiveUpInfo{}):
+		return "shortly, without a restart"
+	}
+	return token
+}
+
 // providerAuthRetryToken renders the retry half of a failed-auth line.
 func providerAuthRetryToken(info providerAuthGiveUpInfo) string {
 	switch {

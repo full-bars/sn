@@ -250,6 +250,8 @@ More container setup help is in [Docker Deployment](https://github.com/full-bars
 | A command says you are not logged in | The token in `~/.urnetwork/jwt` belongs to one user. Run the command as the user that runs the miner. |
 | `client_limit_refused` | The network's client limit is reached. Remove an unused device or disconnect a client, then start again. The provider's key is intact, so no recovery flag is needed. |
 | `[identity] ... the platform rejected this client identity` | The platform removed this client, for example from the website. Only this slot stops. It registers a new identity by itself. The miner spaces new identities for the account (one at most every 5 seconds, one per slot per day). To keep a removed client off, remove its proxy or run `urnet-tools set identity-self-heal off` (or set `URNETWORK_IDENTITY_SELF_HEAL=0`). |
+| `[identity] replacing rejected identities: ...` | Progress of that replacement: rejected, replaced, remaining and a rough time left. It is printed while the figures change. |
+| `[notes] known errors since the last total: ...` | How often each known error appeared in the last 10 minutes. The first such line in the log ends with a note that says what it means. |
 | `client_allocation_unresolved` | A request for a new client got no answer, so the provider will not create a second one. Check the network's client list. If it holds no client for this provider, delete the `.registration.allocation` file beside the credential, for example `~/.urnetwork/.provider.jwt.registration.allocation`, and start again. Keep the file while a client may exist. |
 
 To check that a token exists without printing it:

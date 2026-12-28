@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -58,6 +59,10 @@ type identityRecovery struct {
 	rejectedSignIn string
 	// refusals in a row, which lengthen the hold
 	refusals int
+	// this run's rejected slots, true once replaced, for the progress line
+	rejected      map[string]bool
+	firstReplaced time.Time
+	lastProgress  string
 	// holdUntil is the latest refusal hold; lastSent the last request, under dispatch
 	holdUntil, lastSent time.Time
 }
@@ -133,10 +138,13 @@ func identitySettling(key string, now time.Time) {
 // supervise launches a slot until its context ends or it fails for a reason a
 // new launch cannot repair.
 func (self *identityRecovery) supervise(ctx context.Context, slot recoverySlot, launch func(context.Context, bool) error) error {
+	// a slot that ends or is removed is no longer waited for
+	defer self.forgetPending(slot.key)
 	restarts := 0
 	for {
 		replace := false
 		if clientIdentityRejected(slot.clientJwtPath) {
+			self.noteRejected(slot.key)
 			slot.waiting()
 			waitingForIdentity(slot.key)
 			if self.noReplace {
@@ -322,6 +330,7 @@ func (self *identityRecovery) noteResult(networkJwtPath string, proxySettings *c
 		self.stateLock.Lock()
 		self.refusals = 0
 		self.stateLock.Unlock()
+		self.noteReplaced(key)
 		tlog("[identity] %s: registered a new client identity\n", proxyKeyDisplay(key))
 		return
 	case clientauth.IsNetworkCredentialRejected(err):
@@ -380,6 +389,81 @@ func (self *identityRecovery) signInRejected(networkJwtPath string) bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.rejectedSignIn != "" && self.rejectedSignIn == signInDigest(networkJwtPath)
+}
+
+func (self *identityRecovery) noteRejected(key string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.rejected == nil {
+		self.rejected = map[string]bool{}
+	}
+	self.rejected[key] = false
+}
+
+func (self *identityRecovery) noteReplaced(key string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if replaced, ok := self.rejected[key]; ok && !replaced {
+		self.rejected[key] = true
+		if self.firstReplaced.IsZero() {
+			self.firstReplaced = self.now()
+		}
+	}
+}
+
+func (self *identityRecovery) forgetPending(key string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if replaced, ok := self.rejected[key]; ok && !replaced {
+		delete(self.rejected, key)
+	}
+}
+
+// progressLine says how far the replacement of rejected identities is, "" when
+// there is nothing new to say. The time left is rough: the pace seen so far, or
+// the account's spacing, plus any hold the platform asked for.
+func (self *identityRecovery) progressLine() string {
+	enabled := identityRecoveryEnabled()
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if len(self.rejected) == 0 {
+		return ""
+	}
+	replaced := 0
+	for _, done := range self.rejected {
+		if done {
+			replaced++
+		}
+	}
+	remaining := len(self.rejected) - replaced
+	line := fmt.Sprintf("[identity] replacing rejected identities: %d rejected, %d replaced, %d remaining", len(self.rejected), replaced, remaining)
+	switch now := self.now(); {
+	case remaining == 0:
+	case !enabled:
+		line += ", paused because identity-self-heal is off"
+	case self.rejectedSignIn != "":
+		line += ", paused until a new sign-in (run the auth command)"
+	default:
+		pace := self.spacing
+		if 1 < replaced {
+			pace = max(pace, now.Sub(self.firstReplaced)/time.Duration(replaced-1))
+		}
+		left := time.Duration(remaining)*pace + max(0, self.holdUntil.Sub(now))
+		line += fmt.Sprintf(", about %s left", left.Round(time.Second))
+	}
+	if line == self.lastProgress {
+		return ""
+	}
+	self.lastProgress = line
+	return line
+}
+
+func (self *identityRecovery) reportProgress(ctx context.Context) {
+	for self.sleep(ctx, time.Minute) == nil {
+		if line := self.progressLine(); line != "" {
+			tlog("%s\n", line)
+		}
+	}
 }
 
 func signInDigest(networkJwtPath string) string {

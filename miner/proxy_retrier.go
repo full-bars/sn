@@ -71,6 +71,13 @@ func (p *proxyRetrier) retry(key string) {
 	p.schedule(key, attempt)
 }
 
+// canRetry reports whether a failure of key now would schedule another launch.
+func (p *proxyRetrier) canRetry(key string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.attempts[key] < proxyRetryMaxAttempts
+}
+
 // reset records that the slot signed in. The failed-launch allowance is
 // restored by retry only once the slot has served for at least
 // proxyRetryMinServeTime, so a slot that signs in and fails moments later
