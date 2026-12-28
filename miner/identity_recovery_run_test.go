@@ -194,3 +194,67 @@ func TestRejectedNetworkSignInBlocksReplacement(t *testing.T) {
 		t.Fatal("another slot restarted", slot.index)
 	}
 }
+
+// A restart requested before the device is built relaunches the slot instead
+// of ending it with the canceled launch error.
+func TestRecoveryRestartBeforeDeviceCreationRelaunchesSlot(t *testing.T) {
+	recovery := testFastRecovery()
+	fixture := newProviderRegistrationFixture(t)
+	fixture.serving = true
+	t.Cleanup(withGlobalStore(t, filepath.Join(fixture.dir, ".client_jwts.json")))
+	settings := fixture.settings(true)
+	settings.identityRecovery = recovery
+	ctx, cancel := context.WithCancel(t.Context())
+	launched := make(chan uint64, 4)
+	var calls atomic.Int32
+	var failure error
+	hooks := providerRegistrationHooks{
+		confirmationSleep: func(ctx context.Context, d time.Duration) error { return ctx.Err() },
+		afterCallbacks: func(index uint64, callbacks *providerAuthenticationCallbacks) {
+			if calls.Add(1) == 1 {
+				dir := filepath.Dir(callbacks.clientJwtPath)
+				if err := os.Chmod(dir, 0500); err != nil {
+					t.Error(err)
+				}
+				callbacks.JwtRefreshed(providerRegistrationTestToken(t, "00000000-0000-0000-0000-000000000101", "refresh-failure"))
+				if err := os.Chmod(dir, 0700); err != nil {
+					t.Error(err)
+				}
+				failure = callbacks.failure()
+			}
+			launched <- index
+		},
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- settings.run(context.WithValue(ctx, providerRegistrationHooksKey{}, hooks), &providerRefusedWriter{})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(60 * time.Second):
+			t.Error("the provider run did not stop")
+		}
+	})
+	select {
+	case <-launched:
+	case err := <-done:
+		t.Fatal("the run ended", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("no first launch")
+	}
+	if failure == nil {
+		t.Fatal("the init restart kept no failure")
+	}
+	select {
+	case index := <-launched:
+		if index != 0 {
+			t.Fatal("another slot restarted", index)
+		}
+	case err := <-done:
+		t.Fatal("an init restart ended the slot", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("no relaunch after the init restart")
+	}
+}

@@ -2334,6 +2334,9 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			if workProfile != nil || contractProfile != nil {
 				output.observe(captureEvent, index, true, err, 0, nil)
 			}
+			if self.identityRecovery != nil && slotCtx.Err() == nil && callbacks.restart.Load() {
+				return errProviderSlotRestart
+			}
 			return err
 		}
 		defer func() {
@@ -2411,6 +2414,9 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		if err != nil {
 			if proxySettings != nil {
 				recordProxyLaunchFailure(proxySettings.Key(), "client key registration: "+err.Error(), time.Now())
+			}
+			if self.identityRecovery != nil && slotCtx.Err() == nil && callbacks.restart.Load() {
+				return errProviderSlotRestart
 			}
 			return err
 		}
