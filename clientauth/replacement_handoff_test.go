@@ -6,6 +6,8 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
@@ -133,6 +135,9 @@ func TestInterruptedReplacementHandoffIsAdoptedWithoutAllocation(t *testing.T) {
 				if err != nil {
 					t.Fatalf("recovery did not adopt the handoff: %v", err)
 				}
+				if got := fixture.api.GetByJwt(); got != token {
+					t.Fatalf("recovery left the API configured with %q, want the adopted client token", got)
+				}
 				fixture.assertAdopted(t, token, id, 1)
 			})
 		}
@@ -183,7 +188,8 @@ func TestInterruptedFreshRegistrationHandoffIsAdopted(t *testing.T) {
 	stop := errors.New("synthetic interruption")
 	fixture := newFreshRegistrationFixture(t)
 	owner := fixture.clientKeyOwner(t)
-	if _, _, err := owner.LoadOrRegisterClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct", true); err != nil {
+	_, initialId, err := owner.LoadOrRegisterClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct", true)
+	if err != nil {
 		t.Fatal(err)
 	}
 	public := ed25519.NewKeyFromSeed(owner.Seed()).Public().(ed25519.PublicKey)
@@ -200,12 +206,30 @@ func TestInterruptedFreshRegistrationHandoffIsAdopted(t *testing.T) {
 	if versioned, legacy, allocated, _ := fixture.counts(); versioned != 1 || legacy != 1 || allocated != 2 {
 		t.Fatalf("fresh interruption API counts: versioned=%d legacy=%d allocations=%d", versioned, legacy, allocated)
 	}
+	freshToken, err := ReadToken(fixture.clientPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshIdentity, err := registrationIdentity(freshToken)
+	if err != nil || !validRegistrationIdentityId(freshIdentity.clientId) {
+		t.Fatalf("interrupted fresh credential is not a valid client identity: %v", err)
+	}
+	if freshIdentity.clientId == initialId.String() {
+		t.Fatalf("interrupted fresh registration reused the initial identity %s", initialId)
+	}
 	token, id, err := owner.LoadOrRegisterClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct", false)
 	if err != nil {
 		t.Fatalf("retained start did not adopt the fresh handoff: %v", err)
 	}
-	if id == (connect.Id{}) {
-		t.Fatal("retained start adopted no client")
+	if id.String() != freshIdentity.clientId {
+		t.Fatalf("retained start adopted client %s, want the interrupted fresh client %s", id, freshIdentity.clientId)
+	}
+	recovered, err := registrationIdentity(token)
+	if err != nil || recovered.clientId != freshIdentity.clientId || recovered.deviceId != freshIdentity.deviceId || !recovered.registrationPrincipal.equal(freshIdentity.registrationPrincipal) {
+		t.Fatalf("retained start credential %q does not match the interrupted fresh identity %s (%v)", token, freshIdentity.clientId, err)
+	}
+	if id == initialId {
+		t.Fatalf("retained start restored the initial identity %s instead of the fresh one", initialId)
 	}
 	stored, err := ReadToken(fixture.clientPath)
 	if err != nil || stored != token {
@@ -216,6 +240,74 @@ func TestInterruptedFreshRegistrationHandoffIsAdopted(t *testing.T) {
 	}
 	if versioned, legacy, allocated, _ := fixture.counts(); versioned != 1 || legacy != 1 || allocated != 2 {
 		t.Fatalf("retained start allocated again: versioned=%d legacy=%d allocations=%d", versioned, legacy, allocated)
+	}
+}
+
+// A handoff record belongs to the scope that allocated the client. Recovery
+// under another endpoint must refuse before changing any pending custody.
+func TestFreshRegistrationHandoffRefusesDifferentScope(t *testing.T) {
+	stop := errors.New("synthetic interruption")
+	fixture := newFreshRegistrationFixture(t)
+	owner := fixture.clientKeyOwner(t)
+	initialToken, initialId, err := owner.LoadOrRegisterClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct", true)
+	if err != nil || initialId == (connect.Id{}) {
+		t.Fatalf("initial versioned registration: id=%v err=%v", initialId, err)
+	}
+	public := ed25519.NewKeyFromSeed(owner.Seed()).Public().(ed25519.PublicKey)
+	scope := RegistrationScope{Endpoint: fixture.scope.Endpoint, ClientKey: "0x" + hex.EncodeToString(public), ClientRole: providerClientRole, ClientSlot: "direct"}
+	hooks := registrationHooks{afterFreshStep: func(got string) error {
+		if got == "handoff" {
+			return stop
+		}
+		return nil
+	}}
+	if _, _, err := registerFreshClientJwtWithCustody(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "provider", scope, true, owner.store, hooks, false); !errors.Is(err, stop) {
+		t.Fatalf("fresh interruption = %v", err)
+	}
+	recordBefore, err := os.ReadFile(fixture.clientPath + ".registration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if credential, err := ReadToken(fixture.clientPath); err != nil || credential != initialToken {
+		t.Fatalf("interrupted allocation changed the credential: %q err=%v", credential, err)
+	}
+
+	// The same slot opened against another API endpoint is a different scope.
+	otherServer := httptest.NewServer(http.HandlerFunc(fixture.serveHttp))
+	t.Cleanup(otherServer.Close)
+	otherApi, closeOther := testApi(t, otherServer.URL)
+	t.Cleanup(closeOther)
+	versionedBefore, legacyBefore, allocatedBefore, _ := fixture.counts()
+	if token, id, err := owner.LoadOrRegisterClientJwt(t.Context(), otherApi, fixture.networkPath, fixture.clientPath, "direct", false); err == nil {
+		t.Fatalf("recovery under another scope adopted %s (%s) without refusing", id, token)
+	}
+	if versioned, legacy, allocated, _ := fixture.counts(); versioned != versionedBefore || legacy != legacyBefore || allocated != allocatedBefore {
+		t.Fatalf("scope change reached the API: versioned %d->%d legacy %d->%d allocations %d->%d", versionedBefore, versioned, legacyBefore, legacy, allocatedBefore, allocated)
+	}
+	for _, name := range []string{".registration.handoff", ".registration", ".registration.started"} {
+		if _, err := os.Stat(fixture.clientPath + name); err != nil {
+			t.Fatalf("refused scope change removed %s: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(fixture.clientPath + ".registration.existing"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refused scope change wrote an existing-client marker: %v", err)
+	}
+	if recordAfter, err := os.ReadFile(fixture.clientPath + ".registration"); err != nil || !bytes.Equal(recordAfter, recordBefore) {
+		t.Fatalf("refused scope change edited the original registration: err=%v", err)
+	}
+	if credential, err := ReadToken(fixture.clientPath); err != nil || credential != initialToken {
+		t.Fatalf("refused scope change replaced the credential: %q err=%v", credential, err)
+	}
+
+	// The original scope still adopts the client the interruption allocated.
+	if token, id, err := owner.LoadOrRegisterClientJwt(t.Context(), fixture.api, fixture.networkPath, fixture.clientPath, "direct", false); err != nil || id == initialId || id == (connect.Id{}) || token == "" {
+		t.Fatalf("original scope recovery: id=%s err=%v", id, err)
+	}
+	if versioned, legacy, allocated, _ := fixture.counts(); versioned != versionedBefore || legacy != legacyBefore || allocated != allocatedBefore {
+		t.Fatalf("original scope recovery changed API allocations: versioned %d->%d legacy %d->%d allocations %d->%d", versionedBefore, versioned, legacyBefore, legacy, allocatedBefore, allocated)
+	}
+	if _, err := os.Stat(fixture.clientPath + ".registration.handoff"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("handoff was not cleared after the original scope adopted it", err)
 	}
 }
 

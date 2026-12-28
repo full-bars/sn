@@ -80,6 +80,7 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 			outcome, outcomeReason = IdentityOutcomeMintedReplacement, "saved identity rejected"
 		}
 		hooks.reportIdentity(outcome, outcomeReason)
+		api.SetByJwt(adoption.token)
 		return adoption.token, adoption.id, nil
 	}
 
@@ -254,7 +255,7 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 	// allocated client through every custody write below, so an interruption
 	// at any point is finished by the next attempt adopting this client, never
 	// by allocating another.
-	handoff := freshRegistrationHandoff{Schema: freshRegistrationHandoffSchema, ReplaceRejected: hooks.replaceRejected, ByClientJwt: result.ByClientJwt}
+	handoff := freshRegistrationHandoff{Schema: freshRegistrationHandoffSchema, Scope: scope, ReplaceRejected: hooks.replaceRejected, ByClientJwt: result.ByClientJwt}
 	handoffRaw, err := json.Marshal(handoff)
 	if err != nil {
 		return "", connect.Id{}, err
@@ -408,9 +409,10 @@ const freshRegistrationHandoffSchema = "urnetwork-fresh-registration-handoff-v1"
 // custody handoff was interrupted. It is written before any custody changes
 // and removed after all of them.
 type freshRegistrationHandoff struct {
-	Schema          string `json:"schema"`
-	ReplaceRejected bool   `json:"replace_rejected,omitempty"`
-	ByClientJwt     string `json:"by_client_jwt"`
+	Schema          string            `json:"schema"`
+	Scope           RegistrationScope `json:"scope"`
+	ReplaceRejected bool              `json:"replace_rejected,omitempty"`
+	ByClientJwt     string            `json:"by_client_jwt"`
 }
 
 type freshHandoffAdoption struct {
@@ -444,6 +446,12 @@ func completeFreshRegistrationHandoff(scope RegistrationScope, owner *registrati
 	handoff.ByClientJwt = strings.TrimSpace(handoff.ByClientJwt)
 	if handoff.Schema != freshRegistrationHandoffSchema || handoff.ByClientJwt == "" {
 		return nil, errors.New("fresh registration handoff has an invalid record")
+	}
+	// The handoff belongs to the scope that allocated its client. A different
+	// scope is refused before any write or removal, so the pending allocation
+	// and the custody beside it stay exactly as they were.
+	if handoff.Scope != scope {
+		return nil, errors.New("fresh registration handoff differs from its original scope")
 	}
 	identity, err := registrationIdentity(handoff.ByClientJwt)
 	if err != nil || !validRegistrationIdentityId(identity.clientId) || !validRegistrationIdentityId(identity.deviceId) {
