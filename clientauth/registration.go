@@ -344,7 +344,7 @@ func loadOrRegisterClientJwtWithCustody(ctx context.Context, api *sdk.Api, netwo
 			if err != nil {
 				return err
 			}
-			if err := owner.write(filepath.Base(rejectionPath(clientPath)), removalMarker(confirmed, "blocked")); err != nil {
+			if err := owner.write(filepath.Base(rejectionPath(clientPath)), removalMarker(confirmed, "blocked", "")); err != nil {
 				return err
 			}
 			return owner.remove(filepath.Base(clientPath))

@@ -73,6 +73,11 @@ type RemovalProof struct {
 	Client  string
 	Checked time.Time
 	Damaged bool
+	// NetworkFingerprint ties a session rejection to the network sign-in
+	// that saw it, so a new sign-in unblocks while renewals keep blocking.
+	// A proof without it (a confirmed removal awaiting reissue) blocks any
+	// sign-in.
+	NetworkFingerprint string `json:"network_fingerprint,omitempty"`
 }
 
 func (proof RemovalProof) marker() []byte {
@@ -103,12 +108,14 @@ func rejectExpected(store *registrationStore, path, expected string, proof Remov
 
 // removalMarker retains the identity from the exact credential checked by
 // confirmRemoval. Older callers without a removal check keep their marker.
-func removalMarker(confirmed, fallback string) []byte {
+// networkFingerprint ties the marker to the network sign-in, empty for a
+// confirmed removal that blocks any sign-in.
+func removalMarker(confirmed, fallback, networkFingerprint string) []byte {
 	identity, err := registrationIdentity(confirmed)
 	if err != nil || identity.clientId == "" || identity.NetworkId == "" {
 		return []byte(fallback)
 	}
-	return RemovalProof{Client: identity.clientId, Network: identity.NetworkId, Checked: time.Now()}.marker()
+	return RemovalProof{Client: identity.clientId, Network: identity.NetworkId, Checked: time.Now(), NetworkFingerprint: networkFingerprint}.marker()
 }
 
 // ReplacementCheck runs after custody has read the sign-in and the marker.

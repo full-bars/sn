@@ -122,11 +122,11 @@ func MarkRejected(clientJwtPath string, networkJwtPath string) error {
 	if err := RemoveToken(clientJwtPath); err != nil {
 		return err
 	}
-	marker := "blocked"
-	if _, fingerprint, err := readNetworkCredential(networkJwtPath); err == nil {
-		marker = fingerprint
+	marker, fingerprint := "blocked", ""
+	if _, value, err := readNetworkCredential(networkJwtPath); err == nil {
+		marker, fingerprint = value, value
 	}
-	return WriteToken(rejectionPath(clientJwtPath), string(removalMarker(confirmed, marker)))
+	return WriteToken(rejectionPath(clientJwtPath), string(removalMarker(confirmed, marker, fingerprint)))
 }
 
 // MarkConfirmedRejected removes a credential the caller already confirmed the

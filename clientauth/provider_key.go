@@ -414,7 +414,7 @@ func (self *ProviderClientKeyOwner) RejectClientJwt(clientPath string) (returnEr
 	if err := sameCredential(clientPath, confirmed); err != nil {
 		return err
 	}
-	if err := store.write(filepath.Base(rejectionPath(clientPath)), removalMarker(confirmed, "blocked")); err != nil {
+	if err := store.write(filepath.Base(rejectionPath(clientPath)), removalMarker(confirmed, "blocked", "")); err != nil {
 		return err
 	}
 	return store.remove(filepath.Base(clientPath))
