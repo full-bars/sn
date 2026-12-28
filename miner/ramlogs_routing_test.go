@@ -1,6 +1,9 @@
 package miner
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 // The ramlog redirect is the one logging decision made from init(), before
 // any subcommand runs, and it cannot be re-made later: these tests pin the
@@ -34,6 +37,29 @@ func TestIsLongRunningSubcommand(t *testing.T) {
 				t.Fatalf("isLongRunningSubcommand(%q) = %v, want %v", tt.args, got, tt.want)
 			}
 		})
+	}
+}
+
+// The startup check reads the real argv shape (program name at index 0). Passing
+// a trimmed os.Args[1:] hid `provider provide` from both startup decisions.
+func TestStartupLongRunningInvocationUsesFullArgv(t *testing.T) {
+	saved := os.Args
+	t.Cleanup(func() { os.Args = saved })
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"urnetwork", "provide"}, true},
+		{[]string{"urnetwork", "provide", "--port=1234"}, true},
+		{[]string{"urnetwork", "auth-provide", "--user_auth=u"}, true},
+		{[]string{"urnetwork", "start"}, true},
+		{[]string{"urnetwork", "proxy", "summary"}, false},
+		{[]string{"urnetwork", "provide", "--help"}, false},
+	} {
+		os.Args = tc.args
+		if got := startupLongRunningInvocation(); got != tc.want {
+			t.Fatalf("startupLongRunningInvocation() with argv %q = %v, want %v", tc.args, got, tc.want)
+		}
 	}
 }
 

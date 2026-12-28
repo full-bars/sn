@@ -46,7 +46,7 @@ const DefaultConnectUrl = "wss://connect.bringyour.com"
 var Version string
 
 func init() {
-	if isLongRunningSubcommand(os.Args[1:]) {
+	if startupLongRunningInvocation() {
 		// One-shot commands keep the default SIGPIPE behavior, so a pipe to head ends them.
 		protectLogPipes()
 	}
@@ -60,11 +60,18 @@ func init() {
 	// provide() the way every other control-socket key works.
 	seedEnvFromControlState()
 	initGlog()
-	if isLongRunningSubcommand(os.Args[1:]) {
+	if startupLongRunningInvocation() {
 		startLogNotes()
 	}
 
 	// initPprof()
+}
+
+// startupLongRunningInvocation reports whether this process is the
+// long-running provider command. Both init callers pass the full argv,
+// because isLongRunningSubcommand reads the subcommand at index 1.
+func startupLongRunningInvocation() bool {
+	return isLongRunningSubcommand(os.Args)
 }
 
 // isLongRunningSubcommand reports whether args invoke the long-running
