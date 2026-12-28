@@ -1631,8 +1631,10 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	}
 	var quarantined atomic.Bool
 	// A saved client login is removed only when the platform confirms that the
-	// client does not exist.
-	defer clientauth.SetRemovalCheck(newRemovalCheck(ctx, self.apiUrl, networkJwtPath))()
+	// client does not exist, over the slot's own route.
+	removalRoutes := newRemovalRouteTable()
+	removalRoutes.remember(slotIdentities, providers)
+	defer clientauth.SetRemovalCheck(newRemovalCheck(ctx, self.apiUrl, networkJwtPath, removalRoutes.routeFor))()
 	stopRenewal := startNetworkTokenRenewal(ctx, self.apiUrl, networkTokenRenewalProxy(providers), self.testEgressDialer, networkJwtPath, output, self.quarantineRejectedSignIn, func(clientauth.NetworkTokenQuarantine) {
 		// the supervisor signs in again once this child has exited
 		quarantined.Store(true)
@@ -2566,6 +2568,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			controlRuntime.setRunningProxies(keys)
 		}
 		reloader.onApplied = func(applied []*connect.ProxySettings) {
+			removalRoutes.remember(slotIdentities, applied)
 			// The apply half of the h3 candidate set: desired() itself is a
 			// pure read, so the ranking over the set this reload just applied
 			// is noted here, and a ranking that moved relaunches the

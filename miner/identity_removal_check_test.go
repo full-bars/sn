@@ -9,6 +9,7 @@ import (
 	"time"
 
 	gojwt "github.com/golang-jwt/jwt/v5"
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 
 	"github.com/urfoundation/sn/clientauth"
@@ -112,7 +113,9 @@ func TestOnlyTheOwningNetworkCanConfirm(t *testing.T) {
 
 func TestMissingLoginIsNotConfirmed(t *testing.T) {
 	directory := t.TempDir()
-	check := newRemovalCheck(t.Context(), "http://127.0.0.1:1", filepath.Join(directory, "jwt"))
+	check := newRemovalCheck(t.Context(), "http://127.0.0.1:1", filepath.Join(directory, "jwt"), func(string) (*connect.ProxySettings, bool) {
+		return nil, true
+	})
 	if check(filepath.Join(directory, ".provider.jwt")) {
 		t.Fatal("a missing file confirmed a removal")
 	}
