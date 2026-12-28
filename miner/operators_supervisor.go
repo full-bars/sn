@@ -110,6 +110,8 @@ type operatorSupervisorSettings struct {
 	port                    int
 	// forwarded to every child so the kill switch also reaches the fleet path
 	noLegacyImport bool
+	// --no-fleet-auto-sign, passed on to every child
+	noFleetAutoSign bool
 }
 
 // A started child: a real process, or a test's stand-in.
@@ -628,13 +630,23 @@ func (self *operatorSupervisor) childArgs(spec operatorChildSpec) []string {
 // of any inherited one, and how the child's last run ended, when one has: an
 // inherited value describes no run of this child, so it never passes through.
 func operatorChildEnv(environ []string, directory string, previousExit string) []string {
-	env := make([]string, 0, len(environ)+2)
+	return operatorChildEnvForBase(environ, "", directory, previousExit)
+}
+
+// operatorChildEnvForBase also passes the supervisor's base state directory in
+// fleetWalletCheckDirEnv so the host's single payout wallet check reaches every
+// --all-operators child. The variable holds a directory path only.
+func operatorChildEnvForBase(environ []string, baseStateDir string, directory string, previousExit string) []string {
+	env := make([]string, 0, len(environ)+3)
 	for _, entry := range environ {
-		if !strings.HasPrefix(entry, "URNETWORK_STATE_DIR=") && !strings.HasPrefix(entry, operatorChildPreviousExitEnv+"=") {
+		if !strings.HasPrefix(entry, "URNETWORK_STATE_DIR=") && !strings.HasPrefix(entry, operatorChildPreviousExitEnv+"=") && !strings.HasPrefix(entry, fleetWalletCheckDirEnv+"=") {
 			env = append(env, entry)
 		}
 	}
 	env = append(env, "URNETWORK_STATE_DIR="+directory)
+	if baseStateDir != "" {
+		env = append(env, fleetWalletCheckDirEnv+"="+baseStateDir)
+	}
 	if previousExit != "" {
 		env = append(env, operatorChildPreviousExitEnv+"="+previousExit)
 	}
@@ -658,7 +670,7 @@ func (self *operatorSupervisor) start(domain string, state *operatorState, spec 
 		return self.hooks.start(operatorChildCommand{
 			path: self.settings.executable,
 			args: self.childArgs(spec),
-			env:  operatorChildEnv(os.Environ(), directory, state.previousExit),
+			env:  operatorChildEnvForBase(os.Environ(), self.settings.baseStateDir, directory, state.previousExit),
 		})
 	}()
 	if err != nil {

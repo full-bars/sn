@@ -96,6 +96,10 @@ Wallet Consent:
   wallet challenge <ck>   Fetch the consent statement to sign (signs nothing)
   wallet set <ck>         Submit a signed consent (--coldkey_seed_file: own workstation only)
   wallet sign [ck]        Sign in the browser (Talisman). Seed never leaves the extension
+  fleet wallet status     Show Top 200 auto-signing payout wallet pin and check status
+  fleet wallet set        Set optional payout wallet check (prompt or stdin, stores salted hash)
+  fleet wallet check      Test whether a payout wallet address matches the check or pin
+  fleet wallet clear      Remove the optional payout wallet check
 
 Maintenance:
   reinstall                     Reinstall the provider binary and unit
@@ -214,6 +218,7 @@ func buildRootCmd() *cobra.Command {
 		newDashboardCmd(),
 		newConfigCmd(),
 		newExtenderCmd(),
+		newFleetCmd(),
 	)
 	// Force every subcommand (however it was constructed) back to Cobra's
 	// default per-command help page. The root's curated menu must only ever

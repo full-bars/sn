@@ -28,6 +28,9 @@ func TestMain(m *testing.M) {
 	originalStore := loadGlobalClientJWTStore()
 	storeGlobalClientJWTStore(newClientJWTStore(filepath.Join(storeDir, ".client_jwts.json")))
 
+	// and none asks for a Top 200 binding unless it is about that
+	os.Setenv(minerFleetAutoSignEnv, "0")
+
 	code := m.Run()
 
 	storeGlobalClientJWTStore(originalStore)
