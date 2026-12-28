@@ -581,6 +581,116 @@ func TestRecoveryProgressLineNamesCounts(t *testing.T) {
 	identityRecoveryClear("direct")
 }
 
+// A repeated missing-client answer for the same saved client under an owning
+// account sign-in reaches the confirmation path instead of deferring forever.
+// The saved login is still kept until that confirmation completes.
+func TestRecoveryMissingClientRepeatsToConfirmation(t *testing.T) {
+	setHotRestart(t, true)
+	dir := shortStateDir(t)
+	t.Setenv("URNETWORK_STATE_DIR", dir)
+	networkPath := filepath.Join(dir, "jwt")
+	restoreStore := withGlobalStore(t, filepath.Join(dir, ".client_jwts.json"))
+	defer restoreStore()
+	now := time.Now()
+	network := connect.NewId().String()
+	account := createFakeJWTWithClaims(map[string]interface{}{"network_id": network, "exp": float64(now.Add(48 * time.Hour).Unix())})
+	if err := os.WriteFile(networkPath, []byte(account), 0600); err != nil {
+		t.Fatal(err)
+	}
+	id := connect.NewId()
+	expired := createFakeJWTWithClaims(map[string]interface{}{
+		"network_id": network,
+		"client_id":  id.String(),
+		"exp":        float64(now.Add(-time.Hour).Unix()),
+	})
+	if err := loadGlobalClientJWTStore().Put("direct", clientJWTEntry{ByClientJWT: expired, ClientID: id.String(), NetworkID: network, MintedAt: now.Add(-25 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	orig := renewClientJWTFn
+	defer func() { renewClientJWTFn = orig }()
+	renewClientJWTFn = func(context.Context, string, string, connect.Id, string, *connect.ClientStrategy) (string, error) {
+		return "", errClientMissing
+	}
+	mint := newFakeMint()
+	cfg := clientJWTProvideConfig{
+		NetworkJwtPath: networkPath,
+		ClientJwtPath:  filepath.Join(dir, ".provider.jwt"),
+		IdentityKey:    "direct",
+		ApiUrl:         "https://api.invalid.example",
+		Description:    "test",
+		Mint:           mint.mint,
+	}
+	got, gotID, reused, err := provideClientJWT(context.Background(), cfg)
+	var deferred *storedRenewalFailure
+	if !errors.As(err, &deferred) || !errors.Is(err, errClientMissing) || reused || got != "" || gotID != (connect.Id{}) || mint.calls != 0 {
+		t.Fatalf("first provideClientJWT = token=%q id=%v reused=%v err=%v mints=%d, want the saved login deferred", got, gotID, reused, err, mint.calls)
+	}
+	got, gotID, reused, err = provideClientJWT(context.Background(), cfg)
+	var damaged *damagedStoredIdentity
+	if !errors.As(err, &damaged) || !damaged.Confirm || damaged.Entry.ClientID != id.String() || damaged.Account != account || reused || got != "" || gotID != (connect.Id{}) || mint.calls != 0 {
+		t.Fatalf("repeated provideClientJWT = token=%q id=%v reused=%v err=%v mints=%d, want the confirmation path", got, gotID, reused, err, mint.calls)
+	}
+	if saved, ok := loadGlobalClientJWTStore().Get("direct"); !ok || saved.ByClientJWT != expired || saved.ClientID != id.String() {
+		t.Fatalf("saved login = %+v ok=%v, want the expired token kept", saved, ok)
+	}
+}
+
+// A client bearer for a sibling can get the same missing-client answer for an
+// active client, so it never proves loss: repeated answers stay deferred and
+// never reach the confirmation path or a replacement.
+func TestRecoveryMissingClientSiblingBearerStaysDeferred(t *testing.T) {
+	setHotRestart(t, true)
+	dir := shortStateDir(t)
+	t.Setenv("URNETWORK_STATE_DIR", dir)
+	networkPath := filepath.Join(dir, "jwt")
+	restoreStore := withGlobalStore(t, filepath.Join(dir, ".client_jwts.json"))
+	defer restoreStore()
+	now := time.Now()
+	network := connect.NewId().String()
+	sibling := createFakeJWTWithClaims(map[string]interface{}{
+		"network_id": network,
+		"client_id":  connect.NewId().String(),
+		"exp":        float64(now.Add(48 * time.Hour).Unix()),
+	})
+	if err := os.WriteFile(networkPath, []byte(sibling), 0600); err != nil {
+		t.Fatal(err)
+	}
+	id := connect.NewId()
+	expired := createFakeJWTWithClaims(map[string]interface{}{
+		"network_id": network,
+		"client_id":  id.String(),
+		"exp":        float64(now.Add(-time.Hour).Unix()),
+	})
+	if err := loadGlobalClientJWTStore().Put("direct", clientJWTEntry{ByClientJWT: expired, ClientID: id.String(), NetworkID: network, MintedAt: now.Add(-25 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	orig := renewClientJWTFn
+	defer func() { renewClientJWTFn = orig }()
+	renewClientJWTFn = func(context.Context, string, string, connect.Id, string, *connect.ClientStrategy) (string, error) {
+		return "", errClientMissing
+	}
+	mint := newFakeMint()
+	cfg := clientJWTProvideConfig{
+		NetworkJwtPath: networkPath,
+		ClientJwtPath:  filepath.Join(dir, ".provider.jwt"),
+		IdentityKey:    "direct",
+		ApiUrl:         "https://api.invalid.example",
+		Description:    "test",
+		Mint:           mint.mint,
+	}
+	for attempt := 1; attempt <= 3; attempt++ {
+		_, _, reused, err := provideClientJWT(context.Background(), cfg)
+		var deferred *storedRenewalFailure
+		var damaged *damagedStoredIdentity
+		if errors.As(err, &damaged) || !errors.As(err, &deferred) || !errors.Is(err, errClientMissing) || reused || mint.calls != 0 {
+			t.Fatalf("attempt %d: err=%v reused=%v mints=%d, want a deferred failure that never confirms loss", attempt, err, reused, mint.calls)
+		}
+	}
+	if saved, ok := loadGlobalClientJWTStore().Get("direct"); !ok || saved.ByClientJWT != expired || saved.ClientID != id.String() {
+		t.Fatalf("saved login = %+v ok=%v, want the expired token kept", saved, ok)
+	}
+}
+
 // A missing-client answer for a login whose own token names the same client
 // and network keeps the saved login on doubt; a sibling bearer can get the
 // same answer while the client is alive. The expired token is kept, never
