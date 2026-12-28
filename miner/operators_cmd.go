@@ -183,6 +183,8 @@ func newOperatorSupervisorSettings(opts docopt.Opts) (operatorSupervisorSettings
 	}
 	settings.verbosity, _ = opts["-v"].(int)
 	settings.allowClientRegistration, _ = opts.Bool("--allow-client-registration")
+	// every child inherits them
+	applyProvideSwitches(opts)
 	settings.autoRegister, _ = opts.Bool("--auto-register")
 	settings.noLegacyImport, _ = opts.Bool("--no-legacy-import")
 	if seedPath, err := opts.String("--hotkey_seed_file"); err == nil {
@@ -203,7 +205,7 @@ func newOperatorSupervisorSettings(opts docopt.Opts) (operatorSupervisorSettings
 // "provider provide --all-operators".
 func provideAllOperatorsCmd(opts docopt.Opts) {
 	// the operator children inherit this environment, so the flag reaches them
-	applyNoPortMappingFlag(opts)
+	applyProvideSwitches(opts)
 	settings, listSettings, err := newOperatorSupervisorSettings(opts)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "provide --all-operators: %v\n", err)

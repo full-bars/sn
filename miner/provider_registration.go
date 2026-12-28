@@ -25,6 +25,10 @@ type providerRegistrationHooks struct {
 	afterAuthenticated     func(string, connect.Id, []byte) error
 	afterWallet            func(error) error
 	afterApiJoined         func()
+	// in place of (*sdk.SnFleetDevice).RunWithContext, whose first check is hours away
+	runFleetDevice func(context.Context, *sdk.SnFleetDevice, sdk.SnFleetDeviceListener)
+	// the slot has started everything it runs
+	afterDevice func()
 }
 
 // Hooks belong to one explicitly supplied run context, never global state.

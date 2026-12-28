@@ -165,6 +165,7 @@ Usage:
         [--auto-register --hotkey_seed_file=<path> | --hotkey_seed_file=<path>]
         [--port=<port>] [--max-memory=<mem>] [--allow-client-registration]
         [--no-port-mapping]
+        [--no-fleet-auto-sign]
         [-v...]
     provider operators [--operators-url=<url>] [-v...]
     provider provide [--port=<port>]
@@ -178,6 +179,7 @@ Usage:
 		[--legacy-import-budget=<dur>]
 		[--quarantine-rejected-sign-in]
         [--no-port-mapping] [--proxy_file=<proxy_file>] [--file=<file>]
+		[--no-fleet-auto-sign]
         [--api_url=<api_url>]
         [--connect_url=<connect_url>]
         [--proxy_url=<proxy_url>]... [--url=<url>]... [--URL=<URL>]...
@@ -196,6 +198,7 @@ Usage:
 		[--allow-client-registration | --adopt-legacy-provider-key]
 		[--no-legacy-import]
 		[--legacy-import-budget=<dur>]
+		[--no-fleet-auto-sign]
     	[--port=<port>]
         [--no-port-mapping] [--proxy_file=<proxy_file>] [--file=<file>]
         [--api_url=<api_url>]
@@ -279,6 +282,10 @@ Usage:
     provider fleet storage plan --request=<path> --request-sha256=<hash>
         [-v...]
     provider fleet storage apply --plan=<path> --plan-sha256=<hash>
+        [-v...]
+    provider fleet leave [--api_url=<api_url>]
+        [-v...]
+    provider fleet reset
         [-v...]
     provider proxy auth add [<key>] <proxy_user> <proxy_password> [-f]
     provider proxy auth remove [<key>] [--all]
@@ -406,6 +413,12 @@ Options:
                                      payment_queryInfo before broadcast [default: 10000000].
     --apply                          fleet register: sign, journal and broadcast. Without it the command is a dry
                                      run that reads the live burn economics and quotes the signed extrinsic.
+	--no-fleet-auto-sign                 provide: this device never signs a Top 200 fleet binding by itself, and
+	                                     never asks for one. It stays in the pool. Without it, a device signs only
+	                                     a binding of its own client id and key, under a hotkey its network's
+	                                     coldkey authorized. The same as URNETWORK_FLEET_AUTO_SIGN=0, which a
+	                                     service keeps when it's installed with it. provider fleet leave ends a
+	                                     binding the device already signed.
 	--quarantine-rejected-sign-in        When the network rejects the saved sign-in, set it aside and exit 75 so
 	                                     the --all-operators supervisor signs in again and restarts this provider.
 	--no-port-mapping                    Don't ask the router (UPnP, NAT-PMP or PCP) to forward the extender's
@@ -1057,7 +1070,7 @@ func provideWith(opts docopt.Opts, start bool) {
 	// applyPoolAutoSize for the pinned-connect adaptation.
 	applyPoolAutoSize(maxMemory)
 
-	applyNoPortMappingFlag(opts)
+	applyProvideSwitches(opts)
 	explicitClientRegistration := providerClientRegistrationAllowed(opts)
 	allowClientRegistration := explicitClientRegistration
 	adoptLegacyProviderKey, _ := opts.Bool("--adopt-legacy-provider-key")
@@ -1071,6 +1084,7 @@ func provideWith(opts docopt.Opts, start bool) {
 		fmt.Fprintf(os.Stderr, "signed close evidence unavailable: %v\n", domainErr)
 	}
 	settings := providerRunSettings{apiUrl: apiUrl, connectUrl: connectUrl, port: port, proxySettings: allProxySettings, proxySourceOf: proxyManager.proxySourceOf(), memoryPlan: memoryPlan, maxMemory: maxMemory, testEgressDialer: testEgressDialer, allowClientRegistration: allowClientRegistration, explicitClientRegistration: explicitClientRegistration, adoptLegacyProviderKey: adoptLegacyProviderKey, noLegacyImport: noLegacyImport, legacyImportBudget: legacyImportBudget, quarantineRejectedSignIn: quarantineRejectedSignIn, hotSwapIPC: hotSwapIPC, hotSwapCandidate: isHotSwapCandidate, opts: opts}
+	settings.noFleetAutoSign, _ = opts.Bool("--no-fleet-auto-sign")
 	// Exit DNS check (exit_dns.go) and finding log for the running miner.
 	settings.exitDnsCheck = defaultMinerExitDnsCheckSettings()
 	settings.findingLog = os.Stderr
@@ -2285,7 +2299,15 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		}
 		persistProviderAuxiliaryKeyMaterial(output, index, slotIdentities, proxySettings, keyMaterial)
 		observeProviderExtenderIdentity(output, index, keyMaterial.GetExtenderKeySeed())
+		// a reviewed capture launch runs only what its profile names
+		if minerFleetAutoSignEnabled() && workProfile == nil && contractProfile == nil {
+			stopFleetAutoSign := startProviderFleetAutoSign(proxyCtx, device.GetApi(), clientId, seed, index, os.Stderr)
+			defer stopFleetAutoSign()
+		}
 
+		if hooks, ok := proxyCtx.Value(providerRegistrationHooksKey{}).(providerRegistrationHooks); ok && hooks.afterDevice != nil {
+			hooks.afterDevice()
+		}
 		select {
 		case <-proxyCtx.Done():
 		}
@@ -3896,26 +3918,32 @@ func obfuscatePassword(password string) string {
 
 // Proxy selection follows the same state directory as its provider credentials.
 func readProxyConfig() *ProxyConfig {
-	proxyPath, err := providerStatePath("proxy")
+	dir, err := providerStateDir()
 	if err != nil {
 		panic(err)
 	}
-
-	if _, err := os.Stat(proxyPath); errors.Is(err, os.ErrNotExist) {
-		return &ProxyConfig{}
-	}
-
-	b, err := os.ReadFile(proxyPath)
+	proxyConfig, err := readProxyConfigIn(dir)
 	if err != nil {
 		panic(err)
+	}
+	return proxyConfig
+}
+
+// The proxy file of one state directory, empty without one.
+func readProxyConfigIn(dir string) (*ProxyConfig, error) {
+	b, err := os.ReadFile(filepath.Join(dir, "proxy"))
+	if errors.Is(err, os.ErrNotExist) {
+		return &ProxyConfig{}, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	var proxyConfig ProxyConfig
-	err = json.Unmarshal(b, &proxyConfig)
-	if err != nil {
-		panic(err)
+	if err := json.Unmarshal(b, &proxyConfig); err != nil {
+		return nil, err
 	}
-	return &proxyConfig
+	return &proxyConfig, nil
 }
 
 // Updates only the selected directory's proxy configuration.

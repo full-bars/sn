@@ -92,6 +92,8 @@ type providerRunSettings struct {
 	// endpoint) cancels the inner run context while the outer signal context
 	// is still live, so provide exits 0 instead of 1.
 	shutdownRequested *atomic.Bool
+	// --no-fleet-auto-sign: this host never asks for or signs a fleet binding
+	noFleetAutoSign bool
 }
 
 // This owner starts exactly one Serve goroutine after listener admission. Its
