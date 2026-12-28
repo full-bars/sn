@@ -873,11 +873,7 @@ func recoveryHoldWait(networkJwtPath string, now time.Time) (time.Duration, erro
 	if b.Network != network {
 		return 0, nil
 	}
-	until := b.holdUntil()
-	if b.Refusals > 0 && b.Next.After(until) {
-		until = b.Next
-	}
-	if until.After(now) {
+	if until := b.holdUntil(); until.After(now) {
 		return until.Sub(now), nil
 	}
 	return 0, nil
