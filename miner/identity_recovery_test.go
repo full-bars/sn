@@ -54,7 +54,7 @@ func TestIdentityRecoveryPacesReplacements(t *testing.T) {
 	}
 
 	now = now.Add(recovery.spacing)
-	recovery.noteResult(recoverySlot{networkJwtPath: networkJwtPath, key: "direct"}, &clientauth.RegistrationRefusedError{Code: "client_limit"})
+	recovery.noteResult(recoverySlot{networkJwtPath: networkJwtPath, key: "direct", turn: &recoveryTurn{}}, &clientauth.RegistrationRefusedError{Code: "client_limit"})
 	third := recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: clientJwtPath + "-third", key: "third"}
 	if granted, wait := recovery.reserve(third); granted || wait != recovery.refusedHold {
 		t.Fatal("a client limit refusal did not hold the account", granted, wait)
@@ -227,5 +227,81 @@ func TestIdentityRecoverySuperviseClearsWaitingState(t *testing.T) {
 	}
 	if _, ok := identityWaitingKeys.Load(key); ok || identityRecoveryExempted(key, time.Now()) {
 		t.Fatal("waiting state outlived the ended slot")
+	}
+}
+
+// A response from the old account never changes the new account's budget.
+func TestIdentityRecoveryBudgetIgnoresAnotherNetworkResult(t *testing.T) {
+	dir := shortStateDir(t)
+	path := filepath.Join(dir, "jwt")
+	networkA, networkB := connect.NewId().String(), connect.NewId().String()
+	accountA := createFakeJWTWithClaims(map[string]any{"network_id": networkA, "exp": 2200000000})
+	accountB := createFakeJWTWithClaims(map[string]any{"network_id": networkB, "exp": 2200000000})
+	if err := clientauth.WriteToken(path, accountA); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1900000000, 0)
+	recovery := newIdentityRecovery()
+	recovery.now = func() time.Time { return now }
+	recovery.spacingJitter = 0
+	slot := recoverySlot{networkJwtPath: path, key: "slot", turn: &recoveryTurn{}}
+	if granted, _ := recovery.reserve(slot); !granted {
+		t.Fatal("no reservation for A")
+	}
+	if err := clientauth.WriteToken(path, accountB); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(recoveryBudgetPathFor(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovery.noteResult(slot, nil)
+	recovery.noteResult(slot, &connect.HttpStatusError{StatusCode: 429, RetryAfter: time.Hour})
+	recovery.noteResult(slot, errors.New("lost answer"))
+	after, err := os.ReadFile(recoveryBudgetPathFor(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("A's results changed the stored budget after a sign-in swap:\nbefore %s\nafter %s", before, after)
+	}
+}
+
+// A refusal hold from one network does not block a turn on another, and the
+// progress estimate does not include it.
+func TestRecoveryRefusalHoldIsScopedToItsNetwork(t *testing.T) {
+	dir := shortStateDir(t)
+	path := filepath.Join(dir, "jwt")
+	networkA, networkB := connect.NewId().String(), connect.NewId().String()
+	accountA := createFakeJWTWithClaims(map[string]any{"network_id": networkA, "exp": 2200000000})
+	accountB := createFakeJWTWithClaims(map[string]any{"network_id": networkB, "exp": 2200000000})
+	if err := clientauth.WriteToken(path, accountA); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1900000000, 0)
+	recovery := newIdentityRecovery()
+	recovery.now = func() time.Time { return now }
+	recovery.spacingJitter = 0
+	slotA := recoverySlot{networkJwtPath: path, key: "a", turn: &recoveryTurn{}}
+	if granted, _ := recovery.reserve(slotA); !granted {
+		t.Fatal("no reservation for A")
+	}
+	recovery.noteResult(slotA, &connect.HttpStatusError{StatusCode: 429, RetryAfter: 30 * time.Minute})
+	if err := clientauth.WriteToken(path, accountB); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(recovery.spacing)
+	slotB := recoverySlot{networkJwtPath: path, key: "b", turn: &recoveryTurn{}}
+	if granted, _ := recovery.reserve(slotB); !granted {
+		t.Fatal("A's refusal hold blocked B's reservation")
+	}
+	release, err := recovery.sendTurn(t.Context(), slotB, func() bool { return true })
+	if err != nil {
+		t.Fatalf("A's refusal hold blocked B's turn: %v", err)
+	}
+	release()
+	recovery.noteRejected("b")
+	if line := recovery.progressLine(); !strings.Contains(line, "remaining") || strings.Contains(line, "30m") {
+		t.Fatalf("progress estimate included another network's hold: %q", line)
 	}
 }

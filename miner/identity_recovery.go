@@ -189,8 +189,13 @@ type identityRecovery struct {
 	rejected      map[string]bool
 	firstReplaced time.Time
 	lastProgress  string
-	// holdUntil is the latest refusal hold; lastSent the last request, under dispatch
-	holdUntil, lastSent time.Time
+	// holdUntil is the latest refusal hold for holdNetwork, the account that
+	// refused it; holdPath is the sign-in file it was read from
+	holdUntil   time.Time
+	holdNetwork string
+	holdPath    string
+	// lastSent the last request, under dispatch
+	lastSent time.Time
 }
 
 func newIdentityRecovery() *identityRecovery {
@@ -538,6 +543,9 @@ func (self *identityRecovery) giveBackTurn(slot recoverySlot) {
 func (self *identityRecovery) recordSuccess(slot recoverySlot) {
 	name := recoverySlotName(slot.key)
 	_, _ = updateRecoveryBudget(slot.networkJwtPath, self.now, func(budget *identityRecoveryBudget, now time.Time) bool {
+		if slot.turn == nil || budget.Network != slot.turn.network {
+			return false
+		}
 		if !budget.holdUntil().After(now) {
 			budget.Refusals = 0
 		}
@@ -553,6 +561,9 @@ func (self *identityRecovery) recordRefusal(slot recoverySlot, retryAfter time.D
 	var hold time.Duration
 	name := recoverySlotName(slot.key)
 	_, _ = updateRecoveryBudget(slot.networkJwtPath, self.now, func(budget *identityRecoveryBudget, now time.Time) bool {
+		if slot.turn == nil || budget.Network != slot.turn.network {
+			return false
+		}
 		delete(budget.Slots, name)
 		budget.Refusals++
 		h := self.refusedHold << min(budget.Refusals-1, 8)
@@ -582,6 +593,9 @@ func (self *identityRecovery) recordLost(slot recoverySlot) time.Duration {
 	var wait time.Duration
 	name := recoverySlotName(slot.key)
 	_, _ = updateRecoveryBudget(slot.networkJwtPath, self.now, func(budget *identityRecoveryBudget, now time.Time) bool {
+		if slot.turn == nil || budget.Network != slot.turn.network {
+			return false
+		}
 		budget.Lost[name]++
 		if budget.Lost[name] <= 1 {
 			wait = recoveryLostFirst
@@ -639,10 +653,10 @@ func (self *identityRecovery) currentWait(slot recoverySlot) time.Duration {
 // the slot does not wait a day for a request it never sent.
 func (self *identityRecovery) held(slot recoverySlot) bool {
 	self.stateLock.Lock()
-	holdUntil := self.holdUntil
+	holdUntil, holdNetwork := self.holdUntil, self.holdNetwork
 	self.stateLock.Unlock()
 	now := self.now()
-	refused := now.Before(holdUntil) || self.signInRejected(slot.networkJwtPath)
+	refused := (now.Before(holdUntil) && slot.turn != nil && holdNetwork == slot.turn.network) || self.signInRejected(slot.networkJwtPath)
 	name := recoverySlotName(slot.key)
 	read, held := false, false
 	_, err := updateRecoveryBudget(slot.networkJwtPath, self.now, func(budget *identityRecoveryBudget, at time.Time) bool {
@@ -743,9 +757,8 @@ func (self *identityRecovery) noteResult(slot recoverySlot, err error) {
 	switch {
 	case err == nil:
 		self.stateLock.Lock()
-		holdUntil := self.holdUntil
-		if !self.now().Before(holdUntil) {
-			self.holdUntil = time.Time{}
+		if !self.now().Before(self.holdUntil) {
+			self.holdUntil, self.holdNetwork, self.holdPath = time.Time{}, "", ""
 		}
 		self.stateLock.Unlock()
 		self.recordSuccess(slot)
@@ -772,8 +785,10 @@ func (self *identityRecovery) noteResult(slot recoverySlot, err error) {
 	if retryAfter, refused := recoveryRefusal(err); refused {
 		hold := self.recordRefusal(slot, retryAfter)
 		self.stateLock.Lock()
-		if until := self.now().Add(hold); until.After(self.holdUntil) {
-			self.holdUntil = until
+		if hold > 0 && slot.turn != nil {
+			if until := self.now().Add(hold); until.After(self.holdUntil) {
+				self.holdUntil, self.holdNetwork, self.holdPath = until, slot.turn.network, slot.networkJwtPath
+			}
 		}
 		self.stateLock.Unlock()
 		tlog("[identity] the platform refused a new client (limit or rate limit); no slot asks again for %s\n", formatDuration(hold))
@@ -849,7 +864,15 @@ func (self *identityRecovery) progressLine() string {
 		if 1 < replaced {
 			pace = max(pace, now.Sub(self.firstReplaced)/time.Duration(replaced-1))
 		}
-		left := time.Duration(remaining)*pace + max(0, self.holdUntil.Sub(now))
+		var hold time.Duration
+		if self.holdUntil.After(now) && self.holdPath != "" {
+			if raw, err := os.ReadFile(self.holdPath); err == nil {
+				if network, _ := jwtNetworkId(strings.TrimSpace(string(raw))); network == self.holdNetwork {
+					hold = self.holdUntil.Sub(now)
+				}
+			}
+		}
+		left := time.Duration(remaining)*pace + hold
 		line += fmt.Sprintf(", about %s left", left.Round(time.Second))
 	}
 	if line == self.lastProgress {

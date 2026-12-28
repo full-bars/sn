@@ -127,7 +127,7 @@ func TestIdentityRecoveryBudget(t *testing.T) {
 	}
 
 	// Refusals double from 5 minutes to 1 hour; a longer Retry-After wins.
-	holdSlot := recoverySlot{networkJwtPath: networkJwtPath, key: "hold"}
+	holdSlot := recoverySlot{networkJwtPath: networkJwtPath, key: "hold", turn: &recoveryTurn{}}
 	at := time.Unix(2000, 0)
 	r.now = func() time.Time { return at }
 	for i, want := range []time.Duration{5 * time.Minute, 10 * time.Minute, 20 * time.Minute, 40 * time.Minute, time.Hour, time.Hour} {
@@ -150,7 +150,7 @@ func TestIdentityRecoveryBudget(t *testing.T) {
 	if err := os.WriteFile(lostPath, []byte("synthetic-sign-in"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	lostSlot := recoverySlot{networkJwtPath: lostPath, key: "x"}
+	lostSlot := recoverySlot{networkJwtPath: lostPath, key: "x", turn: &recoveryTurn{}}
 	if granted, _ := r.reserve(lostSlot); !granted {
 		t.Fatal("reserve before refusal refused")
 	}
@@ -263,7 +263,7 @@ func TestRecoveryRefusalHoldSurvivesSuccess(t *testing.T) {
 	now := time.Unix(11000, 0)
 	r := newIdentityRecovery()
 	r.now = func() time.Time { return now }
-	slot := recoverySlot{networkJwtPath: networkJwtPath, key: "a"}
+	slot := recoverySlot{networkJwtPath: networkJwtPath, key: "a", turn: &recoveryTurn{}}
 	recordRecoveryHold(networkJwtPath, time.Hour, now)
 	r.recordSuccess(slot)
 	b, err := r.readBudget(networkJwtPath)

@@ -73,7 +73,7 @@ func TestRecoveryReplacementResult(t *testing.T) {
 	var failure error = &clientauth.RegistrationRefusedError{Code: "client_limit"}
 	cfg.Mint = func(context.Context) (string, connect.Id, error) {
 		err := failure
-		r.noteResult(recoverySlot{networkJwtPath: path, key: "direct"}, err)
+		r.noteResult(recoverySlot{networkJwtPath: path, key: "direct", turn: &recoveryTurn{}}, err)
 		return "", connect.Id{}, err
 	}
 	_, _, _, err := provideClientJWT(t.Context(), cfg)
@@ -84,7 +84,7 @@ func TestRecoveryReplacementResult(t *testing.T) {
 	if err != nil || budget.Refusals != 1 || budget.HoldUntil.Sub(now) != 5*time.Minute {
 		t.Fatal("wrong refusal count", budget.Refusals, err)
 	}
-	r.noteResult(recoverySlot{networkJwtPath: path, key: "other"}, nil)
+	r.noteResult(recoverySlot{networkJwtPath: path, key: "other", turn: &recoveryTurn{}}, nil)
 	budget, err = r.readBudget(path)
 	if err != nil || budget.Refusals != 1 || budget.HoldUntil.Sub(now) != 5*time.Minute {
 		t.Fatal("success cleared a live hold", err)
