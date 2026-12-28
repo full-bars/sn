@@ -962,6 +962,16 @@ func (m *proxyManager) stop() {
 		cancel()
 	}
 	m.wg.Wait()
+	// Fold and flush the lifetime counters after every loop has stopped: peers
+	// that left while the slots tore down are only counted after the
+	// collector's own final fold.
+	foldLifetimeCountersNow(time.Now())
+	if lifetimeStore != nil {
+		lifetimeStore.Flush()
+	}
+	if uniqueClients != nil {
+		uniqueClients.Flush()
+	}
 	// This manager's gate is done with the process: a later provide run in the
 	// same process registers its own.
 	if gate != nil {

@@ -61,3 +61,37 @@ func TestTLSOnlyPeersReachTheLifetimeStoreAndMetrics(t *testing.T) {
 		t.Fatalf("handoff delta TLS only peers = %d, want 3", delta.TLSOnlyPeers)
 	}
 }
+
+// A peer that leaves after the collector's final fold during provider shutdown
+// is still folded and flushed before the process ends.
+func TestProxyManagerStopPersistsTLSOnlyGainedAfterCollectorStops(t *testing.T) {
+	withTempHome(t)
+	path := lifetimeMetricsPath()
+	previousStore := lifetimeStore
+	store := loadLifetimeMetrics(path)
+	lifetimeStore = store
+	t.Cleanup(func() { lifetimeStore = previousStore })
+	resetLifetimeFoldState(t)
+	previousSnapshot := minerSnapshotPQECounts
+	t.Cleanup(func() { minerSnapshotPQECounts = previousSnapshot })
+	counts := connect.PQECounts{}
+	minerSnapshotPQECounts = func() (connect.PQECounts, bool) { return counts, true }
+
+	// The collector's final fold saw the peers counted so far.
+	counts.TLSOnlyLifetime = 3
+	foldLifetimeCountersNow(time.Now())
+	if got := store.TLSOnlyTotal(); got != 3 {
+		t.Fatalf("after the collector fold: %d, want 3", got)
+	}
+
+	// A peer leaves while the slots tear down, after the collector stopped.
+	counts.TLSOnlyLifetime = 5
+	m := &proxyManager{}
+	m.stop()
+
+	reloaded := loadLifetimeMetrics(path)
+	reloaded.initialize()
+	if got := reloaded.TLSOnlyTotal(); got != 5 {
+		t.Fatalf("tls only peers persisted at exit: %d, want 5", got)
+	}
+}
