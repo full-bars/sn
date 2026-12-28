@@ -70,7 +70,7 @@ func requireSiblingOrPin(t *testing.T, label, modulePath, sibling, pinPath, pinV
 // The registration and refresh API used by SN: the SDK sibling in a local
 // build, or the reviewed SDK pin in a pinned build.
 func TestClientauthSourceGraphSelectsSdkSiblingOrPin(t *testing.T) {
-	requireSiblingOrPin(t, "clientauth SDK", "github.com/urnetwork/sdk", "sdk", "github.com/full-bars/sdk", "v0.0.0-20261228173633-a4abb1bc80a8")
+	requireSiblingOrPin(t, "clientauth SDK", "github.com/urnetwork/sdk", "sdk", "github.com/full-bars/sdk", "v0.0.0-20261228195626-e9e1464d0ec6")
 }
 
 // Redirect ownership and exhaustion causes require the matching Connect

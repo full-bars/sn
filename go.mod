@@ -232,7 +232,7 @@ replace github.com/urnetwork/proxy => github.com/urnetwork/proxy v0.0.0-20261213
 
 replace github.com/urnetwork/userwireguard => github.com/urnetwork/userwireguard v0.0.3-0.20261114081016-342f0aa66546
 
-replace github.com/urnetwork/sdk => github.com/full-bars/sdk v0.0.0-20261228173633-a4abb1bc80a8
+replace github.com/urnetwork/sdk => github.com/full-bars/sdk v0.0.0-20261228195626-e9e1464d0ec6
 
 replace github.com/urnetwork/glog => github.com/urnetwork/glog v1.2.10-0.20260921102920-80a11b434ae9
 
