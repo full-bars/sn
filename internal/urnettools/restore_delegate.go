@@ -736,6 +736,7 @@ func formatSets(p Provider, want string) error {
 		{"baseline", "baseline"},
 		{"proxy-audit", "proxy_audit"},
 		{"pprof", "pprof"},
+		{"log-level", "log_level"},
 	}
 
 	for _, item := range orderedKeys {
