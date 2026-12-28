@@ -25,6 +25,8 @@ type providerRegistrationHooks struct {
 	afterAuthenticated     func(string, connect.Id, []byte) error
 	afterWallet            func(error) error
 	afterApiJoined         func()
+	// afterCallbacks observes the SDK callbacks of a slot that is now serving.
+	afterCallbacks func(uint64, *providerAuthenticationCallbacks)
 }
 
 // Hooks belong to one explicitly supplied run context, never global state.
@@ -203,6 +205,23 @@ func reproveRevokedStoredProof(ctx context.Context, api *sdk.Api, networkPath, c
 // only the registration entry differs.
 func authenticateProviderFresh(ctx context.Context, api *sdk.Api, networkPath, clientPath string, keyOwner *clientauth.ProviderClientKeyOwner, slot string, allowCreate bool, retrySettings *providerRegistrationRetrySettings, output *providerDiagnostics, index uint64) (string, connect.Id, error) {
 	return authenticateProviderWith(ctx, api, networkPath, clientPath, keyOwner, slot, allowCreate, retrySettings, nil, true, output, index, nil)
+}
+
+// authenticateProviderReplacement registers a new client for a slot whose
+// client the platform rejected. It runs under the identity recovery budget
+// (identity_recovery.go), so it makes one request and keeps the shared retry
+// and diagnostics of the other mints.
+func authenticateProviderReplacement(ctx context.Context, api *sdk.Api, networkPath, clientPath string, keyOwner *clientauth.ProviderClientKeyOwner, slot string, retrySettings *providerRegistrationRetrySettings, output *providerDiagnostics, index uint64) (string, connect.Id, error) {
+	hooks, _ := ctx.Value(providerRegistrationHooksKey{}).(providerRegistrationHooks)
+	authenticated := func(token string, id connect.Id) error {
+		if hooks.afterAuthenticated == nil {
+			return nil
+		}
+		return hooks.afterAuthenticated(token, id, keyOwner.Seed())
+	}
+	return retryProviderRegistration(ctx, retrySettings, authenticated, output, index, func(registerCtx context.Context) (string, connect.Id, error) {
+		return keyOwner.ReplaceRejectedClientJwt(registerCtx, api, networkPath, clientPath, slot)
+	})
 }
 
 // One attempt loop serves both mints. The retained-custody path owns its
@@ -414,6 +433,7 @@ type providerBoundRefresh struct {
 func (self *providerBoundRefresh) JwtRefreshed(token string) {
 	if err := clientauth.ValidateRefreshedClientJwt(self.original, token); err != nil {
 		self.callbacks.retainFailure(err)
+		self.callbacks.restart.Store(true)
 		self.callbacks.cancel()
 		self.callbacks.diagnostics.observe(providerAuthenticationRejected, self.callbacks.provider, true, err, 0, nil)
 		return

@@ -64,13 +64,16 @@ type providerRunSettings struct {
 	// an operator child of provide --all-operators --auto-register: a network
 	// sign-in the renewal call rejects is set aside and the child exits
 	quarantineRejectedSignIn bool
-	closeReportDomainHash    [32]byte
-	workCapturePath          string
-	workCaptureSha256        string
-	requireWorkCapture       bool
-	contractCapturePath      string
-	contractCaptureSha256    string
-	requireContractCapture   bool
+	// identityRecovery replaces a slot's rejected identity without a restart.
+	// Nil leaves a rejected slot stopped (the profile runs and most tests).
+	identityRecovery       *identityRecovery
+	closeReportDomainHash  [32]byte
+	workCapturePath        string
+	workCaptureSha256      string
+	requireWorkCapture     bool
+	contractCapturePath    string
+	contractCaptureSha256  string
+	requireContractCapture bool
 	// A spawned HotSwap candidate marks itself here: URNETWORK_HOTSWAP=1 with
 	// the IPC channel the parent handed over (fd 3 on Unix, the pipe named in
 	// the environment on Windows). The candidate ACKs the parent once its

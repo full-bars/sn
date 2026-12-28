@@ -73,6 +73,8 @@ type providerRegistrationFixture struct {
 	// a versioned request with any other field name at decoding, with the
 	// router's 400, before it binds or takes a status
 	olderApi bool
+	// a serving device also asks for routes this fixture does not model
+	serving bool
 	// every versioned request, in order, refused or not
 	bodies [][]byte
 }
@@ -267,7 +269,12 @@ func (self *providerRegistrationFixture) serveHttp(w http.ResponseWriter, r *htt
 	}
 	versioned := r.URL.Path == "/network/register-client-v1"
 	if (!versioned && r.URL.Path != "/network/auth-client") || r.Method != http.MethodPost {
-		self.test.Error("provider fixture received an unrelated HTTP route")
+		self.stateLock.Lock()
+		serving := self.serving
+		self.stateLock.Unlock()
+		if !serving {
+			self.test.Error("provider fixture received an unrelated HTTP route")
+		}
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}

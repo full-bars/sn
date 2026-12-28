@@ -600,6 +600,7 @@ func formerValue(old string, had bool) string {
 // restart-required there.
 var controlLiveEffectKeys = map[string]bool{
 	"extender":                    true,
+	"identity_self_heal":          true,
 	"extender_udp443":             true,
 	"extender_udp4053":            true,
 	"extender_udp53":              true,
@@ -719,10 +720,11 @@ func controlNeedsRestart(key string) bool {
 // restore the same off that a state with no opinion resolves to, so it is
 // declared here rather than in a second table with the same value.
 var controlLiveDefaults = map[string]string{
-	"extender":         "on",
-	"extender_udp443":  "on",
-	"extender_udp4053": "on",
-	"extender_udp53":   "on",
+	"extender":           "on",
+	"identity_self_heal": "on",
+	"extender_udp443":    "on",
+	"extender_udp4053":   "on",
+	"extender_udp53":     "on",
 	// Zero is a zero-byte limit to the Go runtime, not "unlimited": the apply
 	// path maps any non-positive value to math.MaxInt64.
 	"gomemlimit": "0",
@@ -908,7 +910,7 @@ func validateControlValue(key, value string) error {
 		default:
 			return fmt.Errorf("ip-version: must be dual, ipv4, ipv6 or legacy (got %q)", value)
 		}
-	case "extender", "fast_auth", "proxy_self_heal", "proxy_audit", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "p2p_forged_source_drop", "dns_backup":
+	case "extender", "fast_auth", "proxy_self_heal", "proxy_audit", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "p2p_forged_source_drop", "dns_backup", "identity_self_heal":
 		switch valLower {
 		case "on", "off":
 		default:
@@ -1756,6 +1758,9 @@ var applyControlLiveSideEffect = func(key, value string) error {
 	case "extender":
 		globalExtenderToggle.reconcile(strings.EqualFold(value, "on"))
 	case "extender_udp443", "extender_udp4053", "extender_udp53":
+		return nil
+	case "identity_self_heal":
+		// Parked slots read the key on their next check.
 		return nil
 	case "baseline":
 		// Sampling is a goroutine that checks the flag each tick, so turning it

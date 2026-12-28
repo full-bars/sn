@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
@@ -31,11 +32,14 @@ type providerAuthenticationCallbacks struct {
 	// a restart cannot hand the same poisoned identity straight back (the v33
 	// "Delete on rejection": provider/provider_auth.go watchReusedIdentity...).
 	identityKey string
-	cancel      context.CancelFunc
-	custody     *clientauth.ProviderClientKeyOwner
+	// cancel ends this slot only. A capture launch passes the run's cancel.
+	cancel context.CancelFunc
+	// restart records that the slot ended for a reason it can recover from.
+	restart atomic.Bool
+	custody *clientauth.ProviderClientKeyOwner
 }
 
-// Required token persistence precedes its existing global cancellation policy.
+// Required token persistence precedes cancellation of this slot.
 func (self *providerAuthenticationCallbacks) JwtRefreshed(jwt string) {
 	var err error
 	if self.custody != nil {
@@ -45,12 +49,13 @@ func (self *providerAuthenticationCallbacks) JwtRefreshed(jwt string) {
 	}
 	if err != nil {
 		self.retainFailure(err)
+		self.restart.Store(true)
 		self.cancel()
 		self.diagnostics.observe(providerJwtSaveFailed, self.provider, true, err, 0, nil)
 	}
 }
 
-// A rejected credential is tombstoned before requesting shutdown. A failed
+// A rejected credential is tombstoned before this slot stops. A failed
 // tombstone is retained, without blocking cancellation on an output write.
 func (self *providerAuthenticationCallbacks) AuthLogout() {
 	// The serving fallback may differ from the legacy identity retained for
@@ -96,6 +101,7 @@ func (self *providerAuthenticationCallbacks) AuthLogout() {
 			tlog("⚠️ [import] failed to withdraw stored proof on auth logout for %s: %v\n", filepath.Base(self.clientJwtPath), noteErr)
 		}
 	}
+	self.restart.Store(true)
 	self.cancel()
 	if err != nil {
 		self.diagnostics.observe(providerRejectionSaveFailed, self.provider, true, err, 0, nil)

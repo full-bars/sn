@@ -1,0 +1,111 @@
+package miner
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/urfoundation/sn/clientauth"
+)
+
+func testRecoveryDir(t *testing.T) (networkJwtPath, clientJwtPath string) {
+	t.Helper()
+	dir := shortStateDir(t)
+	t.Setenv("URNETWORK_STATE_DIR", dir)
+	networkJwtPath = filepath.Join(dir, "jwt")
+	clientJwtPath = filepath.Join(dir, ".provider.jwt")
+	if err := os.WriteFile(networkJwtPath, []byte("synthetic-sign-in"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return networkJwtPath, clientJwtPath
+}
+
+// Turns are spaced for the account, one per slot per day, survive a restart and
+// stop while the platform refuses new clients.
+func TestIdentityRecoveryPacesReplacements(t *testing.T) {
+	networkJwtPath, clientJwtPath := testRecoveryDir(t)
+	now := time.Unix(1_900_000_000, 0)
+	recovery := newIdentityRecovery()
+	recovery.spacingJitter = 0
+	recovery.now = func() time.Time { return now }
+	first := recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: clientJwtPath, key: "first"}
+	second := recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: clientJwtPath + "-second", key: "second"}
+
+	if granted, _ := recovery.reserve(first); !granted {
+		t.Fatal("the first turn was refused")
+	}
+	restarted := newIdentityRecovery()
+	restarted.now = recovery.now
+	if granted, wait := restarted.reserve(second); granted || wait != recovery.spacing {
+		t.Fatal("a restart reset the account spacing", granted, wait)
+	}
+	now = now.Add(recovery.spacing)
+	if granted, _ := recovery.reserve(first); granted {
+		t.Fatal("one slot got two turns in a day")
+	}
+	if granted, _ := recovery.reserve(second); !granted {
+		t.Fatal("the next slot got no turn after the spacing")
+	}
+
+	now = now.Add(recovery.spacing)
+	recovery.noteResult(networkJwtPath, nil, &clientauth.RegistrationRefusedError{Code: "client_limit"})
+	third := recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: clientJwtPath + "-third", key: "third"}
+	if granted, wait := recovery.reserve(third); granted || wait != recovery.refusedHold {
+		t.Fatal("a client limit refusal did not hold the account", granted, wait)
+	}
+}
+
+// A launch that stopped on a rejection starts again with permission to replace.
+// Any other failure ends the slot as before.
+func TestIdentityRecoverySuperviseRestartsOnlyARejectedSlot(t *testing.T) {
+	networkJwtPath, clientJwtPath := testRecoveryDir(t)
+	recovery := newIdentityRecovery()
+	recovery.sleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+	slot := recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: clientJwtPath, key: "slot", waiting: func() {}}
+	stop := errors.New("unrelated failure")
+	var permits []bool
+	err := recovery.supervise(t.Context(), slot, func(_ context.Context, replace bool) error {
+		permits = append(permits, replace)
+		switch len(permits) {
+		case 1:
+			if err := clientauth.MarkRejected(clientJwtPath, networkJwtPath); err != nil {
+				t.Fatal(err)
+			}
+			return errProviderSlotRestart
+		case 2:
+			if err := os.Remove(clientJwtPath + ".rejected"); err != nil {
+				t.Fatal(err)
+			}
+			return errProviderSlotRestart
+		}
+		return stop
+	})
+	if !errors.Is(err, stop) || len(permits) != 3 || permits[0] || !permits[1] || permits[2] {
+		t.Fatal("unexpected launches", permits, err)
+	}
+}
+
+// The off switch parks a rejected slot without spending a turn.
+func TestIdentityRecoveryOffSwitchSpendsNothing(t *testing.T) {
+	networkJwtPath, clientJwtPath := testRecoveryDir(t)
+	t.Setenv(identityRecoveryEnv, "0")
+	recovery := newIdentityRecovery()
+	ctx, cancel := context.WithCancel(t.Context())
+	polls := 0
+	recovery.sleep = func(ctx context.Context, _ time.Duration) error {
+		if polls++; polls == 3 {
+			cancel()
+		}
+		return ctx.Err()
+	}
+	err := recovery.waitTurn(ctx, recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: clientJwtPath, key: "slot"})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(networkJwtPath), identityRecoveryFileName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a parked slot wrote a budget", err)
+	}
+}

@@ -76,10 +76,25 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 	// divergence this path exists to remove. The rejection tombstone still is
 	// read: a confirmed rejection is sticky in this original custody, and no
 	// automatic restart may clear it by allocating a replacement.
-	if _, err := owner.read(filepath.Base(rejectionPath(clientPath))); err == nil {
-		return "", connect.Id{}, &RegistrationRefusedError{Code: "client_revoked"}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", connect.Id{}, err
+	_, rejectedErr := owner.read(filepath.Base(rejectionPath(clientPath)))
+	if rejectedErr != nil && !errors.Is(rejectedErr, os.ErrNotExist) {
+		return "", connect.Id{}, rejectedErr
+	}
+	if !hooks.replaceRejected {
+		if rejectedErr == nil {
+			return "", connect.Id{}, &RegistrationRefusedError{Code: "client_revoked"}
+		}
+	} else {
+		// A replacement needs a recorded rejection and no credential. Any
+		// other state is not the one this call may replace.
+		if rejectedErr != nil {
+			return "", connect.Id{}, &RegistrationRefusedError{Code: "replacement_without_rejection"}
+		}
+		if _, err := owner.read(clientName); err == nil {
+			return "", connect.Id{}, &RegistrationRefusedError{Code: "replacement_with_credential"}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", connect.Id{}, err
+		}
 	}
 	// Whether the slot already held a saved identity decides what a completed
 	// mint reports: a first start or a replacement of identity it could not
@@ -199,6 +214,13 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 	if err := owner.write(legacyName, marker); err != nil {
 		return "", connect.Id{}, err
 	}
+	// The tombstone goes last: an interrupted replacement either leaves it with
+	// no credential (replaced again) or a complete credential.
+	if hooks.replaceRejected {
+		if err := owner.remove(filepath.Base(rejectionPath(clientPath))); err != nil {
+			return "", connect.Id{}, err
+		}
+	}
 	api.SetByJwt(result.ByClientJwt)
 	if guarded {
 		// The mint is complete and its custody is published: the next start
@@ -214,8 +236,11 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 	}
 	outcome := IdentityOutcomeMintedNew
 	outcomeReason := ""
-	if legacyErr == nil || hooks.decision != nil && hooks.decision.replacedSavedIdentity {
+	if hooks.replaceRejected || legacyErr == nil || hooks.decision != nil && hooks.decision.replacedSavedIdentity {
 		outcome, outcomeReason = IdentityOutcomeMintedReplacement, "saved identity missing"
+		if hooks.replaceRejected {
+			outcomeReason = "saved identity rejected"
+		}
 	}
 	hooks.reportIdentity(outcome, outcomeReason)
 	return result.ByClientJwt, id, nil
