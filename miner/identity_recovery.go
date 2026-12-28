@@ -1224,6 +1224,8 @@ func startupRenewalRetryDelay(err error, attempt int) time.Duration {
 	return base + recoveryJitter(min(base/4, time.Minute))
 }
 
+var rejectStoredLogin = clientauth.RejectStoredLogin
+
 // reject holds the saved entry stable until custody has compared the token
 // that was present before the first renewal.
 func (d *damagedStoredIdentity) reject(ctx context.Context, store *clientJWTStore, key string, owner *clientauth.ProviderClientKeyOwner, path, account string) error {
@@ -1235,19 +1237,12 @@ func (d *damagedStoredIdentity) reject(ctx context.Context, store *clientJWTStor
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	store.loadLocked()
-	var rejectErr error
-	err := store.flushCheckedCommit(nil, []string{key}, func(disk map[string]clientJWTEntry) bool {
+	return store.flushWithCustody(nil, []string{key}, func(disk map[string]clientJWTEntry) bool {
 		saved, ok := disk[key]
 		return ok && saved.sameIdentity(d.Entry)
-	}, func() error {
-		if owner != nil {
-			rejectErr = owner.RejectConfirmedClientJwt(d.ClientPath, d.Custody, proof, current)
-		} else {
-			rejectErr = clientauth.MarkConfirmedRejected(d.ClientPath, d.Custody, proof, current)
-		}
-		return rejectErr
+	}, func(publish func() error) error {
+		return rejectStoredLogin(owner, d.ClientPath, d.Custody, proof, current, publish)
 	})
-	return errors.Join(rejectErr, err)
 }
 
 // checkReplacement runs under custody immediately before the create request.

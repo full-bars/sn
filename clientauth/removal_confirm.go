@@ -69,10 +69,11 @@ func sameCredential(clientPath, confirmed string) error {
 // RemovalProof keeps the client and its owner available for a later reissue.
 // A damaged index can lack a readable ID.
 type RemovalProof struct {
-	Network string
-	Client  string
-	Checked time.Time
-	Damaged bool
+	Network   string
+	Client    string
+	Checked   time.Time
+	Damaged   bool
+	Confirmed bool `json:"confirmed,omitempty"`
 	// NetworkFingerprint ties a session rejection to the network sign-in
 	// that saw it, so a new sign-in unblocks while renewals keep blocking.
 	// A proof without it (a confirmed removal awaiting reissue) blocks any
@@ -87,7 +88,7 @@ func (proof RemovalProof) marker() []byte {
 
 // rejectExpected compares custody while holding the registration lock. An
 // empty expected token means that the credential must still be absent.
-func rejectExpected(store *registrationStore, path, expected string, proof RemovalProof, current func() bool) error {
+func rejectExpected(store *registrationStore, path, expected string, proof RemovalProof, current func() bool, publish func() error) error {
 	name := filepath.Base(path)
 	raw, err := store.read(name)
 	if expected == "" {
@@ -100,8 +101,21 @@ func rejectExpected(store *registrationStore, path, expected string, proof Remov
 	if !current() {
 		return ErrRemovalNotConfirmed
 	}
+	// A pending allocation must be reconciled first. Otherwise its replay
+	// could overwrite this newer rejection.
+	if _, err := store.read(name + ".registration.handoff"); !errors.Is(err, os.ErrNotExist) {
+		return ErrRemovalNotConfirmed
+	}
+	proof.Confirmed = true
 	if err := store.write(filepath.Base(rejectionPath(path)), proof.marker()); err != nil {
 		return err
+	}
+	// Leave the proof in place even on a failed rename. The login and
+	// credential are still intact but neither authorizes fresh creation.
+	if publish != nil {
+		if err := publish(); err != nil {
+			return err
+		}
 	}
 	return store.remove(name)
 }

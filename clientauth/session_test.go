@@ -203,3 +203,19 @@ func TestLoadOrCreateClientJwtRequiresFreshAuthAfterConfirmedRejection(t *testin
 		t.Fatalf("fresh auth did not bootstrap replacement: got=%q api=%q", gotJwt, api.GetByJwt())
 	}
 }
+
+func TestMarkRejectedKeepsCredentialOnMarkerFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "client")
+	if err := WriteToken(path, "saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(rejectionPath(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := MarkRejected(path, filepath.Join(filepath.Dir(path), "network")); err == nil {
+		t.Fatal("expected marker write failure")
+	}
+	if got, err := ReadToken(path); err != nil || got != "saved" {
+		t.Fatal("lost credential", err)
+	}
+}

@@ -116,28 +116,50 @@ func MarkRejected(clientJwtPath string, networkJwtPath string) error {
 	if err != nil {
 		return err
 	}
-	if err := sameCredential(clientJwtPath, confirmed); err != nil {
-		return err
-	}
-	if err := RemoveToken(clientJwtPath); err != nil {
-		return err
-	}
 	marker, fingerprint := "blocked", ""
 	if _, value, err := readNetworkCredential(networkJwtPath); err == nil {
 		marker, fingerprint = value, value
 	}
-	return WriteToken(rejectionPath(clientJwtPath), string(removalMarker(confirmed, marker, fingerprint)))
+	if err := sameCredential(clientJwtPath, confirmed); err != nil {
+		return err
+	}
+	if err := WriteToken(rejectionPath(clientJwtPath), string(removalMarker(confirmed, marker, fingerprint))); err != nil {
+		return err
+	}
+	if err := sameCredential(clientJwtPath, confirmed); err != nil {
+		return err
+	}
+	return RemoveToken(clientJwtPath)
 }
 
 // MarkConfirmedRejected removes a credential the caller already confirmed the
 // platform no longer has and records the rejection marker.
 func MarkConfirmedRejected(clientJwtPath, expected string, proof RemovalProof, current func() bool) (returnErr error) {
-	store, err := openRegistrationStore(clientJwtPath)
+	return RejectStoredLogin(nil, clientJwtPath, expected, proof, current, nil)
+}
+
+// RejectStoredLogin holds registration custody across publication of the
+// saved-login deletion. A nil owner uses path custody.
+func RejectStoredLogin(owner *ProviderClientKeyOwner, clientJwtPath, expected string, proof RemovalProof, current func() bool, publish func() error) (returnErr error) {
+	var directory *registrationStore
+	if owner != nil {
+		if owner.store == nil || !providerClientCredentialName(filepath.Base(clientJwtPath)) {
+			return errors.New("provider rejection lacks owned credential custody")
+		}
+		directory = owner.store
+	}
+	var store *registrationStore
+	var err error
+	if directory == nil {
+		store, err = openRegistrationStore(clientJwtPath)
+	} else {
+		store, err = openRegistrationStoreForOwner(clientJwtPath, directory)
+	}
 	if err != nil {
 		return err
 	}
 	defer func() { returnErr = errors.Join(returnErr, store.close()) }()
-	return rejectExpected(store, clientJwtPath, expected, proof, current)
+	return rejectExpected(store, clientJwtPath, expected, proof, current, publish)
 }
 
 func clearRejection(clientJwtPath string) error {

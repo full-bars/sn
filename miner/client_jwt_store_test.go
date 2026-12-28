@@ -355,11 +355,9 @@ func TestClientJWTStoreRefusesUnreadableStoreOverwrite(t *testing.T) {
 	}
 }
 
-// A confirmed damage rejection commits its custody change once, with the
-// durable store write, and leaves custody untouched when the store write or
-// its custody commit fails.
+// Stop on both sides of publication and reopen the store as a restart would.
 func TestDamagedRejectCommitsCustodyWithTheStore(t *testing.T) {
-	for _, mode := range []string{"success", "rename-fails", "commit-fails"} {
+	for _, mode := range []string{"success", "rename-fails", "check-fails", "after-rename", "close-fails", "marker-fails"} {
 		t.Run(mode, func(t *testing.T) {
 			storeDir, clientDir := t.TempDir(), t.TempDir()
 			networkPath := filepath.Join(clientDir, "jwt")
@@ -383,15 +381,43 @@ func TestDamagedRejectCommitsCustodyWithTheStore(t *testing.T) {
 				previous := atomicFileRename
 				atomicFileRename = func(from, to string) error {
 					if to == storePath && strings.HasPrefix(filepath.Base(from), ".client_jwts-") {
+						if !clientJWTRejected(clientPath) {
+							t.Fatal("store rename preceded rejection proof")
+						}
 						return errors.New("injected final rename failure")
 					}
 					return previous(from, to)
 				}
 				t.Cleanup(func() { atomicFileRename = previous })
 			}
-			if mode == "commit-fails" {
+			stop := errors.New("injected custody failure")
+			if mode == "marker-fails" {
+				if err := os.Mkdir(clientPath+".rejected", 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "after-rename" || mode == "close-fails" {
+				previous := rejectStoredLogin
+				t.Cleanup(func() { rejectStoredLogin = previous })
+				rejectStoredLogin = func(owner *clientauth.ProviderClientKeyOwner, path, expected string, proof clientauth.RemovalProof, current func() bool, publish func() error) error {
+					if mode == "after-rename" {
+						return previous(owner, path, expected, proof, current, func() error {
+							if err := publish(); err != nil {
+								return err
+							}
+							return stop
+						})
+					}
+					// Return a close failure after the real removal and close.
+					if err := previous(owner, path, expected, proof, current, publish); err != nil {
+						return err
+					}
+					return stop
+				}
+			}
+			if mode == "check-fails" {
 				// The sign-in changed before the custody commit: the rejection
-				// is refused and the durable store write must roll back.
+				// is refused before either file changes.
 				other := createFakeJWTWithClaims(map[string]any{"network_id": connect.NewId().String(), "exp": 2200000000})
 				if err := clientauth.WriteToken(networkPath, other); err != nil {
 					t.Fatal(err)
@@ -403,14 +429,19 @@ func TestDamagedRejectCommitsCustodyWithTheStore(t *testing.T) {
 			_, markerErr := clientauth.ReadToken(clientPath + ".rejected")
 			_, saved := loadGlobalClientJWTStore().Get("slot")
 			_, onDisk := newClientJWTStore(storePath).Get("slot")
-			if mode == "success" {
-				if err != nil || credentialErr == nil || markerErr != nil || saved || onDisk {
-					t.Fatalf("success: err=%v credentialErr=%v markerErr=%v saved=%t onDisk=%t", err, credentialErr, markerErr, saved, onDisk)
-				}
-				return
+			committed := mode == "success" || mode == "after-rename" || mode == "close-fails"
+			wantProof := committed || mode == "rename-fails"
+			removed := mode == "success" || mode == "close-fails"
+			if (err == nil) != (mode == "success") || (markerErr == nil) != wantProof || saved == committed || onDisk == committed || os.IsNotExist(credentialErr) != removed {
+				t.Fatalf("err=%v credentialErr=%v markerErr=%v saved=%t onDisk=%t", err, credentialErr, markerErr, saved, onDisk)
 			}
-			if err == nil || credentialErr != nil || markerErr == nil || !saved || !onDisk {
-				t.Fatalf("%s: err=%v credentialErr=%v markerErr=%v saved=%t onDisk=%t", mode, err, credentialErr, markerErr, saved, onDisk)
+			if !removed {
+				if got, err := clientauth.ReadToken(clientPath); err != nil || got != token {
+					t.Fatal("original credential lost", err)
+				}
+			}
+			if (mode == "after-rename" || mode == "close-fails") && !errors.Is(err, stop) {
+				t.Fatal("failed to propagate fault", err)
 			}
 		})
 	}

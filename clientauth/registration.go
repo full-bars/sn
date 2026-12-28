@@ -547,9 +547,10 @@ func loadOrRegisterClientJwtWithCustody(ctx context.Context, api *sdk.Api, netwo
 			// identity the server bound to this key: replaying it can only
 			// reproduce the rejection, and minting over it would replace a
 			// bound identity behind the operator's back, so it stays explicit.
-			// An adopted identity has no such record; the slot mints a new
-			// client below and clears the tombstone with its credential.
-			if record != nil {
+			// Confirmed saved-login removals require the checked replacement
+			// path even when there is no versioned record.
+			var proof RemovalProof
+			if record != nil || json.Unmarshal([]byte(marker), &proof) == nil && proof.Confirmed {
 				hooks.reportIdentity(IdentityOutcomeRevoked, "revoked identity retained")
 				return "", connect.Id{}, &RegistrationRefusedError{Code: "client_revoked"}
 			}

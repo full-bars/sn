@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -593,13 +594,16 @@ var errIdentityOwnershipChanged = errors.New("identity ownership changed")
 // inter-process lock. An unreadable store is never overwritten, and check,
 // when set, must accept the durable map before the write.
 func (s *clientJWTStore) flushChecked(upserts map[string]clientJWTEntry, deletes []string, check func(map[string]clientJWTEntry) bool) error {
-	return s.flushCheckedCommit(upserts, deletes, check, nil)
+	return s.flushWithCustody(upserts, deletes, check, nil)
 }
 
-// flushCheckedCommit is flushChecked with commit run only after the durable
-// store replacement succeeds. A failed replacement therefore leaves custody
-// untouched, and a failed commit restores the previous store bytes.
-func (s *clientJWTStore) flushCheckedCommit(upserts map[string]clientJWTEntry, deletes []string, check func(map[string]clientJWTEntry) bool, commit func() error) error {
+// flushWithCustody lets rejection publish a durable tombstone before
+// publishing the deletion, under both locks. After publish returns success
+// even an unlink or close error must leave disk and memory committed.
+func (s *clientJWTStore) flushWithCustody(upserts map[string]clientJWTEntry, deletes []string, check func(map[string]clientJWTEntry) bool, custody func(publish func() error) error) error {
+	if custody == nil {
+		custody = func(publish func() error) error { return publish() }
+	}
 	// In-memory-only mode (HOME unavailable at init): nothing to persist.
 	if s.path == "" {
 		if s.entries == nil {
@@ -608,18 +612,15 @@ func (s *clientJWTStore) flushCheckedCommit(upserts map[string]clientJWTEntry, d
 		if check != nil && !check(s.entries) {
 			return errIdentityOwnershipChanged
 		}
-		if commit != nil {
-			if err := commit(); err != nil {
-				return err
+		return custody(func() error {
+			for key, entry := range upserts {
+				s.entries[key] = entry
 			}
-		}
-		for key, entry := range upserts {
-			s.entries[key] = entry
-		}
-		for _, key := range deletes {
-			delete(s.entries, key)
-		}
-		return nil
+			for _, key := range deletes {
+				delete(s.entries, key)
+			}
+			return nil
+		})
 	}
 	dir := filepath.Dir(s.path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -636,7 +637,7 @@ func (s *clientJWTStore) flushCheckedCommit(upserts map[string]clientJWTEntry, d
 
 	// Reload the durable store now, under the lock, so any entries a
 	// concurrent process wrote since we last loaded are preserved.
-	merged := s.entries
+	var merged map[string]clientJWTEntry
 	var diskBytes []byte
 	var baseline map[string]clientJWTEntry
 	if data, err := os.ReadFile(s.path); err == nil {
@@ -652,6 +653,8 @@ func (s *clientJWTStore) flushCheckedCommit(upserts map[string]clientJWTEntry, d
 		}
 	} else if !os.IsNotExist(err) {
 		return err
+	} else {
+		merged = maps.Clone(s.entries)
 	}
 	// Re-apply the same staleness filter loadLocked used at startup. Without
 	// this, the raw on-disk reload above resurrects every entry that was
@@ -686,13 +689,10 @@ func (s *clientJWTStore) flushCheckedCommit(upserts map[string]clientJWTEntry, d
 		if check != nil && !check(baseline) {
 			return errIdentityOwnershipChanged
 		}
-		if commit != nil {
-			if err := commit(); err != nil {
-				return err
-			}
-		}
-		s.entries = merged
-		return nil
+		return custody(func() error {
+			s.entries = merged
+			return nil
+		})
 	}
 
 	// Use unpredictable temp file to prevent collisions with concurrent writers (F-9)
@@ -725,33 +725,15 @@ func (s *clientJWTStore) flushCheckedCommit(upserts map[string]clientJWTEntry, d
 		os.Remove(tmpPath)
 		return errIdentityOwnershipChanged
 	}
-	if err := renameSynced(tmpPath, s.path); err != nil {
-		os.Remove(tmpPath)
-		return err
-	}
-	if commit != nil {
-		if err := commit(); err != nil {
-			if restoreErr := restoreStoreBytes(s.path, diskBytes); restoreErr != nil {
-				return errors.Join(err, fmt.Errorf("restore client login store: %w", restoreErr))
-			}
+	defer os.Remove(tmpPath)
+	return custody(func() error {
+		if err := renameSynced(tmpPath, s.path); err != nil {
 			return err
 		}
-	}
-	s.entries = merged
-	s.flushes++
-	return nil
-}
-
-// restoreStoreBytes puts the store file back to the bytes read before a failed
-// commit. A nil data means the file did not exist.
-func restoreStoreBytes(path string, data []byte) error {
-	if data == nil {
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return err
-		}
+		s.entries = merged
+		s.flushes++
 		return nil
-	}
-	return atomicWriteFileSynced(path, data, 0600)
+	})
 }
 
 // rotate writes a replacement only while the disk still holds the entry that
