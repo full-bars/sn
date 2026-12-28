@@ -81,9 +81,9 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 		return "", connect.Id{}, rejectedErr
 	}
 	if !hooks.replaceRejected {
-		if rejectedErr == nil {
-			return "", connect.Id{}, &RegistrationRefusedError{Code: "client_revoked"}
-		}
+		// A replacement that left its tombstone behind recovers below by
+		// presenting its durable credential; only a tombstone without one
+		// stays refused.
 	} else {
 		// A replacement needs a recorded rejection and no credential. Any
 		// other state is not the one this call may replace.
@@ -121,6 +121,17 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 	api.SetByJwt(bootstrap)
 	if err := owner.check(); err != nil {
 		return "", connect.Id{}, err
+	}
+	if !hooks.replaceRejected && rejectedErr == nil {
+		restored, restoredId, ok, err := recoverInterruptedReplacement(owner, clientPath, scope, bootstrapIdentity)
+		if err != nil {
+			return "", connect.Id{}, err
+		}
+		if !ok {
+			return "", connect.Id{}, &RegistrationRefusedError{Code: "client_revoked"}
+		}
+		api.SetByJwt(restored)
+		return restored, restoredId, nil
 	}
 	// A legacy allocation keeps no server registration row: a reply that never
 	// arrives cannot be reconstructed, so the unresolved state is durable
@@ -267,6 +278,52 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 	}
 	hooks.reportIdentity(outcome, outcomeReason)
 	return result.ByClientJwt, id, nil
+}
+
+// recoverInterruptedReplacement finishes a replacement that wrote its
+// credential and existing-client marker but failed to remove the old
+// rejection tombstone. It returns ok only for a valid credential of the
+// current sign-in principal; the tombstone stays until the marker is durable.
+func recoverInterruptedReplacement(owner *registrationStore, clientPath string, scope RegistrationScope, bootstrap registrationTokenIdentity) (string, connect.Id, bool, error) {
+	clientName := filepath.Base(clientPath)
+	legacyName := clientName + ".registration.existing"
+	raw, err := owner.read(clientName)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", connect.Id{}, false, nil
+		}
+		return "", connect.Id{}, false, err
+	}
+	token := strings.TrimSpace(string(raw))
+	identity, err := registrationIdentity(token)
+	if err != nil || !validRegistrationIdentityId(identity.clientId) || !validRegistrationIdentityId(identity.deviceId) || !identity.registrationPrincipal.equal(bootstrap.registrationPrincipal) {
+		return "", connect.Id{}, false, nil
+	}
+	expected, err := existingClientCustodyMarker(scope, identity)
+	if err != nil {
+		return "", connect.Id{}, false, err
+	}
+	marker, markerErr := owner.read(legacyName)
+	switch {
+	case markerErr == nil:
+		if !bytes.Equal(marker, expected) {
+			return "", connect.Id{}, false, nil
+		}
+	case errors.Is(markerErr, os.ErrNotExist):
+		if err := owner.write(legacyName, expected); err != nil {
+			return "", connect.Id{}, false, err
+		}
+	default:
+		return "", connect.Id{}, false, markerErr
+	}
+	if err := owner.remove(filepath.Base(rejectionPath(clientPath))); err != nil {
+		return "", connect.Id{}, false, err
+	}
+	id, err := connect.ParseId(identity.clientId)
+	if err != nil {
+		return "", connect.Id{}, false, nil
+	}
+	return token, id, true, nil
 }
 
 // unresolvedAllocationName is the slot side file a guarded legacy mint
