@@ -363,8 +363,10 @@ func (self *ProviderClientKeyOwner) RegisterFreshClientJwt(ctx context.Context, 
 // credential is gone). The versioned registration route cannot be used: the
 // server keeps the slot's scope bound to the removed client. This takes the
 // legacy provide-intent route, which allocates a new client, and clears the
-// tombstone only after the new credential is durable. The caller owns the
-// decision and its rate limit: one lost reply can leave one extra client.
+// tombstone only after the new credential is durable. The handoff is recorded
+// first, so a later attempt adopts an interrupted replacement instead of
+// allocating another client. The caller owns the decision and its rate limit:
+// one lost reply can leave one extra client.
 // An owner that adopted a legacy key may refresh only, so it refuses.
 func (self *ProviderClientKeyOwner) ReplaceRejectedClientJwt(ctx context.Context, api *sdk.Api, networkPath, clientPath, slot string) (string, connect.Id, error) {
 	if self == nil || self.store == nil || len(self.seed) != ed25519.SeedSize || !providerClientCredentialName(filepath.Base(clientPath)) || api == nil {

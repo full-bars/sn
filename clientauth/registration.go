@@ -184,6 +184,8 @@ type registrationHooks struct {
 	replaceRejected bool
 	afterRequest    func() error
 	afterBinding    func() error
+	// afterFreshStep lets tests stop a fresh handoff after a named durable step.
+	afterFreshStep func(string) error
 	// identity receives this attempt's decision about the slot's client
 	// identity. Nil is silent, which is what every caller that does not report
 	// identity health wants.
@@ -208,6 +210,13 @@ func (self registrationHooks) reportIdentity(outcome IdentityOutcome, reason str
 	if self.identity != nil {
 		self.identity(outcome, reason)
 	}
+}
+
+func (self registrationHooks) freshStep(step string) error {
+	if self.afterFreshStep == nil {
+		return nil
+	}
+	return self.afterFreshStep(step)
 }
 
 // Callers authorize creation only for independently known new work. Retained
@@ -308,6 +317,11 @@ func loadOrRegisterClientJwtWithCustody(ctx context.Context, api *sdk.Api, netwo
 		return "", connect.Id{}, err
 	}
 	defer func() { returnErr = errors.Join(returnErr, owner.close()) }()
+	// A fresh registration interrupted during its custody handoff is finished
+	// from its record before this attempt reads the older custody beside it.
+	if _, err := completeFreshRegistrationHandoff(scope, owner, clientPath, hooks); err != nil {
+		return "", connect.Id{}, err
+	}
 	readToken := ReadToken
 	clearRejected := func() error { return clearRejection(clientPath) }
 	markRejected := func() error { return MarkRejected(clientPath, networkPath) }
