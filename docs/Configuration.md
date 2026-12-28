@@ -68,6 +68,7 @@ Quick jump:
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `URNETWORK_SELF_HEAL` | `0` (off) | Set to `1` to enable the pressure-based self-heal system: proportional URL-fetch pacing, probe concurrency scaling, pressure-scaled cleanup/reaper cadence, and AIMD proxy-pool sizing. Off by default: with self-heal off, every actuator behaves exactly as it did before this system existed. Toggle at runtime with `urnet-tools self-heal on`, `urnet-tools self-heal off`, or `urnet-tools self-heal status` (no restart required; the monitor starts sensing within ~30s). |
+| `URNETWORK_IDENTITY_SELF_HEAL` | `1` (on) | Set to `0` at startup to stop automatic replacement of a client identity the platform removed. Same-ID renewal continues. Toggle at runtime with `urnet-tools set identity-self-heal off` or `on`. See [Automatic client identity recovery](#automatic-client-identity-recovery). |
 | `URNETWORK_PROXY_AUDIT` | `0` (off) | Set to `1` to enable automated [proxy audit](#proxy-audit) and quality enforcement: parks paid and file proxies that grade as proven junk. Off by default (observe mode). Toggle at runtime with `urnet-tools proxy audit on\|off\|status\|release` without restarting or dropping sessions. |
 | `URNETWORK_ADAPTIVE_GC` | - | **Not implemented in this line.** The miner has no GC governor (`miner/resource_config_warn.go:63-66`), and nothing reads this variable. The GOGC knob is set only by the profile tier default (`miner/profile_tiers.go`, `applyProfileGCPercent`) or by an operator-set `GOGC`. No memory-pressure tightening happens. |
 
@@ -496,3 +497,13 @@ After 30 failures spanning at least 2 hours the node stops with exit 79
 `RestartPreventExitStatus=79`; the miner image's supervisor keeps the
 container up but parked. Fix the credentials, then start it again. The first
 successful login resets the file; deleting it also resets the streak.
+
+## Automatic client identity recovery
+
+Recovery is on by default. If you remove a client on the website while its slot is still configured, the slot can register again. Remove the proxy from your configuration or turn off the direct slot to retire it.
+
+Use `urnet-tools set identity-self-heal off` to stop new replacement attempts. Use `urnet-tools set identity-self-heal on` to allow them again. The change applies to running slots. Set `URNETWORK_IDENTITY_SELF_HEAL=0` at startup to keep replacement off even with a live override. Same-ID renewal continues in both cases.
+
+The miner tries the saved ID first. A missing-client reply starts a confirmation: the miner waits 60 seconds up to 90 seconds and asks once more with the same account sign-in. A second missing-client reply allows a replacement. A timeout, an HTTP refusal or any other reply keeps the saved login. When the saved login file itself is unreadable, the miner keeps the damaged copy beside it and does not write over it.
+
+Automatic replacements share one budget per network in the provider state directory. Creates are spaced 5 seconds apart plus up to 1 second of jitter, and only one create runs at a time. A confirmed slot waits its turn in line and checks the saved ID once more if it waited over 10 minutes. On success the slot keeps its new client and waits 24 hours before it can be replaced again. A clear refusal gives the slot's turn back and holds every slot for 5 minutes, doubling up to 1 hour while refusals continue, and a longer Retry-After from the platform wins. A lost reply waits 1 hour the first time and 24 hours after that, because the platform may have created a client. A connection-limit hold on another client does not pause replacements. The budget survives a restart and a backend outage can delay recovery further. Independent state directories have independent budgets. Keep hot restart on so a restart can reuse saved IDs. The spacing and the slot allowance apply to replacements, not to first registration.
