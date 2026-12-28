@@ -1,9 +1,8 @@
-// A client identity the platform rejected (for example one removed on the
-// website) stops its own slot only. The slot then gets a new identity without a
-// restart. Replacement is paced for the whole account, because thousands of
-// identities can be rejected together: one new client at most every 5 seconds
-// per state directory, one per slot per day, and none while the platform holds
-// the account. The 3.23-fix provider paces more slowly.
+// A client identity the platform rejected or removed stops its own slot only.
+// The slot then gets a new identity without a restart. Replacement is paced for
+// the whole account, because thousands of identities can be rejected together:
+// one new client at most every 5 seconds per state directory, one per slot per
+// day, and none while the platform holds the account.
 package miner
 
 import (
@@ -12,12 +11,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	gojwt "github.com/golang-jwt/jwt/v5"
 
 	"github.com/urnetwork/connect"
 
@@ -28,10 +31,134 @@ const (
 	identityRecoveryControlKey = "identity_self_heal"
 	identityRecoveryEnv        = "URNETWORK_IDENTITY_SELF_HEAL"
 	identityRecoveryFileName   = "identity_recovery.json"
+
+	// Replacement pacing per account and state directory.
+	recoverySpacing           = 5 * time.Second
+	recoverySpacingJitter     = time.Second
+	recoverySlotCooldown      = 24 * time.Hour
+	recoveryRefusalHold       = 5 * time.Minute
+	recoveryRefusalMax        = time.Hour
+	recoveryLostFirst         = time.Hour
+	recoveryRecheckAfter      = 10 * time.Minute
+	identityConfirmationDelay = 60 * time.Second
+	identityConfJitter        = 30 * time.Second
 )
 
 // errProviderSlotRestart ends one launch of a slot that can start again.
-var errProviderSlotRestart = errors.New("the provider slot stopped and can start again")
+var (
+	errProviderSlotRestart = errors.New("the provider slot stopped and can start again")
+	errClientMissing       = errors.New("requested client does not exist")
+	errIdentityLimit       = errors.New("client limit exceeded")
+	errRecoveryUnchanged   = errors.New("recovery budget unchanged")
+)
+
+var (
+	recoveryConfirmed atomic.Uint64
+	recoveryDeferred  atomic.Uint64
+	recoveryAttempted atomic.Uint64
+	recoveryReplaced  atomic.Uint64
+	recoveryRejected  atomic.Uint64
+)
+
+func identityRecoveryStatus() map[string]uint64 {
+	return map[string]uint64{
+		"confirmed": recoveryConfirmed.Load(),
+		"deferred":  recoveryDeferred.Load(),
+		"attempted": recoveryAttempted.Load(),
+		"replaced":  recoveryReplaced.Load(),
+		"rejected":  recoveryRejected.Load(),
+	}
+}
+
+// identityCurrent reports whether a launch may still act for key.
+func identityCurrent(ctx context.Context, key string) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	return key != directProxyKey || isDirectEnabled()
+}
+
+// recoveryAccountNetwork validates the account token alone. A damaged saved
+// entry has no usable client token, so its replacement can be authorized by
+// the account token and the durable entry it replaces.
+func recoveryAccountNetwork(account string, now time.Time) string {
+	claims := gojwt.MapClaims{}
+	if _, _, err := gojwt.NewParser().ParseUnverified(account, claims); err != nil {
+		return ""
+	}
+	network, _ := claims["network_id"].(string)
+	if netID, err := connect.ParseId(network); err != nil || netID == (connect.Id{}) || claims["client_id"] != nil {
+		return ""
+	}
+	if exp := parseJWTExpiryTime(account); exp == nil || !exp.After(now) {
+		return ""
+	}
+	return network
+}
+
+// A client bearer can receive the same missing-row response for an active
+// sibling. Only an account bearer for this slot's network can establish loss.
+func recoveryNetwork(account, token string, id connect.Id, now time.Time) string {
+	network := recoveryAccountNetwork(account, now)
+	if network == "" || id == (connect.Id{}) || accountNetworkId(token) != network || jwtClientId(token) != id.String() {
+		return ""
+	}
+	return network
+}
+
+func renewalRejection(r *connect.AuthNetworkClientResult) error {
+	if r.Error.ClientLimitExceeded {
+		return errIdentityLimit
+	}
+	if r.ByClientJwt == "" && r.Error.Message == "Client does not exist." {
+		return errClientMissing
+	}
+	return errors.New("auth-client renewal refused")
+}
+
+func validateRenewedLogin(token string, id connect.Id, network string, now time.Time) error {
+	exp := parseJWTExpiryTime(token)
+	actual := accountNetworkId(token)
+	if jwtClientId(token) != id.String() || exp == nil || !exp.After(now) || (actual != "" && network != "" && actual != network) {
+		return errors.New("renewal returned an invalid client login")
+	}
+	return nil
+}
+
+// recoveryRefusal reports whether err is a clear create refusal (client limit,
+// 409 or 429) and any Retry-After it asked for. Other HTTP errors, including a
+// 503 with Retry-After, are not refusals.
+func recoveryRefusal(err error) (time.Duration, bool) {
+	if err == nil {
+		return 0, false
+	}
+	if errors.Is(err, errIdentityLimit) || clientauth.IsClientLimitRefused(err) {
+		return 0, true
+	}
+	var refused *clientauth.RegistrationRefusedError
+	if errors.As(err, &refused) && refused.Code == "client_limit" {
+		return 0, true
+	}
+	var limited *connect.HttpRateLimitedError
+	if errors.As(err, &limited) {
+		return limited.RetryAfter, true
+	}
+	var status *connect.HttpStatusError
+	if errors.As(err, &status) && (status.StatusCode == 409 || status.StatusCode == 429) {
+		return status.RetryAfter, true
+	}
+	return 0, false
+}
+
+// renewalRefusal reports the refusal hold an ordinary same-ID renewal may set.
+// Only a 429 does; other renewal answers must not hold replacement slots.
+func renewalRefusal(err error) (time.Duration, bool) {
+	var status *connect.HttpStatusError
+	if errors.As(err, &status) && status.StatusCode == 429 {
+		return status.RetryAfter, true
+	}
+	return 0, false
+}
 
 type identityRecovery struct {
 	// the least time between two replacements on this account, plus jitter
@@ -56,19 +183,21 @@ type identityRecovery struct {
 	stateLock sync.Mutex
 	// the network sign-in the platform rejected, as a digest
 	rejectedSignIn string
-	// refusals in a row, which lengthen the hold
-	refusals int
+	// this run's rejected slots, true once replaced, for the progress line
+	rejected      map[string]bool
+	firstReplaced time.Time
+	lastProgress  string
 	// holdUntil is the latest refusal hold; lastSent the last request, under dispatch
 	holdUntil, lastSent time.Time
 }
 
 func newIdentityRecovery() *identityRecovery {
 	return &identityRecovery{
-		spacing:         5 * time.Second,
-		spacingJitter:   time.Second,
-		slotCooldown:    24 * time.Hour,
-		refusedHold:     5 * time.Minute,
-		refusedHoldMax:  time.Hour,
+		spacing:         recoverySpacing,
+		spacingJitter:   recoverySpacingJitter,
+		slotCooldown:    recoverySlotCooldown,
+		refusedHold:     recoveryRefusalHold,
+		refusedHoldMax:  recoveryRefusalMax,
 		poll:            5 * time.Minute,
 		restartDelay:    30 * time.Second,
 		restartDelayMax: 30 * time.Minute,
@@ -114,29 +243,65 @@ type recoverySlot struct {
 // not judge that slot: it is down because of its identity, not its proxy.
 var identityRecoveryExempt sync.Map
 
+// identityWaitingKeys holds the slot keys that wait in line for a replacement.
+var identityWaitingKeys sync.Map
+
 func identityRecoveryExempted(key string, now time.Time) bool {
 	until, ok := identityRecoveryExempt.Load(key)
 	return ok && now.Before(until.(time.Time))
 }
 
+func identityWaitingCount() uint64 {
+	var count uint64
+	identityWaitingKeys.Range(func(_, _ any) bool {
+		count++
+		return true
+	})
+	return count
+}
+
 // waitingForIdentity marks a parked slot.
 func waitingForIdentity(key string) {
+	identityWaitingKeys.Store(key, struct{}{})
 	identityRecoveryExempt.Store(key, time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC))
 }
 
 // identitySettling gives a slot that launches again the time the quality pass
 // needs before it may judge any proxy.
 func identitySettling(key string, now time.Time) {
+	identityWaitingKeys.Delete(key)
 	identityRecoveryExempt.Store(key, now.Add(degradedReaperMinDownTime))
+}
+
+// identityRecoveryClear clears the waiting and settling state: the slot either
+// renewed its own login or left the recovery path.
+func identityRecoveryClear(key string) {
+	identityWaitingKeys.Delete(key)
+	identityRecoveryExempt.Delete(key)
+}
+
+// filterIdentityRecoveryExempt drops slots that are restarting because of
+// their identity. They are not failed proxies and must not be reaped.
+func filterIdentityRecoveryExempt(entries []minerDegradedProxyEntry, now time.Time) []minerDegradedProxyEntry {
+	out := entries[:0]
+	for _, d := range entries {
+		if !identityRecoveryExempted(d.Key, now) {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 // supervise launches a slot until its context ends or it fails for a reason a
 // new launch cannot repair.
 func (self *identityRecovery) supervise(ctx context.Context, slot recoverySlot, launch func(context.Context, bool) error) error {
+	// a slot that ends or is removed is no longer waited for
+	defer self.forgetPending(slot.key)
 	restarts := 0
 	for {
 		replace := false
 		if clientIdentityRejected(slot.clientJwtPath) {
+			self.noteRejected(slot.key)
 			slot.waiting()
 			waitingForIdentity(slot.key)
 			if self.noReplace {
@@ -184,7 +349,9 @@ func (self *identityRecovery) waitTurn(ctx context.Context, slot recoverySlot) e
 			if granted {
 				return nil
 			}
-			wait = next
+			if next > 0 {
+				wait = next
+			}
 		}
 		// Spread the slots that wait for the same moment.
 		if err := self.sleep(ctx, wait+recoveryJitter(min(wait, self.spacing))); err != nil {
@@ -196,51 +363,109 @@ func (self *identityRecovery) waitTurn(ctx context.Context, slot recoverySlot) e
 // identityRecoveryBudget is kept beside the credentials, so a restart does not
 // reset it. It holds no token and no proxy address.
 type identityRecoveryBudget struct {
-	Next    time.Time            `json:"next"`
-	Network string               `json:"network"`
-	Hold    time.Time            `json:"hold"`
-	Slots   map[string]time.Time `json:"slots"`
+	Next      time.Time `json:"next"`
+	HoldUntil time.Time `json:"hold_until,omitempty"`
+	// Hold is the older name for HoldUntil. Read only, for existing files.
+	Hold     time.Time            `json:"hold,omitempty"`
+	Refusals int                  `json:"refusals,omitempty"`
+	Slots    map[string]time.Time `json:"slots"`
+	Lost     map[string]int       `json:"lost,omitempty"`
+	Network  string               `json:"network"`
 }
 
-// updateBudget changes the account's budget under its cross-process lock.
-func (self *identityRecovery) updateBudget(networkJwtPath string, change func(*identityRecoveryBudget, time.Time) bool) bool {
-	path := filepath.Join(filepath.Dir(networkJwtPath), identityRecoveryFileName)
+func (b *identityRecoveryBudget) holdUntil() time.Time {
+	until := b.HoldUntil
+	if b.Hold.After(until) {
+		until = b.Hold
+	}
+	return until
+}
+
+func recoverySlotName(key string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(key)))
+}
+
+func readRecoveryBudgetFile(path string, now time.Time) (identityRecoveryBudget, error) {
+	b := identityRecoveryBudget{Slots: map[string]time.Time{}, Lost: map[string]int{}}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return b, nil
+		}
+		return b, err
+	}
+	if json.Unmarshal(data, &b) != nil || b.Slots == nil || b.Refusals < 0 {
+		return b, errors.New("recovery budget unreadable")
+	}
+	if b.Lost == nil {
+		b.Lost = map[string]int{}
+	}
+	if b.HoldUntil.IsZero() && !b.Hold.IsZero() {
+		b.HoldUntil = b.Hold
+	}
+	// Older budgets used Next for both spacing and refusal holds.
+	if b.HoldUntil.IsZero() && b.Refusals > 0 {
+		b.HoldUntil = b.Next
+	}
+	for slot, until := range b.Slots {
+		if !now.Before(until) {
+			delete(b.Slots, slot)
+		}
+	}
+	return b, nil
+}
+
+func writeRecoveryBudgetFile(path string, b identityRecoveryBudget) error {
+	data, err := json.Marshal(b)
+	if err != nil {
+		return err
+	}
+	if writeSyncedFile(path+".tmp", data, 0o600) != nil {
+		return errors.New("recovery budget write failed")
+	}
+	return renameSynced(path+".tmp", path)
+}
+
+func recoveryBudgetPathFor(networkJwtPath string) string {
+	return filepath.Join(filepath.Dir(networkJwtPath), identityRecoveryFileName)
+}
+
+// updateRecoveryBudget runs change under the budget's cross-process lock and
+// persists the result. The budget belongs to the sign-in's network, so a
+// different account starts with a fresh budget. A corrupt or unreadable budget
+// grants nothing.
+func updateRecoveryBudget(networkJwtPath string, now func() time.Time, change func(*identityRecoveryBudget, time.Time) bool) (bool, error) {
+	path := recoveryBudgetPathFor(networkJwtPath)
 	unlock, err := acquireJWTStoreLock(path)
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer unlock()
 	raw, err := os.ReadFile(networkJwtPath)
 	if err != nil {
 		// without the sign-in the budget cannot be matched to its account
-		return false
+		return false, err
 	}
 	network, _ := jwtNetworkId(strings.TrimSpace(string(raw)))
-	budget := identityRecoveryBudget{}
-	data, err := os.ReadFile(path)
-	if err == nil {
-		// An unreadable budget grants nothing.
-		if json.Unmarshal(data, &budget) != nil {
-			return false
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return false
+	at := now()
+	budget, err := readRecoveryBudgetFile(path, at)
+	if err != nil {
+		return false, err
 	}
 	if budget.Network != network || budget.Slots == nil {
-		budget = identityRecoveryBudget{Network: network, Slots: map[string]time.Time{}}
+		budget = identityRecoveryBudget{Network: network, Slots: map[string]time.Time{}, Lost: map[string]int{}}
 	}
-	if !change(&budget, self.now()) {
-		return false
+	if !change(&budget, at) {
+		return false, errRecoveryUnchanged
 	}
-	data, err = json.Marshal(budget)
-	if err != nil {
-		return false
+	budget.Network = network
+	if budget.Lost == nil {
+		budget.Lost = map[string]int{}
 	}
-	tmp := path + ".tmp"
-	if writeSyncedFile(tmp, data, 0o600) != nil {
-		return false
+	if err := writeRecoveryBudgetFile(path, budget); err != nil {
+		return false, err
 	}
-	return renameSynced(tmp, path) == nil
+	return true, nil
 }
 
 // reserve takes one replacement turn, or says how long to wait for one. A
@@ -249,16 +474,17 @@ func (self *identityRecovery) updateBudget(networkJwtPath string, change func(*i
 // nothing and holds every slot.
 func (self *identityRecovery) reserve(slot recoverySlot) (bool, time.Duration) {
 	wait := self.poll
-	sum := sha256.Sum256([]byte(slot.clientJwtPath))
-	name := hex.EncodeToString(sum[:])
-	granted := self.updateBudget(slot.networkJwtPath, func(budget *identityRecoveryBudget, now time.Time) bool {
-		for key, until := range budget.Slots {
-			if !now.Before(until) {
-				delete(budget.Slots, key)
-			}
-		}
+	name := recoverySlotName(slot.key)
+	granted := false
+	ok, err := updateRecoveryBudget(slot.networkJwtPath, self.now, func(budget *identityRecoveryBudget, now time.Time) bool {
 		if until := budget.Next; now.Before(until) {
 			wait = until.Sub(now)
+			return false
+		}
+		if until := budget.holdUntil(); now.Before(until) {
+			if hold := until.Sub(now); hold > wait {
+				wait = hold
+			}
 			return false
 		}
 		if until := budget.Slots[name]; now.Before(until) {
@@ -267,38 +493,202 @@ func (self *identityRecovery) reserve(slot recoverySlot) (bool, time.Duration) {
 		}
 		budget.Next = now.Add(self.spacing + recoveryJitter(self.spacingJitter))
 		budget.Slots[name] = now.Add(self.slotCooldown)
+		granted = true
 		return true
 	})
+	if err != nil || !ok {
+		return false, wait
+	}
 	return granted, wait
+}
+
+// giveBackTurn clears a slot reservation for a turn that was never sent. The
+// account spacing in Next stays, so other slots keep their pace.
+func (self *identityRecovery) giveBackTurn(slot recoverySlot) {
+	name := recoverySlotName(slot.key)
+	_, _ = updateRecoveryBudget(slot.networkJwtPath, self.now, func(budget *identityRecoveryBudget, now time.Time) bool {
+		if _, ok := budget.Slots[name]; !ok {
+			return false
+		}
+		delete(budget.Slots, name)
+		return true
+	})
+}
+
+// recordSuccess keeps the slot for one day from the success and clears the
+// refusal count unless a hold is still active.
+func (self *identityRecovery) recordSuccess(slot recoverySlot) {
+	name := recoverySlotName(slot.key)
+	_, _ = updateRecoveryBudget(slot.networkJwtPath, self.now, func(budget *identityRecoveryBudget, now time.Time) bool {
+		if !budget.holdUntil().After(now) {
+			budget.Refusals = 0
+		}
+		budget.Slots[name] = now.Add(self.slotCooldown)
+		delete(budget.Lost, name)
+		return true
+	})
+}
+
+// recordRefusal holds every slot and gives this slot's turn back: the platform
+// clearly refused the create, so nothing was allocated.
+func (self *identityRecovery) recordRefusal(slot recoverySlot, retryAfter time.Duration) time.Duration {
+	var hold time.Duration
+	name := recoverySlotName(slot.key)
+	_, _ = updateRecoveryBudget(slot.networkJwtPath, self.now, func(budget *identityRecoveryBudget, now time.Time) bool {
+		delete(budget.Slots, name)
+		budget.Refusals++
+		h := self.refusedHold << min(budget.Refusals-1, 8)
+		if h > self.refusedHoldMax {
+			h = self.refusedHoldMax
+		}
+		if retryAfter > h {
+			h = retryAfter
+		}
+		until := now.Add(h)
+		if until.After(budget.HoldUntil) {
+			budget.HoldUntil = until
+		}
+		if until.After(budget.Next) {
+			budget.Next = until
+		}
+		hold = budget.HoldUntil.Sub(now)
+		return true
+	})
+	return hold
+}
+
+// recordLost records an unanswered or unclear create result. The server may
+// have created a client, so the same slot waits one hour the first time and a
+// day after that.
+func (self *identityRecovery) recordLost(slot recoverySlot) time.Duration {
+	var wait time.Duration
+	name := recoverySlotName(slot.key)
+	_, _ = updateRecoveryBudget(slot.networkJwtPath, self.now, func(budget *identityRecoveryBudget, now time.Time) bool {
+		budget.Lost[name]++
+		if budget.Lost[name] <= 1 {
+			wait = recoveryLostFirst
+		} else {
+			wait = self.slotCooldown
+		}
+		budget.Slots[name] = now.Add(wait)
+		return true
+	})
+	return wait
+}
+
+// readBudget reads the current budget without changing it.
+func (self *identityRecovery) readBudget(networkJwtPath string) (identityRecoveryBudget, error) {
+	path := recoveryBudgetPathFor(networkJwtPath)
+	unlock, err := acquireJWTStoreLock(path)
+	if err != nil {
+		return identityRecoveryBudget{}, err
+	}
+	defer unlock()
+	raw, err := os.ReadFile(networkJwtPath)
+	if err != nil {
+		return identityRecoveryBudget{}, err
+	}
+	network, _ := jwtNetworkId(strings.TrimSpace(string(raw)))
+	b, err := readRecoveryBudgetFile(path, self.now())
+	if err != nil {
+		return b, err
+	}
+	if b.Network != network {
+		return identityRecoveryBudget{Network: network, Slots: map[string]time.Time{}, Lost: map[string]int{}}, nil
+	}
+	return b, nil
+}
+
+// currentWait returns any active account hold or spacing wait.
+func (self *identityRecovery) currentWait(slot recoverySlot) time.Duration {
+	b, err := self.readBudget(slot.networkJwtPath)
+	if err != nil {
+		return 0
+	}
+	now := self.now()
+	var wait time.Duration
+	if until := b.Next; now.Before(until) {
+		wait = until.Sub(now)
+	}
+	if until := b.holdUntil(); now.Before(until) && until.Sub(now) > wait {
+		wait = until.Sub(now)
+	}
+	return wait
 }
 
 // held reports that no request may be sent now, although this slot took its
 // turn earlier. State that cannot be read holds too. The turn is given back, so
 // the slot does not wait a day for a request it never sent.
-func (self *identityRecovery) held(networkJwtPath, clientJwtPath string) bool {
-	sum := sha256.Sum256([]byte(clientJwtPath))
-	name := hex.EncodeToString(sum[:])
+func (self *identityRecovery) held(slot recoverySlot) bool {
 	self.stateLock.Lock()
 	holdUntil := self.holdUntil
 	self.stateLock.Unlock()
-	refused := self.now().Before(holdUntil) ||
-		self.signInRejected(networkJwtPath)
+	now := self.now()
+	refused := now.Before(holdUntil) || self.signInRejected(slot.networkJwtPath)
+	name := recoverySlotName(slot.key)
 	read, held := false, false
-	self.updateBudget(networkJwtPath, func(budget *identityRecoveryBudget, now time.Time) bool {
+	_, err := updateRecoveryBudget(slot.networkJwtPath, self.now, func(budget *identityRecoveryBudget, at time.Time) bool {
 		read = true
-		if !refused && !now.Before(budget.Hold) {
+		if !refused && !at.Before(budget.holdUntil()) {
 			return false
 		}
 		held = true
 		delete(budget.Slots, name)
 		return true
 	})
+	if err != nil && !errors.Is(err, errRecoveryUnchanged) {
+		return true
+	}
 	return refused || held || !read
+}
+
+// prepareDispatch rechecks the slot's reservation at dispatch time and moves
+// the account spacing to the actual send time, so a slow admission cannot
+// shorten it. It returns false when the reservation or account state changed.
+func (self *identityRecovery) prepareDispatch(slot recoverySlot) bool {
+	name := recoverySlotName(slot.key)
+	jitter := recoveryJitter(self.spacingJitter)
+	var allowance time.Duration
+	for attempt := 0; attempt < 3; attempt++ {
+		var deadline, cooldown, dispatchAt time.Time
+		ok, err := updateRecoveryBudget(slot.networkJwtPath, self.now, func(budget *identityRecoveryBudget, at time.Time) bool {
+			if at.Before(budget.holdUntil()) {
+				return false
+			}
+			if !at.Before(budget.Slots[name]) {
+				return false
+			}
+			dispatchAt = at
+			deadline = at.Add(self.spacing + jitter + allowance)
+			cooldown = at.Add(self.slotCooldown)
+			budget.Next = deadline
+			budget.Slots[name] = cooldown
+			return true
+		})
+		if err != nil || !ok {
+			return false
+		}
+		read, err := self.readBudget(slot.networkJwtPath)
+		if err != nil {
+			return false
+		}
+		ready := self.now()
+		if !read.Next.Equal(deadline) || !read.Slots[name].Equal(cooldown) || read.holdUntil().After(ready) {
+			return false
+		}
+		if deadline.Sub(ready) >= self.spacing {
+			return true
+		}
+		if attempt > 0 {
+			allowance = ready.Sub(dispatchAt)
+		}
+	}
+	return false
 }
 
 // sendTurn lets one replacement request run at a time, at least spacing after
 // the one before it was sent. The caller calls release after the result.
-func (self *identityRecovery) sendTurn(ctx context.Context, networkJwtPath, clientJwtPath string) (release func(), err error) {
+func (self *identityRecovery) sendTurn(ctx context.Context, slot recoverySlot) (release func(), err error) {
 	self.dispatch.Lock()
 	if wait := self.lastSent.Add(self.spacing).Sub(self.now()); !self.lastSent.IsZero() && wait > 0 {
 		if err := self.sleep(ctx, wait); err != nil {
@@ -306,8 +696,13 @@ func (self *identityRecovery) sendTurn(ctx context.Context, networkJwtPath, clie
 			return nil, err
 		}
 	}
-	if self.held(networkJwtPath, clientJwtPath) {
+	if self.held(slot) {
 		self.dispatch.Unlock()
+		return nil, errProviderSlotRestart
+	}
+	if !self.prepareDispatch(slot) {
+		self.dispatch.Unlock()
+		self.giveBackTurn(slot)
 		return nil, errProviderSlotRestart
 	}
 	self.lastSent = self.now()
@@ -317,11 +712,21 @@ func (self *identityRecovery) sendTurn(ctx context.Context, networkJwtPath, clie
 // noteResult records what a replacement request taught about the account.
 func (self *identityRecovery) noteResult(networkJwtPath string, proxySettings *connect.ProxySettings, err error) {
 	key := jwtStoreKey(proxySettings)
+	slot := recoverySlot{networkJwtPath: networkJwtPath, key: key}
 	switch {
 	case err == nil:
 		self.stateLock.Lock()
-		self.refusals = 0
+		holdUntil := self.holdUntil
+		if !self.now().Before(holdUntil) {
+			self.holdUntil = time.Time{}
+		}
 		self.stateLock.Unlock()
+		self.recordSuccess(slot)
+		self.noteReplaced(key)
+		recoveryReplaced.Add(1)
+		if line := recoveryProgressLine(); line != "" {
+			tlog("%s\n", line)
+		}
 		tlog("[identity] %s: registered a new client identity\n", proxyKeyDisplay(key))
 		return
 	case clientauth.IsNetworkCredentialRejected(err):
@@ -330,56 +735,108 @@ func (self *identityRecovery) noteResult(networkJwtPath string, proxySettings *c
 		self.stateLock.Lock()
 		self.rejectedSignIn = signInDigest(networkJwtPath)
 		self.stateLock.Unlock()
+		self.giveBackTurn(slot)
+		recoveryDeferred.Add(1)
 		tlog("[identity] the platform rejected the network sign-in; run the auth command, then rejected slots register again\n")
 		return
 	}
-	hold, retryAfter, turnedAway := time.Duration(0), time.Duration(0), false
-	// any completed refusal (client limit, session limit) would meet the next
-	// slot too
-	var refused *clientauth.RegistrationRefusedError
-	if clientauth.IsClientLimitRefused(err) || errors.As(err, &refused) {
-		turnedAway = true
-	}
-	var status *connect.HttpStatusError
-	var limited *connect.HttpRateLimitedError
-	if errors.As(err, &limited) {
-		turnedAway, retryAfter = true, limited.RetryAfter
-	} else if errors.As(err, &status) && (status.StatusCode == 429 || status.RetryAfter > 0) {
-		turnedAway, retryAfter = true, status.RetryAfter
-	}
-	if turnedAway {
-		// a short first hold, doubled while the platform keeps refusing; a
-		// longer wait that the platform asks for wins
+	recoveryDeferred.Add(1)
+	if retryAfter, refused := recoveryRefusal(err); refused {
+		hold := self.recordRefusal(slot, retryAfter)
 		self.stateLock.Lock()
-		hold = min(self.refusedHold<<min(self.refusals, 8), self.refusedHoldMax)
-		self.refusals++
+		if until := self.now().Add(hold); until.After(self.holdUntil) {
+			self.holdUntil = until
+		}
 		self.stateLock.Unlock()
-		hold = max(hold, retryAfter)
-	}
-	if hold <= 0 {
-		tlog("[identity] %s: could not register a new client identity; the slot tries again later: %v\n", proxyKeyDisplay(key), err)
+		tlog("[identity] the platform refused a new client (limit or rate limit); no slot asks again for %s\n", formatDuration(hold))
 		return
 	}
-	// kept in memory too, in case the budget cannot be written
-	self.stateLock.Lock()
-	self.holdUntil = self.now().Add(hold)
-	self.stateLock.Unlock()
-	self.updateBudget(networkJwtPath, func(budget *identityRecoveryBudget, now time.Time) bool {
-		if until := now.Add(hold); until.After(budget.Hold) {
-			budget.Hold = until
-		}
-		if until := now.Add(hold); until.After(budget.Next) {
-			budget.Next = until
-		}
-		return true
-	})
-	tlog("[identity] the platform refused a new client (limit or rate limit); no slot asks again for %s\n", formatDuration(hold))
+	wait := self.recordLost(slot)
+	if wait <= 0 {
+		wait = recoveryLostFirst
+	}
+	tlog("[identity] %s: could not register a new client identity; the slot tries again later: %v\n", proxyKeyDisplay(key), err)
 }
 
 func (self *identityRecovery) signInRejected(networkJwtPath string) bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.rejectedSignIn != "" && self.rejectedSignIn == signInDigest(networkJwtPath)
+}
+
+func (self *identityRecovery) noteRejected(key string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.rejected == nil {
+		self.rejected = map[string]bool{}
+	}
+	self.rejected[key] = false
+}
+
+func (self *identityRecovery) noteReplaced(key string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if replaced, ok := self.rejected[key]; ok && !replaced {
+		self.rejected[key] = true
+		if self.firstReplaced.IsZero() {
+			self.firstReplaced = self.now()
+		}
+	}
+}
+
+func (self *identityRecovery) forgetPending(key string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if replaced, ok := self.rejected[key]; ok && !replaced {
+		delete(self.rejected, key)
+	}
+}
+
+// progressLine says how far the replacement of rejected identities is, "" when
+// there is nothing new to say. The time left is rough: the pace seen so far, or
+// the account's spacing, plus any hold the platform asked for.
+func (self *identityRecovery) progressLine() string {
+	enabled := identityRecoveryEnabled()
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if len(self.rejected) == 0 || self.noReplace {
+		return ""
+	}
+	replaced := 0
+	for _, done := range self.rejected {
+		if done {
+			replaced++
+		}
+	}
+	remaining := len(self.rejected) - replaced
+	line := fmt.Sprintf("[identity] replacing rejected identities: %d rejected, %d replaced, %d remaining", len(self.rejected), replaced, remaining)
+	switch now := self.now(); {
+	case remaining == 0:
+	case !enabled:
+		line += ", paused because identity-self-heal is off"
+	case self.rejectedSignIn != "":
+		line += ", paused until a new sign-in (run the auth command)"
+	default:
+		pace := self.spacing
+		if 1 < replaced {
+			pace = max(pace, now.Sub(self.firstReplaced)/time.Duration(replaced-1))
+		}
+		left := time.Duration(remaining)*pace + max(0, self.holdUntil.Sub(now))
+		line += fmt.Sprintf(", about %s left", left.Round(time.Second))
+	}
+	if line == self.lastProgress {
+		return ""
+	}
+	self.lastProgress = line
+	return line
+}
+
+func (self *identityRecovery) reportProgress(ctx context.Context) {
+	for self.sleep(ctx, time.Minute) == nil {
+		if line := self.progressLine(); line != "" {
+			tlog("%s\n", line)
+		}
+	}
 }
 
 func signInDigest(networkJwtPath string) string {
@@ -396,4 +853,246 @@ func recoveryJitter(window time.Duration) time.Duration {
 		return 0
 	}
 	return rand.N(window)
+}
+
+// recoveryHoldWait returns how long new client requests are paused by a hold
+// in the budget beside the sign-in token.
+func recoveryHoldWait(networkJwtPath string, now time.Time) (time.Duration, error) {
+	if networkJwtPath == "" {
+		return 0, nil
+	}
+	raw, err := os.ReadFile(networkJwtPath)
+	if err != nil {
+		return 0, err
+	}
+	network, _ := jwtNetworkId(strings.TrimSpace(string(raw)))
+	b, err := readRecoveryBudgetFile(recoveryBudgetPathFor(networkJwtPath), now)
+	if err != nil {
+		return 0, err
+	}
+	if b.Network != network {
+		return 0, nil
+	}
+	until := b.holdUntil()
+	if b.Refusals > 0 && b.Next.After(until) {
+		until = b.Next
+	}
+	if until.After(now) {
+		return until.Sub(now), nil
+	}
+	return 0, nil
+}
+
+// recordRecoveryHold records a refusal hold for a create path outside the
+// replacement loop (first registration) or a 429 on an ordinary renewal.
+func recordRecoveryHold(networkJwtPath string, retryAfter time.Duration, now time.Time) {
+	if networkJwtPath == "" {
+		return
+	}
+	var hold time.Duration
+	_, err := updateRecoveryBudget(networkJwtPath, func() time.Time { return now }, func(budget *identityRecoveryBudget, at time.Time) bool {
+		budget.Refusals++
+		h := recoveryRefusalHold << min(budget.Refusals-1, 8)
+		if h > recoveryRefusalMax {
+			h = recoveryRefusalMax
+		}
+		if retryAfter > h {
+			h = retryAfter
+		}
+		until := at.Add(h)
+		if until.After(budget.HoldUntil) {
+			budget.HoldUntil = until
+		}
+		if until.After(budget.Next) {
+			budget.Next = until
+		}
+		hold = budget.HoldUntil.Sub(at)
+		return true
+	})
+	if err != nil && !errors.Is(err, errRecoveryUnchanged) {
+		tlog("[identity] could not persist network hold\n")
+		return
+	}
+	tlog("[identity] new client requests paused for %s after a platform refusal\n", formatDuration(hold))
+}
+
+// resetRecoveryRefusals clears the doubling after a new client was created.
+func resetRecoveryRefusals(networkJwtPath string, now time.Time) {
+	if networkJwtPath == "" {
+		return
+	}
+	if _, err := os.Stat(recoveryBudgetPathFor(networkJwtPath)); err != nil {
+		return
+	}
+	_, _ = updateRecoveryBudget(networkJwtPath, func() time.Time { return now }, func(budget *identityRecoveryBudget, at time.Time) bool {
+		if budget.Refusals == 0 || budget.holdUntil().After(at) {
+			return false
+		}
+		budget.Refusals = 0
+		return true
+	})
+}
+
+func sessionRecoverySleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+type storedRenewalFailure struct{ error }
+
+func (e *storedRenewalFailure) Unwrap() error { return e.error }
+
+// damagedStoredIdentity reports a durable login that has no usable client
+// identity: its client ID cannot be read, or its token names no client and the
+// platform says that client is gone. It is routed to paced replacement.
+type damagedStoredIdentity struct {
+	Entry  clientJWTEntry
+	Reason string
+	// Account holds the account token that received the first gone-client
+	// answer. Confirm asks for one more renewal answer before replacement.
+	Account string
+	Confirm bool
+}
+
+func (e *damagedStoredIdentity) Error() string {
+	return "saved client identity is unusable: " + e.Reason
+}
+
+type damagedIdentityDecision int
+
+const (
+	replaceDamagedIdentity damagedIdentityDecision = iota
+	retryDamagedIdentity
+	salvagedDamagedIdentity
+)
+
+// handleDamagedSavedIdentity confirms a gone-client answer before replacing a
+// saved entry that has a valid client ID. It waits 60 to 90 seconds and asks
+// the platform once more with the same account token. A second gone answer
+// allows replacement, a successful renewal is stored as a same-ID renewal, and
+// any other answer asks the caller to retry later.
+func handleDamagedSavedIdentity(
+	ctx context.Context,
+	damaged *damagedStoredIdentity,
+	account string,
+	networkJwtPath string,
+	key string,
+	store *clientJWTStore,
+	renew func(context.Context, string, connect.Id) (string, error),
+	sleep func(context.Context, time.Duration) error,
+	current func() bool,
+) (decision damagedIdentityDecision, saved clientJWTEntry, err error) {
+	if !damaged.Confirm {
+		return replaceDamagedIdentity, clientJWTEntry{}, nil
+	}
+	// A confirmed loss hands the waiting slot to recoverDamagedIdentity.
+	waitingForIdentity(key)
+	defer func() {
+		if decision != replaceDamagedIdentity {
+			identityRecoveryClear(key)
+		}
+	}()
+	if damaged.Account == "" || damaged.Account != account {
+		return retryDamagedIdentity, clientJWTEntry{}, errors.New("account changed before saved login confirmation")
+	}
+	clientID, err := connect.ParseId(damaged.Entry.ClientID)
+	if err != nil {
+		return retryDamagedIdentity, clientJWTEntry{}, errors.New("saved client ID is unreadable")
+	}
+	if sleep != nil {
+		if err := sleep(ctx, identityConfirmationDelay+recoveryJitter(identityConfJitter)); err != nil {
+			return retryDamagedIdentity, clientJWTEntry{}, err
+		}
+	}
+	if !current() {
+		return retryDamagedIdentity, clientJWTEntry{}, errors.New("account changed during confirmation")
+	}
+	renewedJwt, renewErr := renew(ctx, damaged.Account, clientID)
+	if retryAfter, ok := renewalRefusal(renewErr); ok {
+		recordRecoveryHold(networkJwtPath, retryAfter, time.Now())
+	}
+	if !current() {
+		return retryDamagedIdentity, clientJWTEntry{}, errors.New("account changed during renewal")
+	}
+	if renewErr == nil {
+		networkID := accountNetworkId(account)
+		if networkID == "" {
+			networkID = damaged.Entry.NetworkID
+		}
+		if err := validateRenewedLogin(renewedJwt, clientID, networkID, time.Now()); err != nil {
+			return retryDamagedIdentity, clientJWTEntry{}, err
+		}
+		next := clientJWTEntry{
+			ByClientJWT: renewedJwt,
+			ClientID:    damaged.Entry.ClientID,
+			NetworkID:   networkID,
+			MintedAt:    time.Now(),
+		}
+		if err := store.rotateSameIdentity(key, next, current); err != nil {
+			return retryDamagedIdentity, clientJWTEntry{}, err
+		}
+		return salvagedDamagedIdentity, next, nil
+	}
+	if errors.Is(renewErr, errClientMissing) {
+		return replaceDamagedIdentity, clientJWTEntry{}, nil
+	}
+	return retryDamagedIdentity, clientJWTEntry{}, renewErr
+}
+
+func recoveryProgressLine() string {
+	rejected := recoveryRejected.Load()
+	if rejected == 0 {
+		return ""
+	}
+	return fmt.Sprintf("[identity] progress: %d rejected, %d replaced, %d waiting", rejected, recoveryReplaced.Load(), identityWaitingCount())
+}
+
+var recoveryProgressKeys sync.Map
+
+func noteRecoveryRejected(key string) {
+	if _, loaded := recoveryProgressKeys.LoadOrStore(key, struct{}{}); !loaded {
+		recoveryRejected.Add(1)
+	}
+}
+
+// startupRenewalRetryDelay bounds the retry loop of a saved login whose
+// startup renewal failed without a clear refusal. The first few attempts keep
+// a short ramp so a brief glitch recovers quickly. After that the wait doubles
+// from 30 seconds to a 10 minute ceiling, so a backend outage does not retry
+// every slot every few seconds.
+func startupRenewalRetryDelay(err error, attempt int) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	if attempt <= 3 {
+		if _, ok := renewalRefusal(err); ok {
+			d := time.Duration(attempt)*5*time.Second + time.Duration(rand.IntN(5000))*time.Millisecond
+			if d > 60*time.Second {
+				d = 60 * time.Second
+			}
+			return d
+		}
+		d := time.Duration(500+rand.IntN(3000)) * time.Millisecond
+		if attempt > 1 {
+			d += time.Duration(attempt-1) * time.Second
+		}
+		if d > 15*time.Second {
+			d = 15 * time.Second
+		}
+		return d
+	}
+	base := 30 * time.Second << min(attempt-4, 5)
+	if base > 10*time.Minute {
+		base = 10 * time.Minute
+	}
+	return base + recoveryJitter(min(base/4, time.Minute))
 }

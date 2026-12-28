@@ -70,14 +70,14 @@ func TestQueuedReplacementStopsAtALaterHold(t *testing.T) {
 	if granted, _ := recovery.reserve(slot); !granted {
 		t.Fatal("no turn")
 	}
-	if recovery.held(slot.networkJwtPath, slot.clientJwtPath) {
+	if recovery.held(slot) {
 		t.Fatal("its own spacing counted as a hold")
 	}
-	recovery.updateBudget(slot.networkJwtPath, func(budget *identityRecoveryBudget, now time.Time) bool {
-		budget.Hold, budget.Next = now.Add(time.Hour), now.Add(time.Hour)
+	_, _ = updateRecoveryBudget(slot.networkJwtPath, recovery.now, func(budget *identityRecoveryBudget, now time.Time) bool {
+		budget.Hold, budget.HoldUntil, budget.Next = now.Add(time.Hour), now.Add(time.Hour), now.Add(time.Hour)
 		return true
 	})
-	if !recovery.held(slot.networkJwtPath, slot.clientJwtPath) {
+	if !recovery.held(slot) {
 		t.Fatal("a refusal after the turn was ignored")
 	}
 	now = now.Add(time.Hour)
@@ -141,7 +141,7 @@ func TestConnectionLimitHoldDoesNotDelayTheFirstRegistration(t *testing.T) {
 	if granted, wait := recovery.reserve(slot); !granted {
 		t.Fatal("a connection hold delayed the first registration", wait)
 	}
-	if recovery.held(slot.networkJwtPath, slot.clientJwtPath) {
+	if recovery.held(slot) {
 		t.Fatal("a connection hold stopped the request")
 	}
 	recovery.noteResult(slot.networkJwtPath, nil, &clientauth.RegistrationRefusedError{Code: "client_limit"})

@@ -565,7 +565,7 @@ func (r *minerDegradedReaper) cycle() minerDegradedReapResult {
 	// proxy that recovered since must not be cancelled for it.
 	keys := make([]string, 0, len(toReap))
 	for _, entry := range toReap {
-		if !r.stillDegraded(entry.Key) {
+		if !r.stillDegraded(entry.Key) || identityRecoveryExempted(entry.Key, now) {
 			continue
 		}
 		keys = append(keys, entry.Key)

@@ -115,6 +115,9 @@ func (self *providerAuthenticationCallbacks) AuthLogout() {
 	}
 	self.restart.Store(true)
 	self.cancel()
+	if self.identityKey != "" {
+		noteRecoveryRejected(self.identityKey)
+	}
 	if err != nil {
 		self.diagnostics.observe(providerRejectionSaveFailed, self.provider, true, err, 0, nil)
 	}

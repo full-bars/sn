@@ -126,6 +126,8 @@ type controlResponse struct {
 	// HostCapability reports what this host can reach, which is why an
 	// activation pass is charged one post or two.
 	HostCapability *hostCapability `json:"host_capability,omitempty"`
+	// IdentityRecovery counts identity self-heal events since start.
+	IdentityRecovery map[string]uint64 `json:"identity_recovery,omitempty"`
 	// CPUWindow is the host CPU split of the last profile window (see cpuwindow).
 	CPUWindow *cpuwindow.Reply `json:"cpu_window,omitempty"`
 	// StartupValues maps restart-required keys to the values the running
@@ -1384,7 +1386,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		// Status only: an unreadable measurement is reported as the zero
 		// value here and nowhere written back.
 		hostCap, _ := readHostCapability()
-		return controlResponse{OK: true, Settings: settings, StartupValues: startupValues(), MetricsAddrs: metricsServedAddrs(), ProxyAudit: snap, Audit: snap, HostCapability: &hostCap, Extender: providerExtenderControlForState(state)}
+		return controlResponse{OK: true, IdentityRecovery: identityRecoveryStatus(), Settings: settings, StartupValues: startupValues(), MetricsAddrs: metricsServedAddrs(), ProxyAudit: snap, Audit: snap, HostCapability: &hostCap, Extender: providerExtenderControlForState(state)}
 
 	case "cpu_window":
 		reply := cpuWindowRead()
