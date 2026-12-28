@@ -24,6 +24,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Fixed
 
+- **The miner is restarted after a stop nobody asked for.** Some runs ended with exit code 0, so systemd and Docker left the miner stopped. Now only a stop signal, a shutdown command and a hot swap end with code 0. A miner with no slot to run now exits 1 and is restarted.
 - **`/metrics` behind `tailscale serve` no longer reads as a failure.** When another program holds the Tailscale port and forwards it to this miner, the start-up line now says `/metrics` is already reachable there. The miner checks this with one request to that address. If the request does not arrive here, the line says `could not serve /metrics`, as before.
 
 - **The lifetime session counts move again.** The `[lifetime]` line kept the totals it had at the switch to this miner and never added a session. Sessions are counted now, and `/metrics` has `urnet_sessions_pqe`, `urnet_sessions_classical` and `urnet_sessions_opened_total`. Sessions from before this version cannot be added. `classical` counts only completed key exchanges that were not post-quantum, so it is normally close to 0.

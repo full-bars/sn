@@ -1138,11 +1138,17 @@ func provideWith(opts docopt.Opts, start bool) {
 		exitProviderRun(1)
 		return
 	}
-	if code, ok := providerRunFailureExitCode(err, ctx, shutdownRequested); ok {
-		// Every run error that is not a requested stop is a failure. A service
-		// unit runs provide with Restart=on-failure, so exiting 0 leaves the
-		// miner stopped; start already told its service this way.
+	if code, ok := providerRunFailureExitCode(ctx, shutdownRequested); ok {
+		// Every end of the run that nobody asked for is a failure, with or
+		// without an error: a slot that a reload started reports its error to
+		// the log only. A service unit runs provide with Restart=on-failure,
+		// so exiting 0 leaves the miner stopped; start already told its
+		// service this way.
 		stopSignals()
+		if err == nil {
+			fmt.Fprintf(os.Stderr, "provider stopped without a stop request; exiting %d so the service restarts it\n", code)
+			critLog("SHUTDOWN: the run ended without a stop request; exiting %d", code)
+		}
 		exitProviderRun(code)
 		return
 	}
@@ -1282,7 +1288,11 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		flushPersistentErrorsAtExit()
 		// A refusal decided during shutdown is kept before the process ends.
 		waitExtenderRefusalsDurable("shutdown")
-		if returnErr == nil {
+		// A run that ends on its own leaves no clean-exit marker, the same as
+		// a crash: the process exits non-zero (providerRunFailureExitCode).
+		requested := self.shutdownRequested != nil && self.shutdownRequested.Load()
+		unasked := self.shutdownRequested != nil && parent.Err() == nil && !requested && !hotSwapDrainStarted()
+		if returnErr == nil && !unasked {
 			finishControlRun("clean")
 			// events.log keeps the clean shutdown across a reboot that wipes
 			// /dev/shm; the line matches the v33 provide teardown.
@@ -2956,12 +2966,13 @@ func wrapProviderShutdownFn(cancel context.CancelFunc, requested *atomic.Bool) c
 	}
 }
 
-// providerRunFailureExitCode reports the exit code for a run that returned an
-// error while the run context was still live and no shutdown was requested.
-// Every such error is a failure: a service unit runs provide with
-// Restart=on-failure, so exiting 0 leaves the miner stopped.
-func providerRunFailureExitCode(err error, ctx context.Context, shutdownRequested bool) (int, bool) {
-	if err == nil || ctx.Err() != nil || shutdownRequested {
+// providerRunFailureExitCode reports the exit code for a run that ended while
+// nobody asked it to stop: no signal (ctx), no control-socket shutdown and no
+// hot swap handoff. Such an end is a failure whether or not the run returned an
+// error: a service unit runs provide with Restart=on-failure, so exiting 0
+// leaves the miner stopped.
+func providerRunFailureExitCode(ctx context.Context, shutdownRequested bool) (int, bool) {
+	if ctx.Err() != nil || shutdownRequested || hotSwapDrainStarted() {
 		return 0, false
 	}
 	return 1, true

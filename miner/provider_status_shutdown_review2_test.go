@@ -44,7 +44,7 @@ func TestRunFailureNotRecordedAsShutdownWithStatusPort(t *testing.T) {
 			hooks := providerRegistrationHooks{afterAuthenticated: func(string, connect.Id, []byte) error { return stop }}
 			err := settings.run(context.WithValue(parent, providerRegistrationHooksKey{}, hooks), &providerRefusedWriter{})
 			_, special := providerRunExitCode(err)
-			code, failed := providerRunFailureExitCode(err, parent, settings.shutdownRequested.Load())
+			code, failed := providerRunFailureExitCode(parent, settings.shutdownRequested.Load())
 			t.Logf("err=%v special=%t shutdownRequested=%t failure=(%d,%t)", err, special, settings.shutdownRequested.Load(), code, failed)
 			if settings.shutdownRequested.Load() {
 				t.Fatal("nobody asked for a shutdown, but the run recorded one")

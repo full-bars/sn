@@ -138,7 +138,7 @@ Exit `0` is a clean shutdown, for example after SIGTERM or a manual stop.
 
 | Code | Meaning |
 | :--- | :--- |
-| 1 | A generic failure. The usual cause is that no launched slot authenticated in this run, and the log carries `no provider slot authenticated: tried N slots, top failure ...`. It also covers a refused startup and a shutdown that could not complete. A restart may succeed, so systemd restarts it on failure. The container start script retries it and exits after three consecutive crashes. See [No slot authenticated](#no-slot-authenticated). |
+| 1 | A generic failure. The usual cause is that no launched slot authenticated in this run, and the log carries `no provider slot authenticated: tried N slots, top failure ...`. It also covers a refused startup, a shutdown that could not complete, and a run that ended with no stop request (the log says `provider stopped without a stop request`). Exit 0 now means a stop signal, a shutdown command or a hot swap. A miner with no slot to run, for example with direct off and every proxy removed, exits 1 and is restarted, so a later `proxy add` takes effect. A restart may succeed, so systemd restarts it on failure. The container start script retries it and exits after three consecutive crashes. See [No slot authenticated](#no-slot-authenticated). |
 | 2 | A CLI usage error, a hotswap child pre-flight failure, or a panic. |
 | 3 | The device needs setup: sign in or register. `provider setup` or `provider start` in a terminal does it. The Windows service stops restarting on 3, and a unit written by `provider service install` sets `RestartPreventExitStatus=3`. |
 | 75 | A planned restart, or a rejected network sign-in. See [Exit 75](#exit-75). |

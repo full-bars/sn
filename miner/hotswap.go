@@ -454,6 +454,14 @@ func waitForHotSwapDrain() {
 	}
 }
 
+// hotSwapDrainStarted reports whether a handoff has passed its commit point in
+// this process, so the end of the run belongs to the handoff.
+func hotSwapDrainStarted() bool {
+	hotSwapDrainMu.Lock()
+	defer hotSwapDrainMu.Unlock()
+	return hotSwapDrainDone != nil
+}
+
 func beginHotSwapDrain() chan struct{} {
 	hotSwapDrainMu.Lock()
 	defer hotSwapDrainMu.Unlock()
