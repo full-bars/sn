@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -123,7 +124,7 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 		return "", connect.Id{}, err
 	}
 	if !hooks.replaceRejected && rejectedErr == nil {
-		restored, restoredId, ok, err := recoverInterruptedReplacement(owner, clientPath, scope, bootstrapIdentity)
+		restored, restoredId, ok, err := recoverInterruptedReplacement(owner, clientPath, scope, bootstrapIdentity, rejection)
 		if err != nil {
 			return "", connect.Id{}, err
 		}
@@ -282,11 +283,19 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 
 // recoverInterruptedReplacement finishes a replacement that wrote its
 // credential and existing-client marker but failed to remove the old
-// rejection tombstone. It returns ok only for a valid credential of the
-// current sign-in principal; the tombstone stays until the marker is durable.
-func recoverInterruptedReplacement(owner *registrationStore, clientPath string, scope RegistrationScope, bootstrap registrationTokenIdentity) (string, connect.Id, bool, error) {
+// rejection tombstone. A matching marker alone does not prove the replacement
+// completed: the rejected credential carries its own matching marker too, so
+// the tombstone must name a different client than the credential on disk. An
+// unreadable tombstone, or one naming this client, stays refused. It returns
+// ok only for a valid credential of the current sign-in principal; the
+// tombstone stays until the marker is durable.
+func recoverInterruptedReplacement(owner *registrationStore, clientPath string, scope RegistrationScope, bootstrap registrationTokenIdentity, rejection []byte) (string, connect.Id, bool, error) {
 	clientName := filepath.Base(clientPath)
 	legacyName := clientName + ".registration.existing"
+	var proof RemovalProof
+	if json.Unmarshal(rejection, &proof) != nil || proof.Damaged || !validRegistrationIdentityId(proof.Client) {
+		return "", connect.Id{}, false, nil
+	}
 	raw, err := owner.read(clientName)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -297,6 +306,9 @@ func recoverInterruptedReplacement(owner *registrationStore, clientPath string, 
 	token := strings.TrimSpace(string(raw))
 	identity, err := registrationIdentity(token)
 	if err != nil || !validRegistrationIdentityId(identity.clientId) || !validRegistrationIdentityId(identity.deviceId) || !identity.registrationPrincipal.equal(bootstrap.registrationPrincipal) {
+		return "", connect.Id{}, false, nil
+	}
+	if proof.Client == identity.clientId || (proof.Network != "" && proof.Network != identity.NetworkId) {
 		return "", connect.Id{}, false, nil
 	}
 	expected, err := existingClientCustodyMarker(scope, identity)
