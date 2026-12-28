@@ -339,7 +339,8 @@ func proxyByteTotals() map[string][2]uint64 {
 		if bw == nil {
 			continue
 		}
-		out[strconv.Itoa(index)] = [2]uint64{bw.TotalRx.Load(), bw.TotalTx.Load()}
+		_, _, rx, tx := bw.LocalBytes()
+		out[strconv.Itoa(index)] = [2]uint64{rx, tx}
 	}
 	return out
 }

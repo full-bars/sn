@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+
+	"github.com/urfoundation/sn/miner/bandwidth"
 )
 
 func TestResolveLogLevel(t *testing.T) {
@@ -249,6 +251,38 @@ func TestBackendReporterNormalCoalescesFlaps(t *testing.T) {
 	reporter.tickNormal(start.Add(3 * backendSummaryInterval))
 	if len(lines) != 0 {
 		t.Fatalf("repeated a reported failure: %v", lines)
+	}
+}
+
+// The quiet traffic summary baselines process-local bytes, so a counter seeded
+// from persisted state must report only the bytes this process moved.
+func TestProxyByteTotalsExcludesInheritedTotals(t *testing.T) {
+	resetControlRuntimeForTest()
+	t.Cleanup(resetControlRuntimeForTest)
+
+	const restored = uint64(500) << 30
+	registry := bandwidth.NewRegistry()
+	registry.SetSeed(func(int) bandwidth.ProxySeed {
+		return bandwidth.ProxySeed{
+			TotalRx:    restored,
+			TotalTx:    restored,
+			BillableRx: restored,
+			BillableTx: restored,
+		}
+	})
+	bw := registry.Register(7312)
+	bw.TotalRx.Add(42)
+	bw.TotalTx.Add(7)
+	bw.BillableRx.Add(42)
+	bw.BillableTx.Add(7)
+	controlRuntime.setBandwidthRegistry(registry)
+
+	got, ok := proxyByteTotals()["7312"]
+	if !ok {
+		t.Fatalf("proxy 7312 missing: %v", proxyByteTotals())
+	}
+	if got != [2]uint64{42, 7} {
+		t.Fatalf("restored bytes leaked into quiet traffic: %v, want [42 7]", got)
 	}
 }
 
