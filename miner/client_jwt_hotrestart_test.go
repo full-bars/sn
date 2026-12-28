@@ -255,16 +255,14 @@ func TestClientJWTStoreCorruptFileSnapshotsRawBytes(t *testing.T) {
 		t.Fatal("a corrupt store must read as empty")
 	}
 
-	matches, _ := filepath.Glob(filepath.Join(home, ".client_jwts.json-*.bak"))
-	if len(matches) != 1 {
-		t.Fatalf("expected the corrupt bytes to be snapshotted, got %d backups", len(matches))
-	}
-	got, err := os.ReadFile(matches[0])
+	// The damaged copy is kept outside the timestamped backup rotation so
+	// repeated reads cannot evict a good backup.
+	got, err := os.ReadFile(path + ".corrupt")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(got) != string(corrupt) {
-		t.Errorf("snapshot = %q, want the raw corrupt bytes %q", got, corrupt)
+		t.Errorf("damaged copy = %q, want the raw corrupt bytes %q", got, corrupt)
 	}
 }
 

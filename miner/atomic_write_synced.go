@@ -37,6 +37,41 @@ func writeSyncedFile(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
+// atomicWriteFileSynced writes data to a temp file in the same directory,
+// fsyncs it, then renames it over path. On any failure path is unchanged.
+func atomicWriteFileSynced(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Chmod(perm); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := atomicFileSync(f); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := renameSynced(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
 // renameSynced renames tmp over path and fsyncs the parent directory so the new
 // name survives a crash. The file is left at tmp when the rename fails. A
 // directory sync that fails after the rename is not an error: the rename has

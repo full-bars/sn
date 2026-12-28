@@ -293,3 +293,60 @@ func TestAdoptLegacyPrunesLoginsForProxiesNoLongerDesired(t *testing.T) {
 		t.Error("the removed proxy's login survived on disk")
 	}
 }
+
+func TestClientJWTStoreCorruptRetriesPreserveBackup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store")
+	good := path + "-20000101.bak"
+	if err := os.WriteFile(good, []byte(`{"direct":{"client_id":"saved"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := newClientJWTStore(path)
+	for i := 0; i < clientJWTMaxBackups; i++ {
+		if _, _, err := s.login("slot"); err == nil {
+			t.Fatal("accepted corruption")
+		}
+		files, _ := filepath.Glob(path + "-*.bak")
+		for _, file := range files {
+			if err := os.Chtimes(file, time.Unix(1, 0), time.Unix(1, 0)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := os.Stat(good); err != nil {
+		t.Fatal("last good backup evicted", err)
+	}
+	if data, err := os.ReadFile(path + ".corrupt"); err != nil || string(data) != "{" {
+		t.Fatal("lost damaged bytes", err)
+	}
+	if err := os.Rename(good, path); err != nil {
+		t.Fatal(err)
+	}
+	if entry, ok, err := s.login("direct"); err != nil || !ok || entry.ClientID != "saved" {
+		t.Fatal("failed to reload restored file", err)
+	}
+}
+
+func TestClientJWTStoreRefusesUnreadableStoreOverwrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store")
+	for _, data := range []string{"", "null", "{"} {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		s := newClientJWTStore(path)
+		if err := s.Put("slot", clientJWTEntry{ByClientJWT: "token", ClientID: testClientId}); err == nil {
+			t.Fatal("Put overwrote an unreadable store")
+		}
+		if raw, err := os.ReadFile(path); err != nil || string(raw) != data {
+			t.Fatal("lost original bytes")
+		}
+		if err := s.rotateSameIdentity("slot", clientJWTEntry{ByClientJWT: "token", ClientID: testClientId}, func() bool { return true }); err == nil {
+			t.Fatal("renewal overwrote an unreadable store")
+		}
+		if raw, err := os.ReadFile(path); err != nil || string(raw) != data {
+			t.Fatal("lost original bytes on renewal")
+		}
+	}
+}
