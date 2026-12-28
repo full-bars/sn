@@ -337,7 +337,7 @@ Options:
     -f                               Force overwrite the JWT token store file or proxy value, if exists.
                                      By default, existing values will not be overwritten.
     --api_url=<api_url>              Specify a custom API URL to use.
-	--allow-client-registration       Accepted for compatibility and ignored: a slot always mints a client it can use.
+	--allow-client-registration       Permit a first provider key, and a new client for a slot with a saved 3.23-fix\n	                                 identity. Other new slots need no flag once the key exists.
 	--adopt-legacy-provider-key       Assert the retained legacy provider key is original; refresh only, no new client allocation.
 	--no-legacy-import               Disable the automatic import of 3.23-fix saved provider identities from
 	                                 .client_jwts.json; no legacy file is read for import and no sn state file is
@@ -1581,6 +1581,12 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			return newSdkLegacyImportProver(ctx, self.apiUrl, wait)
 		},
 	})
+	// A directory that already holds this provider's key registers clients for
+	// its new slots with no flag; a first key still needs it, or the census of
+	// a signed-in new device. A slot with a saved 3.23-fix identity is not new.
+	_, keyErr := os.Stat(keyPath)
+	newSlotsPermitted := keyErr == nil && !captureLaunch && !self.adoptLegacyProviderKey
+	legacySlotSaved := legacySavedSlots(stateDir)
 	keyOwner, err := clientauth.OpenProviderClientKey(ctx, keyPath, clientauth.ProviderClientKeyOptions{AllowCreate: self.explicitClientRegistration && !captureLaunch, AdoptLegacyKey: self.adoptLegacyProviderKey, SelfRegister: !captureLaunch && !self.adoptLegacyProviderKey && !self.explicitClientRegistration})
 	if err != nil {
 		if ctx.Err() == nil {
@@ -1892,10 +1898,12 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		slot := providerRegistrationSlot(slotIdentities, proxySettings)
 		retained := captureLaunchRetainedIdentity(workProfile, contractProfile, slot)
 		captureRefusal := captureLaunchIdentityRefusal(workProfile, contractProfile, slot)
-		// A legacy import fallback can describe a previously owned identity.
-		// It must not authorize an automatic replacement. The custody census
-		// permits first registration only when no provider history exists.
-		allowCreate := providerSlotCreatePermitted(self.allowClientRegistration || keyOwner.SelfRegistering(), false, captureRefusal)
+		// The flag, the new-device census and a retained key allocate. A saved
+		// 3.23-fix identity can be a previously owned client, so without the
+		// flag its slot gets no automatic replacement.
+		slotMayCreate := self.allowClientRegistration || keyOwner.SelfRegistering() ||
+			newSlotsPermitted && !legacySlotSaved(legacyImportStoreKey(proxySettings))
+		allowCreate := providerSlotCreatePermitted(slotMayCreate, false, captureRefusal)
 		// Fork hook: the ported v33 hot-restart reuse (client_jwt_hotrestart.go)
 		// sits in front of the durable-registration mint. With hot restart on
 		// (the v33 default), a stored client JWT for this proxy identity is

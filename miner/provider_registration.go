@@ -5,10 +5,12 @@ package miner
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/urnetwork/connect"
@@ -102,6 +104,24 @@ func captureLaunchRetainedIdentity(work *ProviderWorkCaptureProfile, contract *P
 // replacement.
 func providerSlotCreatePermitted(allowClientRegistration bool, legacyImportMint bool, captureRefusal error) bool {
 	return captureRefusal == nil && (allowClientRegistration || legacyImportMint)
+}
+
+// legacySavedSlots reports which slots have an identity saved by 3.23-fix in
+// stateDir. A store that cannot be read counts every slot as saved.
+func legacySavedSlots(stateDir string) func(storeKey string) bool {
+	all := func(string) bool { return true }
+	raw, err := os.ReadFile(filepath.Join(stateDir, legacyClientJwtStoreName))
+	if errors.Is(err, os.ErrNotExist) {
+		return func(string) bool { return false }
+	}
+	var store map[string]legacyClientJwtEntry
+	if err != nil || json.Unmarshal(raw, &store) != nil {
+		return all
+	}
+	return func(storeKey string) bool {
+		_, saved := store[storeKey]
+		return saved
+	}
 }
 
 // Full slot and legacy credential-path uniqueness both precede all workers.

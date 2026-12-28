@@ -40,10 +40,9 @@ type providerRunSettings struct {
 	// the udp check of each proxy slot (proxy_slot_udp.go); nil uses
 	// defaultProxySlotUdpSettings
 	proxyUdp *proxySlotUdpSettings
-	// fork-only: creating a provider client is always permitted, so a unit needs
-	// no flag and a slot that cannot use its saved identity mints one. The old
-	// --allow-client-registration is accepted and ignored (run.go,
-	// operators_cmd.go).
+	// --allow-client-registration or ALLOW_CLIENT_REGISTRATION. Without it, a
+	// new slot still registers once the directory holds the provider key
+	// (run.go).
 	allowClientRegistration bool
 	// the operator's own --allow-client-registration. Device-level identity
 	// decisions (a first key, the automatic legacy import, a capture launch)
