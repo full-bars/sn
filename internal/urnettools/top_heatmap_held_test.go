@@ -4,8 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/urnetwork/connect"
-	"github.com/urnetwork/connect/internal/tui"
+	"github.com/urfoundation/sn/internal/tui"
 )
 
 // heatGridHeldModel draws a small pool with the snapshot's platform-held count.
@@ -18,11 +17,11 @@ func heatGridHeldModel(t *testing.T, held int) (*topModel, tui.Theme) {
 	s.Proxies = SnapshotProxies{Up: 4, Degraded: 1, Connecting: 1, Dead: 1, Held: held}
 	m.apply(0, s, nil)
 	m.proxyCells = makeProxyCells([]uint8{
-		connect.ProxyCellUp,
-		connect.ProxyCellUp, connect.ProxyCellUp, connect.ProxyCellUp,
-		connect.ProxyCellDegraded,
-		connect.ProxyCellConnecting,
-		connect.ProxyCellDead,
+		ProxyCellUp,
+		ProxyCellUp, ProxyCellUp, ProxyCellUp,
+		ProxyCellDegraded,
+		ProxyCellConnecting,
+		ProxyCellDead,
 	})
 	return m, th
 }
@@ -93,6 +92,20 @@ func TestDrawProxyGridHeldCountNarrow(t *testing.T) {
 			if tui.StringWidth(line) > c.w {
 				t.Fatalf("width %d: row %d is %d cells wide: %q", c.w, y, tui.StringWidth(line), line)
 			}
+		}
+	}
+}
+
+// The "direct" prefix takes room too: with nothing held, the labels shorten
+// when the whole row would not fit, and every count stays on screen.
+func TestDrawProxyGridLegendFitsWithDirectPrefix(t *testing.T) {
+	for w, want := range map[int]string{50: "0 park", 80: "0 parked"} {
+		m, _ := heatGridHeldModel(t, 0)
+		b := tui.New(w, 10)
+		m.drawProxyGrid(b)
+		legend := strings.Split(b.String(), "\n")[9]
+		if !strings.Contains(legend, "direct ") || !strings.Contains(legend, want) {
+			t.Fatalf("width %d: legend %q missing %q", w, legend, want)
 		}
 	}
 }
