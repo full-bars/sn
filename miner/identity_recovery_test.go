@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
+
 	"github.com/urfoundation/sn/clientauth"
 )
 
@@ -133,5 +135,46 @@ func TestIdentityRecoveryNoReplaceParksARejectedSlot(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(networkJwtPath), identityRecoveryFileName)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("a replacement turn was taken", err)
+	}
+}
+
+// A long slot cooldown or hold is rechecked at every poll, so a sign-in swap
+// is seen without waiting out the old account's budget.
+func TestIdentityRecoveryWaitBoundsSleepByPoll(t *testing.T) {
+	for _, mode := range []string{"cooldown", "hold"} {
+		t.Run(mode, func(t *testing.T) {
+			networkJwtPath, clientJwtPath := testRecoveryDir(t)
+			now := time.Unix(1900000000, 0)
+			recovery := newIdentityRecovery()
+			recovery.now = func() time.Time { return now }
+			recovery.spacingJitter = 0
+			recovery.poll = 2 * time.Minute
+			slot := recoverySlot{networkJwtPath: networkJwtPath, clientJwtPath: clientJwtPath, key: "slot", turn: &recoveryTurn{}}
+			if mode == "cooldown" {
+				if granted, _ := recovery.reserve(slot); !granted {
+					t.Fatal("no first reservation")
+				}
+				now = now.Add(recovery.spacing)
+			} else {
+				recovery.noteResult(slot, &connect.HttpStatusError{StatusCode: 429, RetryAfter: 24 * time.Hour})
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var waits []time.Duration
+			recovery.sleep = func(ctx context.Context, wait time.Duration) error {
+				waits = append(waits, wait)
+				if len(waits) == 1 {
+					return nil
+				}
+				cancel()
+				return ctx.Err()
+			}
+			if err := recovery.waitTurn(ctx, slot); !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+			if len(waits) == 0 || waits[0] < recovery.poll || waits[0] > recovery.poll+recoverySpacing {
+				t.Fatalf("first wait = %v, want bounded by poll %v", waits, recovery.poll)
+			}
+		})
 	}
 }

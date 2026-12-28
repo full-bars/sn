@@ -360,7 +360,7 @@ func (self *identityRecovery) waitTurn(ctx context.Context, slot recoverySlot) e
 				return nil
 			}
 			if next > 0 {
-				wait = next
+				wait = min(next, self.poll)
 			}
 		}
 		// Spread the slots that wait for the same moment.
