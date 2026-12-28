@@ -531,6 +531,9 @@ func writeSeamSessions(b *strings.Builder) {
 	fmt.Fprintf(b, "# TYPE urnet_sessions_opened_total counter\n")
 	fmt.Fprintf(b, "urnet_sessions_opened_total{encryption=\"pqe\"} %d\n", pq.PQELifetime)
 	fmt.Fprintf(b, "urnet_sessions_opened_total{encryption=\"classical\"} %d\n", pq.ClasLifetime)
+	fmt.Fprintf(b, "# HELP urnet_peers_tls_only_total Peers served without end to end encryption over the provider's lifetime.\n")
+	fmt.Fprintf(b, "# TYPE urnet_peers_tls_only_total counter\n")
+	fmt.Fprintf(b, "urnet_peers_tls_only_total %d\n", pq.TLSOnlyLifetime)
 	if !pq.HasWindows {
 		return
 	}
@@ -603,6 +606,9 @@ func writeSeamLifetime(b *strings.Builder) {
 	fmt.Fprintf(b, "# TYPE urnet_lifetime_sessions_total counter\n")
 	fmt.Fprintf(b, "urnet_lifetime_sessions_total{encryption=\"pqe\"} %d\n", lt.SessionsPQE)
 	fmt.Fprintf(b, "urnet_lifetime_sessions_total{encryption=\"classical\"} %d\n", lt.SessionsClas)
+	fmt.Fprintf(b, "# HELP urnet_lifetime_peers_tls_only_total Lifetime peers served without end to end encryption (persists across restarts).\n")
+	fmt.Fprintf(b, "# TYPE urnet_lifetime_peers_tls_only_total counter\n")
+	fmt.Fprintf(b, "urnet_lifetime_peers_tls_only_total %d\n", lt.PeersTLSOnly)
 	fmt.Fprintf(b, "# HELP urnet_lifetime_contracts_total Lifetime contract outcomes.\n")
 	fmt.Fprintf(b, "# TYPE urnet_lifetime_contracts_total counter\n")
 	fmt.Fprintf(b, "urnet_lifetime_contracts_total{result=\"acquired\"} %d\n", lt.ContractsAcquired)

@@ -278,6 +278,7 @@ var setKeyHelps = []string{
 	"  p2p-forged-source-drop on|off     drop direct P2P frames naming the platform id or this client's own id before decode (default: on). off is the kill switch and does not change p2p-source-binding. Live and persisted",
 	"  gomemlimit          <bytes>       Go runtime memory limit (e.g. 256MiB, 1GiB)",
 	"  gogc                <int>|off|disabled  GC target percent (default: 100). off clears. disabled turns GC off entirely (unbounded heap)",
+	"  log-level           quiet|normal  quiet hides per-request and per-contract log lines and writes a backend health summary every 5m; a backend warning shows at both levels; errors stay (default: normal, env URNETWORK_LOG_LEVEL)",
 	"  profile             <profile>     tuning profile: auto, eco, lowmem, turbo-v4, turbo-v8",
 	"  ramlogs             on|off        log to an in-memory buffer (needs restart)",
 	"  metrics             on|off        enable the Prometheus /metrics endpoint",
@@ -735,6 +736,7 @@ func formatSets(p Provider, want string) error {
 		{"baseline", "baseline"},
 		{"proxy-audit", "proxy_audit"},
 		{"pprof", "pprof"},
+		{"log-level", "log_level"},
 	}
 
 	for _, item := range orderedKeys {

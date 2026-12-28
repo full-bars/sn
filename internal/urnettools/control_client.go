@@ -198,6 +198,8 @@ var controlKeyCanonical = map[string]string{
 	"proxy-audit":                 "proxy_audit",
 	"proxy_audit":                 "proxy_audit",
 	"pprof":                       "pprof",
+	"log-level":                   "log_level",
+	"log_level":                   "log_level",
 	"oom-cap":                     "oom_cap",
 	"oom_cap":                     "oom_cap",
 	"smart-dialer":                "smart_dialer",
@@ -314,6 +316,12 @@ func validateControlValue(canonicalKey, value string) error {
 	case "pprof":
 		if !validPprofControlValue(value) {
 			return fmt.Errorf("pprof: must be on, off or a loopback ip:port such as 127.0.0.1:6060 (got %q)", value)
+		}
+	case "log_level":
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "quiet", "normal":
+		default:
+			return fmt.Errorf("log-level: must be quiet or normal (got %q)", value)
 		}
 	case "extender", "fast_auth", "proxy_self_heal", "proxy_audit", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "extender_udp443", "extender_udp4053", "extender_udp53", "p2p_forged_source_drop", "dns_backup", "identity_self_heal":
 		switch strings.ToLower(value) {

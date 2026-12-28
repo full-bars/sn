@@ -136,6 +136,10 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 		copyOf := scan
 		proxies.Scan = &copyOf
 	}
+	// The line is about proxies, so a provider with none does not send it.
+	if 0 < proxies.Up+proxies.Degraded+proxies.Connecting+proxies.Dead {
+		proxies.ClientIPv6 = clientIPv6Snapshot()
+	}
 	if udp, v6, ok := globalProxyUDPCheck.directResult(); ok {
 		proxies.Direct = &snapshotDirectCapability{
 			UDP:     udp.Status.String(),

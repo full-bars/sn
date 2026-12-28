@@ -416,7 +416,7 @@ func observedLiveTransports(now time.Time) *liveTransports {
 var minerSnapshotPQECounts = func() (connect.PQECounts, bool) {
 	for _, d := range liveDeviceDiagnostics() {
 		if p := d.PQE; p != nil {
-			out := connect.PQECounts{ActivePQE: p.ActivePQE, ActiveClas: p.ActiveClas, PQELifetime: p.PQELifetime, ClasLifetime: p.ClasLifetime, Attempts: p.Attempts, Established: p.Established, TLSFailed: p.TLSFailed, Verified: p.Verified, IdentityFailed: p.IdentityFailed}
+			out := connect.PQECounts{ActivePQE: p.ActivePQE, ActiveClas: p.ActiveClas, PQELifetime: p.PQELifetime, ClasLifetime: p.ClasLifetime, Attempts: p.Attempts, Established: p.Established, TLSFailed: p.TLSFailed, Verified: p.Verified, IdentityFailed: p.IdentityFailed, TLSOnlyLifetime: p.TLSOnlyLifetime}
 			for i := 0; i < p.Curves.Len(); i++ {
 				if c := p.Curves.Get(i); c != nil {
 					out.Curves = append(out.Curves, connect.CurveCount{Curve: c.Curve, Count: c.Count})

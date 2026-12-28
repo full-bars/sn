@@ -41,6 +41,9 @@ type lifetimeMetrics struct {
 	ProxiesLost   uint64 `json:"proxies_lost"`
 	BillableBytes uint64 `json:"billable_bytes"`
 	MovedBytes    uint64 `json:"moved_bytes"`
+	// TLSOnlyPeers counts peers, not sessions, that were served and never had
+	// a verified end to end session.
+	TLSOnlyPeers uint64 `json:"tls_only_peers,omitempty"`
 
 	// Since is when these totals began accumulating, so a log line can say what
 	// "all-time" actually covers. It is written once, when the store is created,
@@ -336,6 +339,27 @@ func (lm *lifetimeMetrics) Add(pqeOpens, clasOpens, contractsUp, contractsDeny, 
 	lm.AddAll(pqeOpens, clasOpens, contractsUp, contractsDeny, proxiesRecov, proxiesLost, billableBytesDelta, 0)
 }
 
+// AddTLSOnly applies a positive delta to the lifetime count of peers served
+// without end to end encryption.
+func (lm *lifetimeMetrics) AddTLSOnly(peersDelta uint64) {
+	lm.mu.Lock()
+	defer lm.mu.Unlock()
+	if peersDelta == 0 {
+		return
+	}
+	lm.TLSOnlyPeers += peersDelta
+	lm.pending.TLSOnlyPeers += peersDelta
+	lm.dirty = true
+}
+
+// TLSOnlyTotal returns the lifetime count of peers served without end to end
+// encryption.
+func (lm *lifetimeMetrics) TLSOnlyTotal() uint64 {
+	lm.mu.Lock()
+	defer lm.mu.Unlock()
+	return lm.TLSOnlyPeers
+}
+
 // AddMoved applies a positive delta to lifetime moved (total) bytes.
 func (lm *lifetimeMetrics) AddMoved(movedBytesDelta uint64) {
 	lm.AddAll(0, 0, 0, 0, 0, 0, 0, movedBytesDelta)
@@ -629,6 +653,7 @@ func (lm *lifetimeMetrics) syncFromRecordLocked(record lifetimeRecord) {
 	lm.ContractsDeny = record.ContractsDeny
 	lm.ProxiesRecov = record.ProxiesRecov
 	lm.ProxiesLost = record.ProxiesLost
+	lm.TLSOnlyPeers = record.TLSOnlyPeers
 	lm.BillableBytes = record.BillableBytes
 	lm.MovedBytes = record.MovedBytes
 	if !record.Since.IsZero() {
@@ -830,6 +855,7 @@ func lifetimeSeamSnapshot() *seamLifetime {
 	return &seamLifetime{
 		SessionsPQE:       pqe,
 		SessionsClas:      clas,
+		PeersTLSOnly:      lifetimeStore.TLSOnlyTotal(),
 		ContractsAcquired: up,
 		ProxiesRecovered:  recov,
 		ProxiesLost:       lost,
@@ -1059,18 +1085,19 @@ type lifetimeFoldCursorState struct {
 	mu            sync.Mutex
 	set           bool
 	pqe, clas, up uint64
+	tlsOnly       uint64
 }
 
-func (c *lifetimeFoldCursorState) load() (pqe, clas, up uint64, ok bool) {
+func (c *lifetimeFoldCursorState) load() (pqe, clas, up, tlsOnly uint64, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.pqe, c.clas, c.up, c.set
+	return c.pqe, c.clas, c.up, c.tlsOnly, c.set
 }
 
-func (c *lifetimeFoldCursorState) store(pqe, clas, up uint64) {
+func (c *lifetimeFoldCursorState) store(pqe, clas, up, tlsOnly uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.pqe, c.clas, c.up, c.set = pqe, clas, up, true
+	c.pqe, c.clas, c.up, c.tlsOnly, c.set = pqe, clas, up, tlsOnly, true
 }
 
 // lifetimeBillableBaselines is the collector's per-identity traffic baseline,
@@ -1155,15 +1182,16 @@ func foldLifetimeSlotTraffic(key string, bw *bandwidth.ProxyBandwidth, now time.
 func foldLifetimeCountersNow(now time.Time) {
 	lifetimeFoldMu.Lock()
 	defer lifetimeFoldMu.Unlock()
-	var prevPQE, prevClas, prevUp uint64
-	if pqe, clas, up, ok := lifetimeFoldCursor.load(); ok {
-		prevPQE, prevClas, prevUp = pqe, clas, up
+	var prevPQE, prevClas, prevUp, prevTLSOnly uint64
+	if pqe, clas, up, tlsOnly, ok := lifetimeFoldCursor.load(); ok {
+		prevPQE, prevClas, prevUp, prevTLSOnly = pqe, clas, up, tlsOnly
 	}
-	var pqeDelta, clasDelta uint64
+	var pqeDelta, clasDelta, tlsOnlyDelta uint64
 	if metricsSeamSessions != nil {
 		if pq := metricsSeamSessions(); pq != nil {
 			pqeDelta = lifetimeDelta(nonNegativeUint64(pq.PQELifetime), &prevPQE)
 			clasDelta = lifetimeDelta(nonNegativeUint64(pq.ClasLifetime), &prevClas)
+			tlsOnlyDelta = lifetimeDelta(nonNegativeUint64(pq.TLSOnlyLifetime), &prevTLSOnly)
 		}
 	}
 	var upDelta uint64
@@ -1173,8 +1201,9 @@ func foldLifetimeCountersNow(now time.Time) {
 		}
 	}
 	billable, moved := lifetimeBillableBaselines.foldTraffic(lifetimeBandwidthSnapshot(), now)
-	lifetimeFoldCursor.store(prevPQE, prevClas, prevUp)
+	lifetimeFoldCursor.store(prevPQE, prevClas, prevUp, prevTLSOnly)
 	lifetimeStore.AddAll(pqeDelta, clasDelta, upDelta, 0, 0, 0, billable, moved)
+	lifetimeStore.AddTLSOnly(tlsOnlyDelta)
 }
 
 // lifetimeCollector is one collector run's state: the previous all-time totals
@@ -1183,6 +1212,7 @@ func foldLifetimeCountersNow(now time.Time) {
 // hotswap flushes share one monotonic fold.
 type lifetimeCollector struct {
 	prevA1, prevA2, prevA3, prevA5, prevA6, prevA7 uint64
+	prevTLSOnly                                    uint64
 	lastLog                                        time.Time
 }
 
@@ -1208,19 +1238,21 @@ func (c *lifetimeCollector) tick(now time.Time) {
 	persistentErrorStore().MaybeFlush(now)
 
 	a1, a2, a3, _, a5, a6, a7 := lifetimeStore.Snapshot()
+	tlsOnly := lifetimeStore.TLSOnlyTotal()
 	// The store's denied total is not compared or printed: the miner has no
 	// denial source, so it never moves and a constant denied=0 on the line
 	// would read as "nothing was refused" instead of "not measured".
 	if a1 != c.prevA1 || a2 != c.prevA2 || a3 != c.prevA3 ||
-		a5 != c.prevA5 || a6 != c.prevA6 || a7 != c.prevA7 {
-		if a1|a2|a3|a5|a6|a7 != 0 && (c.lastLog.IsZero() || now.Sub(c.lastLog) >= earnCheckInterval) {
+		a5 != c.prevA5 || a6 != c.prevA6 || a7 != c.prevA7 || tlsOnly != c.prevTLSOnly {
+		if a1|a2|a3|a5|a6|a7|tlsOnly != 0 && (c.lastLog.IsZero() || now.Sub(c.lastLog) >= earnCheckInterval) {
 			since, approx := lifetimeStore.Started()
-			tlog("♾️⚖️ [lifetime] all-time (%s): post-quantum=%d classical=%d contracts_acquired=%d proxies_recovered=%d lost=%d billable_total=%s\n",
+			tlog("♾️⚖️ [lifetime] all-time (%s): post-quantum=%d classical=%d tls-only=%d contracts_acquired=%d proxies_recovered=%d lost=%d billable_total=%s\n",
 				sinceLabel(since, approx),
-				a1, a2, a3, a5, a6, formatBytes(a7))
+				a1, a2, tlsOnly, a3, a5, a6, formatBytes(a7))
 			c.lastLog = now
 		}
 		c.prevA1, c.prevA2, c.prevA3, c.prevA5, c.prevA6, c.prevA7 = a1, a2, a3, a5, a6, a7
+		c.prevTLSOnly = tlsOnly
 	}
 }
 

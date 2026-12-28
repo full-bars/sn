@@ -865,6 +865,10 @@ func (m *proxyManager) start(parent context.Context) ([]*connect.ProxySettings, 
 	// [profit] is already an important-log marker; until this loop existed
 	// nothing in the miner ever emitted the line.
 	m.startLoop(ctx, "profit_heartbeat", func() { runProfitHeartbeat(ctx) })
+	// Backend health (the quiet level's summary, and the failing and recovery
+	// warnings that show at both levels): one 30s check of each slot's API
+	// requests, recorded by the connect client strategy.
+	m.startLoop(ctx, "backend_health", func() { runBackendHealthLog(ctx) })
 	// Billable rate writer (v33 runBillableRateWriter): publishes
 	// <state>/billable_rate every 10s, the file urnet-tools idle-update polls
 	// to tell a real traffic lull from a missing metric. Without it the

@@ -556,10 +556,15 @@ func proxyTrafficBandwidth(proxies map[string]ProxyEntry, now time.Time) map[str
 			continue
 		}
 		row := &proxyBandwidth{}
-		row.TotalRx.Store(bw.TotalRx.Load())
-		row.TotalTx.Store(bw.TotalTx.Load())
-		row.BillableRx.Store(bw.BillableRx.Load())
-		row.BillableTx.Store(bw.BillableTx.Load())
+		lanes := bw.TrafficLanes()
+		row.TotalRx.Store(lanes.TotalRx)
+		row.TotalTx.Store(lanes.TotalTx)
+		row.BillableRx.Store(lanes.BillableRx)
+		row.BillableTx.Store(lanes.BillableTx)
+		row.TotalRxV6.Store(lanes.TotalRxV6)
+		row.TotalTxV6.Store(lanes.TotalTxV6)
+		row.BillableRxV6.Store(lanes.BillableRxV6)
+		row.BillableTxV6.Store(lanes.BillableTxV6)
 		row.Clients.Store(bw.Clients.Load())
 		row.LatencyNs.Store(bw.LatencyNs.Load())
 		row.SocksLatencyNs.Store(bw.SocksLatencyNs.Load())

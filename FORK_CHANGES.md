@@ -14,6 +14,20 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 
 ---
 
+## Quiet log level and backend health summary (2026-12-28)
+
+**Purpose**: Cut the log volume of a large proxy pool without losing the facts that the per-request lines carried. The `[health][backend]` warnings and the summary cover the hidden lines.
+
+**Files changed**: `miner/run.go`, `miner/provider_bringup.go`, `miner/proxy_manager.go`, `miner/control_socket.go`, `miner/control_state.go`, `internal/urnettools/control_client.go`, `internal/urnettools/restore_delegate.go`, `docs/Configuration.md`, `docs/Log-Message-Reference.md`, `docs/Troubleshooting.md`, `CHANGELOG.md`. **Files added**: `miner/log_level.go`, `miner/backend_slots.go`, `miner/log_level_test.go`.
+
+**Behavior**:
+- `urnet-tools set log-level quiet` or `URNETWORK_LOG_LEVEL=quiet` sets the connect quiet level live. The connect pin must carry that change.
+- The backend health tracker records one outcome per API request by slot index. A slot is failing after 3 errors with no success between them over 5 minutes or more.
+- A failing line and a recovery line show at both levels. At `normal` they coalesce to at most one of each every 5 minutes.
+- The summary every 5 minutes is `quiet` only. Byte totals come from the bandwidth registry per slot, contract totals from connect.
+
+**How to Identify in New Upstream**: search for `log_level`, `runBackendHealthLog`, `proxyBackendStates`.
+
 ## Retention telemetry log split (2026-12-28)
 
 **Purpose**: Keep retention telemetry from filling `proxy_health.log` once the miner emits it.

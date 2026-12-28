@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/urfoundation/sn/miner/bandwidth"
+	"github.com/urnetwork/connect"
 )
 
 // metrics_persist.go gives the miner's cumulative Prometheus counters a life
@@ -107,7 +108,12 @@ type minerMetricsProxyCounters struct {
 	// the platform settled differently.
 	ContractUsedIngress uint64 `json:"contract_used_ingress"`
 	ContractUsedEgress  uint64 `json:"contract_used_egress"`
-	LastSeen            int64  `json:"last_seen_unix"`
+	// The IPv6 part of the four byte totals.
+	TotalRxV6    uint64 `json:"total_rx_v6,omitempty"`
+	TotalTxV6    uint64 `json:"total_tx_v6,omitempty"`
+	BillableRxV6 uint64 `json:"billable_rx_v6,omitempty"`
+	BillableTxV6 uint64 `json:"billable_tx_v6,omitempty"`
+	LastSeen     int64  `json:"last_seen_unix"`
 }
 
 // minerMetricsControlCounters is the control socket's cumulative command
@@ -134,11 +140,10 @@ func (t minerMetricsByteTotals) isZero() bool {
 		t.ContractUsedIngress == 0 && t.ContractUsedEgress == 0
 }
 
-// minerMetricsV6Totals is the sum of the four IPv6 byte fields. It lives only
-// in memory: the IPv6 counters start at zero on every provider start and are
-// never written to the store, because the IPv4 share is derived as the base
-// total minus the IPv6 one and a persisted IPv6 figure would make a restart's
-// remainder read short.
+// minerMetricsV6Totals is the sum of the four IPv6 byte fields this process
+// counted. It lives only in memory: the process-wide IPv6 series count only the
+// running process. The store keeps the IPv6 part of each proxy's totals in
+// minerMetricsProxyCounters.
 type minerMetricsV6Totals struct {
 	TotalRx    uint64
 	TotalTx    uint64
@@ -185,6 +190,8 @@ type minerMetricsCountersFile struct {
 	PID     int                               `json:"pid"`
 	Proxies map[int]minerMetricsProxyCounters `json:"proxies,omitempty"`
 	Control minerMetricsControlCounters       `json:"control"`
+	// ClientIpv6 is connect.ClientIpv6Counters, the clients' IPv6 dial counts.
+	ClientIpv6 map[string]uint64 `json:"client_ipv6,omitempty"`
 	// Retired is the running total of entries a prune removed from Proxies.
 	// Without it urnet_*_total would step DOWN when an index ages out or the
 	// entry cap evicts it, and Prometheus reads a decrease as a counter reset,
@@ -200,6 +207,8 @@ type minerMetricsCountersFile struct {
 type minerMetricsCounterSnapshot struct {
 	Proxies map[int]minerMetricsProxyCounters
 	Control minerMetricsControlCounters
+	// ClientIpv6 is the live clients' IPv6 dial counts.
+	ClientIpv6 map[string]uint64
 }
 
 // metricsCounterStore owns the store's path, its clock, its write and its
@@ -213,6 +222,8 @@ type metricsCounterStore struct {
 	write      func(path string, data []byte, perm os.FileMode) error
 	snapshot   func() minerMetricsCounterSnapshot
 	addControl func(minerMetricsControlCounters)
+	// addClientIpv6 adds stored client dial counts into the live counters.
+	addClientIpv6 func(map[string]uint64, bool)
 
 	// base holds the pre-process totals per registry index: the seed for a
 	// freshly registered proxy and the history a retired proxy keeps
@@ -265,6 +276,7 @@ type metricsCounterStore struct {
 	applied          map[int]minerMetricsProxyCounters
 	known            map[int]minerMetricsProxyCounters
 	appliedControl   minerMetricsControlCounters
+	appliedClient    map[string]uint64
 
 	// wait pauses between final save attempts.
 	wait    func(time.Duration)
@@ -288,6 +300,7 @@ func newMetricsCounterStore(path string) *metricsCounterStore {
 		write:            writeMetricsCounterBytes,
 		snapshot:         metricsCounterLiveSnapshot,
 		addControl:       addMinerControlCounters,
+		addClientIpv6:    connect.AddClientIpv6Counters,
 		base:             map[int]minerMetricsProxyCounters{},
 		applied:          map[int]minerMetricsProxyCounters{},
 		known:            map[int]minerMetricsProxyCounters{},
@@ -390,12 +403,16 @@ func (s *metricsCounterStore) restore() error {
 	// stored value to them, so the baseline a catch-up adds on top is what
 	// restore applied, not the live value it now reads.
 	s.appliedControl = maxMinerControlCounters(s.appliedControl, file.Control)
+	s.appliedClient = maxClientCounts(s.appliedClient, file.ClientIpv6)
 	// Latch only after a successful load. Latching before it made a transient
 	// read failure permanent for the life of the process.
 	s.restored = true
 	s.mu.Unlock()
 	if s.addControl != nil {
 		s.addControl(file.Control)
+	}
+	if s.addClientIpv6 != nil {
+		s.addClientIpv6(file.ClientIpv6, false)
 	}
 	return nil
 }
@@ -538,6 +555,8 @@ func (s *metricsCounterStore) catchUp() error {
 	}
 	controlDelta := controlCountersDelta(file.Control, s.appliedControl)
 	s.appliedControl = maxMinerControlCounters(s.appliedControl, file.Control)
+	clientDelta := clientCountsDelta(file.ClientIpv6, s.appliedClient)
+	s.appliedClient = maxClientCounts(s.appliedClient, file.ClientIpv6)
 	s.mu.Unlock()
 	if len(imported) > 0 {
 		advanceLifetimeTrafficBaselinesLocked(imported)
@@ -545,6 +564,9 @@ func (s *metricsCounterStore) catchUp() error {
 	lifetimeFoldMu.Unlock()
 	if s.addControl != nil {
 		s.addControl(controlDelta)
+	}
+	if s.addClientIpv6 != nil {
+		s.addClientIpv6(clientDelta, false)
 	}
 	return nil
 }
@@ -571,6 +593,10 @@ func raiseMetricsProxyBandwidth(bw *bandwidth.ProxyBandwidth, counters minerMetr
 	raiseUint64(&bw.BillableTx, counters.BillableTx)
 	raiseUint64(&bw.ContractUsedIngress, counters.ContractUsedIngress)
 	raiseUint64(&bw.ContractUsedEgress, counters.ContractUsedEgress)
+	raiseUint64(&bw.TotalRxV6, counters.TotalRxV6)
+	raiseUint64(&bw.TotalTxV6, counters.TotalTxV6)
+	raiseUint64(&bw.BillableRxV6, counters.BillableRxV6)
+	raiseUint64(&bw.BillableTxV6, counters.BillableTxV6)
 }
 
 // raiseUint64 moves *v up to want, and never down. The compare-and-swap loop
@@ -599,7 +625,13 @@ func addCounterDelta(bw *bandwidth.ProxyBandwidth, stored, applied minerMetricsP
 	totalTx := subFloor(stored.TotalTx, applied.TotalTx)
 	billableRx := subFloor(stored.BillableRx, applied.BillableRx)
 	billableTx := subFloor(stored.BillableTx, applied.BillableTx)
+	v6 := proxyCountersDelta(stored, applied)
 	bw.WithTrafficUpdate(func() {
+		bw.TotalRxV6.Add(v6.TotalRxV6)
+		bw.TotalTxV6.Add(v6.TotalTxV6)
+		bw.BillableRxV6.Add(v6.BillableRxV6)
+		bw.BillableTxV6.Add(v6.BillableTxV6)
+		bw.RecordInheritedV6(v6.BillableRxV6, v6.BillableTxV6, v6.TotalRxV6, v6.TotalTxV6)
 		bw.TotalRx.Add(totalRx)
 		bw.TotalTx.Add(totalTx)
 		bw.BillableRx.Add(billableRx)
@@ -643,6 +675,40 @@ func maxMinerControlCounters(a, b minerMetricsControlCounters) minerMetricsContr
 		Get:   maxU64(a.Get, b.Get),
 		Clear: maxU64(a.Clear, b.Clear),
 	}
+}
+
+// The client dial counts are merged as the control counters are: add what this
+// process counted since its last save, and never lower a stored count.
+func clientCountsDelta(stored, applied map[string]uint64) map[string]uint64 {
+	out := map[string]uint64{}
+	for key, v := range stored {
+		if v > applied[key] {
+			out[key] = v - applied[key]
+		}
+	}
+	return out
+}
+
+func addClientCounts(a, b map[string]uint64) map[string]uint64 {
+	out := map[string]uint64{}
+	for key, v := range a {
+		out[key] = v
+	}
+	for key, v := range b {
+		out[key] = saturatingAddUint64(out[key], v)
+	}
+	return out
+}
+
+func maxClientCounts(a, b map[string]uint64) map[string]uint64 {
+	out := map[string]uint64{}
+	for key, v := range a {
+		out[key] = v
+	}
+	for key, v := range b {
+		out[key] = max(out[key], v)
+	}
+	return out
 }
 
 func maxU64(a, b uint64) uint64 {
@@ -742,6 +808,7 @@ func (s *metricsCounterStore) flush() error {
 		merged[index] = counters
 	}
 	control := prior.Control
+	client := prior.ClientIpv6
 	for index, counters := range snap.Proxies {
 		old := merged[index]
 		old = addMetricsProxyCounters(old, proxyCountersDelta(counters, s.applied[index]))
@@ -762,19 +829,22 @@ func (s *metricsCounterStore) flush() error {
 		control.Set += delta.Set
 		control.Get += delta.Get
 		control.Clear += delta.Clear
+		client = addClientCounts(client, clientCountsDelta(snap.ClientIpv6, s.appliedClient))
 	} else {
 		control = snap.Control
+		client = snap.ClientIpv6
 	}
 	s.mu.Unlock()
 
 	proxies := pruneMetricsProxyCounters(merged, live, now)
 	file := minerMetricsCountersFile{
-		Version: metricsCounterStoreVersion,
-		SavedAt: now.UTC(),
-		PID:     os.Getpid(),
-		Proxies: proxies,
-		Control: control,
-		Retired: prior.Retired,
+		Version:    metricsCounterStoreVersion,
+		SavedAt:    now.UTC(),
+		PID:        os.Getpid(),
+		Proxies:    proxies,
+		Control:    control,
+		ClientIpv6: client,
+		Retired:    prior.Retired,
 	}
 	// A record's LastSeen is its latest retirement, so the live map's
 	// retention window and cap apply to it too. Retired keeps the bytes.
@@ -833,6 +903,7 @@ func (s *metricsCounterStore) flush() error {
 		s.applied[index] = maxMinerProxyCounters(s.applied[index], counters)
 	}
 	s.appliedControl = maxMinerControlCounters(s.appliedControl, snap.Control)
+	s.appliedClient = maxClientCounts(s.appliedClient, snap.ClientIpv6)
 	s.mu.Unlock()
 	return nil
 }
@@ -926,6 +997,10 @@ func proxyCountersDelta(a, b minerMetricsProxyCounters) minerMetricsProxyCounter
 		BillableTx:          subFloor(a.BillableTx, b.BillableTx),
 		ContractUsedIngress: subFloor(a.ContractUsedIngress, b.ContractUsedIngress),
 		ContractUsedEgress:  subFloor(a.ContractUsedEgress, b.ContractUsedEgress),
+		TotalRxV6:           subFloor(a.TotalRxV6, b.TotalRxV6),
+		TotalTxV6:           subFloor(a.TotalTxV6, b.TotalTxV6),
+		BillableRxV6:        subFloor(a.BillableRxV6, b.BillableRxV6),
+		BillableTxV6:        subFloor(a.BillableTxV6, b.BillableTxV6),
 	}
 }
 
@@ -937,6 +1012,10 @@ func addMetricsProxyCounters(a, b minerMetricsProxyCounters) minerMetricsProxyCo
 		BillableTx:          saturatingAddUint64(a.BillableTx, b.BillableTx),
 		ContractUsedIngress: saturatingAddUint64(a.ContractUsedIngress, b.ContractUsedIngress),
 		ContractUsedEgress:  saturatingAddUint64(a.ContractUsedEgress, b.ContractUsedEgress),
+		TotalRxV6:           saturatingAddUint64(a.TotalRxV6, b.TotalRxV6),
+		TotalTxV6:           saturatingAddUint64(a.TotalTxV6, b.TotalTxV6),
+		BillableRxV6:        saturatingAddUint64(a.BillableRxV6, b.BillableRxV6),
+		BillableTxV6:        saturatingAddUint64(a.BillableTxV6, b.BillableTxV6),
 	}
 }
 
@@ -949,6 +1028,10 @@ func maxMinerProxyCounters(a, b minerMetricsProxyCounters) minerMetricsProxyCoun
 		BillableTx:          maxU64(a.BillableTx, b.BillableTx),
 		ContractUsedIngress: maxU64(a.ContractUsedIngress, b.ContractUsedIngress),
 		ContractUsedEgress:  maxU64(a.ContractUsedEgress, b.ContractUsedEgress),
+		TotalRxV6:           maxU64(a.TotalRxV6, b.TotalRxV6),
+		TotalTxV6:           maxU64(a.TotalTxV6, b.TotalTxV6),
+		BillableRxV6:        maxU64(a.BillableRxV6, b.BillableRxV6),
+		BillableTxV6:        maxU64(a.BillableTxV6, b.BillableTxV6),
 	}
 }
 
@@ -1017,7 +1100,7 @@ func (s *metricsCounterStore) retireProxyCounters(index int, bw *bandwidth.Proxy
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	live := minerMetricsProxyCounters{TotalRx: bw.TotalRx.Load(), TotalTx: bw.TotalTx.Load(), BillableRx: bw.BillableRx.Load(), BillableTx: bw.BillableTx.Load(), ContractUsedIngress: bw.ContractUsedIngress.Load(), ContractUsedEgress: bw.ContractUsedEgress.Load()}
+	live := proxyCountersOf(bw)
 	delta := proxyCountersDelta(live, s.applied[index])
 	s.pending[index] = addMetricsProxyCounters(s.pending[index], delta)
 	pending := s.pending[index]
@@ -1044,7 +1127,7 @@ func (s *metricsCounterStore) retireProxyV6(index int, record *bandwidth.ProxyBa
 	}
 	// One coherent read of the pairs: an IPv6 credit writes the base and the
 	// IPv6 counter together.
-	lanes := record.TrafficLanes()
+	lanes := record.LocalTrafficLanes()
 	live := minerMetricsV6Totals{
 		TotalRx:    lanes.TotalRxV6,
 		TotalTx:    lanes.TotalTxV6,
@@ -1306,7 +1389,8 @@ func pruneMetricsProxyCounters(in map[int]minerMetricsProxyCounters, live map[in
 // bandwidth registry and the control socket counters.
 func metricsCounterLiveSnapshot() minerMetricsCounterSnapshot {
 	snap := minerMetricsCounterSnapshot{
-		Proxies: map[int]minerMetricsProxyCounters{},
+		ClientIpv6: connect.ClientIpv6Counters(),
+		Proxies:    map[int]minerMetricsProxyCounters{},
 		Control: minerMetricsControlCounters{
 			Acked: clampToUint64(controlCmdsAcked.Load()),
 			Set:   clampToUint64(controlCmdsSet.Load()),
@@ -1318,16 +1402,26 @@ func metricsCounterLiveSnapshot() minerMetricsCounterSnapshot {
 		if bw == nil {
 			continue
 		}
-		snap.Proxies[index] = minerMetricsProxyCounters{
-			TotalRx:             bw.TotalRx.Load(),
-			TotalTx:             bw.TotalTx.Load(),
-			BillableRx:          bw.BillableRx.Load(),
-			BillableTx:          bw.BillableTx.Load(),
-			ContractUsedIngress: bw.ContractUsedIngress.Load(),
-			ContractUsedEgress:  bw.ContractUsedEgress.Load(),
-		}
+		snap.Proxies[index] = proxyCountersOf(bw)
 	}
 	return snap
+}
+
+// proxyCountersOf reads a record's counters, each total with its IPv6 part.
+func proxyCountersOf(bw *bandwidth.ProxyBandwidth) minerMetricsProxyCounters {
+	lanes := bw.TrafficLanes()
+	return minerMetricsProxyCounters{
+		TotalRx:             lanes.TotalRx,
+		TotalTx:             lanes.TotalTx,
+		BillableRx:          lanes.BillableRx,
+		BillableTx:          lanes.BillableTx,
+		ContractUsedIngress: bw.ContractUsedIngress.Load(),
+		ContractUsedEgress:  bw.ContractUsedEgress.Load(),
+		TotalRxV6:           lanes.TotalRxV6,
+		TotalTxV6:           lanes.TotalTxV6,
+		BillableRxV6:        lanes.BillableRxV6,
+		BillableTxV6:        lanes.BillableTxV6,
+	}
 }
 
 // addMinerControlCounters adds a restored store's control counts into this
@@ -1459,6 +1553,10 @@ func metricsCounterProxySeedFunc(index int) bandwidth.ProxySeed {
 		BillableTx:          counters.BillableTx,
 		ContractUsedIngress: counters.ContractUsedIngress,
 		ContractUsedEgress:  counters.ContractUsedEgress,
+		TotalRxV6:           counters.TotalRxV6,
+		TotalTxV6:           counters.TotalTxV6,
+		BillableRxV6:        counters.BillableRxV6,
+		BillableTxV6:        counters.BillableTxV6,
 	}
 }
 

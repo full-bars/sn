@@ -631,6 +631,7 @@ var controlLiveEffectKeys = map[string]bool{
 	"smart_dialer":                true,
 	"p2p_source_binding":          true,
 	"p2p_forged_source_drop":      true,
+	"log_level":                   true,
 }
 
 // controlRestartEffectKeys are accepted and persisted, have no live consumer,
@@ -817,6 +818,9 @@ func applyControlLiveDefault(key string) error {
 		return nil
 	case "tls_hello":
 		return applyControlLiveSideEffect(key, onOffLabel(connect.ResolveTlsClientHelloFingerprint("") == connect.TlsClientHelloFingerprintChrome))
+	case "log_level":
+		// Clearing hands the decision back to URNETWORK_LOG_LEVEL.
+		return applyControlLiveSideEffect(key, resolveLogLevel(globalControlState))
 	case "h3":
 		// Clearing the key hands the decision back to URNETWORK_H3 and the
 		// direct-only default (h3DefaultModeName), which is what a restart
@@ -927,6 +931,10 @@ func validateControlValue(key, value string) error {
 	case "tls_hello":
 		if _, ok := canonicalTlsHelloValue(value); !ok {
 			return tlsHelloValueError
+		}
+	case "log_level":
+		if _, ok := parseLogLevel(value); !ok {
+			return fmt.Errorf("log_level: must be quiet or normal (got %q)", value)
 		}
 	case "h3":
 		if !validH3ControlValue(value) {
@@ -1759,6 +1767,8 @@ var applyControlLiveSideEffect = func(key, value string) error {
 		}
 	case "extender":
 		globalExtenderToggle.reconcile(strings.EqualFold(value, "on"))
+	case "log_level":
+		return applyLogLevel(value)
 	case "extender_udp443", "extender_udp4053", "extender_udp53":
 		return nil
 	case "identity_self_heal":

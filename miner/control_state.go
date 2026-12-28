@@ -256,6 +256,7 @@ var controlKeys = map[string]bool{
 	"extender_udp443":             true,
 	"extender_udp4053":            true,
 	"extender_udp53":              true,
+	"log_level":                   true,
 }
 
 // globalControlState is the single provider-wide instance, set by
@@ -401,6 +402,7 @@ func (s *controlState) statusSnapshot() map[string]struct {
 		"profile":    os.Getenv("URNETWORK_PROFILE"),
 		"gogc":       os.Getenv("GOGC"),
 		"gomemlimit": os.Getenv("GOMEMLIMIT"),
+		"log_level":  os.Getenv("URNETWORK_LOG_LEVEL"),
 	}
 
 	out := make(map[string]struct {
