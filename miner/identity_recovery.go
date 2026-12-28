@@ -1,7 +1,7 @@
 // A client identity the platform rejected (for example one removed on the
 // website) stops its own slot only. The slot then gets a new identity without a
 // restart. Replacement is paced for the whole account, because thousands of
-// identities can be rejected together: one new client at most every minute
+// identities can be rejected together: one new client at most every 5 seconds
 // per state directory, one per slot per day, and none while the platform holds
 // the account. The 3.23-fix provider paces more slowly.
 package miner
@@ -54,8 +54,8 @@ type identityRecovery struct {
 
 func newIdentityRecovery() *identityRecovery {
 	return &identityRecovery{
-		spacing:         time.Minute,
-		spacingJitter:   10 * time.Second,
+		spacing:         5 * time.Second,
+		spacingJitter:   time.Second,
 		slotCooldown:    24 * time.Hour,
 		refusedHold:     time.Hour,
 		poll:            5 * time.Minute,
