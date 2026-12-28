@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urfoundation/sn/clientauth"
 	"github.com/urnetwork/connect"
 	"golang.org/x/net/proxy"
 )
@@ -1476,5 +1477,25 @@ func TestAuthLogoutEvictionFailureLogOmitsProxyKey(t *testing.T) {
 	}
 	if strings.ContainsRune(out, '\x1f') || strings.Contains(out, user) {
 		t.Fatalf("eviction log leaks the proxy key: %q", out)
+	}
+}
+
+func TestAuthLogoutFailedCustodyPreservesLogin(t *testing.T) {
+	path, client := testRecoveryDir(t)
+	defer withGlobalStore(t, filepath.Join(filepath.Dir(path), "store"))()
+	entry := clientJWTEntry{ClientID: testClientId, ByClientJWT: "saved", MintedAt: time.Unix(2100000000, 0)}
+	if err := loadGlobalClientJWTStore().Put("direct", entry); err != nil {
+		t.Fatal(err)
+	}
+	output, err := newProviderDiagnostics(t.Context(), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.close()
+	callbacks := &providerAuthenticationCallbacks{diagnostics: output, clientJwtPath: client, networkJwtPath: path, identityKey: "direct", cancel: func() {}, custody: &clientauth.ProviderClientKeyOwner{}}
+	callbacks.AuthLogout()
+	saved, ok := loadGlobalClientJWTStore().Get("direct")
+	if callbacks.failure() == nil || !ok || !saved.sameAs(entry) {
+		t.Fatal("a failed custody operation discarded the saved login")
 	}
 }
