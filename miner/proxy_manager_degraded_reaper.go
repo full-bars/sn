@@ -538,7 +538,7 @@ func (r *minerDegradedReaper) cycle() minerDegradedReapResult {
 	}
 	cancellable := make([]minerDegradedProxyEntry, 0, len(degraded))
 	for _, entry := range degraded {
-		if _, ok := running[entry.Key]; ok {
+		if _, ok := running[entry.Key]; ok && !identityRecoveryExempted(entry.Key, now) {
 			cancellable = append(cancellable, entry)
 		}
 	}

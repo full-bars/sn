@@ -107,6 +107,26 @@ type recoverySlot struct {
 	waiting func()
 }
 
+// identityRecoveryExempt holds, per slot key, until when the quality pass must
+// not judge that slot: it is down because of its identity, not its proxy.
+var identityRecoveryExempt sync.Map
+
+func identityRecoveryExempted(key string, now time.Time) bool {
+	until, ok := identityRecoveryExempt.Load(key)
+	return ok && now.Before(until.(time.Time))
+}
+
+// waitingForIdentity marks a parked slot.
+func waitingForIdentity(key string) {
+	identityRecoveryExempt.Store(key, time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC))
+}
+
+// identitySettling gives a slot that launches again the time the quality pass
+// needs before it may judge any proxy.
+func identitySettling(key string, now time.Time) {
+	identityRecoveryExempt.Store(key, now.Add(degradedReaperMinDownTime))
+}
+
 // supervise launches a slot until its context ends or it fails for a reason a
 // new launch cannot repair.
 func (self *identityRecovery) supervise(ctx context.Context, slot recoverySlot, launch func(context.Context, bool) error) error {
@@ -115,11 +135,15 @@ func (self *identityRecovery) supervise(ctx context.Context, slot recoverySlot, 
 		replace := false
 		if clientIdentityRejected(slot.clientJwtPath) {
 			slot.waiting()
-			tlog("[identity] %s: the platform rejected this client identity; the slot waits for its turn to register a new one\n", proxyKeyDisplay(slot.key))
+			waitingForIdentity(slot.key)
+			tlog("[identity] %s: the platform rejected this client identity; the slot waits for its turn to register a new one (no restart needed)\n", proxyKeyDisplay(slot.key))
 			if err := self.waitTurn(ctx, slot); err != nil {
 				return err
 			}
 			replace = true
+		}
+		if replace || restarts > 0 {
+			identitySettling(slot.key, self.now())
 		}
 		err := launch(ctx, replace)
 		if ctx.Err() != nil {
@@ -129,6 +153,7 @@ func (self *identityRecovery) supervise(ctx context.Context, slot recoverySlot, 
 			return err
 		}
 		slot.waiting()
+		waitingForIdentity(slot.key)
 		delay := self.restartDelay
 		for i := 0; i < restarts && delay < self.restartDelayMax; i++ {
 			delay *= 2

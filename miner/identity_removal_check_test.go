@@ -150,3 +150,22 @@ func TestConnectionLimitHoldDoesNotDelayTheFirstRegistration(t *testing.T) {
 		t.Fatal("a refused registration did not hold the next slot")
 	}
 }
+
+func TestQualityPassLeavesSlotsThatWaitForAnIdentity(t *testing.T) {
+	now := time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)
+	t.Cleanup(identityRecoveryExempt.Clear)
+	if identityRecoveryExempted("proxy:a", now) {
+		t.Fatal("an ordinary slot is exempt")
+	}
+	waitingForIdentity("proxy:a")
+	if !identityRecoveryExempted("proxy:a", now.Add(48*time.Hour)) {
+		t.Fatal("a waiting slot can be culled")
+	}
+	identitySettling("proxy:a", now)
+	if !identityRecoveryExempted("proxy:a", now.Add(degradedReaperMinDownTime-time.Second)) {
+		t.Fatal("a slot with a new identity had no time to connect")
+	}
+	if identityRecoveryExempted("proxy:a", now.Add(degradedReaperMinDownTime)) {
+		t.Fatal("the exemption never ends")
+	}
+}
