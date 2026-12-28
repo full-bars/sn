@@ -583,7 +583,8 @@ func TestRecoveryProgressLineNamesCounts(t *testing.T) {
 
 // A missing-client answer for a login whose own token names the same client
 // and network keeps the saved login on doubt; a sibling bearer can get the
-// same answer while the client is alive.
+// same answer while the client is alive. The expired token is kept, never
+// returned as a successful login.
 func TestRecoveryMissingClientKeepsLoginOnDoubt(t *testing.T) {
 	setHotRestart(t, true)
 	dir := shortStateDir(t)
@@ -621,8 +622,12 @@ func TestRecoveryMissingClientKeepsLoginOnDoubt(t *testing.T) {
 		Mint:           mint.mint,
 	}
 	got, gotID, reused, err := provideClientJWT(context.Background(), cfg)
-	if err != nil || !reused || got != expired || gotID != id || mint.calls != 0 {
-		t.Fatalf("provideClientJWT = token=%q id=%v reused=%v err=%v mints=%d, want the saved login kept", got, gotID, reused, err, mint.calls)
+	var deferred *storedRenewalFailure
+	if !errors.As(err, &deferred) || !errors.Is(err, errClientMissing) || reused || got != "" || gotID != (connect.Id{}) || mint.calls != 0 {
+		t.Fatalf("provideClientJWT = token=%q id=%v reused=%v err=%v mints=%d, want the saved login kept and the login deferred", got, gotID, reused, err, mint.calls)
+	}
+	if saved, ok := loadGlobalClientJWTStore().Get("direct"); !ok || saved.ByClientJWT != expired || saved.ClientID != id.String() {
+		t.Fatalf("saved login = %+v ok=%v, want the expired token kept", saved, ok)
 	}
 }
 
