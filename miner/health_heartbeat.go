@@ -451,6 +451,9 @@ func publishHealthHeartbeat(now time.Time, startTime time.Time, profile string, 
 	tlog("❤️ [health] uptime=%s profile=%s heap=%dMiB sys=%dMiB goroutines=%d proxies=%d reached=%d last_known_up=%d down=%d clients=%d interval=%s\n",
 		hb.Uptime, hb.Profile, hb.HeapMiB, hb.SysMiB, hb.Goroutines,
 		hb.Proxies, hb.ProxiesUp, hb.LastKnownUp, hb.ProxiesDown, hb.Clients, hb.Interval)
+	if line := directConnectionDownLine(); line != "" {
+		tlog("%s\n", line)
+	}
 
 	return hb
 }

@@ -71,6 +71,28 @@ func TestProviderBringUpNarratesAuthOutcomes(t *testing.T) {
 	}
 }
 
+// A failed direct authentication says why the direct connection is down, and
+// recovery clears the line.
+func TestDirectConnectionDownLineReportsAuthFailure(t *testing.T) {
+	captureProviderBringUpLog(t)
+	tracker := newProviderBringUpTracker(2)
+	setProviderBringUpTracker(tracker)
+	t.Cleanup(func() { setProviderBringUpTracker(nil) })
+
+	if line := directConnectionDownLine(); line != "" {
+		t.Fatalf("down line before any failure = %q", line)
+	}
+	tracker.authFailed(0, "direct", errors.New("connect: connection refused"), "in 15m")
+	line := directConnectionDownLine()
+	if !strings.Contains(line, "Direct connection is down: connect: connection refused") {
+		t.Fatalf("down line = %q", line)
+	}
+	tracker.authReused(0, connect.NewId(), "direct")
+	if line := directConnectionDownLine(); line != "" {
+		t.Fatalf("down line after direct recovered = %q", line)
+	}
+}
+
 func TestProviderBringUpHeartbeatCadenceAndFinalTally(t *testing.T) {
 	oldInterval := providerBringUpHeartbeatInterval
 	providerBringUpHeartbeatInterval = 20 * time.Millisecond

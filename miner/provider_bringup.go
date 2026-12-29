@@ -151,6 +151,10 @@ type providerBringUpTracker struct {
 	// would print every tick for the life of the process.
 	lastNotConnected int
 	lastSummaryAt    time.Time
+	// directDown is why the native direct slot last failed to authenticate,
+	// empty while it is up, pending or shut down. Read by the health heartbeat
+	// so the direct connection being down says why.
+	directDown string
 	// closed is set at shutdown, so a late watch stays silent. stop() alone is
 	// also called when the last slot resolves, and the watches must outlive
 	// that: they exist to report the slots that authenticated and then never
@@ -221,6 +225,22 @@ var providerBringUpCurrent atomic.Pointer[providerBringUpTracker]
 // setProviderBringUpTracker publishes the run's tracker; nil clears it.
 func setProviderBringUpTracker(tracker *providerBringUpTracker) {
 	providerBringUpCurrent.Store(tracker)
+}
+
+// directConnectionDownLine says why the native direct slot is down, from the
+// bring-up tracker's last direct authentication failure. Empty while direct is
+// up, pending, off, or the run has not started.
+func directConnectionDownLine() string {
+	tracker := providerBringUpCurrent.Load()
+	if tracker == nil {
+		return ""
+	}
+	tracker.mu.Lock()
+	defer tracker.mu.Unlock()
+	if tracker.directDown == "" {
+		return ""
+	}
+	return "❤️ [health] Direct connection is down: " + tracker.directDown
 }
 
 // providerClientIDCounts is the running slots split by how this run's identity
@@ -572,6 +592,9 @@ func (self *providerBringUpTracker) authReused(index uint64, clientID connect.Id
 	self.apply(index, "running", func() {
 		self.identities[index] = true
 		self.watchControl(index, display)
+		if display == "direct" {
+			self.directDown = ""
+		}
 		tlog(providerClientIdReusedFormat, clientID, index, display)
 	})
 }
@@ -581,6 +604,9 @@ func (self *providerBringUpTracker) authNew(index uint64, clientID connect.Id, d
 	self.apply(index, "running", func() {
 		self.identities[index] = false
 		self.watchControl(index, display)
+		if display == "direct" {
+			self.directDown = ""
+		}
 		tlog(providerClientIdNewFormat, clientID, index, display)
 	})
 }
@@ -739,6 +765,9 @@ func (self *providerBringUpTracker) controlReached(index uint64, display string,
 		return
 	}
 	self.reached[index] = true
+	if display == "direct" {
+		self.directDown = ""
+	}
 	// Counted per proxy identity, not per slot index: a reload gives the same
 	// proxy a new index, and the health line must not count it twice. The guard
 	// above already returns early for an index that reached before, so this is
@@ -760,6 +789,10 @@ func (self *providerBringUpTracker) controlReached(index uint64, display string,
 // what happens next (retry), and moves it to failed.
 func (self *providerBringUpTracker) authFailed(index uint64, display string, reason error, retry string) {
 	self.apply(index, "failed", func() {
+		self.displays[index] = display
+		if display == "direct" {
+			self.directDown = reason.Error()
+		}
 		// Disabled creation is an operator decision, not a custody fault, and
 		// it is the only refusal this path keeps: one plain line, no retry
 		// hint, no recovery advice.
@@ -805,6 +838,9 @@ func (self *providerBringUpTracker) slotStopped(index uint64) {
 	}
 	self.stopped++
 	self.states[index] = "stopped"
+	if self.displays[index] == "direct" {
+		self.directDown = ""
+	}
 	// A stop can be the last thing the run was waiting for, and no tally would
 	// print it: apply moves the count, a stop only removes work, so the final
 	// line is emitted from here too.
