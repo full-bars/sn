@@ -333,6 +333,15 @@ func privateExtenderSummary() (secrets int, secretSource string, addrs []string,
 	return
 }
 
+// extenderPrivateMode reports whether this provider configured shared secrets
+// and its extender role must therefore skip the public surface (activation,
+// discovery, gossip and webrtc).
+func extenderPrivateMode() bool {
+	privateExtenderState.lock.Lock()
+	defer privateExtenderState.lock.Unlock()
+	return 0 < len(privateExtenderState.secrets)
+}
+
 // applyPrivateExtendersToSettings routes a direct slot through the operator's
 // private extenders by exact endpoint. It returns an error if the configured
 // override cannot be respected.

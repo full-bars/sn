@@ -44,6 +44,9 @@ func ProviderDeviceSettings(domainHash [32]byte) *sdk.DeviceLocalSettings {
 	settings.DisableExtenderUdp443 = !cfg.udp443
 	settings.DisableExtenderUdp4053 = !cfg.udp4053
 	settings.ProvideExtenderWebRtc = extenderWebRtcEnabled(os.Getenv)
+	// shared secrets put the extender role in private mode: the sdk role skips
+	// public activation, discovery, gossip and the webrtc answerer
+	settings.ProvideExtenderPrivate = extenderPrivateMode()
 	settings.DefaultProvideExtenderPortMapping = minerPortMappingEnabled()
 	// URNETWORK_PROFILE tiers (lowmem/turbo-v4/turbo-v8) are per-provider
 	// settings in v33; apply them here, next to every other constructor. The
