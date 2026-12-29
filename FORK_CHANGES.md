@@ -23,7 +23,7 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 **Behavior**:
 - The WebRTC carrier is on by default. `URNETWORK_EXTENDER_WEBRTC=off` turns it off.
 - The carrier switches apply in the running role.
-- Secrets are enforced by the extender server. The provider still starts the public activation.
+- Secrets are enforced by the extender server. A private extender skips public activation, public discovery and gossip, the feed service and the WebRTC answerer; the miner passes the sdk `ProvideExtenderPrivate` setting. Restart the provider after changing `extender secrets` or `extender private`.
 
 **How to Identify in New Upstream**: search for `extender_tcp443`, `SetProvidedExtenderSecrets`, `ProvideExtenderWebRtc`.
 
