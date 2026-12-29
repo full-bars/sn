@@ -268,6 +268,22 @@ func withProxyRemoveYes(opArgs []string, force bool) []string {
 	return opArgs
 }
 
+// proxySubcommandFromArgs returns the proxy subcommand in args, skipping
+// targeting flags, so a help request can pick the right page.
+func proxySubcommandFromArgs(args []string) string {
+	_, rest, err := parseTargetFlagsLenient(args)
+	if err != nil {
+		return ""
+	}
+	for _, a := range rest {
+		if strings.HasPrefix(a, "-") {
+			continue
+		}
+		return a
+	}
+	return ""
+}
+
 func cmdProxy(args []string, force, dryRun bool) error {
 	if len(args) == 0 {
 		return fmt.Errorf("proxy requires a subcommand: add <file> | paste | clear | remove | refresh | add-source <url> | remove-source <url> | health | traffic | ids | doctor | remove-dead | trim [<N>] | scan | audit | summary | exclude | activity")
@@ -276,9 +292,14 @@ func cmdProxy(args []string, force, dryRun bool) error {
 	// without executing (help can
 	// appear at any position, e.g. `proxy add <file> --help` or
 	// `proxy refresh --force -h` — the latter previously reached the
-	// interactive picker and blocked on EOF).
+	// interactive picker and blocked on EOF). `proxy doctor -h` gets its own
+	// page with the doctor flags and exit codes.
 	for _, a := range args {
 		if a == "-h" || a == "--help" {
+			if proxySubcommandFromArgs(args) == "doctor" {
+				fmt.Fprint(os.Stderr, proxyDoctorUsage)
+				return nil
+			}
 			fmt.Fprintf(os.Stderr, `urnet-tools proxy: manage a provider's proxies
 
 Usage: urnet-tools proxy <subcommand> [target] [flags]

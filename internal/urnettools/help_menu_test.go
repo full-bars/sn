@@ -56,6 +56,9 @@ func TestEveryToolsCommandHelpIsPerCommand(t *testing.T) {
 	cmds := []struct{ name, token string }{
 		{"providers", "providers"},
 		{"status", "status"},
+		{"top", "top"},
+		{"diag", "diag"},
+		{"sn-status", "sn-status"},
 		{"start", "start"},
 		{"stop", "stop"},
 		{"restart", "restart"},
@@ -129,6 +132,9 @@ func TestEveryDockerCommandHelpIsPerCommand(t *testing.T) {
 		{"exec", "exec"},
 		{"direct", "direct"},
 		{"usage", "usage"},
+		{"top", "top"},
+		{"sn-status", "sn-status"},
+		{"diag", "diag"},
 	}
 	for _, c := range single {
 		checkHelp(t, run, c.name, []string{c.name}, c.token)
