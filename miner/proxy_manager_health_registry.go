@@ -55,7 +55,11 @@ const proxyHealthLogInterval = 60 * time.Second
 
 // proxyLiveHealthEntry is one identity's health as this process knows it.
 type proxyLiveHealthEntry struct {
-	Health           string
+	Health string
+	// Observed is true once this process recorded a health observation for
+	// the identity. Entries seeded from proxy.state alone leave it false, so
+	// display paths can tell a saved grade from this run's evidence.
+	Observed         bool
 	DownSince        time.Time
 	AuthFailures     int64
 	ProxyLegFailures int64
@@ -94,6 +98,7 @@ func noteLiveProxyPlatformHold(key string, until time.Time) {
 	proxyLiveHealthRegistry.Lock()
 	defer proxyLiveHealthRegistry.Unlock()
 	entry := proxyLiveHealthRegistry.byKey[key]
+	entry.Observed = true
 	if until.After(entry.PlatformHoldUntil) {
 		entry.PlatformHoldUntil = until
 	}
@@ -131,6 +136,70 @@ var proxyLiveHealthRegistry = struct {
 	byKey map[string]proxyLiveHealthEntry
 }{byKey: map[string]proxyLiveHealthEntry{}}
 
+// savedProxyUp is display-only: the configured identities graded up at
+// startup that have not connected this run. An identity leaves on its first
+// successful connection and stays out for the rest of the run even if it
+// drops later. Never used to select or grade a proxy. Guarded by
+// proxyLiveHealthRegistry's lock.
+var savedProxyUp = map[string]struct{}{}
+
+// setSavedProxyUp records the startup cohort (configured identities whose
+// saved proxy.state grade is up). Called once at manager start.
+func setSavedProxyUp(keys []string) {
+	proxyLiveHealthRegistry.Lock()
+	defer proxyLiveHealthRegistry.Unlock()
+	savedProxyUp = make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		if key != "" && key != directProxyKey {
+			savedProxyUp[key] = struct{}{}
+		}
+	}
+}
+
+// savedProxyUnreachedCount is the startup up cohort not yet reached this run.
+func savedProxyUnreachedCount() int {
+	proxyLiveHealthRegistry.Lock()
+	defer proxyLiveHealthRegistry.Unlock()
+	return len(savedProxyUp)
+}
+
+func clearSavedProxyUpLocked(key string) {
+	if len(savedProxyUp) > 0 {
+		delete(savedProxyUp, key)
+	}
+}
+
+// proxyLiveEvidence is per-identity health from this process only.
+type proxyLiveEvidence struct {
+	Health    string
+	HeldUntil time.Time // active platform hold, zero when none
+}
+
+// liveProxyHealthEvidence returns the identities this process has observed
+// (seeded entries are omitted), with an active platform hold folded into
+// Health and its expiry in HeldUntil.
+func liveProxyHealthEvidence() map[string]proxyLiveEvidence {
+	proxyLiveHealthRegistry.Lock()
+	defer proxyLiveHealthRegistry.Unlock()
+	now := time.Now()
+	var out map[string]proxyLiveEvidence
+	for key, entry := range proxyLiveHealthRegistry.byKey {
+		if !entry.Observed {
+			continue
+		}
+		ev := proxyLiveEvidence{Health: entry.Health}
+		if until := entry.platformHoldUntil(now); !until.IsZero() {
+			ev.Health = "held"
+			ev.HeldUntil = until
+		}
+		if out == nil {
+			out = map[string]proxyLiveEvidence{}
+		}
+		out[key] = ev
+	}
+	return out
+}
+
 // noteLiveProxyHealthUp records a successful, live proxy: the reaper shields
 // it and its down clock is cleared. TransportDrops survives the reset: a
 // re-authentication says nothing about connections this identity lost, and
@@ -145,9 +214,11 @@ func noteLiveProxyHealthUp(key string) {
 	entry := proxyLiveHealthRegistry.byKey[key]
 	proxyLiveHealthRegistry.byKey[key] = proxyLiveHealthEntry{
 		Health:         "up",
+		Observed:       true,
 		TransportDrops: entry.TransportDrops,
 		LastSeen:       time.Now(),
 	}
+	clearSavedProxyUpLocked(key)
 }
 
 // noteLiveProxyTransportUp records that the identity's platform transport has
@@ -164,10 +235,12 @@ func noteLiveProxyTransportUp(key string) {
 	defer proxyLiveHealthRegistry.Unlock()
 	entry := proxyLiveHealthRegistry.byKey[key]
 	entry.Health = "up"
+	entry.Observed = true
 	entry.DownSince = time.Time{}
 	entry.PlatformHoldUntil = time.Time{}
 	entry.LastSeen = time.Now()
 	proxyLiveHealthRegistry.byKey[key] = entry
+	clearSavedProxyUpLocked(key)
 }
 
 // noteLiveProxyHealthDrop records one lost platform transport connection: the
@@ -184,6 +257,7 @@ func noteLiveProxyHealthDrop(key string) {
 	proxyLiveHealthRegistry.Lock()
 	defer proxyLiveHealthRegistry.Unlock()
 	entry := proxyLiveHealthRegistry.byKey[key]
+	entry.Observed = true
 	if entry.Health == "up" || entry.Health == "" {
 		entry.Health = "recently_offline"
 	}
@@ -313,9 +387,13 @@ func noteLiveProxyHealth(key, health string, downSince time.Time) {
 	defer proxyLiveHealthRegistry.Unlock()
 	entry := proxyLiveHealthRegistry.byKey[key]
 	entry.Health = health
+	entry.Observed = true
 	entry.DownSince = downSince
 	entry.LastSeen = time.Now()
 	proxyLiveHealthRegistry.byKey[key] = entry
+	if health == "up" {
+		clearSavedProxyUpLocked(key)
+	}
 }
 
 // proxyLiveHealthSnapshot implements the liveProxyHealthByKey seam: the
@@ -346,6 +424,7 @@ func resetProxyLiveHealthRegistryForTest() {
 	defer proxyLiveHealthRegistry.Unlock()
 	proxyLiveHealthRegistry.byKey = map[string]proxyLiveHealthEntry{}
 	proxyHealthRegistrySeen = map[string]string{}
+	savedProxyUp = map[string]struct{}{}
 }
 
 // resetProxyHealthReportStateForTest clears the registry and the previous

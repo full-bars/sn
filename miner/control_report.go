@@ -246,6 +246,9 @@ type snapshotHandshakeCurve struct {
 }
 
 type snapshotProxies struct {
+	// SavedUnreached overlaps live states and is never part of the denominator.
+	SavedUnreached int `json:"saved_unreached,omitempty"`
+
 	Up         int `json:"up"`
 	Degraded   int `json:"degraded"`
 	Connecting int `json:"connecting"`

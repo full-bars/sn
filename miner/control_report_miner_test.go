@@ -57,6 +57,8 @@ func TestMinerSnapshotReportsRealState(t *testing.T) {
 	one.Clients.Store(3)
 	controlRuntime.setBandwidthRegistry(registry)
 	controlRuntime.setRunningProxies([]string{"a.example:1080", "b.example:1080"})
+	noteLiveProxyHealthUp("a.example:1080")
+	noteLiveProxyHealth("b.example:1080", "dead", time.Time{})
 
 	snap, err := buildMinerSnapshot()
 	if err != nil {
@@ -105,6 +107,8 @@ func TestSnapshotProxyCountsExcludesDirect(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	noteLiveProxyHealthUp("a.example:1080")
+	noteLiveProxyHealth("b.example:1080", "dead", time.Time{})
 	counts, note := snapshotProxyCounts()
 	if note != "" {
 		t.Fatalf("unexpected note: %s", note)

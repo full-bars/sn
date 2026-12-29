@@ -373,9 +373,15 @@ func TestProxyPoolHealthReadsRegistryState(t *testing.T) {
 	if err := writeProxyState(state); err != nil {
 		t.Fatalf("write proxy state: %v", err)
 	}
+	running := make([]string, 0, 4)
+	for key := range state.Proxies {
+		running = append(running, key)
+	}
+	controlRuntime.setRunningProxies(running)
+	t.Cleanup(func() { controlRuntime.setRunningProxies(nil) })
 
-	// Nothing observed yet: every member is "connecting", which is not a
-	// failure, so the pool must not read as down.
+	// Nothing observed yet: every launched member is "connecting", which is
+	// not a failure, so the pool must not read as down.
 	if r := proxyPoolHealth(time.Now(), readProxyPoolComposition()); r.Members != 4 || r.Up != 0 || r.Down != 0 {
 		t.Fatalf("before any signal: members=%d up=%d down=%d, want 4/0/0", r.Members, r.Up, r.Down)
 	} else if r.Verdict != poolVerdictStartingUp {
@@ -673,8 +679,10 @@ func TestProxyPoolTargetCountsCuratedMembers(t *testing.T) {
 	home := withTempHome(t)
 	resetGlobalControlStateForTest()
 	resetProxyPoolHealthForTest()
+	resetProxyLiveHealthRegistryForTest()
 	t.Cleanup(resetGlobalControlStateForTest)
 	t.Cleanup(resetProxyPoolHealthForTest)
+	t.Cleanup(resetProxyLiveHealthRegistryForTest)
 
 	// The URL half is capped at 50 and self-heal is off, so the configured
 	// ceiling is what admission runs to.
@@ -702,6 +710,12 @@ func TestProxyPoolTargetCountsCuratedMembers(t *testing.T) {
 	}
 	if err := writeProxyState(state); err != nil {
 		t.Fatal(err)
+	}
+	for i := 0; i < 60; i++ {
+		noteLiveProxyHealthUp(fmt.Sprintf("10.1.0.%d:1080", i))
+	}
+	for i := 0; i < 50; i++ {
+		noteLiveProxyHealth(fmt.Sprintf("10.2.0.%d:1080", i), "recently_offline", time.Time{})
 	}
 
 	uncapped := readProxyPoolComposition()
@@ -758,8 +772,10 @@ func TestProxyPoolTargetCountsCuratedMembers(t *testing.T) {
 	for key, entry := range state.Proxies {
 		if i < 80 {
 			entry.Health = "recently_offline"
+			noteLiveProxyHealth(key, "recently_offline", time.Time{})
 		} else {
 			entry.Health = "up"
+			noteLiveProxyHealth(key, "up", time.Time{})
 		}
 		state.Proxies[key] = entry
 		i++

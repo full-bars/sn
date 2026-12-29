@@ -300,17 +300,25 @@ func writeProxyGradeMetrics(b *strings.Builder) {
 		fmt.Fprintf(b, "urnet_proxies_known %d\n", len(state.Proxies))
 
 		gradeDist := map[string]int{"A": 0, "B": 0, "C": 0, "D": 0, "E": 0, "F": 0, "ungraded": 0}
-		healthDist := map[string]int{}
+		healthDist := map[string]int{"up": 0}
+		evidence := liveProxyHealthEvidence()
 		var totalAuthFailures int64
 		var totalTransportDrops int64
-		for _, entry := range state.Proxies {
+		for key, entry := range state.Proxies {
 			if entry.Graded {
 				tier := proxyGradeTier(entry.Score)
 				gradeDist[tier]++
 			} else {
 				gradeDist["ungraded"]++
 			}
-			healthDist[entry.Health]++
+			// proxy.state can predate this process or the latest transition.
+			health := entry.Health
+			if ev, ok := evidence[key]; ok {
+				health = ev.Health
+			} else if health == "up" {
+				health = "last_known_up"
+			}
+			healthDist[health]++
 			totalAuthFailures += entry.AuthFailures
 			totalTransportDrops += entry.TransportDrops
 		}
@@ -320,7 +328,7 @@ func writeProxyGradeMetrics(b *strings.Builder) {
 			fmt.Fprintf(b, "urnet_proxy_grades{tier=%s} %d\n", prometheusLabelValue(tier), gradeDist[tier])
 		}
 
-		fmt.Fprintf(b, "# HELP urnet_proxy_health Count by health status.\n")
+		fmt.Fprintf(b, "# HELP urnet_proxy_health Known proxies by live health, with saved-only up grades under last_known_up.\n")
 		fmt.Fprintf(b, "# TYPE urnet_proxy_health gauge\n")
 		for _, health := range slices.Sorted(maps.Keys(healthDist)) {
 			fmt.Fprintf(b, "urnet_proxy_health{status=%s} %d\n", prometheusLabelValue(health), healthDist[health])

@@ -157,14 +157,15 @@ type profitSample struct {
 
 // readProfitSample folds the two live registries into one profit reading.
 func readProfitSample() profitSample {
-	health := proxyLiveHealthSnapshot()
+	health := liveProxyHealthEvidence()
 	bw := proxyEarnBandwidthSnapshot()
 
 	s := profitSample{population: len(health)}
 	for _, h := range health {
 		// proxyHealthBucket maps up->up, connecting/other->degraded,
 		// ""/dead/inactive->dead. Only "up" is up, as in the provider's
-		// classifyProxyHealth, where "connecting" is its own class.
+		// classifyProxyHealth, where "connecting" is its own class. Saved
+		// proxy.state grades are not this run's evidence and stay out.
 		if proxyHealthBucket(h.Health) == "up" {
 			s.proxiesUp++
 		}
@@ -173,6 +174,12 @@ func readProfitSample() profitSample {
 		}
 		if h.Health == "held" {
 			s.held++
+		}
+	}
+	for _, key := range controlRuntime.runningKeySnapshot() {
+		if _, ok := health[key]; !ok {
+			s.connecting++
+			s.population++
 		}
 	}
 	for _, p := range bw {

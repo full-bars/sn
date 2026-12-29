@@ -279,69 +279,93 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 	return snap, nil
 }
 
-// snapshotProxyCounts maps the proxy manager's desired set plus the live
-// health registry onto the snapshot's counters.
+// snapshotProxyCounts maps the proxy manager's desired set plus this run's
+// health evidence onto the snapshot's counters. A saved proxy.state grade is
+// not a live state: Up counts only identities this process saw up, a launched
+// proxy not yet observed is connecting, and the saved-up startup cohort is
+// reported separately in SavedUnreached.
 func snapshotProxyCounts() (snapshotProxies, string) {
 	counts := snapshotProxies{DirectExcluded: true}
 	state, err := readProxyState()
 	if err != nil {
 		return counts, fmt.Sprintf("proxy state is unreadable: %v", err)
 	}
-	live := liveProxyHealthByKey()
-	// With a trim cap in force the persisted state still lists the proxies the
-	// cap holds back. They are parked on purpose, so they must not count as a
-	// down proxy or as part of the pool the state derivation judges. This
-	// process publishes its running set once the provide loop starts. Before
-	// that nothing can be told apart, so every entry counts as before.
+	evidence := liveProxyHealthEvidence()
 	running := map[string]struct{}{}
-	if desired, cap, _, ok := currentTrimSelection(); ok && 0 < cap && cap < desired {
-		for _, key := range controlRuntime.runningKeySnapshot() {
+	for _, key := range controlRuntime.runningKeySnapshot() {
+		if key != "" {
 			running[key] = struct{}{}
 		}
 	}
-	now := time.Now()
-	for key, entry := range state.Proxies {
-		// The native direct connection is reported separately in Direct and is
-		// never a proxy; its slot has index 0 in the grid, which the probe
-		// coverage view excludes from the pool totals too.
-		if key == directProxyKey {
-			continue
-		}
-		if 0 < len(running) {
-			if _, isRunning := running[key]; !isRunning {
-				counts.Parked++
+	// With a trim cap in force the persisted state still lists the proxies the
+	// cap holds back. They are parked on purpose, so they must not count as a
+	// down proxy or as part of the pool the state derivation judges.
+	parked := map[string]struct{}{}
+	if desired, cap, _, ok := currentTrimSelection(); ok && 0 < cap && cap < desired {
+		for key := range state.Proxies {
+			if key == directProxyKey {
 				continue
 			}
+			if _, isRunning := running[key]; !isRunning {
+				parked[key] = struct{}{}
+			}
 		}
-		health := entry.Health
-		if liveStatus, ok := live[key]; ok && liveStatus.Health != "" {
-			health = liveStatus.Health
+	}
+	countOne := func(ev proxyLiveEvidence) {
+		if !ev.HeldUntil.IsZero() {
+			counts.Held++
+			u := ev.HeldUntil.Unix()
+			if counts.HeldUntilMin == 0 || u < counts.HeldUntilMin {
+				counts.HeldUntilMin = u
+			}
+			if u > counts.HeldUntilMax {
+				counts.HeldUntilMax = u
+			}
+			return
 		}
-		// One classifier shared with the pool aggregate (pool_health.go), so
-		// urnet_proxy_pool_size and urnet_proxy_pool_scope cannot disagree
-		// about which member went in which bucket.
-		switch proxyPoolMemberBucket(health) {
+		switch proxyPoolMemberBucket(ev.Health) {
 		case proxyPoolHealthHeld:
 			counts.Held++
-			if until := proxyLivePlatformHoldUntil(key, now); !until.IsZero() {
-				u := until.Unix()
-				if counts.HeldUntilMin == 0 || u < counts.HeldUntilMin {
-					counts.HeldUntilMin = u
-				}
-				if u > counts.HeldUntilMax {
-					counts.HeldUntilMax = u
-				}
-			}
 		case proxyPoolHealthUp:
 			counts.Up++
 		case proxyPoolHealthDead:
 			counts.Dead++
 		case proxyPoolHealthDegraded:
 			counts.Degraded++
+		case proxyPoolHealthParked:
+			counts.Parked++
 		default:
 			counts.Connecting++
 		}
 	}
+	for key := range state.Proxies {
+		if key == directProxyKey {
+			continue
+		}
+		if _, isParked := parked[key]; isParked {
+			counts.Parked++
+			continue
+		}
+		if ev, ok := evidence[key]; ok {
+			countOne(ev)
+			continue
+		}
+		if _, isRunning := running[key]; isRunning {
+			// Launched this run, no health observation yet.
+			counts.Connecting++
+		}
+		// Otherwise only a saved proxy.state grade: not a live claim.
+	}
+	for key, ev := range evidence {
+		if key == directProxyKey {
+			continue
+		}
+		if _, known := state.Proxies[key]; known {
+			continue
+		}
+		countOne(ev)
+	}
+	counts.SavedUnreached = savedProxyUnreachedCount()
 	// Trim: only a process that made a trim decision reports one, so the fields
 	// are filled together and a command reader can never invent a selection.
 	// The presence flag carries a cleared cap: zero means "no cap", not

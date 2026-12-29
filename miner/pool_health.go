@@ -102,6 +102,9 @@ const (
 	proxyPoolHealthParked = "parked"
 	// proxyPoolHealthHeld is a client identity held off by the platform.
 	proxyPoolHealthHeld = "held"
+	// proxyPoolHealthSaved is a saved proxy.state grade with no evidence from
+	// this run: not counted as a live member.
+	proxyPoolHealthSaved = "saved"
 )
 
 // proxyPoolMemberBucket classifies one member's persisted-or-live health the way
@@ -124,6 +127,8 @@ func proxyPoolMemberBucket(health string) string {
 		return proxyPoolHealthParked
 	case "held":
 		return proxyPoolHealthHeld
+	case proxyPoolHealthSaved:
+		return proxyPoolHealthSaved
 	case "recently_offline", "offline", "long_offline":
 		return proxyPoolHealthDegraded
 	default:
@@ -169,6 +174,8 @@ func countProxyPoolMembers(members map[string]string) proxyPoolMemberCounts {
 			counts.Parked++
 		case proxyPoolHealthHeld:
 			counts.Held++
+		case proxyPoolHealthSaved:
+			// Saved grade without this run's evidence: not a live member.
 		default:
 			counts.Connecting++
 		}
@@ -201,25 +208,36 @@ const proxyPoolURLSource = "url"
 func proxyPoolMembers() (map[string]string, int, string, *ProxyState) {
 	members := map[string]string{}
 	urlMembers := 0
-	live := liveProxyHealthByKey()
+	evidence := liveProxyHealthEvidence()
+	running := map[string]struct{}{}
+	for _, key := range controlRuntime.runningKeySnapshot() {
+		if key != "" {
+			running[key] = struct{}{}
+		}
+	}
 	state, err := readProxyState()
 	if err != nil {
-		for key, status := range live {
-			if status.Health == "" {
+		for key, ev := range evidence {
+			if ev.Health == "" {
 				continue
 			}
-			members[key] = proxyPoolMemberBucket(status.Health)
+			members[key] = proxyPoolMemberBucket(ev.Health)
 		}
 		return members, 0, err.Error(), nil
 	}
 	for key, entry := range state.Proxies {
 		health := entry.Health
-		if status, ok := live[key]; ok && status.Health != "" {
-			health = status.Health
+		if ev, ok := evidence[key]; ok {
+			health = ev.Health
 			// The trim ranking reads the same live health overlay as the pool
 			// cross-section. This is an in-memory snapshot; it is not persisted.
 			entry.Health = health
 			state.Proxies[key] = entry
+		} else if _, isRunning := running[key]; isRunning {
+			health = "connecting"
+		} else {
+			// A saved grade without this run's evidence is not a live member.
+			health = proxyPoolHealthSaved
 		}
 		members[key] = proxyPoolMemberBucket(health)
 		if entry.Source == proxyPoolURLSource {

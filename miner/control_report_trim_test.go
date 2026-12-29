@@ -3,6 +3,7 @@ package miner
 import (
 	"encoding/json"
 	"testing"
+	"time"
 )
 
 // The snapshot's proxy block is the wire contract with urnet-tools
@@ -109,6 +110,11 @@ func TestSnapshotParkedProxiesAreNotDown(t *testing.T) {
 	noteTrimSelection(39)
 	controlRuntime.setRunningProxies(running)
 	t.Cleanup(func() { controlRuntime.setRunningProxies(nil) })
+	resetProxyLiveHealthRegistryForTest()
+	t.Cleanup(resetProxyLiveHealthRegistryForTest)
+	for _, key := range running {
+		noteLiveProxyHealthUp(key)
+	}
 
 	counts, note := snapshotProxyCounts()
 	if note != "" {
@@ -162,6 +168,15 @@ func TestSnapshotUnhealthyRunningPoolStillCountsDown(t *testing.T) {
 	noteTrimSelection(11)
 	controlRuntime.setRunningProxies(running)
 	t.Cleanup(func() { controlRuntime.setRunningProxies(nil) })
+	resetProxyLiveHealthRegistryForTest()
+	t.Cleanup(resetProxyLiveHealthRegistryForTest)
+	for _, key := range running {
+		if state.Proxies[key].Health == "up" {
+			noteLiveProxyHealthUp(key)
+		} else {
+			noteLiveProxyHealth(key, state.Proxies[key].Health, time.Time{})
+		}
+	}
 	counts, _ := snapshotProxyCounts()
 	if counts.Up != 4 || counts.Degraded != 6 || counts.Parked != 1 || counts.total() != 10 {
 		t.Fatalf("counts = %+v, want 4 up, 6 degraded, 1 parked, pool of 10", counts)
@@ -182,6 +197,10 @@ func TestSnapshotNoTrimParksNothing(t *testing.T) {
 	}
 	controlRuntime.setRunningProxies([]string{"10.0.4.2:1080"})
 	t.Cleanup(func() { controlRuntime.setRunningProxies(nil) })
+	resetProxyLiveHealthRegistryForTest()
+	t.Cleanup(resetProxyLiveHealthRegistryForTest)
+	noteLiveProxyHealthUp("10.0.4.2:1080")
+	noteLiveProxyHealth("10.0.4.1:1080", "recently_offline", time.Time{})
 	counts, _ := snapshotProxyCounts()
 	if counts.Parked != 0 || counts.Up != 1 || counts.Degraded != 1 {
 		t.Fatalf("counts = %+v, want nothing parked without a trim", counts)

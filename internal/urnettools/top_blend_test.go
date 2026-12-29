@@ -279,20 +279,19 @@ func TestTopBlendGoldens(t *testing.T) {
 	}
 }
 
-// TestTopBlendSummaryCountsDegradedAsOnline checks the summary strip includes
-// degraded proxies in the online numerator while keeping connecting and dead
-// proxies in the total denominator.
-func TestTopBlendSummaryCountsDegradedAsOnline(t *testing.T) {
+// TestTopBlendUpCountExcludesDegraded checks the summary strip counts only up
+// proxies in the numerator while keeping the whole pool in the denominator.
+func TestTopBlendUpCountExcludesDegraded(t *testing.T) {
 	m, _ := newBlendTestModel(t, true)
 	m.selectPageID("overview")
 	b := tui.New(140, 40)
 	m.render(b)
 	out := b.String()
-	if !strings.Contains(out, "Online") || !strings.Contains(out, "60 / 60") {
-		t.Fatalf("summary strip missing Online 60 / 60:\n%s", out)
+	if !strings.Contains(out, "Up") || !strings.Contains(out, "58 / 60") {
+		t.Fatalf("summary strip missing Up 58 / 60:\n%s", out)
 	}
-	if strings.Contains(out, "58 / 60") {
-		t.Fatalf("summary strip still excludes degraded proxies from Online:\n%s", out)
+	if strings.Contains(out, "60 / 60") {
+		t.Fatalf("summary strip still includes degraded proxies in Up:\n%s", out)
 	}
 }
 

@@ -513,6 +513,16 @@ func (m *proxyManager) desiredWith(importLegacy, liveApply, strictURL bool) (lau
 		// snapshot describe the previous start's decision.
 		decideOOMCapStartup(len(all))
 		noteTrimSelection(len(all))
+		// The configured identities graded up in the saved state start the
+		// run as "saved up": display-only, cleared on first connection.
+		savedUp := make([]string, 0, len(all))
+		for _, s := range all {
+			key := s.Key()
+			if entry, ok := state.Proxies[key]; ok && entry.Health == "up" {
+				savedUp = append(savedUp, key)
+			}
+		}
+		setSavedProxyUp(savedUp)
 	}
 
 	// Fork hook: v33's launch-time give-up backoff gate. A URL-sourced identity

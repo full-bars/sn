@@ -495,3 +495,101 @@ func TestHealthRegistry_OverlayDoesNotRestartReleasedDownClock(t *testing.T) {
 		t.Fatal("overlay re-armed the down clock after a hold release with no new failure")
 	}
 }
+
+// The snapshot counts this run's own health evidence: a saved up grade is not
+// up, a launched proxy not yet observed is connecting, and the saved-up
+// startup cohort clears permanently on first connection.
+func TestSnapshotCountsUseThisRunsProxyHealth(t *testing.T) {
+	withTempHome(t)
+	resetProxyLiveHealthRegistryForTest()
+	t.Cleanup(resetProxyLiveHealthRegistryForTest)
+	resetTrimSelection()
+	t.Cleanup(resetTrimSelection)
+
+	const a, b, c = "a.example:1080", "b.example:1080", "c.example:1080"
+	if err := writeProxyState(&ProxyState{Proxies: map[string]ProxyEntry{
+		a: {ID: 1, Health: "up"},
+		b: {ID: 2, Health: "up"},
+		c: {ID: 3, Health: "up"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	setSavedProxyUp([]string{a, b, c, b, "direct"})
+	if got := savedProxyUnreachedCount(); got != 3 {
+		t.Fatalf("saved up cohort = %d, want 3", got)
+	}
+	controlRuntime.setRunningProxies([]string{a, b, c})
+	t.Cleanup(func() { controlRuntime.setRunningProxies(nil) })
+
+	// a reached this run and then dropped; c is up now; b has no evidence yet.
+	noteLiveProxyHealthUp(a)
+	noteLiveProxyHealth(a, "recently_offline", time.Time{})
+	noteLiveProxyHealthUp(c)
+
+	counts, note := snapshotProxyCounts()
+	if note != "" {
+		t.Fatal(note)
+	}
+	if counts.Up != 1 || counts.Degraded != 1 || counts.Connecting != 1 || counts.Dead != 0 || counts.total() != 3 {
+		t.Fatalf("counts = %+v, want 1 up, 1 degraded, 1 connecting, total 3", counts)
+	}
+	if counts.SavedUnreached != 1 {
+		t.Fatalf("saved unreached = %d, want 1 (b only)", counts.SavedUnreached)
+	}
+
+	// First connection clears b permanently, even when it drops right after.
+	noteLiveProxyHealthUp(b)
+	if got := savedProxyUnreachedCount(); got != 0 {
+		t.Fatalf("reached proxy remained in saved cohort: %d", got)
+	}
+	noteLiveProxyHealth(b, "offline", time.Time{})
+	counts, _ = snapshotProxyCounts()
+	if counts.Up != 1 || counts.Degraded != 2 || counts.Connecting != 0 || counts.SavedUnreached != 0 {
+		t.Fatalf("counts after b reached = %+v", counts)
+	}
+}
+
+// A saved up grade with neither evidence nor a launched slot is never up.
+func TestSavedUpGradeAloneIsNotUp(t *testing.T) {
+	withTempHome(t)
+	resetProxyLiveHealthRegistryForTest()
+	t.Cleanup(resetProxyLiveHealthRegistryForTest)
+	const d = "d.example:1080"
+	if err := writeProxyState(&ProxyState{Proxies: map[string]ProxyEntry{d: {ID: 4, Health: "up"}}}); err != nil {
+		t.Fatal(err)
+	}
+	setSavedProxyUp([]string{d})
+	counts, note := snapshotProxyCounts()
+	if note != "" {
+		t.Fatal(note)
+	}
+	if counts.Up != 0 || counts.total() != 0 || counts.SavedUnreached != 1 {
+		t.Fatalf("counts = %+v, want no live members and one saved up", counts)
+	}
+}
+
+// The proxy health metric overlays this run's evidence and keeps a saved-only
+// up grade under last_known_up.
+func TestProxyHealthMetricDoesNotPromoteSavedGrades(t *testing.T) {
+	withTempHome(t)
+	resetProxyLiveHealthRegistryForTest()
+	t.Cleanup(resetProxyLiveHealthRegistryForTest)
+	state := &ProxyState{Proxies: map[string]ProxyEntry{
+		"a": {Health: "up"},
+		"b": {Health: "up"},
+		"c": {Health: "dead"},
+	}}
+	if err := writeProxyState(state); err != nil {
+		t.Fatal(err)
+	}
+	noteLiveProxyHealth("b", "dead", time.Time{})
+	noteLiveProxyHealthUp("c")
+	var b strings.Builder
+	writeProxyGradeMetrics(&b)
+	got := b.String()
+	for _, want := range []string{`urnet_proxy_health{status="up"} 1`, `urnet_proxy_health{status="last_known_up"} 1`, `urnet_proxy_health{status="dead"} 1`} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %s in %s", want, got)
+		}
+	}
+}
