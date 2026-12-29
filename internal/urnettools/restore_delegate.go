@@ -304,7 +304,7 @@ var setKeyHelps = []string{
 // off.
 func treatsOffAsClear(canonicalKey string) bool {
 	switch canonicalKey {
-	case "extender", "extender_udp443", "extender_udp4053", "extender_udp53", "hot_restart", "ramlogs", "proxy_self_heal", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "dns_backup", "pprof", "p2p_source_binding", "p2p_forged_source_drop", "identity_self_heal":
+	case "extender", "extender_tcp443", "extender_udp443", "extender_udp4053", "extender_udp53", "hot_restart", "ramlogs", "proxy_self_heal", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "dns_backup", "pprof", "p2p_source_binding", "p2p_forged_source_drop", "identity_self_heal":
 		return false
 	}
 	return true

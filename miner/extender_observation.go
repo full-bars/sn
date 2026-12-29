@@ -176,6 +176,12 @@ func providerExtenderControlLatest() *providerExtenderControlReading {
 	}
 	detail.Dns53State = determineDns53State(&extenderObservationState, &detail, globalControlState)
 	detail.Ports = buildExtenderPortReadings(&extenderObservationState, &detail, globalControlState)
+	secretCount, secretSource, privateAddrs, privateSource := privateExtenderSummary()
+	detail.Private = secretCount > 0
+	detail.SecretCount = secretCount
+	detail.SecretSource = secretSource
+	detail.PrivateExtenders = privateAddrs
+	detail.PrivateExtendersSource = privateSource
 	return &providerExtenderControlReading{providerExtenderObservation: extenderObservationState, providerExtenderDetail: detail}
 }
 

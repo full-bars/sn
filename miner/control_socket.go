@@ -605,6 +605,7 @@ func formerValue(old string, had bool) string {
 var controlLiveEffectKeys = map[string]bool{
 	"extender":                    true,
 	"identity_self_heal":          true,
+	"extender_tcp443":             true,
 	"extender_udp443":             true,
 	"extender_udp4053":            true,
 	"extender_udp53":              true,
@@ -727,6 +728,7 @@ func controlNeedsRestart(key string) bool {
 var controlLiveDefaults = map[string]string{
 	"extender":           "on",
 	"identity_self_heal": "on",
+	"extender_tcp443":    "on",
 	"extender_udp443":    "on",
 	"extender_udp4053":   "on",
 	"extender_udp53":     "on",
@@ -778,30 +780,104 @@ var controlLiveDefaults = map[string]string{
 
 func isExtenderCarrierKey(key string) bool {
 	switch key {
-	case "extender_udp443", "extender_udp4053", "extender_udp53":
+	case "extender_tcp443", "extender_udp443", "extender_udp4053", "extender_udp53":
 		return true
 	default:
 		return false
 	}
 }
 
+// extenderCarrierEnvName maps a carrier control key to its environment
+// variable, empty for non-carrier keys.
+func extenderCarrierEnvName(key string) string {
+	switch key {
+	case "extender_tcp443":
+		return "URNETWORK_EXTENDER_TCP443"
+	case "extender_udp443":
+		return "URNETWORK_EXTENDER_UDP443"
+	case "extender_udp4053":
+		return "URNETWORK_EXTENDER_UDP4053"
+	case "extender_udp53":
+		return "URNETWORK_EXTENDER_UDP53"
+	}
+	return ""
+}
+
+func extenderDnsPrivilegedPortRequested(environ func(string) string) bool {
+	if environ == nil {
+		environ = os.Getenv
+	}
+	switch strings.ToLower(strings.TrimSpace(environ("URNETWORK_EXTENDER_DNS53"))) {
+	case "off", "0", "false", "no":
+		return false
+	}
+	return true
+}
+
+// extenderCarrierEnvEnabled reports the startup default of a carrier key from
+// the environment: on unless its variable is off/0/false/no.
+func extenderCarrierEnvEnabled(key string, environ func(string) string) bool {
+	if environ == nil {
+		environ = os.Getenv
+	}
+	if envName := extenderCarrierEnvName(key); envName != "" {
+		switch strings.ToLower(strings.TrimSpace(environ(envName))) {
+		case "off", "0", "false", "no":
+			return false
+		case "on", "1", "true", "yes":
+			return true
+		}
+	}
+	if key == "extender_udp53" {
+		return extenderDnsPrivilegedPortRequested(environ)
+	}
+	return true
+}
+
+// extenderCarrierDisabled reports whether a carrier is turned off by its
+// control setting or its carrier environment variable (control wins).
+func extenderCarrierDisabled(key string, environ func(string) string) (disabled bool, explicit bool) {
+	if value, ok := globalControlState.get(key); ok {
+		return strings.EqualFold(strings.TrimSpace(value), "off"), true
+	}
+	if environ == nil {
+		environ = os.Getenv
+	}
+	if envName := extenderCarrierEnvName(key); envName != "" {
+		switch strings.ToLower(strings.TrimSpace(environ(envName))) {
+		case "off", "0", "false", "no":
+			return true, true
+		case "on", "1", "true", "yes":
+			return false, true
+		}
+	}
+	return false, false
+}
+
 // carrierChangeOnSet reports whether storing value for key flips whether the
-// extender carriers should be running. A carrier key is on unless it is
-// exactly "off", so an unset key counts as on. The control socket's set and the
-// queued-override merge both decide the restart from this one function.
+// extender carriers should be running. An unset key follows its environment
+// default (on when unset). The control socket's set and the queued-override
+// merge both decide the restart from this one function.
 func carrierChangeOnSet(key, value, oldValue string, hadOld bool) bool {
 	if !isExtenderCarrierKey(key) {
 		return false
 	}
-	oldOn := !hadOld || !strings.EqualFold(oldValue, "off")
+	oldOn := extenderCarrierEnvEnabled(key, os.Getenv)
+	if hadOld {
+		oldOn = !strings.EqualFold(oldValue, "off")
+	}
 	return oldOn != !strings.EqualFold(value, "off")
 }
 
 // carrierChangeOnClear reports whether clearing key flips whether the extender
-// carriers should be running. Clearing a key that was "off" returns it to the
-// on default, so the role has to come back; any other clear changes nothing.
+// carriers should be running. Clearing a key returns it to its environment
+// default (on when unset).
 func carrierChangeOnClear(key, oldValue string, hadOld bool) bool {
-	return isExtenderCarrierKey(key) && hadOld && strings.EqualFold(oldValue, "off")
+	if !isExtenderCarrierKey(key) || !hadOld {
+		return false
+	}
+	defaultOn := extenderCarrierEnvEnabled(key, os.Getenv)
+	return !strings.EqualFold(oldValue, "off") != defaultOn
 }
 
 // applyControlLiveDefault reapplies the runtime default for a live-applied
@@ -810,7 +886,7 @@ func carrierChangeOnClear(key, oldValue string, hadOld bool) bool {
 // then the startup default, exactly as v33 does.
 func applyControlLiveDefault(key string) error {
 	switch key {
-	case "extender_udp443", "extender_udp4053", "extender_udp53":
+	case "extender_tcp443", "extender_udp443", "extender_udp4053", "extender_udp53":
 		return nil
 	case "proxy_url_max", "proxy_url_refresh", "proxy_dead_cleanup_scope", "proxy_dead_cleanup_interval", "proxy_self_heal", "metrics_proxy_series", "metrics_cache_seconds", "mem_shed":
 		globalProxyControlState.clear(key)
@@ -869,7 +945,7 @@ func validateControlValue(key, value string) error {
 		if !validPprofValue(value) {
 			return fmt.Errorf("pprof: must be on, off or a loopback host:port such as 127.0.0.1:6060 (got %q)", value)
 		}
-	case "extender_udp443", "extender_udp4053", "extender_udp53":
+	case "extender_tcp443", "extender_udp443", "extender_udp4053", "extender_udp53":
 		if valLower != "on" && valLower != "off" {
 			return fmt.Errorf("%s: must be on or off (got %q)", key, value)
 		}
@@ -1644,6 +1720,18 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		}
 		return controlResponse{OK: true, Value: reason}
 
+	case "extender_secrets_reload":
+		if err := reloadExtenderSecretsFromDisk(); err != nil {
+			return controlResponse{OK: false, Error: err.Error()}
+		}
+		return controlResponse{OK: true}
+
+	case "extender_private_reload":
+		if err := reloadPrivateExtendersFromDisk(); err != nil {
+			return controlResponse{OK: false, Error: err.Error()}
+		}
+		return controlResponse{OK: true}
+
 	case "shutdown":
 		// Record the operator's remote stop in the audit ring.
 		recordControlAudit(CommandAudit{
@@ -1770,7 +1858,7 @@ var applyControlLiveSideEffect = func(key, value string) error {
 		globalExtenderToggle.reconcile(strings.EqualFold(value, "on"))
 	case "log_level":
 		return applyLogLevel(value)
-	case "extender_udp443", "extender_udp4053", "extender_udp53":
+	case "extender_tcp443", "extender_udp443", "extender_udp4053", "extender_udp53":
 		return nil
 	case "identity_self_heal":
 		// Parked slots read the key on their next check.

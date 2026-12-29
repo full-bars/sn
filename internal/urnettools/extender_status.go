@@ -183,18 +183,25 @@ type ExtenderDiscovery struct {
 
 // ExtenderReading holds the provider's live control-socket observation.
 type ExtenderReading struct {
-	Source          string
-	RoleState       string
-	OffReason       string
-	Running         bool
-	Bound           bool
-	ActivatedV4     bool
-	ActivatedV6     bool
-	Ipv4            string
-	Ipv6            string
-	LastRefusal     string
-	DnsPorts        string
-	ConnectionCount int
+	Source                 string
+	Known                  bool
+	Private                bool
+	SecretCount            int
+	SecretSource           string
+	PrivateExtenders       []string
+	PrivateExtendersSource string
+	PrivateExtendersError  string
+	RoleState              string
+	OffReason              string
+	Running                bool
+	Bound                  bool
+	ActivatedV4            bool
+	ActivatedV6            bool
+	Ipv4                   string
+	Ipv6                   string
+	LastRefusal            string
+	DnsPorts               string
+	ConnectionCount        int
 	// LiveClients is the provider's connection count, the closest real miner
 	// figure to clients connected now.
 	LiveClients int
@@ -314,7 +321,10 @@ func queryExtenderFromSocket(p Provider) (*ExtenderReading, error) {
 		{IpVersion: 6, State: familyState(ex.ActivatedV6), Ip: ex.Ipv6},
 	}
 	return &ExtenderReading{
-		Source: SourceControlSocket, RoleState: roleState, OffReason: ex.OffReason, Running: ex.Enabled, Bound: ex.Listening,
+		Source: SourceControlSocket, Known: ex.Known, Private: ex.Private, SecretCount: ex.SecretCount,
+		SecretSource: ex.SecretSource, PrivateExtenders: ex.PrivateExtenders,
+		PrivateExtendersSource: ex.PrivateExtendersSource, PrivateExtendersError: ex.PrivateExtendersError,
+		RoleState: roleState, OffReason: ex.OffReason, Running: ex.Enabled, Bound: ex.Listening,
 		ActivatedV4: ex.ActivatedV4, ActivatedV6: ex.ActivatedV6,
 		Ipv4: ex.Ipv4, Ipv6: ex.Ipv6, LastRefusal: ex.LastActivationError,
 		DnsPorts: ex.DnsPorts, ConnectionCount: ex.ConnectionCount, LiveClients: ex.ConnectionCount,
@@ -362,6 +372,15 @@ func formatExtenderBlock(w io.Writer, reading ExtenderReading) {
 		return
 	}
 	fmt.Fprintf(w, "\nExtender:\n  Source:            %s\n  Role state:        %s\n", reading.Source, reading.RoleState)
+	if reading.Private {
+		fmt.Fprintf(w, "  Private mode:      %d shared secret(s) from %s; public activation and discovery skipped\n", reading.SecretCount, reading.SecretSource)
+	}
+	if len(reading.PrivateExtenders) > 0 {
+		fmt.Fprintf(w, "  Private extender:  %s (from %s)\n", strings.Join(reading.PrivateExtenders, ", "), reading.PrivateExtendersSource)
+	}
+	if reading.PrivateExtendersError != "" {
+		fmt.Fprintf(w, "  Private extender:  INVALID: %s\n", reading.PrivateExtendersError)
+	}
 	if reading.OffReason != "" {
 		fmt.Fprintf(w, "  Reason:            %s\n", reading.OffReason)
 	}

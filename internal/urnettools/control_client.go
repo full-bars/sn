@@ -139,31 +139,37 @@ type controlResponse struct {
 
 // ExtenderObservation matches the provider's observation wire format.
 type ExtenderObservation struct {
-	OffReason             string                 `json:"off_reason,omitempty"`
-	Known                 bool                   `json:"known"`
-	Enabled               bool                   `json:"enabled"`
-	Listening             bool                   `json:"listening"`
-	ListenFailed          bool                   `json:"listen_failed"`
-	ActivatedV4           bool                   `json:"activated_v4"`
-	ActivatedV6           bool                   `json:"activated_v6"`
-	ActivationFailed      bool                   `json:"activation_failed"`
-	ActivationTime        int64                  `json:"activation_time"`
-	ActivationRefused     bool                   `json:"activation_refused"`
-	Revoked               bool                   `json:"revoked"`
-	Ipv4                  string                 `json:"ipv4,omitempty"`
-	Ipv6                  string                 `json:"ipv6,omitempty"`
-	LastActivationError   string                 `json:"last_activation_error,omitempty"`
-	DnsPorts              string                 `json:"dns_ports,omitempty"`
-	ConnectionCount       int                    `json:"connection_count,omitempty"`
-	PeerPingCount         int                    `json:"peer_ping_count,omitempty"`
-	PeerPingCosignedCount int                    `json:"peer_ping_cosigned_count,omitempty"`
-	PeerPingRejectedCount int                    `json:"peer_ping_rejected_count,omitempty"`
-	PeerPingUnknownCount  int                    `json:"peer_ping_unknown_count,omitempty"`
-	LastPeerPingTime      int64                  `json:"last_peer_ping_time,omitempty"`
-	LimitedBySubnetsCount int                    `json:"limited_by_subnets_count,omitempty"`
-	LimitedBySourceCount  int                    `json:"limited_by_source_count,omitempty"`
-	Carriers              []ExtenderCarrierStats `json:"carriers,omitempty"`
-	CarrierBytes          []ExtenderCarrierBytes `json:"carrier_bytes,omitempty"`
+	OffReason              string                 `json:"off_reason,omitempty"`
+	Known                  bool                   `json:"known"`
+	Private                bool                   `json:"private,omitempty"`
+	SecretCount            int                    `json:"secret_count,omitempty"`
+	SecretSource           string                 `json:"secret_source,omitempty"`
+	PrivateExtenders       []string               `json:"private_extenders,omitempty"`
+	PrivateExtendersSource string                 `json:"private_extenders_source,omitempty"`
+	PrivateExtendersError  string                 `json:"private_extenders_error,omitempty"`
+	Enabled                bool                   `json:"enabled"`
+	Listening              bool                   `json:"listening"`
+	ListenFailed           bool                   `json:"listen_failed"`
+	ActivatedV4            bool                   `json:"activated_v4"`
+	ActivatedV6            bool                   `json:"activated_v6"`
+	ActivationFailed       bool                   `json:"activation_failed"`
+	ActivationTime         int64                  `json:"activation_time"`
+	ActivationRefused      bool                   `json:"activation_refused"`
+	Revoked                bool                   `json:"revoked"`
+	Ipv4                   string                 `json:"ipv4,omitempty"`
+	Ipv6                   string                 `json:"ipv6,omitempty"`
+	LastActivationError    string                 `json:"last_activation_error,omitempty"`
+	DnsPorts               string                 `json:"dns_ports,omitempty"`
+	ConnectionCount        int                    `json:"connection_count,omitempty"`
+	PeerPingCount          int                    `json:"peer_ping_count,omitempty"`
+	PeerPingCosignedCount  int                    `json:"peer_ping_cosigned_count,omitempty"`
+	PeerPingRejectedCount  int                    `json:"peer_ping_rejected_count,omitempty"`
+	PeerPingUnknownCount   int                    `json:"peer_ping_unknown_count,omitempty"`
+	LastPeerPingTime       int64                  `json:"last_peer_ping_time,omitempty"`
+	LimitedBySubnetsCount  int                    `json:"limited_by_subnets_count,omitempty"`
+	LimitedBySourceCount   int                    `json:"limited_by_source_count,omitempty"`
+	Carriers               []ExtenderCarrierStats `json:"carriers,omitempty"`
+	CarrierBytes           []ExtenderCarrierBytes `json:"carrier_bytes,omitempty"`
 	// CarrierBytesSinceUnixMs is when the saved lifetime byte totals began.
 	CarrierBytesSinceUnixMs int64              `json:"carrier_bytes_since_unix_ms,omitempty"`
 	Ports                   []ExtenderPort     `json:"ports,omitempty"`
@@ -182,6 +188,8 @@ type pendingOp struct {
 // to the canonical key name accepted by the provider's control socket.
 var controlKeyCanonical = map[string]string{
 	"extender":                    "extender",
+	"extender-tcp443":             "extender_tcp443",
+	"extender_tcp443":             "extender_tcp443",
 	"extender-udp443":             "extender_udp443",
 	"extender_udp443":             "extender_udp443",
 	"extender-udp4053":            "extender_udp4053",
@@ -325,7 +333,7 @@ func validateControlValue(canonicalKey, value string) error {
 		default:
 			return fmt.Errorf("log-level: must be quiet or normal (got %q)", value)
 		}
-	case "extender", "fast_auth", "proxy_self_heal", "proxy_audit", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "extender_udp443", "extender_udp4053", "extender_udp53", "p2p_forged_source_drop", "dns_backup", "identity_self_heal":
+	case "extender", "fast_auth", "proxy_self_heal", "proxy_audit", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "extender_tcp443", "extender_udp443", "extender_udp4053", "extender_udp53", "p2p_forged_source_drop", "dns_backup", "identity_self_heal":
 		switch strings.ToLower(value) {
 		case "on", "off":
 		default:

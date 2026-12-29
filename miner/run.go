@@ -1340,6 +1340,10 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		}
 		initializeLifetimeStores()
 	}
+	if err := configureExtenderPrivate(); err != nil {
+		output.observe(providerStartupRecoveryRequired, 0, false, err, 0, nil)
+		return err
+	}
 	if err := validateProviderRegistrationSlots(self.proxySettings); err != nil {
 		output.observe(providerStartupRecoveryRequired, 0, false, err, 0, nil)
 		return startupRefusal(ctx, err)
@@ -1863,6 +1867,11 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			defer unpublishProxyEarnBandwidth(proxySettings.Key(), bw)
 		} else {
 			defer func() { foldLifetimeSlotTraffic("direct:0", bw, time.Now()) }()
+		}
+		if proxySettings == nil {
+			if err := applyPrivateExtendersToSettings(clientStrategySettings); err != nil {
+				return err
+			}
 		}
 		clientStrategy := connect.NewClientStrategy(proxyCtx, clientStrategySettings)
 		defer clientStrategy.Close()

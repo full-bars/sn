@@ -3,7 +3,28 @@
 // rotation, without enabling a new processed-registration startup gate.
 package miner
 
-import "github.com/urnetwork/sdk"
+import (
+	"os"
+	"strings"
+
+	"github.com/urnetwork/sdk"
+)
+
+// extenderWebRtcEnv turns the provider extender role's webrtc carrier off:
+// off/0/false/no keeps the role on public tcp alone; unset or any other value
+// keeps the carrier on, which is the default.
+const extenderWebRtcEnv = "URNETWORK_EXTENDER_WEBRTC"
+
+func extenderWebRtcEnabled(environ func(string) string) bool {
+	if environ == nil {
+		environ = os.Getenv
+	}
+	switch strings.ToLower(strings.TrimSpace(environ(extenderWebRtcEnv))) {
+	case "off", "0", "false", "no":
+		return false
+	}
+	return true
+}
 
 // Fresh settings preserve sdk defaults and copy only the already owned domain.
 // A zero domain retains legacy unsigned close reports and key publication.
@@ -16,6 +37,7 @@ func ProviderDeviceSettings(domainHash [32]byte) *sdk.DeviceLocalSettings {
 	settings := sdk.DefaultDeviceLocalSettings()
 	settings.ClientSettings.ContractManagerSettings.CloseReportDomainHash = domainHash
 	settings.ProvideExtenderDnsPrivilegedPort = true
+	settings.ProvideExtenderWebRtc = extenderWebRtcEnabled(os.Getenv)
 	settings.DefaultProvideExtenderPortMapping = minerPortMappingEnabled()
 	// URNETWORK_PROFILE tiers (lowmem/turbo-v4/turbo-v8) are per-provider
 	// settings in v33; apply them here, next to every other constructor. The

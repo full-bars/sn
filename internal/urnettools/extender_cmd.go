@@ -21,8 +21,38 @@ func newExtenderCmd() *cobra.Command {
 			"`docker logs <container> | grep 🌉` and set URNETWORK_EXTENDER=off to disable it.",
 		Example: "  urnet-tools extender status\n  urnet-tools extender setup",
 	}
-	cmd.AddCommand(newExtenderStatusCmd(), newExtenderSetupCmd(), newExtenderAboutCmd(), newExtenderSwitchCmd("on"), newExtenderSwitchCmd("off"))
+	cmd.AddCommand(newExtenderStatusCmd(), newExtenderSetupCmd(), newExtenderAboutCmd(), newExtenderSwitchCmd("on"), newExtenderSwitchCmd("off"), newExtenderSecretsCmd(), newExtenderPrivateCmd())
 	return cmd
+}
+
+func newExtenderSecretsCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:                "secrets [status|set|clear]",
+		Short:              "make this extender private with one or more shared secrets",
+		Long:               "Manage this extender's shared secrets. Secrets are read from stdin or --from-file, never argv.",
+		DisableFlagParsing: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if hasHelpFlag(args) {
+				return cmd.Help()
+			}
+			return cmdExtenderSecrets(append([]string{"secrets"}, args...))
+		},
+	}
+}
+
+func newExtenderPrivateCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:                "private [status|set <address>|clear]",
+		Short:              "make the provider use a private extender by address and shared secret",
+		Long:               "Manage the provider's client-side private extender override. The secret is read from stdin or --from-file, never argv.",
+		DisableFlagParsing: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if hasHelpFlag(args) {
+				return cmd.Help()
+			}
+			return cmdExtenderPrivate(append([]string{"private"}, args...))
+		},
+	}
 }
 
 func newExtenderSwitchCmd(action string) *cobra.Command {

@@ -2,6 +2,7 @@ package miner
 
 import (
 	"context"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -132,30 +133,27 @@ func (m *extenderToggle) budgetWithheld() bool {
 }
 
 type extenderCarrierConfig struct {
+	tcp443  bool
 	udp443  bool
 	udp4053 bool
 	udp53   bool
 }
 
 func extenderCarrierConfigFromState(state *controlState) extenderCarrierConfig {
-	cfg := extenderCarrierConfig{
-		udp443:  true,
-		udp4053: true,
-		udp53:   true,
+	disabled := func(key string) bool {
+		if state != nil {
+			if v, ok := state.get(key); ok {
+				return strings.EqualFold(strings.TrimSpace(v), "off")
+			}
+		}
+		return !extenderCarrierEnvEnabled(key, os.Getenv)
 	}
-	if state == nil {
-		return cfg
+	return extenderCarrierConfig{
+		tcp443:  !disabled("extender_tcp443"),
+		udp443:  !disabled("extender_udp443"),
+		udp4053: !disabled("extender_udp4053"),
+		udp53:   !disabled("extender_udp53"),
 	}
-	if v, ok := state.get("extender_udp443"); ok && strings.EqualFold(v, "off") {
-		cfg.udp443 = false
-	}
-	if v, ok := state.get("extender_udp4053"); ok && strings.EqualFold(v, "off") {
-		cfg.udp4053 = false
-	}
-	if v, ok := state.get("extender_udp53"); ok && strings.EqualFold(v, "off") {
-		cfg.udp53 = false
-	}
-	return cfg
 }
 
 func (m *extenderToggle) RestartCarriers() error {

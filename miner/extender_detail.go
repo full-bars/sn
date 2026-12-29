@@ -98,6 +98,17 @@ type providerExtenderDetail struct {
 	CarrierBytesSinceUnixMs int64                 `json:"carrier_bytes_since_unix_ms,omitempty"`
 	Ports                   []extenderPortReading `json:"ports,omitempty"`
 	Dns53State              string                `json:"dns53_state,omitempty"`
+	// WebRtcCarrier is true while the extender offers the peer-to-peer webrtc
+	// carrier. It binds no port; the control reading lists it as a carrier port.
+	WebRtcCarrier bool `json:"webrtc_carrier,omitempty"`
+	// Private mode and the operator's private extender override, metadata
+	// only: secret values never leave the provider process or the 0600 file.
+	Private                bool     `json:"private,omitempty"`
+	SecretCount            int      `json:"secret_count,omitempty"`
+	SecretSource           string   `json:"secret_source,omitempty"`
+	PrivateExtenders       []string `json:"private_extenders,omitempty"`
+	PrivateExtendersSource string   `json:"private_extenders_source,omitempty"`
+	PrivateExtendersError  string   `json:"private_extenders_error,omitempty"`
 }
 
 // extenderPortReading reports status for one extender carrier port.
@@ -181,9 +192,15 @@ func bindReasonFromText(msg string) string {
 
 func determineDns53State(obs *providerExtenderObservation, detail *providerExtenderDetail, state *controlState) string {
 	if state != nil {
-		if v, ok := state.get("extender_udp53"); ok && strings.EqualFold(v, "off") {
-			return "disabled"
+		if v, ok := state.get("extender_udp53"); ok {
+			if strings.EqualFold(strings.TrimSpace(v), "off") {
+				return "disabled"
+			}
+		} else if !extenderCarrierEnvEnabled("extender_udp53", os.Getenv) {
+			return "not_requested"
 		}
+	} else if disabled, explicit := extenderCarrierDisabled("extender_udp53", os.Getenv); explicit && disabled {
+		return "not_requested"
 	}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("URNETWORK_EXTENDER_DNS53"))) {
 	case "off", "0", "false", "no":
@@ -236,7 +253,7 @@ func buildExtenderPortReadings(obs *providerExtenderObservation, detail *provide
 		dns4053Bound = obs.Listening && dnsPortsContain(detail.DnsPorts, "4053")
 	}
 	ports = append(ports,
-		portReading("tcp 443", true, "tcp", obs.Listening),
+		portReading("tcp 443", cfg.tcp443, "tcp", obs.Listening),
 		portReading("udp 443", cfg.udp443, "quic", obs.Listening),
 		portReading("dns 4053", cfg.udp4053, "dns", dns4053Bound),
 	)
@@ -250,6 +267,9 @@ func buildExtenderPortReadings(obs *providerExtenderObservation, detail *provide
 		// nothing is known until the role finishes binding
 	default:
 		ports = append(ports, extenderPortReading{Name: "dns 53", Reason: dns53})
+	}
+	if detail != nil && detail.WebRtcCarrier {
+		ports = append(ports, extenderPortReading{Name: "webrtc", Up: true})
 	}
 	return ports
 }
@@ -311,6 +331,7 @@ func extenderDetailFromStatus(status *sdk.ExtenderProvideStatus) providerExtende
 		LastPeerPingTime:      status.LastPeerPingTime,
 		LimitedBySubnetsCount: status.LimitedBySubnetsCount,
 		LimitedBySourceCount:  status.LimitedBySourceCount,
+		WebRtcCarrier:         status.WebRtcCarrier,
 	}
 }
 
