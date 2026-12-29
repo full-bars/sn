@@ -42,7 +42,7 @@ func TestFormatStateFile(t *testing.T) {
 	if !strings.Contains(out, "Up: 3 | Down: 2 (dropped 1, never-up 1)") {
 		t.Fatalf("missing summary header in:\n%s", out)
 	}
-	if !strings.Contains(out, "Lifetime Recovered: 5 | Lifetime Lost: 4") {
+	if !strings.Contains(out, "Transitions since process start: recovered 5 | lost 4") {
 		t.Fatalf("missing lifetime header in:\n%s", out)
 	}
 	if !strings.Contains(out, "| NEVER UP | proxy[2]         | c:1                                     |") {
@@ -255,4 +255,36 @@ func TestFlushRetentionEventsSafeAgainstConcurrentAppend(t *testing.T) {
 
 	// Post-flush appends must be a safe no-op, not a panic.
 	appendRetentionEvent("post_flush_event")
+}
+
+// Long-offline proxies (inactive) stay in the dropped list; only never-up
+// proxies use the NEVER UP row. The last column is the hold deadline, not a
+// fabricated auth-error count, and transitions are labelled process-local.
+func TestHealthReportSeparatesLongOfflineFromNeverUp(t *testing.T) {
+	withTempHome(t)
+	resetProxyLiveHealthRegistryForTest()
+	t.Cleanup(resetProxyLiveHealthRegistryForTest)
+	state := &ProxyState{Proxies: map[string]ProxyEntry{
+		"a:1": {ID: 1, Health: "inactive"},
+		"b:1": {ID: 2, Health: "dead"},
+		"c:1": {ID: 3, Health: ""},
+	}}
+	now := time.Date(2026, 6, 2, 16, 5, 11, 0, time.UTC)
+	report := buildProxyHealthReport(state, now)
+	if len(report.Dead) != 2 || len(report.Degraded) != 1 {
+		t.Fatalf("dead=%v degraded=%v, want 2 never-up and 1 long-offline", report.Dead, report.Degraded)
+	}
+	if !strings.Contains(report.Degraded[0], "proxy[1]") {
+		t.Fatalf("long-offline proxy not in dropped list: %v", report.Degraded)
+	}
+	out := formatStateFile(report, now)
+	if !strings.Contains(out, "| HOLD UNTIL |") || strings.Contains(out, "AUTH ERRS") {
+		t.Fatalf("last column header not renamed:\n%s", out)
+	}
+	if !strings.Contains(out, "Transitions since process start: recovered 0 | lost 0") {
+		t.Fatalf("transition counters not labelled process-local:\n%s", out)
+	}
+	if got := formatBytes(1 << 20); got != "1.0 MiB" {
+		t.Fatalf("formatBytes(1MiB) = %q, want 1.0 MiB", got)
+	}
 }

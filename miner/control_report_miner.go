@@ -252,6 +252,9 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 	if !sessionsKnown {
 		notes = append(notes, "sessions.pqe/classical and handshake stages are unavailable while no provider device is running (reported as 0, handshake omitted)")
 	}
+	if snap.UniqueClients != nil {
+		notes = append(notes, "unique_clients counts cumulative client-ID discoveries; an ID that returns after 24h without traffic counts again; hour and day are distinct within their window")
+	}
 	notes = append(notes, smartDialerNote())
 	if proxyNote != "" {
 		notes = append(notes, proxyNote)

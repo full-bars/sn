@@ -548,6 +548,16 @@ func proxyHealthBucket(health string) string {
 	}
 }
 
+// proxyHealthReportBucket classifies one persisted health value for the health
+// report: a saved "inactive" (unseen 7+ days after being reached) is long
+// offline, not never-up, so it stays in the dropped list.
+func proxyHealthReportBucket(entry ProxyEntry) string {
+	if entry.Health == "inactive" {
+		return "degraded"
+	}
+	return proxyHealthBucket(entry.Health)
+}
+
 // buildProxyHealthReport renders this process's health report from the state
 // and the registry, with the transition lists and the lifetime counters the
 // health log's event lines need. The previous bucket per identity is kept in
@@ -566,7 +576,7 @@ func buildProxyHealthReport(state *ProxyState, now time.Time) proxyHealthReport 
 	}
 	current := map[string]bucketEntry{}
 	for key, entry := range state.Proxies {
-		bucket := proxyHealthBucket(entry.Health)
+		bucket := proxyHealthReportBucket(entry)
 		current[key] = bucketEntry{id: entry.ID, bucket: bucket}
 		switch bucket {
 		case "held":

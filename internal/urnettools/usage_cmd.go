@@ -284,5 +284,6 @@ func fmtBytes(b uint64) string {
 		div *= unit
 		exp++
 	}
-	return fmt.Sprintf("%.1f %cB", float64(b)/div, "KMGTPE"[exp])
+	// Binary units divided by 1024 are labelled KiB..EiB, never KB..EB.
+	return fmt.Sprintf("%.1f %s", float64(b)/div, []string{"KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}[exp])
 }

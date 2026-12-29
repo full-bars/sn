@@ -172,13 +172,14 @@ func formatStateFileWithHeartbeat(r proxyHealthReport, now time.Time, hb *health
 		b.WriteString(line)
 	}
 	// "Down" is the total of the two down buckets. Name them inline (dropped =
-	// was up, now down; never-up = never connected) so the sum is obvious and
-	// the word "degraded" is not reused for a hard gone state.
+	// was up, now down or long offline; never-up = never connected) so the sum
+	// is obvious and the word "degraded" is not reused for a hard gone state.
+	// The transition counters describe this process only.
 	fmt.Fprintf(&b, " Up: %d | Down: %d (dropped %d, never-up %d) | Held by the platform: %d\n", r.Up, down, len(r.Degraded), len(r.Dead), len(r.Held))
-	fmt.Fprintf(&b, " Lifetime Recovered: %d | Lifetime Lost: %d\n", r.LifetimeRecovered, r.LifetimeLost)
+	fmt.Fprintf(&b, " Transitions since process start: recovered %d | lost %d\n", r.LifetimeRecovered, r.LifetimeLost)
 	fmt.Fprintf(&b, "=======================================================================\n")
 	fmt.Fprintf(&b, "+----------+------------------+-----------------------------------------+------------+\n")
-	fmt.Fprintf(&b, "| STATUS   | PROXY ID         | IP ADDRESS                              | AUTH ERRS  |\n")
+	fmt.Fprintf(&b, "| STATUS   | PROXY ID         | IP ADDRESS                              | HOLD UNTIL |\n")
 	fmt.Fprintf(&b, "+----------+------------------+-----------------------------------------+------------+\n")
 	for _, held := range r.Held {
 		p, ip := parseProxyString(held.Entry)
@@ -210,7 +211,7 @@ func formatBytes(b uint64) string {
 		div *= unit
 		exp++
 	}
-	return fmt.Sprintf("%.1f %cB", float64(b)/div, "KMGTPE"[exp])
+	return fmt.Sprintf("%.1f %s", float64(b)/div, []string{"KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}[exp])
 }
 
 func formatAgeDuration(d time.Duration) string {

@@ -60,3 +60,18 @@ func TestUsageBeforeFirstHourlyRow(t *testing.T) {
 		}
 	}
 }
+
+func TestUsageFmtBytesUsesBinaryLabels(t *testing.T) {
+	for _, tc := range []struct {
+		in   uint64
+		want string
+	}{
+		{2048, "2.0 KiB"},
+		{1 << 20, "1.0 MiB"},
+		{422511351624, "393.5 GiB"},
+	} {
+		if got := fmtBytes(tc.in); got != tc.want {
+			t.Fatalf("fmtBytes(%d) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
