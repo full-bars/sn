@@ -291,6 +291,9 @@ type topModel struct {
 	// its lifetime column, which it does whenever the provider reports traffic.
 	showFamilyRates     bool
 	showLifetimeTraffic bool
+	// showEncryption replaces the Now panel's compact pq/cl/tls row with the
+	// full encryption breakdown table while the Now popup is open.
+	showEncryption bool
 
 	// zoomOn shows the last topZoomWindow at the poll rate instead of the
 	// provider's ten minutes. zoom is its ring, filled from the traffic polls.

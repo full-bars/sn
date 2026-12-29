@@ -15,7 +15,7 @@ func (m *topModel) drawDetails(b *tui.Buffer) {
 	case "goroutines":
 		w, h = min(b.Width(), 100), min(b.Height(), 30)
 	case "now":
-		w, h = min(b.Width(), 78), min(b.Height(), 26)
+		w, h = min(b.Width(), 78), min(b.Height(), 32)
 	case "extender":
 		w, h = min(b.Width(), 82), min(b.Height(), 30)
 	case "internals":
@@ -92,12 +92,19 @@ func (m *topModel) drawNowPopup(content *tui.Buffer) {
 	prevPeaks := m.showPeaks
 	prevFamily := m.showFamilyRates
 	prevLifetime := m.showLifetimeTraffic
+	prevEncryption := m.showEncryption
 	defer func() {
 		m.showPeaks = prevPeaks
 		m.showFamilyRates = prevFamily
 		m.showLifetimeTraffic = prevLifetime
+		m.showEncryption = prevEncryption
 	}()
 
+	encRows := 0
+	if m.snap != nil {
+		encRows = len(encryptionPopupLines(m.snap, content.Width(), m.theme.ASCII))
+	}
+	m.showEncryption = encRows > 0
 	m.showLifetimeTraffic = m.hasTraffic()
 	_, _, _, _, haveFamily := m.familyRates()
 	canFamily := m.hasTraffic() && haveFamily
@@ -105,11 +112,11 @@ func (m *topModel) drawNowPopup(content *tui.Buffer) {
 
 	// Fixed rows before the state reason: the traffic block (header, two
 	// rate rows, gap, bytes header, two byte rows, gap) or the three plain
-	// rate rows, then clients, sessions, pressure and the reserved restart
-	// row.
-	fixed := 7
+	// rate rows, then clients, the encryption breakdown, pressure and the
+	// reserved restart row.
+	fixed := 6 + encRows
 	if m.hasTraffic() {
-		fixed = 12
+		fixed = 11 + encRows
 	}
 	whyLines := 0
 	if m.snap != nil {
