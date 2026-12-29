@@ -6,7 +6,7 @@
 │lifetime billable   256.0 TiB  start unknown                                                                          │
 │lifetime moved      -                                                                                                 │
 │                                                                                                                      │
-│live proxy counter sums by IP family                                                                                  │
+│this run by IP family (including direct)                                                                              │
 │billable   ████████████████████████████████▓▓▓▓▓▓▓▓ 100.0 MiB  ipv4 80.0 MiB (80%)  ipv6 20.0 MiB (20%)               │
 │moved      █████████████████████████████████▓▓▓▓▓▓▓ 160.0 MiB  ipv4 130.0 MiB (81%)  ipv6 30.0 MiB (19%)              │
 │moved counts socket bytes                                                                                             │

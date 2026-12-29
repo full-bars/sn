@@ -39,7 +39,7 @@ func TestTopBytesPageShowsSessionAndLifetime(t *testing.T) {
 		"session moved",
 		"lifetime billable",
 		"lifetime moved",
-		"live proxy counter sums by IP family",
+		"this run by IP family (including direct)",
 		"billable ",
 		"moved ",
 		"ipv4 80.0 MiB (80%)",

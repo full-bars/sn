@@ -135,6 +135,7 @@ type SnapshotTrafficFamilies struct {
 // predates them leaves them nil instead of sending a zero that reads as "no
 // IPv6 traffic".
 type LiveTraffic struct {
+	ProcessEpoch  int64  `json:"process_epoch,omitempty"`
 	AtUnixNano    int64  `json:"at_unix_nano"`
 	BillableBytes uint64 `json:"billable_bytes"`
 	TotalBytes    uint64 `json:"total_bytes"`
@@ -206,6 +207,10 @@ func fetchLiveTraffic(p Provider) (*LiveTraffic, error) {
 	}
 	if resp.Traffic == nil {
 		return nil, fmt.Errorf("%w: provider returned no traffic", errSnapshotUnavailable)
+	}
+	// Older replies can include restored bytes in just one half of a split.
+	if resp.Traffic.ProcessEpoch == 0 {
+		return nil, errTrafficUnsupported
 	}
 	return resp.Traffic, nil
 }
