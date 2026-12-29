@@ -599,8 +599,9 @@ func (m *topModel) drawCoverageBarRow(b *tui.Buffer, y, w int, segs []coverageSe
 	glyphs := coverageGlyphs(m.theme.ASCII)
 	x := 0
 	for i, s := range segs {
+		glyph := glyphs[min(i, len(glyphs)-1)]
 		for k := 0; k < cells[i] && x < w; k++ {
-			b.Set(x, y, tui.Cell{Rune: glyphs[i], Style: s.style})
+			b.Set(x, y, tui.Cell{Rune: glyph, Style: s.style})
 			x++
 		}
 	}

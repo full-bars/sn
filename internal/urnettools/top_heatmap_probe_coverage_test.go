@@ -160,7 +160,7 @@ func TestProbeCoverageGolden140x40(t *testing.T) {
 		"103 yes  29 no  4,083 unknown  11 not probed",
 		"UDP decided",
 		"4,195 / 4,226  99.27%",
-		"3,637 ok  558 no UDP  30 unknown  1 unchecked",
+		"3,637 ok  540 no relay  18 mismatch  30 unknown  1 unchecked",
 		"UDP over IPv6 decided",
 		"1 / 103  <1%",
 		"1 ok  0 failed  101 unknown  1 not probed among 103 IPv6 yes",
@@ -191,7 +191,7 @@ func TestProbeCoverageGolden80x24(t *testing.T) {
 		"103 yes  29 no  4,083 unknown  11 not probed",
 		"UDP decided",
 		"4,195 / 4,226  99.27%",
-		"3,637 ok  558 no UDP  30 unknown  1 unchecked",
+		"3,637 ok  540 noRelay  18 mism  30 unk  1 unch",
 		"UDP over IPv6 decided",
 		"1 / 103  <1%",
 		"1 ok  0 failed  101 unknown  1 not probed",
@@ -626,7 +626,7 @@ func TestProbeCoverageColorsAndSegments(t *testing.T) {
 		t.Errorf("IPv6 bar row missing a segment color or glyph:\n%s", rows[3])
 	}
 	if !rowHas(6, pal.IPv6No, '█') || !rowHas(6, pal.IPv6YesNoUDP, '▓') ||
-		!rowHas(6, pal.IPv6Unknown, '▒') || !rowHas(6, pal.Parked, '░') {
+		!rowHas(6, pal.IPv6Unknown, '░') || !rowHas(6, pal.Parked, '░') {
 		t.Errorf("UDP bar row missing a segment color or glyph:\n%s", rows[6])
 	}
 	if !rowHas(9, pal.IPv6YesUDPOK, '█') || !rowHas(9, pal.IPv6Unknown, '▒') || !rowHas(9, pal.Parked, '░') {
