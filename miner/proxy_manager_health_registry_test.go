@@ -549,6 +549,21 @@ func TestSnapshotCountsUseThisRunsProxyHealth(t *testing.T) {
 	}
 }
 
+// A saved-up identity removed from the configuration must leave the saved-up
+// cohort, or the snapshot keeps reporting it as waiting for its first
+// connection after it is gone.
+func TestSavedUpDropsProxiesNoLongerConfigured(t *testing.T) {
+	withTempHome(t)
+	resetProxyLiveHealthRegistryForTest()
+	t.Cleanup(resetProxyLiveHealthRegistryForTest)
+	const kept, removed = "kept.example:1080", "removed.example:1080"
+	setSavedProxyUp([]string{kept, removed})
+	retainSavedProxyUp(func(key string) bool { return key == kept })
+	if n := savedProxyUnreachedCount(); n != 1 {
+		t.Fatalf("saved unreached = %d, want 1", n)
+	}
+}
+
 // A saved up grade with neither evidence nor a launched slot is never up.
 func TestSavedUpGradeAloneIsNotUp(t *testing.T) {
 	withTempHome(t)

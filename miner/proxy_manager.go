@@ -493,6 +493,12 @@ func (m *proxyManager) desiredWith(importLegacy, liveApply, strictURL bool) (lau
 	// every URL-sourced proxy, so it is not recorded and nothing new is pruned.
 	if urlErr == nil {
 		loadGlobalClientJWTStore().SetConfigured(proxySettingsStoreKeys(all))
+		// Same gate as the store prune: without the URL cache the desired
+		// set is incomplete and cannot say what is still configured.
+		retainSavedProxyUp(func(key string) bool {
+			_, ok := desiredSet[key]
+			return ok
+		})
 	}
 
 	// Record the trim decision the snapshot reports, from the full desired set:

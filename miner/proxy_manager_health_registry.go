@@ -163,6 +163,18 @@ func savedProxyUnreachedCount() int {
 	return len(savedProxyUp)
 }
 
+// retainSavedProxyUp drops the identities that are no longer configured, so a
+// removed proxy is not reported as waiting for its first connection.
+func retainSavedProxyUp(configured func(key string) bool) {
+	proxyLiveHealthRegistry.Lock()
+	defer proxyLiveHealthRegistry.Unlock()
+	for key := range savedProxyUp {
+		if !configured(key) {
+			delete(savedProxyUp, key)
+		}
+	}
+}
+
 func clearSavedProxyUpLocked(key string) {
 	if len(savedProxyUp) > 0 {
 		delete(savedProxyUp, key)
