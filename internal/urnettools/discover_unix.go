@@ -557,20 +557,23 @@ func discoverSystemdUnits(ctx context.Context, running []Provider) []Provider {
 		systemdDiscoveryCutShort = true
 		return nil
 	}
-	// The system listing and the user-candidate lookup are independent, so
-	// they run together. The per-user listings need the candidate list, so
-	// they start after it.
+	// The system listing and the user-manager queries are independent, so
+	// both start together and merge in stable order (system, then users).
+	// The account scan runs before the user-manager probes inside the users
+	// call, never behind the system listing's show lookups.
 	system := startProbe(ctx, func(pctx context.Context) []Provider { return discoverSystemUnits(pctx, running) })
-	candidates := startProbe(ctx, func(pctx context.Context) []string { return candidateUserNames(pctx) })
+	users := startProbe(ctx, func(pctx context.Context) []Provider {
+		return discoverUserUnits(pctx, running, candidateUserNames(pctx))
+	})
 	out, ok1 := awaitProbe(ctx, system)
 	if !ok1 {
 		systemdDiscoveryCutShort = true
 	}
-	users, ok2 := awaitProbe(ctx, candidates)
+	userUnits, ok2 := awaitProbe(ctx, users)
 	if !ok2 {
 		systemdDiscoveryCutShort = true
 	}
-	return append(out, discoverUserUnits(ctx, running, users)...)
+	return append(out, userUnits...)
 }
 
 // systemdDiscoveryBudget caps the systemd half of one discovery pass. Every
@@ -610,8 +613,22 @@ func awaitProbe[T any](ctx context.Context, ch <-chan T) (v T, ok bool) {
 // candidateUserNames adapts providerCandidateUsers to a probe: a failed
 // getent means no candidates, which is the same as before.
 func candidateUserNames(ctx context.Context) []string {
+	start := time.Now()
 	users, _ := providerCandidateUsers(ctx)
+	if os.Getenv("URNET_DEBUG") != "" {
+		fmt.Fprintf(os.Stderr, "systemd discovery account scan elapsed=%v accounts=%d\n", time.Since(start), len(users))
+	}
 	return users
+}
+
+// discoveryProbe runs one systemctl probe and traces only the phase duration
+// under URNET_DEBUG, never unit names or argument values.
+func discoveryProbe(ctx context.Context, phase string, timeout time.Duration, args ...string) ([]byte, error) {
+	if os.Getenv("URNET_DEBUG") != "" {
+		start := time.Now()
+		defer func() { fmt.Fprintf(os.Stderr, "systemd discovery %s elapsed=%v\n", phase, time.Since(start)) }()
+	}
+	return execWithTimeout(ctx, timeout, "systemctl", args...)
 }
 
 // discoverSystemUnits scans the system manager's unit listing.
@@ -619,14 +636,14 @@ func discoverSystemUnits(ctx context.Context, running []Provider) []Provider {
 	// --plain strips the leading "●"/space state column so fields[0] is the
 	// unit name; without it a loaded-failed unit parses as "●" and is never
 	// matched (CI unix-lifecycle: fake unit installed but undiscoverable).
-	out, err := execWithTimeout(ctx, 5*time.Second, "systemctl", "--plain", "list-units", "--all", "--no-legend", "--no-pager")
+	out, err := discoveryProbe(ctx, "system list-units", 5*time.Second, "--plain", "list-units", "--type=service", "--all", "--no-legend", "--no-pager")
 	if err != nil {
 		return nil // no systemd (container/other init) — process scan is enough
 	}
 	// list-units --all misses never-started units that exist on disk;
 	// list-unit-files scans the unit paths and sees them. Merge both so a
 	// freshly-installed (stopped) provider is discoverable.
-	if fb, ferr := execWithTimeout(ctx, 5*time.Second, "systemctl", "--plain", "list-unit-files", "--no-legend", "--no-pager"); ferr == nil {
+	if fb, ferr := discoveryProbe(ctx, "system list-unit-files", 5*time.Second, "--plain", "list-unit-files", "--type=service", "--no-legend", "--no-pager"); ferr == nil {
 		out = append(out, '\n')
 		out = append(out, fb...)
 	}
@@ -646,7 +663,7 @@ func discoverSystemUnits(ctx context.Context, running []Provider) []Provider {
 // may be nil for the system manager.
 func unitProperty(ctx context.Context, scope []string, unit, prop string) string {
 	args := append(append([]string{}, scope...), "show", unit, "-p", prop, "--value")
-	b, err := execWithTimeout(ctx, 5*time.Second, "systemctl", args...)
+	b, err := discoveryProbe(ctx, "show "+prop, 5*time.Second, args...)
 	if err != nil {
 		return ""
 	}
@@ -876,12 +893,12 @@ func userManagerUnits(ctx context.Context, user, current string, running []Provi
 	if user == current {
 		// --plain strips the leading "●"/space state column so
 		// fields[0] is the unit name (see discoverSystemUnits).
-		b, err = execWithTimeout(ctx, 5*time.Second, "systemctl", "--user", "--plain", "list-units", "--all", "--no-legend", "--no-pager")
+		b, err = discoveryProbe(ctx, "user list-units", 5*time.Second, "--user", "--plain", "list-units", "--type=service", "--all", "--no-legend", "--no-pager")
 		if err == nil {
 			// list-units --all misses never-started units that exist
 			// on disk (a fresh fake/stopped provider); list-unit-files
 			// scans the unit paths and sees them. Merge both.
-			if fb, ferr := execWithTimeout(ctx, 5*time.Second, "systemctl", "--user", "--plain", "list-unit-files", "--no-legend", "--no-pager"); ferr == nil {
+			if fb, ferr := discoveryProbe(ctx, "user list-unit-files", 5*time.Second, "--user", "--plain", "list-unit-files", "--type=service", "--no-legend", "--no-pager"); ferr == nil {
 				b = append(b, '\n')
 				b = append(b, fb...)
 			}
@@ -892,7 +909,7 @@ func userManagerUnits(ctx context.Context, user, current string, running []Provi
 		// service accounts), skip this user entirely. The old code
 		// fell back to the current user's manager and labelled every
 		// unit with the wrong user, creating ghost providers.
-		b, err = execWithTimeout(ctx, 10*time.Second, "systemctl", "--user", "-M", user+"@", "--plain", "list-units", "--all", "--no-legend", "--no-pager")
+		b, err = discoveryProbe(ctx, "cross-user list-units", 10*time.Second, "--user", "-M", user+"@", "--plain", "list-units", "--type=service", "--all", "--no-legend", "--no-pager")
 	}
 	if err != nil {
 		return nil // no session bus / user manager for this user

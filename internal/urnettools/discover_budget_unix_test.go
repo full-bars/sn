@@ -102,8 +102,8 @@ func TestDiscoverStoppedWithSystemdStillRunsSystemctlProbes(t *testing.T) {
 	discoverStopped(nil)
 	got := strings.Join(calls(), "\n")
 	for _, want := range []string{
-		"systemctl --plain list-units --all --no-legend --no-pager",
-		"systemctl --plain list-unit-files --no-legend --no-pager",
+		"systemctl --plain list-units --type=service --all --no-legend --no-pager",
+		"systemctl --plain list-unit-files --type=service --no-legend --no-pager",
 		"getent passwd",
 	} {
 		if !strings.Contains(got, want) {
@@ -434,5 +434,63 @@ func TestDiscoverAttachAndProbeShareSingleBudget(t *testing.T) {
 	}
 	if len(out) != 0 {
 		t.Fatalf("expected probe stage to be cut and return no stopped units, got %+v", out)
+	}
+}
+
+func TestUnitDiscoveryAvoidsRedundantPropertyProbes(t *testing.T) {
+	const unit = "urnetwork-extra.service"
+	input := unit + " loaded inactive\n" + unit + " enabled\n"
+	calls := 0
+	got := parseUnitLines(input, []Provider{{Unit: "urnetwork.service"}}, func(string) string { t.Fatal("looked up owner of a rejected sibling"); return "" }, func(string) string { calls++; return "/bin/unrelated" })
+	if len(got) != 0 || calls != 1 {
+		t.Fatalf("got %+v with %d binary probes", got, calls)
+	}
+	calls = 0
+	got = parseUnitLines(input, nil, func(string) string { calls++; return "" }, func(string) string { return "/bin/urnetwork" })
+	if len(got) != 1 || calls != 1 {
+		t.Fatalf("got %+v with %d owner probes", got, calls)
+	}
+}
+
+// The user-manager query starts while the system scan is still blocked, and
+// the merged result keeps system rows before user rows.
+func TestUnitDiscoveryOverlapsManagersInStableOrder(t *testing.T) {
+	t.Cleanup(func() { systemdDiscoveryCutShort = false })
+	userStarted := make(chan struct{})
+	var once sync.Once
+	recordSubprocesses(t, func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case name == "systemctl" && strings.Contains(joined, "--user") && strings.Contains(joined, "list-units"):
+			once.Do(func() { close(userStarted) })
+			return []byte("urnetwork-user.service loaded active running URnetwork\n"), nil
+		case name == "systemctl" && strings.Contains(joined, "list-units") && !strings.Contains(joined, "--user"):
+			select {
+			case <-userStarted:
+			case <-time.After(2 * time.Second):
+				t.Error("user manager query did not start while the system scan was blocked")
+			}
+			return []byte("urnetwork.service loaded active running URnetwork\n"), nil
+		case name == "systemctl" && strings.Contains(joined, "show"):
+			if strings.Contains(joined, "-p User") {
+				return []byte("alice\n"), nil
+			}
+			if strings.Contains(joined, "-p ExecStart") {
+				return []byte("{ path=/opt/urnetwork/bin/urnetwork ; argv[]= }"), nil
+			}
+			return nil, nil
+		case name == "getent":
+			return nil, nil
+		}
+		return nil, nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	got := discoverSystemdUnits(ctx, []Provider{{User: "alice"}})
+	if systemdDiscoveryCutShort {
+		t.Fatal("discovery reported cut short with all probes answering")
+	}
+	if len(got) != 2 || got[0].Unit != "urnetwork.service" || got[1].Unit != "urnetwork-user.service" {
+		t.Fatalf("order = %+v", got)
 	}
 }

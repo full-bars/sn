@@ -123,7 +123,16 @@ func alreadyBackedByRunning(running []Provider, unit string, userFor func(string
 	if unitIn(running, unit) {
 		return true
 	}
-	if userFor == nil {
+	// Only an unattached process can match by state directory. Avoid the
+	// systemctl show User and getent lookups entirely on the usual path.
+	unattached := false
+	for _, p := range running {
+		if p.Unit == "" {
+			unattached = true
+			break
+		}
+	}
+	if !unattached || userFor == nil {
 		return false
 	}
 	user := userFor(unit)
