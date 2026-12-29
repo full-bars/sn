@@ -176,6 +176,7 @@ The record covers releases of silent clients, connect budget cuts, attempt caps,
 | `urnet_extender_carrier_requests_total` | counter | `carrier`, `outcome` | Cumulative extender requests by carrier (`tcp-443`, `udp-443`, `udp-4053`, `udp-53`) and outcome (`served`, `refused`) |
 | `urnet_extender_carrier_refused_total` | counter | `carrier`, `stage` | Cumulative extender requests refused by carrier and refusal stage |
 | `urnet_extender_carrier_bytes_total` | counter | `carrier`, `direction`, `family` | Bytes this extender relayed by carrier and address family (`v4`, `v6`) (`tcp-443`, `udp-443`, `udp-4053`, `udp-53`), cumulative since the provider started. `direction="in"` is from clients, `out` is to clients. These are relayed bytes, not earnings: the network credits contracts. |
+| `urnet_extender_carrier_listening` | gauge | `carrier` | 1 while the carrier (`tcp`, `quic`, `dns`, `webrtc`) is listening or offering this host |
 | `urnet_extender_carrier_connections` | gauge | `carrier`, `family` | Connections this extender is relaying now, by carrier and address family (`v4`, `v6`). |
 | `urnet_traffic_v6_bytes_total` | counter | `kind`, `direction` | The IPv6 share of the billable (`kind="billable"`) and total (`kind="total"`) traffic, `direction="in"` or `out`. It never decreases while the provider runs: a proxy that leaves keeps its IPv6 bytes in it. It starts at zero when the provider starts. |
 
@@ -203,6 +204,10 @@ zero before the first failure, so panels and alerts have a stable series.
 The `tls hello` row in `urnet-tools status` reports the same selection.
 It applies to new connect TCP dials. Existing connections keep the hello
 they used, and TLS configurations that cannot use the Chrome profile use Go.
+
+## Proxy health counts
+
+`urnet_proxy_health` counts known proxies by live health. A saved `up` grade that this run has not seen is counted as `last_known_up`, not as `up`. `urnet_proxy_saved_unreached` counts the proxies that were up at startup and are not reached yet.
 
 ## Lifetime counters
 

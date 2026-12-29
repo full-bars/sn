@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -97,11 +98,17 @@ func TestConfigureExtenderPrivateRegistersSecretsAndDirectOverride(t *testing.T)
 		extender.SetProvidedExtenderSecrets(nil)
 		privateExtenderState.lock.Lock()
 		privateExtenderState.entries = nil
+		privateExtenderState.secrets = nil
+		privateExtenderState.secretCount = 0
+		privateExtenderState.secretSource = ""
 		privateExtenderState.lock.Unlock()
 	})
 	count, source, addrs, privateSource := privateExtenderSummary()
 	if count != 1 || source != extenderSecretsEnv || len(addrs) != 1 || addrs[0] != "198.51.100.7" || privateSource != privateExtendersEnv {
 		t.Fatalf("summary count=%d source=%q addrs=%v privateSource=%q", count, source, addrs, privateSource)
+	}
+	if !ProviderDeviceSettings([32]byte{}).ProvideExtenderPrivate {
+		t.Fatal("shared secrets did not set the extender private sdk setting")
 	}
 	settings := connect.DefaultClientStrategySettings()
 	if err := applyPrivateExtendersToSettings(settings); err != nil {
@@ -114,5 +121,28 @@ func TestConfigureExtenderPrivateRegistersSecretsAndDirectOverride(t *testing.T)
 		if cfg.Ip != netip.MustParseAddr("198.51.100.7") || cfg.Secret != "override-secret" {
 			t.Fatalf("config = %+v", cfg)
 		}
+	}
+}
+
+// The sdk's private setting follows the configured secrets: set when shared
+// secrets are configured, clear when none are.
+func TestProviderDeviceSettingsExtenderPrivateFollowsSecrets(t *testing.T) {
+	privateExtenderState.lock.Lock()
+	previous := slices.Clone(privateExtenderState.secrets)
+	privateExtenderState.secrets = nil
+	privateExtenderState.lock.Unlock()
+	t.Cleanup(func() {
+		privateExtenderState.lock.Lock()
+		privateExtenderState.secrets = previous
+		privateExtenderState.lock.Unlock()
+	})
+	if ProviderDeviceSettings([32]byte{}).ProvideExtenderPrivate {
+		t.Fatal("no secrets still set the extender private sdk setting")
+	}
+	privateExtenderState.lock.Lock()
+	privateExtenderState.secrets = []string{"shared-secret"}
+	privateExtenderState.lock.Unlock()
+	if !ProviderDeviceSettings([32]byte{}).ProvideExtenderPrivate {
+		t.Fatal("shared secrets did not set the extender private sdk setting")
 	}
 }

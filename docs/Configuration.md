@@ -47,6 +47,11 @@ Quick jump:
 | `URNETWORK_EXTENDER_UDP4053` | `1` (on) | Set to `0`, `false`, `off` or `no` to stop the extender binding udp 4053. A saved `extender_udp4053` control setting overrides it. |
 | `URNETWORK_EXTENDER_UDP53` | `1` (on) | Startup default for udp 53. `URNETWORK_EXTENDER_DNS53=off` still turns udp 53 off when neither `extender_udp53` nor `URNETWORK_EXTENDER_UDP53` is set. |
 | `URNETWORK_EXTENDER_WEBRTC` | `1` (on) | Set to `0`, `false`, `off` or `no` to keep the extender on public tcp only and serve no peer-to-peer webrtc carrier. |
+| `URNETWORK_EXTENDER_SECRETS_FILE` | - | File with one shared secret per line. Makes the extender private. The secrets saved by `urnet-tools extender secrets set` come first. An unreadable or empty source stops the start. |
+| `URNETWORK_EXTENDER_SECRETS` | - | Shared secrets, separated by commas. Used when no saved secrets and no secrets file are set. |
+| `URNETWORK_PRIVATE_EXTENDER_FILE` | - | File with one `<ip> <secret>` line for each private extender the direct slot uses. The entries saved by `urnet-tools extender private set` come first. |
+| `URNETWORK_PRIVATE_EXTENDER_ADDRESS`, `URNETWORK_PRIVATE_EXTENDER_SECRET` | - | One private extender IP address and its secret. Set both. |
+| `URNETWORK_PRIVATE_EXTENDERS` | - | `<ip>=<secret>` entries, separated by commas. Used last. |
 | `URNETWORK_PORT_MAPPING` | `1` (on) | Set to `0`, `false`, `off` or `no` to stop the router port mapping of the extender for a run and for the service it installs. Same as `provide --no-port-mapping`. See [Extender.md](https://github.com/full-bars/sn/blob/main/docs/Extender.md#router-port-mapping). |
 
 ### ⚡ Performance & Hardware Profiles

@@ -197,6 +197,41 @@ func TestExtenderSecretFilesSendReloadCommands(t *testing.T) {
 	}
 }
 
+// The help example of `extender private set` takes an IP address, so it shows
+// a documentation address rather than a host name.
+func TestExtenderPrivateHelpExampleUsesAnIPAddress(t *testing.T) {
+	cmd := newExtenderPrivateCmd()
+	if !strings.Contains(cmd.Example, " 192.0.2.10 ") {
+		t.Fatalf("extender private example = %q, expected a documentation IP", cmd.Example)
+	}
+	if strings.Contains(cmd.Example, "extender.example.com") {
+		t.Fatalf("extender private example = %q names a host", cmd.Example)
+	}
+}
+
+// The running extender role and direct slot keep their old settings until a
+// restart, so a live reload must say so instead of claiming the running
+// provider was reloaded.
+func TestExtenderReloadResultTellsRestart(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = w
+	printExtenderReloadResult(true)
+	w.Close()
+	os.Stdout = old
+	out, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	if !strings.Contains(string(out), "Restart") || strings.Contains(string(out), "reloaded") {
+		t.Fatalf("live reload text = %q, expected a restart message", out)
+	}
+}
+
 // Cross-user elevation re-executes the command under sudo, so it must happen
 // before stdin is read or the elevated child gets an empty stream.
 func TestExtenderSecretsElevatesBeforeReadingStdin(t *testing.T) {

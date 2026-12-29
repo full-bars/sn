@@ -14,6 +14,21 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 
 ---
 
+## Extender carrier switches, private extenders and encryption counts (2026-12-29)
+
+**Purpose**: Let an operator turn each extender carrier on or off, keep an extender for clients with a shared secret, and see how peers are protected.
+
+**Files changed**: `miner/extender_private.go`, `miner/extender_toggle.go`, `miner/provider_close_launch.go`, `internal/urnettools/extender_secrets.go`, `internal/urnettools/top_encryption.go`, and the connect and sdk pins.
+
+**Behavior**:
+- The WebRTC carrier is on by default. `URNETWORK_EXTENDER_WEBRTC=off` turns it off.
+- The carrier switches apply in the running role.
+- Secrets are enforced by the extender server. A private extender skips public activation, public discovery and gossip, the feed service and the WebRTC answerer; the miner passes the sdk `ProvideExtenderPrivate` setting. Restart the provider after changing `extender secrets` or `extender private`.
+
+**How to Identify in New Upstream**: search for `extender_tcp443`, `SetProvidedExtenderSecrets`, `ProvideExtenderWebRtc`.
+
+---
+
 ## Quiet log level and backend health summary (2026-12-28)
 
 **Purpose**: Cut the log volume of a large proxy pool without losing the facts that the per-request lines carried. The `[health][backend]` warnings and the summary cover the hidden lines.
