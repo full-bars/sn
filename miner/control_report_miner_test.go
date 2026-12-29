@@ -568,3 +568,39 @@ func TestMinerTrafficExcludesInheritedSeedsAndCarriesEpoch(t *testing.T) {
 		t.Fatalf("inherited bytes leaked into the reply: %+v", tr)
 	}
 }
+
+// The snapshot publishes the pressure monitor's measured score and degrades
+// above the same 0.8 threshold as the 3.23-fix provider.
+func TestSnapshotReportsPressureAndDegradesAtThreshold(t *testing.T) {
+	t.Setenv("URNETWORK_STATE_DIR", t.TempDir())
+	resetControlRuntimeForTest()
+	t.Cleanup(resetControlRuntimeForTest)
+	t.Cleanup(func() {
+		setPressure(0)
+		setPressureNoCPU(0)
+	})
+	controlRuntime.startedAt = time.Now().Add(-10 * time.Minute)
+	minerSnapshot.reset()
+
+	setPressure(0.42)
+	snap, err := buildMinerSnapshot()
+	if err != nil {
+		t.Fatalf("buildMinerSnapshot: %v", err)
+	}
+	if snap.Pressure != 0.42 {
+		t.Fatalf("pressure = %v, want 0.42", snap.Pressure)
+	}
+	if snap.State == "degraded" && strings.Contains(snap.StateReason, "resource pressure") {
+		t.Fatalf("calm pressure degraded the node: %+v", snap)
+	}
+
+	setPressure(0.85)
+	minerSnapshot.reset()
+	snap, err = buildMinerSnapshot()
+	if err != nil {
+		t.Fatalf("buildMinerSnapshot: %v", err)
+	}
+	if snap.Pressure != 0.85 || snap.State != "degraded" || !strings.Contains(snap.StateReason, "resource pressure 0.85") {
+		t.Fatalf("high pressure snapshot = %+v", snap)
+	}
+}

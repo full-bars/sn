@@ -157,6 +157,7 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 	}
 	_, _, clients, haveCounters := controlRuntime.counterTotals()
 	display := controlRuntime.displayTrafficReading()
+	pressure := currentPressure()
 	nowRate, avg1m, avg5m, seq, history := controlRuntime.rate.rates()
 	totalNow, totalAvg1m, totalAvg5m, totalHistory := controlRuntime.rate.totalHistory()
 
@@ -178,6 +179,7 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 			HistoryBps:             history,
 		},
 		Clients:          clients,
+		Pressure:         pressure,
 		Proxies:          proxies,
 		ProxiesKnown:     proxiesKnown,
 		CountsKnown:      haveCounters,
@@ -268,6 +270,9 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 	case proxies.total() > 0 && 2*(proxies.Dead+proxies.Degraded) > proxies.total():
 		snap.State = "degraded"
 		snap.StateReason = fmt.Sprintf("%d of %d proxies down", proxies.Dead+proxies.Degraded, proxies.total())
+	case pressure >= 0.8:
+		snap.State = "degraded"
+		snap.StateReason = fmt.Sprintf("resource pressure %.2f", pressure)
 	case avg1m < snapshotIdleBps:
 		snap.State = "idle"
 		snap.IdleHint = idleHintText(proxies)
