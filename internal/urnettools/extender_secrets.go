@@ -356,7 +356,10 @@ func cmdExtenderSecrets(args []string) error {
 
 func printExtenderReloadResult(live bool) {
 	if live {
-		fmt.Println("The running provider was reloaded.")
+		// the running extender role and direct slot keep their old settings
+		// until a restart: the role lives in the sdk and neither is replaced
+		// live from the control socket (3.23-fix applies these live)
+		fmt.Println("Restart the provider to apply the change to the running provider.")
 	} else {
 		fmt.Println("The change applies when the provider starts (no running provider answered).")
 	}
@@ -508,7 +511,7 @@ func cmdExtenderPrivate(args []string) error {
 			addrs = append(addrs, addr.String())
 		}
 		fmt.Printf("Private extender override set: %s saved to %s (mode 0600).\n", strings.Join(addrs, ", "), filepath.Join(p.StateDir, extenderPrivateExtendersFileName))
-		fmt.Println("The direct slot now uses only this private extender for its platform connection and JWT refresh; normal discovery resumes after `urnet-tools extender private clear`.")
+		fmt.Println("After the provider restarts, the direct slot uses only this private extender for its platform connection and JWT refresh; normal discovery resumes after `urnet-tools extender private clear` and a restart.")
 		printExtenderReloadResult(live)
 		return nil
 	case "clear":
@@ -519,7 +522,7 @@ func cmdExtenderPrivate(args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Private extender override cleared for %s; normal extender discovery resumed.\n", providerLabel(p))
+		fmt.Printf("Private extender override cleared for %s; normal extender discovery resumes after the provider restarts.\n", providerLabel(p))
 		printExtenderReloadResult(live)
 		return nil
 	}
