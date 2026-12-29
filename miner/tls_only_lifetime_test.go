@@ -32,10 +32,12 @@ func TestTLSOnlyPeersReachTheLifetimeStoreAndMetrics(t *testing.T) {
 		t.Fatalf("session totals changed: pqe=%d classical=%d", pqe, clas)
 	}
 
+	counts.ActiveTLSOnly = 2
 	var out strings.Builder
 	writeSeamSessions(&out)
 	writeSeamLifetime(&out)
 	for _, want := range []string{
+		"urnet_peers_tls_only 2\n",
 		"urnet_peers_tls_only_total 6\n",
 		"urnet_lifetime_peers_tls_only_total 6\n",
 	} {
@@ -60,6 +62,24 @@ func TestTLSOnlyPeersReachTheLifetimeStoreAndMetrics(t *testing.T) {
 	if delta.TLSOnlyPeers != 3 {
 		t.Fatalf("handoff delta TLS only peers = %d, want 3", delta.TLSOnlyPeers)
 	}
+}
+
+// The snapshot's all-time block reads the persisted store; a provider without
+// a lifetime store omits the block instead of reporting zeros.
+func TestSnapshotSessionLifetimeReadsStore(t *testing.T) {
+	store := withLifetimeStore(t)
+	store.Add(5, 2, 0, 0, 0, 0, 0)
+	store.AddTLSOnly(4)
+	got := sessionLifetimeSnapshot()
+	if got == nil || got.PQE != 5 || got.Classical != 2 || got.TLSOnly != 4 {
+		t.Fatalf("lifetime snapshot = %+v", got)
+	}
+	prev := lifetimeStore
+	lifetimeStore = nil
+	if got := sessionLifetimeSnapshot(); got != nil {
+		t.Fatalf("no store must omit the lifetime block, got %+v", got)
+	}
+	lifetimeStore = prev
 }
 
 // A peer that leaves after the collector's final fold during provider shutdown

@@ -360,7 +360,16 @@ func (lm *lifetimeMetrics) TLSOnlyTotal() uint64 {
 	return lm.TLSOnlyPeers
 }
 
-// AddMoved applies a positive delta to lifetime moved (total) bytes.
+// SessionTotals returns the all-time persisted encryption totals in one
+// snapshot: sessions opened with post-quantum and classical end to end
+// sessions, and peers served and gone with no end to end session.
+func (lm *lifetimeMetrics) SessionTotals() (pqe, clas, tlsOnly uint64) {
+	lm.mu.Lock()
+	defer lm.mu.Unlock()
+	return lm.PQEOpens, lm.ClasOpens, lm.TLSOnlyPeers
+}
+
+// AddMoved applies a positive delta to the lifetime moved (total) bytes.
 func (lm *lifetimeMetrics) AddMoved(movedBytesDelta uint64) {
 	lm.AddAll(0, 0, 0, 0, 0, 0, 0, movedBytesDelta)
 }

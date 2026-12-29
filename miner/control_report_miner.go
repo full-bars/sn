@@ -236,7 +236,7 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 	// The SDK supplies process-wide sessions while a provider device is running.
 	sessionsKnown := false
 	if pq, ok := minerSnapshotPQECounts(); ok {
-		snap.Sessions = snapshotSessionsFromPQE(pq)
+		snap.Sessions = snapshotSessionsFromPQE(pq, sessionLifetimeSnapshot())
 		sessionsKnown = true
 	}
 	slotTotal, slotConnected, slotReady, haveSlots := controlRuntime.slotSummary(context.Background())

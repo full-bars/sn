@@ -416,7 +416,7 @@ func observedLiveTransports(now time.Time) *liveTransports {
 var minerSnapshotPQECounts = func() (connect.PQECounts, bool) {
 	for _, d := range liveDeviceDiagnostics() {
 		if p := d.PQE; p != nil {
-			out := connect.PQECounts{ActivePQE: p.ActivePQE, ActiveClas: p.ActiveClas, PQELifetime: p.PQELifetime, ClasLifetime: p.ClasLifetime, Attempts: p.Attempts, Established: p.Established, TLSFailed: p.TLSFailed, Verified: p.Verified, IdentityFailed: p.IdentityFailed, TLSOnlyLifetime: p.TLSOnlyLifetime}
+			out := connect.PQECounts{ActivePQE: p.ActivePQE, ActiveClas: p.ActiveClas, ActiveTLSOnly: p.ActiveTLSOnly, PQELifetime: p.PQELifetime, ClasLifetime: p.ClasLifetime, Attempts: p.Attempts, Established: p.Established, TLSFailed: p.TLSFailed, Verified: p.Verified, IdentityFailed: p.IdentityFailed, TLSOnlyLifetime: p.TLSOnlyLifetime}
 			for i := 0; i < p.Curves.Len(); i++ {
 				if c := p.Curves.Get(i); c != nil {
 					out.Curves = append(out.Curves, connect.CurveCount{Curve: c.Curve, Count: c.Count})
@@ -429,8 +429,9 @@ var minerSnapshotPQECounts = func() (connect.PQECounts, bool) {
 }
 
 // snapshotSessionsFromPQE builds the sessions block, including the lifetime
-// handshake funnel and the eight most frequent TLS curves.
-func snapshotSessionsFromPQE(pq connect.PQECounts) snapshotSessions {
+// handshake funnel, the eight most frequent TLS curves, the live TLS only
+// peer count and the persisted all-time encryption totals.
+func snapshotSessionsFromPQE(pq connect.PQECounts, lifetime *snapshotSessionLifetime) snapshotSessions {
 	handshake := &snapshotHandshake{
 		Attempts: &pq.Attempts, TLSOK: &pq.Established, TLSFailed: &pq.TLSFailed,
 		Verified: &pq.Verified, IdentityFailed: &pq.IdentityFailed,
@@ -439,5 +440,22 @@ func snapshotSessionsFromPQE(pq connect.PQECounts) snapshotSessions {
 	for _, curve := range pq.Curves[:min(len(pq.Curves), 8)] {
 		handshake.Curves = append(handshake.Curves, snapshotHandshakeCurve{Curve: curve.Curve, Count: &curve.Count})
 	}
-	return snapshotSessions{PQE: pq.ActivePQE, Classical: pq.ActiveClas, Handshake: handshake}
+	tlsOnly := pq.ActiveTLSOnly
+	return snapshotSessions{
+		PQE:       pq.ActivePQE,
+		Classical: pq.ActiveClas,
+		TLSOnly:   &tlsOnly,
+		Lifetime:  lifetime,
+		Handshake: handshake,
+	}
+}
+
+// sessionLifetimeSnapshot returns the persisted all-time encryption totals,
+// or nil when the lifetime store is not running.
+func sessionLifetimeSnapshot() *snapshotSessionLifetime {
+	if lifetimeStore == nil {
+		return nil
+	}
+	pqe, clas, tlsOnly := lifetimeStore.SessionTotals()
+	return &snapshotSessionLifetime{PQE: int64(pqe), Classical: int64(clas), TLSOnly: int64(tlsOnly)}
 }

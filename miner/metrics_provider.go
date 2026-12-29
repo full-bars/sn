@@ -538,11 +538,18 @@ func writeSeamSessions(b *strings.Builder) {
 	fmt.Fprintf(b, "# HELP urnet_sessions_classical Active classical sessions.\n")
 	fmt.Fprintf(b, "# TYPE urnet_sessions_classical gauge\n")
 	fmt.Fprintf(b, "urnet_sessions_classical %d\n", pq.ActiveClas)
+
+	// Live peers served now with no verified end to end session. A gauge,
+	// and a separate family from the session counts because the unit is peers.
+	fmt.Fprintf(b, "# HELP urnet_peers_tls_only Served peers with no verified end to end session now (TLS only).\n")
+	fmt.Fprintf(b, "# TYPE urnet_peers_tls_only gauge\n")
+	fmt.Fprintf(b, "urnet_peers_tls_only %d\n", pq.ActiveTLSOnly)
+
 	fmt.Fprintf(b, "# HELP urnet_sessions_opened_total Sessions opened over the provider's lifetime.\n")
 	fmt.Fprintf(b, "# TYPE urnet_sessions_opened_total counter\n")
 	fmt.Fprintf(b, "urnet_sessions_opened_total{encryption=\"pqe\"} %d\n", pq.PQELifetime)
 	fmt.Fprintf(b, "urnet_sessions_opened_total{encryption=\"classical\"} %d\n", pq.ClasLifetime)
-	fmt.Fprintf(b, "# HELP urnet_peers_tls_only_total Peers served without end to end encryption over the provider's lifetime.\n")
+	fmt.Fprintf(b, "# HELP urnet_peers_tls_only_total Finished peer visits without a verified end to end session (TLS only).\n")
 	fmt.Fprintf(b, "# TYPE urnet_peers_tls_only_total counter\n")
 	fmt.Fprintf(b, "urnet_peers_tls_only_total %d\n", pq.TLSOnlyLifetime)
 	if !pq.HasWindows {
@@ -617,7 +624,7 @@ func writeSeamLifetime(b *strings.Builder) {
 	fmt.Fprintf(b, "# TYPE urnet_lifetime_sessions_total counter\n")
 	fmt.Fprintf(b, "urnet_lifetime_sessions_total{encryption=\"pqe\"} %d\n", lt.SessionsPQE)
 	fmt.Fprintf(b, "urnet_lifetime_sessions_total{encryption=\"classical\"} %d\n", lt.SessionsClas)
-	fmt.Fprintf(b, "# HELP urnet_lifetime_peers_tls_only_total Lifetime peers served without end to end encryption (persists across restarts).\n")
+	fmt.Fprintf(b, "# HELP urnet_lifetime_peers_tls_only_total Lifetime finished TLS only peer visits (persists across restarts).\n")
 	fmt.Fprintf(b, "# TYPE urnet_lifetime_peers_tls_only_total counter\n")
 	fmt.Fprintf(b, "urnet_lifetime_peers_tls_only_total %d\n", lt.PeersTLSOnly)
 	fmt.Fprintf(b, "# HELP urnet_lifetime_contracts_total Lifetime contract outcomes.\n")

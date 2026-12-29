@@ -28,7 +28,7 @@ func TestSessionCountsReachTheLifetimeStoreAndMetrics(t *testing.T) {
 		t.Fatalf("series without a reading: %s", none.String())
 	}
 
-	counts, ok = connect.PQECounts{ActivePQE: 2, ActiveClas: 1, PQELifetime: 10, ClasLifetime: 3}, true
+	counts, ok = connect.PQECounts{ActivePQE: 2, ActiveClas: 1, ActiveTLSOnly: 4, PQELifetime: 10, ClasLifetime: 3}, true
 	foldLifetimeCountersNow(time.Now())
 	if pqe, clas, _, _, _, _, _ := store.Snapshot(); pqe != 10 || clas != 3 {
 		t.Fatalf("stored pqe=%d classical=%d, want 10 3", pqe, clas)
@@ -39,6 +39,7 @@ func TestSessionCountsReachTheLifetimeStoreAndMetrics(t *testing.T) {
 	for _, want := range []string{
 		"urnet_sessions_pqe 2\n",
 		"urnet_sessions_classical 1\n",
+		"urnet_peers_tls_only 4\n",
 		`urnet_sessions_opened_total{encryption="pqe"} 10`,
 		`urnet_sessions_opened_total{encryption="classical"} 3`,
 	} {

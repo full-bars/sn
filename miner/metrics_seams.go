@@ -128,6 +128,7 @@ var (
 // seamSessions is one session-count reading.
 type seamSessions struct {
 	ActivePQE, ActiveClas       int64
+	ActiveTLSOnly               int64
 	PQELifetime, ClasLifetime   int64
 	TLSOnlyLifetime             int64
 	PQEHour, PQEDay, PQEWeek    int64
@@ -143,7 +144,9 @@ func minerSeamSessions() *seamSessions {
 	}
 	return &seamSessions{
 		ActivePQE: counts.ActivePQE, ActiveClas: counts.ActiveClas,
-		PQELifetime: counts.PQELifetime, ClasLifetime: counts.ClasLifetime,
+		ActiveTLSOnly:   counts.ActiveTLSOnly,
+		PQELifetime:     counts.PQELifetime,
+		ClasLifetime:    counts.ClasLifetime,
 		TLSOnlyLifetime: counts.TLSOnlyLifetime,
 	}
 }

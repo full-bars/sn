@@ -224,9 +224,24 @@ type snapshotRate struct {
 }
 
 type snapshotSessions struct {
-	PQE       int64              `json:"pqe"`
-	Classical int64              `json:"classical"`
-	Handshake *snapshotHandshake `json:"handshake,omitempty"`
+	PQE       int64 `json:"pqe"`
+	Classical int64 `json:"classical"`
+	// TLSOnly is the live count of peers being served now with no verified
+	// end to end session: only the transport TLS to the platform protects
+	// their traffic. Omitted from a provider that predates it.
+	TLSOnly *int64 `json:"tls_only,omitempty"`
+	// Lifetime is the persisted all-time encryption total across restarts.
+	// Omitted when the lifetime store is not running.
+	Lifetime  *snapshotSessionLifetime `json:"lifetime,omitempty"`
+	Handshake *snapshotHandshake       `json:"handshake,omitempty"`
+}
+
+// snapshotSessionLifetime is the all-time persisted encryption breakdown.
+// PQE and Classical count sessions; TLSOnly counts peers.
+type snapshotSessionLifetime struct {
+	PQE       int64 `json:"pqe"`
+	Classical int64 `json:"classical"`
+	TLSOnly   int64 `json:"tls_only"`
 }
 
 type snapshotHandshake struct {
