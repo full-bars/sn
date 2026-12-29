@@ -1308,6 +1308,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// start. Declared before the child machinery so a clean return marks the
 	// run; a crash or kill leaves no marker, which reads as "unclean".
 	beginControlRun(time.Now())
+	drainTimedOut := false
 	defer func() {
 		// A run that returns a non-nil error skips finishControlRun below; the
 		// caller then leaves through os.Exit, which skips whatever the caller
@@ -1322,7 +1323,8 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		// a crash: the process exits non-zero (providerRunFailureExitCode).
 		requested := self.shutdownRequested != nil && self.shutdownRequested.Load()
 		unasked := self.shutdownRequested != nil && parent.Err() == nil && !requested && !hotSwapDrainStarted()
-		if returnErr == nil && !unasked {
+		asked := parent.Err() != nil || requested || hotSwapDrainStarted()
+		if runStoppedCleanly(returnErr, asked, unasked, drainTimedOut) {
 			finishControlRun("clean")
 			// events.log keeps the clean shutdown across a reboot that wipes
 			// /dev/shm; the line matches the v33 provide teardown.
@@ -2953,6 +2955,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		// `results` may still be written, so it is left open, and the exit code
 		// makes the supervisor start a clean process instead of leaving this one
 		// half-dead.
+		drainTimedOut = true
 		providerShutdownCapture(fmt.Sprintf("workers did not drain within %s", providerShutdownGrace))
 		critLog("SHUTDOWN: workers did not drain within %s; exiting\n", providerShutdownGrace)
 		if quarantined.Load() {
@@ -3239,6 +3242,18 @@ func wrapProviderShutdownFn(cancel context.CancelFunc, requested *atomic.Bool) c
 			cancel()
 		}
 	}
+}
+
+// runStoppedCleanly reports whether a finished run may leave the clean-exit
+// marker. A stop that somebody asked for is clean even when slots report errors
+// as they unwind: with hundreds of slots one almost always does, and every
+// restart then read "unclean". Workers that did not drain, a quarantined
+// sign-in and a run that ended on its own stay unclean.
+func runStoppedCleanly(returnErr error, asked, unasked, drainTimedOut bool) bool {
+	if drainTimedOut || unasked || errors.Is(returnErr, errProviderNetworkSignInQuarantined) {
+		return false
+	}
+	return returnErr == nil || asked
 }
 
 // providerRunFailureExitCode reports the exit code for a run that ended while

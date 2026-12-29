@@ -107,7 +107,13 @@ func readMinerRestartState() minerRestartState {
 	case "update":
 		state.Reason, state.CleanShutdown = "update", true
 	default:
-		state.Reason = "unclean"
+		// With no marker, a different version means the binary was replaced.
+		// That is an update, not a crash, as the 3.23-fix provider reports it.
+		if state.PreviousVersion != "" && state.PreviousVersion != minerControlVersion() {
+			state.Reason = "update"
+		} else {
+			state.Reason = "unclean"
+		}
 	}
 	return state
 }
