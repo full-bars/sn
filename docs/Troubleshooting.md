@@ -267,6 +267,7 @@ test -s ~/.urnetwork/jwt && echo present
 | What you see | How to confirm | Fix |
 | :--- | :--- | :--- |
 | Proxies are marked never-up or dropped | `urnet-tools proxy health` (read only) | Fix or replace the failing proxies. To drop them, run `urnet-tools proxy remove-dead`. |
+| Proxies are missing or earn nothing | `urnet-tools proxy doctor`. It changes no setting and stops no proxy. In a terminal it may ask the platform about idle proxies. Use `--dry-run` or `--json` to skip the platform questions. | Follow the verdict and its next step. Exit code 0 means no warnings, 2 means warnings, 1 means the state could not be read. |
 | No traffic flows | `urnet-tools proxy traffic` (read only) | See [Proxy Management](https://github.com/full-bars/sn/wiki/Proxy-Management) and the [log message reference](https://github.com/full-bars/sn/blob/main/docs/Log-Message-Reference.md) for `[proxy]` lines. |
 | `proxy refresh` exits with 52 | The miner has run for less than 8 hours. | Wait, or run `urnet-tools proxy refresh --force`. |
 
