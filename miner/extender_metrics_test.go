@@ -20,6 +20,7 @@ func withExtenderSeam(t *testing.T, hook func() *providerExtenderObservation) {
 var allExtenderMetricFamilies = []string{
 	"urnet_extender_enabled",
 	"urnet_extender_listening",
+	"urnet_extender_carrier_listening",
 	"urnet_extender_listen_failed",
 	"urnet_extender_activated",
 	"urnet_extender_activation_failed",
@@ -107,6 +108,12 @@ func TestExtenderMetricsKnownValues(t *testing.T) {
 		"# HELP urnet_extender_listening",
 		"# TYPE urnet_extender_listening gauge",
 		"urnet_extender_listening 1",
+		"# HELP urnet_extender_carrier_listening",
+		"# TYPE urnet_extender_carrier_listening gauge",
+		`urnet_extender_carrier_listening{carrier="tcp"} 0`,
+		`urnet_extender_carrier_listening{carrier="quic"} 0`,
+		`urnet_extender_carrier_listening{carrier="dns"} 0`,
+		`urnet_extender_carrier_listening{carrier="webrtc"} 0`,
 		"# HELP urnet_extender_listen_failed",
 		"# TYPE urnet_extender_listen_failed gauge",
 		"urnet_extender_listen_failed 0",
@@ -354,5 +361,29 @@ func TestExtenderMetricsCarrierRequestsAndRefusals(t *testing.T) {
 	}
 	for _, err := range Lint(out) {
 		t.Errorf("lint error: %v", err)
+	}
+}
+
+// The carrier_listening series carries every carrier, and webrtc reports 1
+// while its carrier offers the host even though it binds no port.
+func TestExtenderCarrierListeningSeries(t *testing.T) {
+	listening := extenderCarrierListening(&providerExtenderControlReading{
+		providerExtenderDetail: providerExtenderDetail{
+			Ports: []extenderPortReading{
+				{Name: "tcp 443", Up: true},
+				{Name: "udp 443", Up: false},
+				{Name: "dns 4053", Up: true},
+				{Name: "webrtc", Up: true},
+			},
+		},
+	})
+	if !listening["tcp"] || listening["quic"] || !listening["dns"] || !listening["webrtc"] {
+		t.Fatalf("carrier listening = %v", listening)
+	}
+	none := extenderCarrierListening(nil)
+	for _, carrier := range []string{"tcp", "quic", "dns", "webrtc"} {
+		if none[carrier] {
+			t.Fatalf("nil reading marked %s listening", carrier)
+		}
 	}
 }

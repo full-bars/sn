@@ -748,6 +748,20 @@ func writeExtenderMetrics(b *strings.Builder, observation providerExtenderObserv
 	fmt.Fprintf(b, "# TYPE urnet_extender_listening gauge\n")
 	fmt.Fprintf(b, "urnet_extender_listening %d\n", b2i(observation.Listening))
 
+	// Every carrier series is emitted before and while the role runs, so a
+	// dashboard sees a stable zero instead of a gap. The webrtc carrier binds
+	// no port; it counts while it offers this host.
+	listening := extenderCarrierListening(providerExtenderControlLatest())
+	fmt.Fprintf(b, "# HELP urnet_extender_carrier_listening 1 while this extender carrier is listening or offering this host.\n")
+	fmt.Fprintf(b, "# TYPE urnet_extender_carrier_listening gauge\n")
+	for _, carrier := range []string{"tcp", "quic", "dns", "webrtc"} {
+		value := 0
+		if listening[carrier] {
+			value = 1
+		}
+		fmt.Fprintf(b, "urnet_extender_carrier_listening{carrier=%s} %d\n", prometheusLabelValue(carrier), value)
+	}
+
 	fmt.Fprintf(b, "# HELP urnet_extender_listen_failed 1 when the extender listen port failed to bind or serve.\n")
 	fmt.Fprintf(b, "# TYPE urnet_extender_listen_failed gauge\n")
 	fmt.Fprintf(b, "urnet_extender_listen_failed %d\n", b2i(observation.ListenFailed))
@@ -832,6 +846,32 @@ func writeExtenderMetrics(b *strings.Builder, observation providerExtenderObserv
 				prometheusLabelValue(c.Carrier), prometheusLabelValue(stage), c.RefusalsByStage[stage])
 		}
 	}
+}
+
+// extenderCarrierListening maps the control reading's port rows onto the
+// canonical carrier names. Every carrier is present so a caller can emit a
+// stable zero for one the role does not currently offer.
+func extenderCarrierListening(reading *providerExtenderControlReading) map[string]bool {
+	listening := map[string]bool{"tcp": false, "quic": false, "dns": false, "webrtc": false}
+	if reading == nil {
+		return listening
+	}
+	for _, port := range reading.Ports {
+		if !port.Up {
+			continue
+		}
+		switch port.Name {
+		case "tcp 443":
+			listening["tcp"] = true
+		case "udp 443":
+			listening["quic"] = true
+		case "dns 4053", "dns 53", "udp 53":
+			listening["dns"] = true
+		case "webrtc":
+			listening["webrtc"] = true
+		}
+	}
+	return listening
 }
 
 func currentDns53State() string {
