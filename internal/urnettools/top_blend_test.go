@@ -89,6 +89,7 @@ func blendTestSnapshot(withV6 bool) *NodeSnapshot {
 			HistoryBps:             billRx.HistoryBps,
 		},
 		Traffic: &SnapshotTraffic{
+			DirectSession:         &SessionBytes{},
 			BillableBytes:         45 * 1024 * 1024 * 1024,
 			TotalBytes:            90 * 1024 * 1024 * 1024,
 			LifetimeBillableBytes: &ltBill,

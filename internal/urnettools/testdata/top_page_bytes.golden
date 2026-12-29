@@ -3,13 +3,13 @@
 ╭ Bytes ───────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │session billable    45.0 GiB                                                                                          │
 │session moved       90.0 GiB                                                                                          │
-│lifetime billable   256.0 TiB                                                                                         │
+│lifetime billable   256.0 TiB  start unknown                                                                          │
 │lifetime moved      -                                                                                                 │
 │                                                                                                                      │
-│proxy counter sums, restored history included                                                                         │
+│live proxy counter sums by IP family                                                                                  │
 │billable   ████████████████████████████████▓▓▓▓▓▓▓▓ 100.0 MiB  ipv4 80.0 MiB (80%)  ipv6 20.0 MiB (20%)               │
 │moved      █████████████████████████████████▓▓▓▓▓▓▓ 160.0 MiB  ipv4 130.0 MiB (81%)  ipv6 30.0 MiB (19%)              │
-│moved counts every socket byte, so it exceeds billable                                                                │
+│moved counts socket bytes                                                                                             │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │

@@ -39,12 +39,12 @@ func TestTopBytesPageShowsSessionAndLifetime(t *testing.T) {
 		"session moved",
 		"lifetime billable",
 		"lifetime moved",
-		"proxy counter sums, restored history included",
+		"live proxy counter sums by IP family",
 		"billable ",
 		"moved ",
 		"ipv4 80.0 MiB (80%)",
 		"ipv6 20.0 MiB (20%)",
-		"moved counts every socket byte",
+		"moved counts socket bytes",
 		"[6 Bytes]",
 	} {
 		if !strings.Contains(text, want) {
