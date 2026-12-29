@@ -175,6 +175,10 @@ type proxyLiveEvidence struct {
 	HeldUntil time.Time // active platform hold, zero when none
 }
 
+// proxyLiveHealthEvidenceFn is the live evidence read, a variable so tests
+// can count or replace it without touching the registry.
+var proxyLiveHealthEvidenceFn = liveProxyHealthEvidence
+
 // liveProxyHealthEvidence returns the identities this process has observed
 // (seeded entries are omitted), with an active platform hold folded into
 // Health and its expiry in HeldUntil.

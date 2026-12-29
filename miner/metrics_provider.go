@@ -301,7 +301,7 @@ func writeProxyGradeMetrics(b *strings.Builder) {
 
 		gradeDist := map[string]int{"A": 0, "B": 0, "C": 0, "D": 0, "E": 0, "F": 0, "ungraded": 0}
 		healthDist := map[string]int{"up": 0}
-		evidence := liveProxyHealthEvidence()
+		evidence := proxyLiveHealthEvidenceFn()
 		var totalAuthFailures int64
 		var totalTransportDrops int64
 		for key, entry := range state.Proxies {
@@ -333,6 +333,9 @@ func writeProxyGradeMetrics(b *strings.Builder) {
 		for _, health := range slices.Sorted(maps.Keys(healthDist)) {
 			fmt.Fprintf(b, "urnet_proxy_health{status=%s} %d\n", prometheusLabelValue(health), healthDist[health])
 		}
+		fmt.Fprintf(b, "# HELP urnet_proxy_saved_unreached Startup proxies previously up but not reached this process.\n")
+		fmt.Fprintf(b, "# TYPE urnet_proxy_saved_unreached gauge\n")
+		fmt.Fprintf(b, "urnet_proxy_saved_unreached %d\n", savedProxyUnreachedCount())
 
 		if !state.StartedAt.IsZero() {
 			providerAge := time.Since(state.StartedAt).Seconds()

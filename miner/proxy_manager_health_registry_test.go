@@ -582,12 +582,13 @@ func TestProxyHealthMetricDoesNotPromoteSavedGrades(t *testing.T) {
 	if err := writeProxyState(state); err != nil {
 		t.Fatal(err)
 	}
+	setSavedProxyUp([]string{"a", "c"})
 	noteLiveProxyHealth("b", "dead", time.Time{})
 	noteLiveProxyHealthUp("c")
 	var b strings.Builder
 	writeProxyGradeMetrics(&b)
 	got := b.String()
-	for _, want := range []string{`urnet_proxy_health{status="up"} 1`, `urnet_proxy_health{status="last_known_up"} 1`, `urnet_proxy_health{status="dead"} 1`} {
+	for _, want := range []string{`urnet_proxy_health{status="up"} 1`, `urnet_proxy_health{status="last_known_up"} 1`, `urnet_proxy_health{status="dead"} 1`, `urnet_proxy_saved_unreached 1`} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %s in %s", want, got)
 		}

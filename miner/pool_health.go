@@ -208,7 +208,7 @@ const proxyPoolURLSource = "url"
 func proxyPoolMembers() (map[string]string, int, string, *ProxyState) {
 	members := map[string]string{}
 	urlMembers := 0
-	evidence := liveProxyHealthEvidence()
+	evidence := proxyLiveHealthEvidenceFn()
 	running := map[string]struct{}{}
 	for _, key := range controlRuntime.runningKeySnapshot() {
 		if key != "" {

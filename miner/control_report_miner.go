@@ -298,7 +298,7 @@ func snapshotProxyCounts() (snapshotProxies, string) {
 	if err != nil {
 		return counts, fmt.Sprintf("proxy state is unreadable: %v", err)
 	}
-	evidence := liveProxyHealthEvidence()
+	evidence := proxyLiveHealthEvidenceFn()
 	running := map[string]struct{}{}
 	for _, key := range controlRuntime.runningKeySnapshot() {
 		if key != "" {

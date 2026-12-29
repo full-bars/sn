@@ -157,7 +157,7 @@ type profitSample struct {
 
 // readProfitSample folds the two live registries into one profit reading.
 func readProfitSample() profitSample {
-	health := liveProxyHealthEvidence()
+	health := proxyLiveHealthEvidenceFn()
 	bw := proxyEarnBandwidthSnapshot()
 
 	s := profitSample{population: len(health)}

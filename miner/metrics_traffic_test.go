@@ -96,19 +96,21 @@ func TestTrafficMetricsReadPoolStateOnce(t *testing.T) {
 		t.Fatalf("read proxy state: %v", err)
 	}
 	for i := 0; i < 4; i++ {
-		state.Proxies[fmt.Sprintf("10.0.0.%d:443", i)] = ProxyEntry{ID: i, Health: "up"}
+		key := fmt.Sprintf("10.0.0.%d:443", i)
+		state.Proxies[key] = ProxyEntry{ID: i, Health: "up"}
+		noteLiveProxyHealthUp(key)
 	}
 	if err := writeProxyState(state); err != nil {
 		t.Fatalf("write proxy state: %v", err)
 	}
 
 	reads := 0
-	prev := liveProxyHealthByKey
-	liveProxyHealthByKey = func() map[string]proxyHealthStatus {
+	prev := proxyLiveHealthEvidenceFn
+	proxyLiveHealthEvidenceFn = func() map[string]proxyLiveEvidence {
 		reads++
 		return prev()
 	}
-	t.Cleanup(func() { liveProxyHealthByKey = prev })
+	t.Cleanup(func() { proxyLiveHealthEvidenceFn = prev })
 
 	var b strings.Builder
 	writeTrafficMetrics(&b)
