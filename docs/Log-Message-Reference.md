@@ -42,7 +42,7 @@ This page lists the log line prefixes the provider emits. Prefixes mirror the su
 | `[report]` | Leftover bandwidth report posts. The hub that received them was removed, so you should not see these on a normal setup. |
 | `[security]` | Provider-local guard observations: a refused interface address read, its recovery, and the platform-observed address count at V(1) |
 | `[session]` | Identity session events |
-| `[profit]` | Profit heartbeat: earning yes/no, clients, rate |
+| `[profit]` | Profit heartbeat: earning yes/no, clients, rate, billable bytes today and this session's peak rates |
 | `[startup]` | Startup phase markers, the Ready summary, and the extender head-start line |
 | `[state]` | State store: settings and stage recording, store refused or unavailable, recovery backup removal |
 | `[status]` | Status server events |

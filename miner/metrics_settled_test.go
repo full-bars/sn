@@ -177,7 +177,7 @@ func TestProfitLineCarriesBillableAndSettled(t *testing.T) {
 	if sample.settledTotal != 500 {
 		t.Errorf("settledTotal = %d, want 500", sample.settledTotal)
 	}
-	line := profitLine(true, sample, 1_024, 1)
+	line := profitLine(true, sample, 1_024, 1, 0, trafficPeak{})
 	if !strings.Contains(line, " billable=400 B settled=500 B") {
 		t.Fatalf("profit line lost the cross-check: %q", line)
 	}
@@ -187,7 +187,7 @@ func TestProfitLineCarriesBillableAndSettled(t *testing.T) {
 
 	// No registry: the fields are omitted, so a missing pair means "not
 	// counting yet" and never "zero bytes moved".
-	offline := profitLine(false, profitSample{population: 1, proxiesUp: 1}, 0, 1)
+	offline := profitLine(false, profitSample{population: 1, proxiesUp: 1}, 0, 1, 0, trafficPeak{})
 	if strings.Contains(offline, "billable=") || strings.Contains(offline, "settled=") {
 		t.Fatalf("profit line invented totals with no counters: %q", offline)
 	}

@@ -141,7 +141,7 @@ func TestProfitHeartbeatFromKnownState(t *testing.T) {
 	got := h.tick(base.Add(15*time.Second), sample(2, 0, 3, 1, 1000+15360))
 	want := []string{
 		"✈️ [traffic] started (clients=3)\n",
-		"💰 [profit] earning=yes reason=- clients=3 rate=1.0 KB/s proxies_up=2 serving=1 idle=1\n",
+		"💰 [profit] earning=yes reason=- clients=3 rate=1.0 KB/s proxies_up=2 serving=1 idle=1 billable_today=15.0 KiB peak_rx=0 B/s peak_tx=0 B/s\n",
 	}
 	if strings.Join(got, "") != strings.Join(want, "") {
 		t.Fatalf("earning tick lines:\n got %q\nwant %q", got, want)
@@ -151,7 +151,7 @@ func TestProfitHeartbeatFromKnownState(t *testing.T) {
 	got = h.tick(base.Add(30*time.Second), sample(2, 0, 0, 0, 1000+15360))
 	want = []string{
 		"🛬 [traffic] stopped (was=3 clients)\n",
-		"[profit] earning=no reason=idle clients=0 rate=0 B/s proxies_up=2 serving=0 idle=2\n",
+		"[profit] earning=no reason=idle clients=0 rate=0 B/s proxies_up=2 serving=0 idle=2 billable_today=15.0 KiB peak_rx=0 B/s peak_tx=0 B/s\n",
 	}
 	if strings.Join(got, "") != strings.Join(want, "") {
 		t.Fatalf("stop tick lines:\n got %q\nwant %q", got, want)
@@ -166,7 +166,7 @@ func TestProfitHeartbeatFromKnownState(t *testing.T) {
 	// reported as warmup rather than as no-demand.
 	got = h.tick(base.Add(30*time.Second+profitIdleLogInterval), sample(1, profitWarmupConnecting, 0, 0, 1000+15360))
 	want = []string{
-		"[profit] earning=no reason=warmup clients=0 rate=0 B/s proxies_up=1 serving=0 idle=1\n",
+		"[profit] earning=no reason=warmup clients=0 rate=0 B/s proxies_up=1 serving=0 idle=1 billable_today=15.0 KiB peak_rx=0 B/s peak_tx=0 B/s\n",
 	}
 	if strings.Join(got, "") != strings.Join(want, "") {
 		t.Fatalf("warmup tick lines:\n got %q\nwant %q", got, want)
@@ -423,20 +423,20 @@ func TestProfitLineCarriesContractAccounting(t *testing.T) {
 	line := profitLine(true, profitSample{
 		population: 1, proxiesUp: 1, serving: 1, clients: 1,
 		contractsKnown: true, contractsAcquired: 12, avgUtilPct: 37.5,
-	}, 1, 1)
+	}, 1, 1, 0, trafficPeak{})
 	if !strings.Contains(line, " contracts=12 avg_util=38%") {
 		t.Errorf("line = %q, want contracts=12 avg_util=38%%", line)
 	}
 
 	undefined := profitLine(false, profitSample{
 		contractsKnown: true, contractsAcquired: 3, avgUtilPct: math.NaN(),
-	}, 0, 1)
+	}, 0, 1, 0, trafficPeak{})
 	if !strings.Contains(undefined, "contracts=3 avg_util=n/a") {
 		t.Errorf("undefined utilization rendered as a number: %q", undefined)
 	}
 
 	// No slot has registered a contract feed: the group is absent, not zero.
-	if unknown := profitLine(false, profitSample{}, 0, 1); strings.Contains(unknown, "contracts=") {
+	if unknown := profitLine(false, profitSample{}, 0, 1, 0, trafficPeak{}); strings.Contains(unknown, "contracts=") {
 		t.Errorf("unsourced contract accounting claimed a reading: %q", unknown)
 	}
 }
@@ -460,5 +460,122 @@ func TestReadProfitSampleCarriesContractAccounting(t *testing.T) {
 	}
 	if math.Abs(s.avgUtilPct-50) > 1e-9 {
 		t.Errorf("avg util = %v, want 50", s.avgUtilPct)
+	}
+}
+
+// billable_today sums every proxy since midnight: a proxy that moved zero
+// bytes this tick must still count its earlier-today billable bytes.
+func TestFleetBillableTodayIncludesIdleProxies(t *testing.T) {
+	totals := map[string]uint64{"active": 1000, "idle": 5000}
+	checkpoint := map[string]uint64{"active": 0, "idle": 0}
+	total, today := fleetBillableToday(totals, checkpoint)
+	if total != 6000 {
+		t.Fatalf("total billable today = %d, want 6000 (idle proxy dropped)", total)
+	}
+	if today["active"] != 1000 || today["idle"] != 5000 {
+		t.Fatalf("per-proxy today = %v, want active 1000 and idle 5000", today)
+	}
+}
+
+func TestFleetBillableTodayAnchorsFirstSightAndRebasesOnReset(t *testing.T) {
+	totals := map[string]uint64{"p": 777}
+	checkpoint := map[string]uint64{}
+	total, today := fleetBillableToday(totals, checkpoint)
+	if total != 0 || today["p"] != 0 {
+		t.Fatalf("first sight = (%d, %d), want 0 (restored total is not today's traffic)", total, today["p"])
+	}
+	if checkpoint["p"] != 777 {
+		t.Fatalf("first sight checkpoint = %d, want 777", checkpoint["p"])
+	}
+	totals["p"] = 900
+	total, today = fleetBillableToday(totals, checkpoint)
+	if total != 123 || today["p"] != 123 {
+		t.Fatalf("after growth = (%d, %d), want 123", total, today["p"])
+	}
+	totals["p"] = 500
+	total, today = fleetBillableToday(totals, checkpoint)
+	if total != 0 || today["p"] != 0 || checkpoint["p"] != 500 {
+		t.Fatalf("after reset = (%d, %d, cp %d), want zeros and checkpoint 500", total, today["p"], checkpoint["p"])
+	}
+	totals["p"] = 800
+	total, today = fleetBillableToday(totals, checkpoint)
+	if total != 300 || today["p"] != 300 {
+		t.Fatalf("after post-reset growth = (%d, %d), want 300", total, today["p"])
+	}
+}
+
+func TestTrafficEarning(t *testing.T) {
+	for _, tc := range []struct {
+		delta   uint64
+		clients int64
+		want    bool
+	}{
+		{100, 1, true},
+		{100, 0, false},
+		{0, 3, false},
+		{0, 0, false},
+	} {
+		if got := trafficEarning(tc.delta, tc.clients); got != tc.want {
+			t.Errorf("trafficEarning(%d, %d) = %v, want %v", tc.delta, tc.clients, got, tc.want)
+		}
+	}
+}
+
+// The velocity alert compares rates, not raw bytes, so a long slow tick does
+// not read as a rise and the previous rate printed is the real prior rate.
+func TestTrafficVelocityComparesRates(t *testing.T) {
+	base := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	v := trafficVelocity{lastLog: base}
+	if line := v.observe(base.Add(10*time.Second), 10, 1000, 0); line != "" {
+		t.Fatalf("first observe emitted %q", line)
+	}
+	// 10s tick at 100 B/s, then a 600s tick at 1000 B/s: 10x throughput at
+	// the same total order, and the previous rate printed is 100 B/s.
+	line := v.observe(base.Add(10*time.Second+time.Minute+5*time.Minute), 600, 600000, 0)
+	if !strings.Contains(line, "10.0x") || !strings.Contains(line, "was rx=100 B/s") {
+		t.Fatalf("rate rise line = %q", line)
+	}
+	if line := v.observe(base.Add(20*time.Minute), 600, 60000, 0); !strings.Contains(line, "traffic dropping") {
+		t.Fatalf("dropping line = %q", line)
+	}
+}
+
+// Peaks compare rates, so a longer slower tick cannot replace a faster peak.
+func TestTrafficPeakTracksRates(t *testing.T) {
+	var p trafficPeak
+	p.observe(10, 1000, 500) // 100 B/s rx, 50 B/s tx
+	p.observe(60, 1200, 300) // 20 B/s rx, 5 B/s tx (longer, slower)
+	if p.rx != 100 || p.tx != 50 {
+		t.Fatalf("peak = %+v, want rx 100 tx 50", p)
+	}
+	p.observe(10, 9000, 0) // 900 B/s rx
+	if p.rx != 900 || p.tx != 50 {
+		t.Fatalf("peak after faster tick = %+v", p)
+	}
+}
+
+// An idle proxy's earlier-today billable bytes stay in billable_today on a
+// quiet tick, while earning= stays no without a client moving bytes.
+func TestProfitHeartbeatBillableTodayKeepsIdleProxy(t *testing.T) {
+	base := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	h := newProfitHeartbeat(base)
+	sample := func(billable, clients int64) profitSample {
+		return profitSample{
+			population:    2,
+			proxiesUp:     2,
+			clients:       clients,
+			billableByKey: map[string]uint64{"active": uint64(billable)},
+		}
+	}
+	if got := h.tick(base, sample(1000, 1)); got != nil {
+		t.Fatalf("baseline emitted %v", got)
+	}
+	got := h.tick(base.Add(15*time.Second), sample(3000, 1))
+	if len(got) == 0 || !strings.Contains(got[len(got)-1], "billable_today=2.0 KiB") || !strings.Contains(got[len(got)-1], "earning=yes") {
+		t.Fatalf("earning tick = %v", got)
+	}
+	got = h.tick(base.Add(30*time.Second), sample(3000, 0))
+	if len(got) == 0 || !strings.Contains(got[len(got)-1], "billable_today=2.0 KiB") || !strings.Contains(got[len(got)-1], "earning=no") {
+		t.Fatalf("idle tick = %v", got)
 	}
 }

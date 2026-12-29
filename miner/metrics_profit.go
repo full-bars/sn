@@ -106,6 +106,129 @@ func earningReasonHeld(earning bool, proxiesUp int, clients int64, warmup bool, 
 	}
 }
 
+// trafficCounters is one identity's total rx/tx bytes at a tick.
+type trafficCounters struct {
+	rx, tx uint64
+}
+
+// trafficCountersDelta returns the summed rx/tx growth over identities present
+// in both maps and replaces prev with cur, the same guards billableDelta uses:
+// a new identity is a fresh baseline, a backwards counter contributes zero.
+func trafficCountersDelta(prev *map[string]trafficCounters, cur map[string]trafficCounters) (rx, tx uint64) {
+	if *prev == nil {
+		*prev = map[string]trafficCounters{}
+	}
+	for key, c := range cur {
+		if p, ok := (*prev)[key]; ok {
+			if c.rx >= p.rx {
+				rx += c.rx - p.rx
+			}
+			if c.tx >= p.tx {
+				tx += c.tx - p.tx
+			}
+		}
+		(*prev)[key] = c
+	}
+	for key := range *prev {
+		if _, ok := cur[key]; !ok {
+			delete(*prev, key)
+		}
+	}
+	return rx, tx
+}
+
+// fleetBillableToday sums every proxy's billable bytes since midnight and
+// returns the per-proxy values keyed by identity. A proxy that moved no bytes
+// this tick still contributes its earlier total. A proxy seen for the first
+// time is anchored at its current total (a restored counter is not today's
+// traffic), and a backwards counter rebases the checkpoint.
+func fleetBillableToday(totals map[string]uint64, checkpoint map[string]uint64) (total uint64, today map[string]uint64) {
+	today = make(map[string]uint64, len(totals))
+	for key, billableTotal := range totals {
+		cp, seen := checkpoint[key]
+		if !seen || billableTotal < cp {
+			cp = billableTotal
+			checkpoint[key] = billableTotal
+		}
+		d := billableTotal - cp
+		today[key] = d
+		total += d
+	}
+	return total, today
+}
+
+// trafficEarning reports whether the [profit] line should say earning=yes:
+// billable bytes moved on this tick and at least one client is connected.
+func trafficEarning(billableDelta uint64, clients int64) bool {
+	return billableDelta > 0 && clients > 0
+}
+
+// trafficVelocity tracks the previous tick's aggregate rates so a velocity
+// alert compares like with like and prints the previous tick's real rate.
+type trafficVelocity struct {
+	rxRate, txRate float64
+	lastLog        time.Time
+}
+
+const (
+	velocityLogInterval = 5 * time.Minute
+	// velocityMinDeltaBytes is the minimum change, in bytes over the current
+	// tick, before the ratio justifies a line.
+	velocityMinDeltaBytes = 100 * 1024
+)
+
+// observe consumes one tick and returns a formatted velocity line, or "" when
+// there is no dramatic rate change or the alert is throttled.
+func (v *trafficVelocity) observe(now time.Time, elapsed float64, rxBytes, txBytes uint64) string {
+	if elapsed < 1 {
+		elapsed = 1
+	}
+	rxRate := float64(rxBytes) / elapsed
+	txRate := float64(txBytes) / elapsed
+	line := ""
+	prevRate := v.rxRate + v.txRate
+	currRate := rxRate + txRate
+	if prevRate > 0 && currRate > 0 && now.Sub(v.lastLog) > velocityLogInterval {
+		switch {
+		case currRate > prevRate*3 && (currRate-prevRate)*elapsed > velocityMinDeltaBytes:
+			line = fmt.Sprintf("📈 [traffic] velocity: %.1fx → rx=%s tx=%s (was rx=%s tx=%s)\n",
+				currRate/prevRate, formatRate(rxRate), formatRate(txRate), formatRate(v.rxRate), formatRate(v.txRate))
+		case prevRate > currRate*3 && (prevRate-currRate)*elapsed > velocityMinDeltaBytes:
+			line = fmt.Sprintf("📈 [traffic] velocity: %.1fx → rx=%s tx=%s (was rx=%s tx=%s) — traffic dropping\n",
+				currRate/prevRate, formatRate(rxRate), formatRate(txRate), formatRate(v.rxRate), formatRate(v.txRate))
+		}
+		if line != "" {
+			v.lastLog = now
+		}
+	}
+	v.rxRate, v.txRate = rxRate, txRate
+	return line
+}
+
+// trafficPeak tracks the highest observed per-second rates for this session.
+type trafficPeak struct {
+	rx, tx float64
+}
+
+// observe updates the peak rates from one tick's byte deltas and elapsed time.
+func (p *trafficPeak) observe(elapsed float64, rxBytes, txBytes uint64) {
+	if elapsed < 1 {
+		elapsed = 1
+	}
+	if r := float64(rxBytes) / elapsed; r > p.rx {
+		p.rx = r
+	}
+	if r := float64(txBytes) / elapsed; r > p.tx {
+		p.tx = r
+	}
+}
+
+// nextMidnight returns the next local midnight after t.
+func nextMidnight(t time.Time) time.Time {
+	y, m, d := t.Date()
+	return time.Date(y, m, d+1, 0, 0, 0, 0, t.Location())
+}
+
 // profitSample is one coherent reading of the two live registries. It is a
 // value, not a live view, so a tick cannot observe half a publish.
 type profitSample struct {
@@ -133,6 +256,10 @@ type profitSample struct {
 	// slot. It is a map rather than a sum because the heartbeat must delta per
 	// identity — see profitHeartbeat.billableDelta.
 	billableByKey map[string]uint64
+	// trafficByKey is the identity-keyed rx/tx totals of every published slot,
+	// for the [traffic] velocity and peak rates. Missing from a provider
+	// without total counters reads as zero.
+	trafficByKey map[string]trafficCounters
 	// billableTotal and settledTotal are the run's cumulative sums over the
 	// bandwidth registry, the same figures /metrics publishes as
 	// urnet_billable_bytes_total and urnet_contract_used_bytes_total. They are
@@ -191,8 +318,11 @@ func readProfitSample() profitSample {
 	}
 	if len(bw) > 0 {
 		s.billableByKey = make(map[string]uint64, len(bw))
+		s.trafficByKey = make(map[string]trafficCounters, len(bw))
 		for key, p := range bw {
-			s.billableByKey[key] = p.BillableRx.Load() + p.BillableTx.Load()
+			lanes := p.TrafficLanes()
+			s.billableByKey[key] = lanes.BillableRx + lanes.BillableTx
+			s.trafficByKey[key] = trafficCounters{rx: lanes.TotalRx, tx: lanes.TotalTx}
 		}
 	}
 	if totals := controlRuntime.trafficReading(); totals.OK {
@@ -217,7 +347,7 @@ func readProfitSample() profitSample {
 // (metrics_seams.go explains the gap). A missing denied field therefore means
 // "cannot measure", not zero. When no slot has ever registered a contract feed
 // the whole group is omitted, because an unknown is not a zero either.
-func profitLine(earning bool, s profitSample, delta uint64, elapsed float64) string {
+func profitLine(earning bool, s profitSample, delta uint64, elapsed float64, billableToday uint64, peak trafficPeak) string {
 	status := "no"
 	profitEmoji := ""
 	if earning {
@@ -230,8 +360,9 @@ func profitLine(earning bool, s profitSample, delta uint64, elapsed float64) str
 	}
 	warmup := s.connecting >= profitWarmupConnecting
 	reason := earningReasonHeld(earning, s.proxiesUp, s.clients, warmup, s.held)
-	line := fmt.Sprintf("%s[profit] earning=%s reason=%s clients=%d rate=%s proxies_up=%d serving=%d idle=%d",
-		profitEmoji, status, reason, s.clients, formatRate(float64(delta)/elapsed), s.proxiesUp, s.serving, idle)
+	line := fmt.Sprintf("%s[profit] earning=%s reason=%s clients=%d rate=%s proxies_up=%d serving=%d idle=%d billable_today=%s peak_rx=%s peak_tx=%s",
+		profitEmoji, status, reason, s.clients, formatRate(float64(delta)/elapsed), s.proxiesUp, s.serving, idle,
+		formatBytes(billableToday), formatRate(peak.rx), formatRate(peak.tx))
 	// The billable-vs-settled cross-check, cumulative over the run. Both
 	// numbers are printed when the registry has published either, so drift is
 	// visible here and not only in a scrape; neither is printed when the run
@@ -274,13 +405,27 @@ type profitHeartbeat struct {
 	prevBillable map[string]uint64
 	prevSet      bool
 	prevTickTime time.Time
-	lastLogTime  time.Time
-	wasEarning   bool
-	prevClients  int64
+	// prevTraffic is the per-identity rx/tx totals at the last tick, for the
+	// velocity and peak rates. midnightCheckpoint holds each identity's
+	// billable total at the last local midnight, so billable_today counts
+	// every proxy's earlier bytes even on a tick where it moved nothing.
+	prevTraffic        map[string]trafficCounters
+	midnightCheckpoint map[string]uint64
+	nextMidnightReset  time.Time
+	velocity           trafficVelocity
+	peak               trafficPeak
+	lastLogTime        time.Time
+	wasEarning         bool
+	prevClients        int64
 }
 
 func newProfitHeartbeat(now time.Time) *profitHeartbeat {
-	return &profitHeartbeat{prevTickTime: now}
+	return &profitHeartbeat{
+		prevTickTime:       now,
+		midnightCheckpoint: map[string]uint64{},
+		nextMidnightReset:  nextMidnight(now),
+		velocity:           trafficVelocity{lastLog: now},
+	}
 }
 
 // billableDelta returns the billable bytes the snapshot grew by since the last
@@ -311,6 +456,7 @@ func (h *profitHeartbeat) tick(now time.Time, s profitSample) []string {
 	if s.population == 0 {
 		h.prevSet = false
 		h.prevBillable = nil
+		h.prevTraffic = nil
 		return nil
 	}
 
@@ -318,6 +464,8 @@ func (h *profitHeartbeat) tick(now time.Time, s profitSample) []string {
 	// without logging, because a delta needs two points.
 	if !h.prevSet {
 		h.prevBillable = s.billableByKey
+		trafficCountersDelta(&h.prevTraffic, s.trafficByKey)
+		fleetBillableToday(s.billableByKey, h.midnightCheckpoint)
 		h.prevTickTime = now
 		h.prevSet = true
 		return nil
@@ -327,16 +475,29 @@ func (h *profitHeartbeat) tick(now time.Time, s profitSample) []string {
 	if elapsed < 1 {
 		elapsed = 1
 	}
+	if !now.Before(h.nextMidnightReset) {
+		h.midnightCheckpoint = map[string]uint64{}
+		h.nextMidnightReset = nextMidnight(now)
+	}
+	// billable_today sums every proxy from its midnight checkpoint before any
+	// zero-delta skip, so a proxy that earned earlier today is not dropped on
+	// a quiet tick.
+	billableToday, _ := fleetBillableToday(s.billableByKey, h.midnightCheckpoint)
 	delta := h.billableDelta(s.billableByKey)
+	rxDelta, txDelta := trafficCountersDelta(&h.prevTraffic, s.trafficByKey)
 	h.prevTickTime = now
+	h.peak.observe(elapsed, rxDelta, txDelta)
 
 	// Earning needs BOTH bytes moving and clients matched: bytes can only move
 	// because of clients, so requiring both keeps a counter glitch from
 	// reporting demand that is not there.
-	earning := delta > 0 && s.clients > 0
+	earning := trafficEarning(delta, s.clients)
 	justStopped := h.wasEarning && !earning
 
 	var lines []string
+	if line := h.velocity.observe(now, elapsed, rxDelta, txDelta); line != "" {
+		lines = append(lines, line)
+	}
 	if h.prevClients == 0 && s.clients > 0 {
 		lines = append(lines, fmt.Sprintf("✈️ [traffic] started (clients=%d)\n", s.clients))
 	} else if h.prevClients > 0 && s.clients == 0 {
@@ -348,7 +509,7 @@ func (h *profitHeartbeat) tick(now time.Time, s profitSample) []string {
 	// Print every tick while earning; print immediately on the stop edge so the
 	// exact stop time is visible; otherwise throttle.
 	if earning || justStopped || h.lastLogTime.IsZero() || now.Sub(h.lastLogTime) >= profitIdleLogInterval {
-		lines = append(lines, profitLine(earning, s, delta, elapsed))
+		lines = append(lines, profitLine(earning, s, delta, elapsed, billableToday, h.peak))
 		h.lastLogTime = now
 	}
 	return lines

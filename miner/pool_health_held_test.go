@@ -96,7 +96,7 @@ func TestEarningReasonHeld(t *testing.T) {
 }
 
 func TestProfitLineReasonHeld(t *testing.T) {
-	line := profitLine(false, profitSample{population: 3, held: 3}, 0, 1)
+	line := profitLine(false, profitSample{population: 3, held: 3}, 0, 1, 0, trafficPeak{})
 	if !strings.Contains(line, "reason=held") {
 		t.Fatalf("profit line lacks reason=held: %q", line)
 	}
