@@ -14,7 +14,7 @@ func paletteAHealthStyle(depth tui.Depth, state, bucket uint8, udp proxyUDPClass
 		return tui.Style{FG: pal.Degraded}
 	case ProxyCellConnecting:
 		return tui.Style{FG: pal.Connecting}
-	case ProxyCellParked:
+	case ProxyCellParked, ProxyCellHeld:
 		st := tui.Style{FG: pal.Parked}
 		if depth == tui.Depth16 {
 			st.Attrs |= tui.AttrDim

@@ -32,6 +32,7 @@ const (
 	ProxyCellConnecting
 	ProxyCellDead
 	ProxyCellParked
+	ProxyCellHeld
 )
 
 type proxyCell struct {
@@ -56,6 +57,8 @@ func proxyCellStateName(state uint8) string {
 		return "dead"
 	case ProxyCellParked:
 		return "parked"
+	case ProxyCellHeld:
+		return "held"
 	}
 	return "unknown"
 }
@@ -72,6 +75,8 @@ func proxyCellSeverity(state uint8) int {
 		return 2
 	case ProxyCellParked:
 		return 0
+	case ProxyCellHeld:
+		return 1
 	}
 	return 1 // up
 }
@@ -563,13 +568,20 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 		}
 		b.Set(s.x, s.y, tui.Cell{Rune: glyph, Style: upperStyle})
 	}
-	// Legend row: counts per state, zero states dimmed.
+	// Legend row: counts per state, zero states dimmed. Held cells have their
+	// own code and are shown once by the held phrase below, never as parked.
 	counts := [5]int{}
+	cellHeld := 0
 	for _, c := range cells {
+		if c.index == 0 {
+			continue
+		}
+		if c.state == ProxyCellHeld {
+			cellHeld++
+			continue
+		}
 		if int(c.state) < len(counts) {
-			if c.index != 0 {
-				counts[c.state]++
-			}
+			counts[c.state]++
 		}
 	}
 	names := []string{"up", "dropped", "connecting", "dead", "parked"}
@@ -590,6 +602,9 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 	held := 0
 	if m.snap != nil {
 		held = m.snap.Proxies.Held
+	}
+	if held == 0 {
+		held = cellHeld
 	}
 	type legendChoice struct {
 		names  []string
@@ -699,7 +714,7 @@ func (m *topModel) proxyCellStyleWithUDP(state, bucket uint8, udp proxyUDPClass)
 			return tui.Style{}
 		}
 		return tui.Style{FG: tui.Ansi(4)} // blue
-	case ProxyCellParked:
+	case ProxyCellParked, ProxyCellHeld:
 		return th.Dim
 	}
 	// up: brightness by throughput bucket.
@@ -813,7 +828,7 @@ func (m *topModel) proxyIPv6ClassFor(c proxyCell) proxyIPv6Class {
 	if c.state == ProxyCellDead {
 		return proxyIPv6ClassDead
 	}
-	if c.state == ProxyCellConnecting || c.state == ProxyCellParked {
+	if c.state == ProxyCellConnecting || c.state == ProxyCellParked || c.state == ProxyCellHeld {
 		return proxyIPv6ClassUnknown
 	}
 	d, ok := m.proxyDetail[c.index]
@@ -1156,7 +1171,7 @@ func proxyCellASCII(state uint8) rune {
 		return '-'
 	case ProxyCellDead:
 		return 'x'
-	case ProxyCellParked:
+	case ProxyCellParked, ProxyCellHeld:
 		return ' '
 	}
 	return '.'

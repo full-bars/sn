@@ -188,7 +188,7 @@ func coverageDenominator(preferred, sum int) int {
 // folding it into unknown.
 func (m *topModel) probeIPv6UDPCounts() (ok, failed, unknown, notProbed int) {
 	for _, c := range m.proxyCells {
-		if c.index == 0 || c.state == ProxyCellDead || c.state == ProxyCellConnecting || c.state == ProxyCellParked {
+		if c.index == 0 || c.state == ProxyCellDead || c.state == ProxyCellConnecting || c.state == ProxyCellParked || c.state == ProxyCellHeld {
 			continue
 		}
 		d, okDetail := m.proxyDetail[c.index]
@@ -282,6 +282,8 @@ func (m *topModel) probeCoverageTotals() probeCoverageTotals {
 				t.dead++
 			case ProxyCellParked:
 				t.parked++
+			case ProxyCellHeld:
+				t.held++
 			}
 		}
 		t.online = t.up + t.degraded
@@ -293,6 +295,13 @@ func (m *topModel) probeCoverageTotals() probeCoverageTotals {
 		for _, c := range m.proxyCells {
 			if c.index != 0 && c.state == ProxyCellParked {
 				t.parked++
+			}
+		}
+	}
+	if t.held == 0 {
+		for _, c := range m.proxyCells {
+			if c.index != 0 && c.state == ProxyCellHeld {
+				t.held++
 			}
 		}
 	}
@@ -401,7 +410,8 @@ func (m *topModel) drawProbeCoverage(b *tui.Buffer, allowMap bool) {
 			den:        coverageDenominator(totals.online, sum),
 			segments: []coverageSegment{
 				{udp.OK, "ok", "ok", pal.ipv4Yes},
-				{failed, "no UDP", "noUDP", pal.no},
+				{udp.NoRelay, "no relay", "noRelay", pal.no},
+				{udp.Mismatch, "mismatch", "mism", pal.no},
 				{udp.Unknown, "unknown", "unk", pal.unknown},
 				{udp.Unchecked, "unchecked", "unch", pal.notProbed},
 			},

@@ -43,6 +43,7 @@ type linkedGroupStats struct {
 	connecting  int
 	dead        int
 	parked      int
+	held        int
 	v6Yes       int
 	v6UDPYes    int
 	v6UDPNo     int
@@ -173,6 +174,8 @@ func (m *topModel) linkedGroupSummary(pool []proxyCell, pos, capacity int) linke
 			st.dead++
 		case ProxyCellParked:
 			st.parked++
+		case ProxyCellHeld:
+			st.held++
 		}
 		if c.state != ProxyCellUp && c.state != ProxyCellDegraded {
 			continue

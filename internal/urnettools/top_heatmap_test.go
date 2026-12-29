@@ -439,3 +439,16 @@ func TestWideGridJoinsAndLegacySaturation(t *testing.T) {
 		}
 	}
 }
+
+func TestHeldCellHasItsOwnStateAndCountsOnce(t *testing.T) {
+	if proxyCellStateName(ProxyCellHeld) != "held" {
+		t.Fatalf("held state name = %q", proxyCellStateName(ProxyCellHeld))
+	}
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	m.snap = &NodeSnapshot{Proxies: SnapshotProxies{Up: 1, Held: 1, DirectExcluded: true}}
+	m.proxyCells = []proxyCell{{index: 0, state: ProxyCellUp}, {index: 1, state: ProxyCellUp}, {index: 2, state: ProxyCellHeld}}
+	got := m.probeCoverageTotals()
+	if got.parked != 0 || got.held != 1 || got.total != 2 || got.up != 1 {
+		t.Fatalf("coverage totals = %+v, want held once and parked zero", got)
+	}
+}

@@ -322,3 +322,12 @@ func TestGridReplyWideIDs(t *testing.T) {
 		}
 	}
 }
+
+func TestHeldHealthIsItsOwnCellState(t *testing.T) {
+	if proxyEntryCellState("parked", "", time.Now()) != ProxyCellParked {
+		t.Fatal("parked health is not the parked cell state")
+	}
+	if proxyEntryCellState("held", "", time.Now()) != ProxyCellHeld {
+		t.Fatal("held health fell into the parked cell state")
+	}
+}

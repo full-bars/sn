@@ -21,6 +21,7 @@ const (
 	ProxyCellConnecting
 	ProxyCellDead
 	ProxyCellParked
+	ProxyCellHeld
 )
 
 // ProxyCellDetail is the full per-proxy record from the provider's
@@ -118,8 +119,10 @@ func proxyDownLongEnough(downSince string, now time.Time) bool {
 
 func proxyEntryCellState(health, downSince string, now time.Time) uint8 {
 	switch health {
-	case "parked", "held":
+	case "parked":
 		return ProxyCellParked
+	case "held":
+		return ProxyCellHeld
 	case "up":
 		return ProxyCellUp
 	case "connecting":

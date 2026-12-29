@@ -453,6 +453,8 @@ func demoProxyCounts(cells []proxyCell) SnapshotProxies {
 			p.Dead++
 		case ProxyCellParked:
 			p.Parked++
+		case ProxyCellHeld:
+			p.Held++
 		}
 	}
 	return p
