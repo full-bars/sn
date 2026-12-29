@@ -89,6 +89,9 @@ type snapshotUniqueClients struct {
 
 // snapshotTraffic is billable versus total traffic.
 type snapshotTraffic struct {
+	// DirectSession also identifies providers reporting process-only session totals.
+	DirectSession *snapshotSessionBytes `json:"direct_session,omitempty"`
+
 	BillableBytes         uint64  `json:"billable_bytes"`
 	TotalBytes            uint64  `json:"total_bytes"`
 	LifetimeBillableBytes *uint64 `json:"lifetime_billable_bytes,omitempty"`
@@ -109,6 +112,13 @@ type snapshotTraffic struct {
 	// which is how the reader tells download from upload. Omitted by a
 	// provider that predates the directional counters.
 	Directions *snapshotTrafficDirections `json:"directions,omitempty"`
+}
+
+// snapshotSessionBytes holds both traffic counters for the current provider
+// process, separate from the saved lifetime totals.
+type snapshotSessionBytes struct {
+	Billable uint64 `json:"billable"`
+	Total    uint64 `json:"total"`
 }
 
 // snapshotTrafficDirection is one direction's billable or total rate, sampled
@@ -153,6 +163,7 @@ type snapshotTrafficFamilies struct {
 // reader that does not find the fields at all is talking to a provider that
 // predates them and has no direction or family split to draw.
 type liveTraffic struct {
+	ProcessEpoch  int64  `json:"process_epoch,omitempty"`
 	AtUnixNano    int64  `json:"at_unix_nano"`
 	BillableBytes uint64 `json:"billable_bytes"`
 	TotalBytes    uint64 `json:"total_bytes"`

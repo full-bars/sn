@@ -155,7 +155,8 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 			At:      udp.CheckedAt,
 		}
 	}
-	billable, total, clients, haveCounters := controlRuntime.counterTotals()
+	_, _, clients, haveCounters := controlRuntime.counterTotals()
+	display := controlRuntime.displayTrafficReading()
 	nowRate, avg1m, avg5m, seq, history := controlRuntime.rate.rates()
 	totalNow, totalAvg1m, totalAvg5m, totalHistory := controlRuntime.rate.totalHistory()
 
@@ -193,8 +194,14 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 	if haveCounters {
 		directions := controlRuntime.directions.block()
 		tr := &snapshotTraffic{
-			BillableBytes:   billable,
-			TotalBytes:      total,
+			// BillableBytes and TotalBytes count this process only; saved
+			// totals live in the lifetime fields below.
+			BillableBytes: display.All.BillableRx + display.All.BillableTx,
+			TotalBytes:    display.All.TotalRx + display.All.TotalTx,
+			DirectSession: &snapshotSessionBytes{
+				Billable: display.Direct.BillableRx + display.Direct.BillableTx,
+				Total:    display.Direct.TotalRx + display.Direct.TotalTx,
+			},
 			TotalNowBps:     totalNow,
 			TotalAvg1mBps:   totalAvg1m,
 			TotalAvg5mBps:   totalAvg5m,
@@ -414,27 +421,34 @@ func collectMinerResources() snapshotResources {
 	return resources
 }
 
-// buildMinerTraffic is the light live-counter reply: the bandwidth registry's
-// cumulative sums, read now, with the directional and per-family figures from
-// the same read so a reader can split one reply without mixing baselines.
+// trafficProcessEpoch identifies this process's counter set. It is set once
+// at start so a reader can discard samples that spanned a restart.
+var trafficProcessEpoch = time.Now().UnixNano()
+
+// buildMinerTraffic is the light live-counter reply: this process's own byte
+// counters (excluding restored seeds and hot-swap catch-up), read now with
+// the directional and per-family figures from the same read so a reader can
+// split one reply without mixing baselines.
 func buildMinerTraffic() (*liveTraffic, error) {
-	reading := controlRuntime.trafficReading()
+	reading := controlRuntime.displayTrafficReading()
 	if !reading.OK {
 		return nil, fmt.Errorf("traffic counters are not available yet (the provide loop has not started)")
 	}
+	lanes := reading.All
 	now := time.Now()
 	return &liveTraffic{
+		ProcessEpoch:      trafficProcessEpoch,
 		AtUnixNano:        now.UnixNano(),
-		BillableBytes:     reading.BillableRx + reading.BillableTx,
-		TotalBytes:        reading.TotalRx + reading.TotalTx,
-		BillableRxBytes:   reading.BillableRx,
-		BillableTxBytes:   reading.BillableTx,
-		TotalRxBytes:      reading.TotalRx,
-		TotalTxBytes:      reading.TotalTx,
-		BillableRxBytesV6: reading.BillableRxV6,
-		BillableTxBytesV6: reading.BillableTxV6,
-		TotalRxBytesV6:    reading.TotalRxV6,
-		TotalTxBytesV6:    reading.TotalTxV6,
+		BillableBytes:     lanes.BillableRx + lanes.BillableTx,
+		TotalBytes:        lanes.TotalRx + lanes.TotalTx,
+		BillableRxBytes:   lanes.BillableRx,
+		BillableTxBytes:   lanes.BillableTx,
+		TotalRxBytes:      lanes.TotalRx,
+		TotalTxBytes:      lanes.TotalTx,
+		BillableRxBytesV6: lanes.BillableRxV6,
+		BillableTxBytesV6: lanes.BillableTxV6,
+		TotalRxBytesV6:    lanes.TotalRxV6,
+		TotalTxBytesV6:    lanes.TotalTxV6,
 		Transports:        observedLiveTransports(now),
 	}, nil
 }

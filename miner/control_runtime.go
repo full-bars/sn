@@ -74,6 +74,12 @@ type controlRuntimeState struct {
 	// behind the traffic block's directional and IPv4 / IPv6 figures.
 	rate       controlRateSampler
 	directions controlDirectionSampler
+
+	// displayRetired carries the process-local bytes of registry entries a
+	// later registry no longer holds, so the display-only "this run" totals
+	// never step down. Settlement and persisted totals never read these.
+	displayRetiredAll    bandwidth.TrafficLanes
+	displayRetiredDirect bandwidth.TrafficLanes
 }
 
 // minerVersionBreadcrumb is the version file written at every run start
@@ -196,6 +202,13 @@ func (s *controlRuntimeState) setBandwidthRegistry(registry *bandwidth.ProxyRegi
 		for index, bw := range prev.Snapshot() {
 			metricsCounters.retireProxyCounters(index, bw)
 			metricsCounters.retireProxyV6(index, bw)
+			if bw != nil {
+				lanes := bw.LocalTrafficLanes()
+				addTrafficLanes(&s.displayRetiredAll, lanes)
+				if index == 0 {
+					addTrafficLanes(&s.displayRetiredDirect, lanes)
+				}
+			}
 		}
 	}
 	s.registry = registry
@@ -385,6 +398,56 @@ func (s *controlRuntimeState) localCounterTotals() (billable, total uint64, ok b
 		total += totalRx + totalTx
 	}
 	return billable, total, true
+}
+
+// displayTraffic is the process-local byte reading urnet-tools shows as
+// "this run": it excludes inherited seeds and hot-swap catch-up, and keeps
+// the bytes of a registry this process replaced. Display-only; settlement,
+// profit and persisted totals never read it.
+type displayTraffic struct {
+	All, Direct bandwidth.TrafficLanes
+	Clients     int64
+	OK          bool
+}
+
+func addTrafficLanes(dst *bandwidth.TrafficLanes, add bandwidth.TrafficLanes) {
+	dst.BillableRx += add.BillableRx
+	dst.BillableTx += add.BillableTx
+	dst.TotalRx += add.TotalRx
+	dst.TotalTx += add.TotalTx
+	dst.BillableRxV6 += add.BillableRxV6
+	dst.BillableTxV6 += add.BillableTxV6
+	dst.TotalRxV6 += add.TotalRxV6
+	dst.TotalTxV6 += add.TotalTxV6
+}
+
+func trafficLanesZero(l bandwidth.TrafficLanes) bool {
+	return l == bandwidth.TrafficLanes{}
+}
+
+// displayTrafficReading sums this process's own byte counters across the
+// registry, plus the process-local bytes of any superseded registry. Index 0
+// is the direct connection, reported beside the aggregate.
+func (s *controlRuntimeState) displayTrafficReading() displayTraffic {
+	s.mu.Lock()
+	registry := s.registry
+	out := displayTraffic{All: s.displayRetiredAll, Direct: s.displayRetiredDirect}
+	s.mu.Unlock()
+	if registry != nil {
+		for index, bw := range registry.Snapshot() {
+			if bw == nil {
+				continue
+			}
+			lanes := bw.LocalTrafficLanes()
+			addTrafficLanes(&out.All, lanes)
+			if index == 0 {
+				addTrafficLanes(&out.Direct, lanes)
+			}
+			out.Clients += bw.Clients.Load()
+		}
+	}
+	out.OK = registry != nil || !trafficLanesZero(out.All)
+	return out
 }
 
 // trafficTotals is the named-field view of trafficReading for its existing
@@ -796,6 +859,8 @@ func resetControlRuntimeForTest() {
 	controlRuntime.lastStartedVersion = ""
 	controlRuntime.rate = controlRateSampler{}
 	controlRuntime.directions = controlDirectionSampler{}
+	controlRuntime.displayRetiredAll = bandwidth.TrafficLanes{}
+	controlRuntime.displayRetiredDirect = bandwidth.TrafficLanes{}
 	// the cached snapshot describes the run state cleared above; a test that
 	// switches state directories must not read the previous one's snapshot
 	minerSnapshot.reset()

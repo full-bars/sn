@@ -457,12 +457,20 @@ func TestSnapshotSessionIgnoresHotswapCatchUp(t *testing.T) {
 		t.Fatalf("snapshot missing traffic or directions: %+v", snap.Traffic)
 	}
 
-	// Cumulative snapshot totals stay cumulative (seed + catch-up + local).
-	// Billable: (600+150+5000+25) + (400+50+2000) = 5775 + 2450 = 8225.
-	// Total: (2000+500+20000) + (1000+300+10000+75) = 22500 + 11375 = 33875.
-	if snap.Traffic.BillableBytes != 8225 || snap.Traffic.TotalBytes != 33875 {
-		t.Fatalf("cumulative snapshot totals = %d billable / %d total, want 8225 / 33875",
+	// The session totals count this process only (local traffic), excluding
+	// seeds and hot-swap catch-up; saved totals stay in the lifetime fields.
+	// Billable: 150+50+25 = 225. Total: 500+300+75 = 875.
+	if snap.Traffic.BillableBytes != 225 || snap.Traffic.TotalBytes != 875 {
+		t.Fatalf("session snapshot totals = %d billable / %d total, want 225 / 875",
 			snap.Traffic.BillableBytes, snap.Traffic.TotalBytes)
+	}
+	if snap.Traffic.DirectSession == nil || *snap.Traffic.DirectSession != (snapshotSessionBytes{}) {
+		t.Fatalf("direct session = %+v, want zero object", snap.Traffic.DirectSession)
+	}
+	// The cumulative counters still carry the restored totals: the rate
+	// history below and the persisted store depend on them.
+	if billable, total, _, ok := controlRuntime.counterTotals(); !ok || billable != 8225 || total != 33875 {
+		t.Fatalf("cumulative totals = %d/%d ok=%v, want 8225/33875", billable, total, ok)
 	}
 
 	// Rate and direction samplers must record 0 on the catch-up tick (index 1)
@@ -487,5 +495,72 @@ func TestSnapshotSessionIgnoresHotswapCatchUp(t *testing.T) {
 		t.Fatalf("direction history billable_rx=%v billable_tx=%v total_rx=%v total_tx=%v, want %v / %v / %v / %v",
 			d.BillableRx.HistoryBps, d.BillableTx.HistoryBps, d.TotalRx.HistoryBps, d.TotalTx.HistoryBps,
 			wantBillableRx, wantBillableTx, wantTotalRx, wantTotalTx)
+	}
+}
+
+// The session report counts each process's own bytes from its first sample,
+// with direct beside the aggregate, while the rate sampler stays unseeded by
+// restored counters.
+func TestSessionReportIncludesFirstSampleWithoutSeedingRates(t *testing.T) {
+	t.Setenv("URNETWORK_STATE_DIR", t.TempDir())
+	resetControlRuntimeForTest()
+	t.Cleanup(resetControlRuntimeForTest)
+
+	registry := bandwidth.NewRegistry()
+	bw := registry.Register(1)
+	bw.BillableRx.Store(400)
+	bw.TotalRx.Store(1600)
+	bw.RecordInherited(400, 0, 1600, 0)
+	bw.BillableRx.Add(3)
+	bw.TotalTx.Add(7)
+	direct := registry.Register(0)
+	direct.BillableRx.Add(1)
+	direct.TotalTx.Add(2)
+	controlRuntime.setBandwidthRegistry(registry)
+
+	snap, err := buildMinerSnapshot()
+	if err != nil {
+		t.Fatalf("buildMinerSnapshot: %v", err)
+	}
+	tr := snap.Traffic
+	if tr == nil || tr.BillableBytes != 4 || tr.TotalBytes != 9 || tr.TotalNowBps != 0 {
+		t.Fatalf("traffic = %+v", tr)
+	}
+	if tr.DirectSession == nil || *tr.DirectSession != (snapshotSessionBytes{Billable: 1, Total: 2}) {
+		t.Fatalf("direct session = %+v", tr.DirectSession)
+	}
+	if len(tr.TotalHistoryBps) != 0 || len(snap.Rate.HistoryBps) != 0 {
+		t.Fatalf("restored counters seeded the rate history: %+v %+v", tr.TotalHistoryBps, snap.Rate.HistoryBps)
+	}
+}
+
+// The live traffic reply serves this process's own bytes with a process
+// epoch, so a reader can drop samples that spanned a restart.
+func TestMinerTrafficExcludesInheritedSeedsAndCarriesEpoch(t *testing.T) {
+	t.Setenv("URNETWORK_STATE_DIR", t.TempDir())
+	resetControlRuntimeForTest()
+	t.Cleanup(resetControlRuntimeForTest)
+
+	registry := bandwidth.NewRegistry()
+	bw := registry.Register(1)
+	bw.BillableRx.Store(600)
+	bw.TotalRx.Store(2000)
+	bw.RecordInherited(600, 0, 2000, 0)
+	bw.BillableRx.Add(12)
+	bw.TotalTx.Add(34)
+	controlRuntime.setBandwidthRegistry(registry)
+
+	tr, err := buildMinerTraffic()
+	if err != nil {
+		t.Fatalf("buildMinerTraffic: %v", err)
+	}
+	if tr.ProcessEpoch == 0 {
+		t.Fatal("missing process epoch")
+	}
+	if tr.BillableBytes != 12 || tr.TotalBytes != 34 || tr.BillableRxBytes != 12 || tr.TotalTxBytes != 34 {
+		t.Fatalf("traffic = %+v", tr)
+	}
+	if tr.BillableTxBytes != 0 || tr.TotalRxBytes != 0 {
+		t.Fatalf("inherited bytes leaked into the reply: %+v", tr)
 	}
 }
