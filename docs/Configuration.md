@@ -42,6 +42,11 @@ Quick jump:
 | `URNETWORK_NODE_NAME` | - | **Not implemented in this line.** Nothing in the tree reads this variable, and the miner publishes no node name, so setting it changes nothing. See [Node-Identity.md](https://github.com/full-bars/sn/wiki/Node-Identity). |
 | `HOST_HOSTNAME` | - | **Not read by this image.** Only the removed vnStat-era scripts used it. |
 | `URNETWORK_FLEET_AUTO_SIGN` | `1` (on) | Set to `0` to stop the provider from asking for and signing a Top 200 fleet binding. The same as `provide --no-fleet-auto-sign`. `provider fleet leave` returns the device to the pool. See [TOP200-ONE-TAP.md](https://github.com/full-bars/sn/blob/main/docs/TOP200-ONE-TAP.md). |
+| `URNETWORK_EXTENDER_TCP443` | `1` (on) | Set to `0`, `false`, `off` or `no` to stop the extender binding tcp 443. A saved `extender_tcp443` control setting overrides it. |
+| `URNETWORK_EXTENDER_UDP443` | `1` (on) | Set to `0`, `false`, `off` or `no` to stop the extender binding udp 443. A saved `extender_udp443` control setting overrides it. |
+| `URNETWORK_EXTENDER_UDP4053` | `1` (on) | Set to `0`, `false`, `off` or `no` to stop the extender binding udp 4053. A saved `extender_udp4053` control setting overrides it. |
+| `URNETWORK_EXTENDER_UDP53` | `1` (on) | Startup default for udp 53. `URNETWORK_EXTENDER_DNS53=off` still turns udp 53 off when neither `extender_udp53` nor `URNETWORK_EXTENDER_UDP53` is set. |
+| `URNETWORK_EXTENDER_WEBRTC` | `1` (on) | Set to `0`, `false`, `off` or `no` to keep the extender on public tcp only and serve no peer-to-peer webrtc carrier. |
 | `URNETWORK_PORT_MAPPING` | `1` (on) | Set to `0`, `false`, `off` or `no` to stop the router port mapping of the extender for a run and for the service it installs. Same as `provide --no-port-mapping`. See [Extender.md](https://github.com/full-bars/sn/blob/main/docs/Extender.md#router-port-mapping). |
 
 ### ⚡ Performance & Hardware Profiles

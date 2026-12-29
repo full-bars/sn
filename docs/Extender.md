@@ -397,3 +397,10 @@ A contract that comes through an extender counts the extender as one of its hops
 - An accepted activation does not mean clients will use you. The network publishes your address and clients choose among the addresses it lists.
 - UDP 443, UDP 4053 and UDP 53 do not gate activation. A host with TCP 443 and no UDP is accepted; a host with both UDP ports and no TCP 443 is not.
 - A host without inbound TCP 443 cannot run this role. Behind a router, the miner asks the router to forward the port (see Router port mapping). The network's design describes a peer-to-peer webrtc path for hosts behind NAT, but the provider has no switch for it and does not offer that carrier.
+
+## Carrier switches and private extenders
+
+Each extender carrier can be turned off on its own with `urnet-tools set extender-tcp443 off` or `extender-udp443`, `extender-udp4053` and `extender-udp53`. The startup defaults come from `URNETWORK_EXTENDER_TCP443`, `URNETWORK_EXTENDER_UDP443`, `URNETWORK_EXTENDER_UDP4053` and `URNETWORK_EXTENDER_UDP53`; a saved control setting overrides its environment variable. Clearing a setting returns the carrier to its environment default. With every socket carrier off the role still waits for the peer-to-peer webrtc carrier, which binds no port and is on by default; `URNETWORK_EXTENDER_WEBRTC=off` turns it off. `urnet-tools extender status` shows `tcp 443 disabled by setting` and `webrtc bound` or `webrtc active` when it offers the host.
+
+An operator can make the extender private: `urnet-tools extender secrets set` reads one secret per line from stdin or `--from-file` and saves them in the provider state directory. A private extender refuses every request without a matching shared-secret signature and skips public activation and discovery. `urnet-tools extender private set <address>` points the provider's direct slot at a private extender and reads the shared secret from stdin. `clear` returns to an open extender or normal discovery. Secret values never appear in logs, argv, status or metrics.
+
