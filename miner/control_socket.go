@@ -168,7 +168,9 @@ type controlResponse struct {
 	Audit      *proxyAuditStatus               `json:"audit,omitempty"`
 	Extender   *providerExtenderControlReading `json:"extender,omitempty"`
 	// ProxyCells is the compact per-proxy grid payload answered by "proxy_cells".
-	ProxyCells []byte `json:"proxy_cells,omitempty"`
+	// ProxyCellsV2 carries a 64-bit index per proxy when any ID exceeds 65535.
+	ProxyCells   []byte `json:"proxy_cells,omitempty"`
+	ProxyCellsV2 []byte `json:"proxy_cells_v2,omitempty"`
 	// ProxyCellDetail is the full per-proxy record for the grid's popup,
 	// answered by "proxy_cell_detail".
 	ProxyCellDetail []ProxyCellDetail `json:"proxy_cell_detail,omitempty"`
@@ -1688,8 +1690,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		return controlResponse{OK: true, Value: "hotswap triggered"}
 
 	case "proxy_cells":
-		cells := getProxyCellStore().Cells(time.Now())
-		return controlResponse{OK: true, ProxyCells: cells}
+		return getProxyCellStore().gridReply(time.Now())
 
 	case "proxy_cell_detail":
 		detail := getProxyCellStore().Detail(time.Now())

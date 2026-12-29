@@ -120,8 +120,10 @@ type controlResponse struct {
 	Internals  *NodeInternals   `json:"internals,omitempty"`
 	Goroutines *GoroutineGroups `json:"goroutines,omitempty"`
 	// ProxyCells is the compact per-proxy grid payload answered by
-	// "proxy_cells". 4 packed bytes per proxy, base64 by JSON.
-	ProxyCells []byte `json:"proxy_cells,omitempty"`
+	// "proxy_cells". 4 packed bytes per proxy, base64 by JSON. ProxyCellsV2
+	// carries a 64-bit index per proxy for grids whose IDs exceed 65535.
+	ProxyCells   []byte `json:"proxy_cells,omitempty"`
+	ProxyCellsV2 []byte `json:"proxy_cells_v2,omitempty"`
 	// ProxyCellDetail is the full per-proxy record for the grid's popup,
 	// answered by "proxy_cell_detail".
 	ProxyCellDetail []ProxyCellDetail `json:"proxy_cell_detail,omitempty"`

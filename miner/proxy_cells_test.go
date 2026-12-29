@@ -1,6 +1,7 @@
 package miner
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"sync"
 	"testing"
@@ -298,5 +299,26 @@ func TestProxyCellDetailAddressPrivacy(t *testing.T) {
 	detail := (&proxyCellStore{prev: map[int]uint64{}}).Detail(time.Unix(100, 0))
 	if len(detail) != 2 || detail[0].Addr != "direct (this host)" || detail[1].Addr != "proxy.example:1080" {
 		t.Fatalf("unsafe detail: %+v", detail)
+	}
+}
+
+func TestGridReplyWideIDs(t *testing.T) {
+	prevFunc := readProxyCellsRawFunc
+	ids := []int{65535, 65536, 108653}
+	raw := make([]proxyCellRaw, len(ids))
+	for i, id := range ids {
+		raw[i] = proxyCellRaw{Index: id, Key: "k", Addr: "a", State: ProxyCellUp}
+	}
+	readProxyCellsRawFunc = func(time.Time) []proxyCellRaw { return raw }
+	defer func() { readProxyCellsRawFunc = prevFunc }()
+
+	r := (&proxyCellStore{prev: map[int]uint64{}}).gridReply(time.Unix(1, 0))
+	if len(r.ProxyCells) != 0 || len(r.ProxyCellsV2) != 30 {
+		t.Fatal(r)
+	}
+	for i, id := range ids {
+		if binary.LittleEndian.Uint64(r.ProxyCellsV2[i*10:]) != uint64(id) {
+			t.Fatal(r)
+		}
 	}
 }

@@ -1,6 +1,7 @@
 package miner
 
 import (
+	"encoding/binary"
 	"math/bits"
 	"net"
 	"net/url"
@@ -69,6 +70,7 @@ type proxyCellStore struct {
 	at      time.Time
 	raw     []proxyCellRaw
 	deltas  map[int]uint64
+	wide    bool
 	cells   []byte
 	prev    map[int]uint64
 	prevKey map[int]string
@@ -189,7 +191,14 @@ func (c *proxyCellStore) sample(now time.Time) ([]proxyCellRaw, map[int]uint64) 
 	deltas := make(map[int]uint64, len(raw))
 	nextPrev := make(map[int]uint64, len(raw))
 	nextKey := make(map[int]string, len(raw))
-	buf := make([]byte, 0, 4*len(raw))
+	// 65535 is ambiguous on old providers. Send the whole grid in v2
+	// when any index needs it, leaving old readers on their bar fallback.
+	c.wide = len(raw) > 0 && raw[len(raw)-1].Index >= 65535 // cells are index sorted
+	stride := 4
+	if c.wide {
+		stride = 10
+	}
+	buf := make([]byte, 0, stride*len(raw))
 	elapsed := now.Sub(c.at)
 	validBaseline := !c.at.IsZero() && elapsed > 0 && elapsed <= proxyCellMaxBaselineAge
 	for _, p := range raw {
@@ -209,14 +218,12 @@ func (c *proxyCellStore) sample(now time.Time) ([]proxyCellRaw, map[int]uint64) 
 		} else if clients > 255 {
 			clients = 255
 		}
-		index := p.Index
-		if index < 0 {
-			index = 0
-		} else if index > 0xFFFF {
-			index = 0xFFFF
+		if c.wide {
+			buf = binary.LittleEndian.AppendUint64(buf, uint64(p.Index))
+		} else {
+			buf = binary.LittleEndian.AppendUint16(buf, uint16(p.Index))
 		}
 		buf = append(buf,
-			byte(index), byte(index>>8),
 			state<<5|bucket,
 			byte(clients),
 		)
@@ -230,6 +237,16 @@ func (c *proxyCellStore) sample(now time.Time) ([]proxyCellRaw, map[int]uint64) 
 	c.deltas = deltas
 	c.cells = buf
 	return raw, deltas
+}
+
+func (c *proxyCellStore) gridReply(now time.Time) controlResponse {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sample(now)
+	if c.wide {
+		return controlResponse{OK: true, ProxyCellsV2: c.cells}
+	}
+	return controlResponse{OK: true, ProxyCells: c.cells}
 }
 
 // Cells returns the packed grid-cell wire bytes for now, recomputing at most
