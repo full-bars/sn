@@ -132,3 +132,34 @@ func TestExtenderCarrierRestartReportsLiveApplyError(t *testing.T) {
 		t.Fatalf("unexpected error message: %q", res.Error)
 	}
 }
+
+type carrierAwareExtenderDevice struct {
+	mockExtenderDevice
+	carrierCalls [][4]bool
+}
+
+func (d *carrierAwareExtenderDevice) SetProvideExtenderCarriers(tcp443, udp443, udp4053, dns53 bool) {
+	d.carrierCalls = append(d.carrierCalls, [4]bool{tcp443, udp443, udp4053, dns53})
+}
+
+// A device that supports live carrier switches is told which carriers to
+// serve, without toggling the whole extender off and on.
+func TestExtenderCarrierRestartUsesLiveCarrierSetter(t *testing.T) {
+	t.Setenv("URNETWORK_STATE_DIR", t.TempDir())
+	state := newControlState()
+	oldState := globalControlState
+	globalControlState = state
+	t.Cleanup(func() { globalControlState = oldState })
+
+	dev := &carrierAwareExtenderDevice{mockExtenderDevice: mockExtenderDevice{extenderEnabled: true}}
+	gate := newExtenderActivationGate()
+	detach := globalExtenderToggle.attach(dev, gate)
+	t.Cleanup(detach)
+
+	if res := handleControlRequest(state, controlRequest{Cmd: "set", Key: "extender_udp443", Value: "off"}); !res.OK {
+		t.Fatalf("set failed: %s", res.Error)
+	}
+	if len(dev.carrierCalls) != 1 || dev.carrierCalls[0] != [4]bool{true, false, true, true} {
+		t.Fatalf("carrier calls = %v, want one with udp443 off", dev.carrierCalls)
+	}
+}

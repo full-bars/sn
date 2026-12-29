@@ -29,6 +29,12 @@ type extenderToggleDevice interface {
 	SetProvideExtender(bool)
 }
 
+// extenderCarrierDevice is a device that can apply the per-carrier switches
+// live without toggling the extender off and on.
+type extenderCarrierDevice interface {
+	SetProvideExtenderCarriers(tcp443, udp443, udp4053, dns53 bool)
+}
+
 var globalExtenderToggle extenderToggle
 
 func extenderSettingEnabled(state *controlState) bool {
@@ -181,6 +187,8 @@ func (m *extenderToggle) restartCarriersLocked(onlyIfChanged bool) error {
 	var err error
 	if m.restartRole != nil {
 		err = m.restartRole()
+	} else if carrierDevice, ok := m.device.(extenderCarrierDevice); ok {
+		carrierDevice.SetProvideExtenderCarriers(current.tcp443, current.udp443, current.udp4053, current.udp53)
 	} else {
 		m.device.SetProvideExtender(false)
 		m.device.SetProvideExtender(true)
