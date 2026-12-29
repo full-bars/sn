@@ -287,11 +287,11 @@ func TestTopBlendUpCountExcludesDegraded(t *testing.T) {
 	b := tui.New(140, 40)
 	m.render(b)
 	out := b.String()
-	if !strings.Contains(out, "Up") || !strings.Contains(out, "58 / 60") {
-		t.Fatalf("summary strip missing Up 58 / 60:\n%s", out)
+	if !strings.Contains(out, "Connected") || !strings.Contains(out, "58 / 60") {
+		t.Fatalf("summary strip missing Connected 58 / 60:\n%s", out)
 	}
 	if strings.Contains(out, "60 / 60") {
-		t.Fatalf("summary strip still includes degraded proxies in Up:\n%s", out)
+		t.Fatalf("summary strip still includes degraded proxies in Connected:\n%s", out)
 	}
 }
 

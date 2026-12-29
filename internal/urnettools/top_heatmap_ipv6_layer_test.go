@@ -758,8 +758,8 @@ func TestHeatmapIPv6TitleMatchesGridFallback(t *testing.T) {
 	small := tui.New(80, 20)
 	m.render(small)
 	smallText := small.String()
-	if !strings.Contains(smallText, "dropped") {
-		t.Fatalf("expected short Proxies box to fall back to health bars:\n%s", smallText)
+	if !strings.Contains(smallText, "connected") {
+		t.Fatalf("expected short Proxies box to fall back to health summary:\n%s", smallText)
 	}
 	if strings.Contains(smallText, "Proxies [IPv6]") {
 		t.Fatalf("small frame showed IPv6 title despite health-bar fallback:\n%s", smallText)

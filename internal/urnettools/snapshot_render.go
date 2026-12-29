@@ -223,18 +223,13 @@ func renderLiveBlock(s *NodeSnapshot, o liveOpts, pressureSummary string) string
 		fmt.Sprintf("%d (sessions: %d pqe, %d classical)", s.Clients, s.Sessions.PQE, classicalSessions(s.Clients, s.Sessions.PQE, s.Sessions.Classical)),
 	}})
 
-	proxyRow := liveRow{label: "proxies", sep: ", ", segs: []string{
-		fmt.Sprintf("%d up", s.Proxies.Up),
-		fmt.Sprintf("%d dropped", s.Proxies.Degraded),
-		fmt.Sprintf("%d connecting", s.Proxies.Connecting),
-		fmt.Sprintf("%d dead", s.Proxies.Dead),
-	}}
-	if s.Proxies.Held > 0 {
-		proxyRow.segs = append(proxyRow.segs, fmt.Sprintf("%d held by the platform", s.Proxies.Held))
+	pool := proxyPoolBreakdown(s.Proxies)
+	emit(liveRow{label: "proxies", segs: []string{pool.ConnectedLine()}})
+	if segs := pool.NotConnectedSegments(); len(segs) > 0 {
+		emit(liveRow{sep: ", ", segs: segs})
 	}
-	emit(proxyRow)
-	if n := s.Proxies.SavedUnreached; n > 0 {
-		emit(liveRow{label: "saved up", segs: []string{fmt.Sprintf("%d at startup still unreached this run", n)}})
+	if line := NotBackYetLine(s.Proxies.SavedUnreached); line != "" {
+		emit(liveRow{sep: " ", segs: strings.Fields(line)})
 	}
 	if s.Proxies.Held > 0 && s.Proxies.HeldUntilMin > 0 && s.Proxies.HeldUntilMax > 0 {
 		emit(liveRow{label: "held by the platform", segs: []string{fmt.Sprintf("%d, retry between %s and %s", s.Proxies.Held, time.Unix(s.Proxies.HeldUntilMin, 0).Local().Format("15:04"), time.Unix(s.Proxies.HeldUntilMax, 0).Local().Format("15:04"))}})
