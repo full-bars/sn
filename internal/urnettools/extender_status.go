@@ -162,6 +162,8 @@ func extenderPortReasonText(reason string) (text string, informational bool) {
 		return "permission denied", false
 	case "not_requested":
 		return "not requested", true
+	case "unverified":
+		return "requested, unverified", true
 	default:
 		return "bind failed, cause unknown", false
 	}
@@ -383,6 +385,8 @@ func formatExtenderBlock(w io.Writer, reading ExtenderReading) {
 				ports = append(ports, port.Name+" bound")
 			case port.Reason == "not_requested":
 				ports = append(ports, port.Name+" not requested")
+			case port.Reason == "unverified":
+				ports = append(ports, port.Name+" requested, unverified")
 			case port.Reason != "":
 				text, _ := extenderPortReasonText(port.Reason)
 				ports = append(ports, fmt.Sprintf("%s not bound (%s)", port.Name, text))

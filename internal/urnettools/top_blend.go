@@ -624,9 +624,13 @@ func (m *topModel) drawBlendExtenderRibbon(b *tui.Buffer, absRect tui.Rect) {
 			if port.Disabled {
 				st, stStyle = "off", th.Dim
 			} else if !port.Up {
-				st, stStyle = "DOWN", th.Warn
-				if strings.HasPrefix(port.Name, "tcp") {
-					stStyle = th.Bad
+				if text, informational := extenderPortReasonText(port.Reason); informational && text != "" {
+					st, stStyle = text, th.Dim
+				} else {
+					st, stStyle = "DOWN", th.Warn
+					if strings.HasPrefix(port.Name, "tcp") {
+						stStyle = th.Bad
+					}
 				}
 			}
 			seg := port.Name + " " + st + "  "

@@ -75,10 +75,13 @@ type extenderCarrierBytesReading struct {
 }
 
 type providerExtenderDetail struct {
-	OffReason             string                   `json:"off_reason,omitempty"`
-	Ipv4                  string                   `json:"ipv4,omitempty"`
-	Ipv6                  string                   `json:"ipv6,omitempty"`
-	LastActivationError   string                   `json:"last_activation_error,omitempty"`
+	OffReason           string `json:"off_reason,omitempty"`
+	Ipv4                string `json:"ipv4,omitempty"`
+	Ipv6                string `json:"ipv6,omitempty"`
+	LastActivationError string `json:"last_activation_error,omitempty"`
+	// ListenError is the SDK's per-carrier bind/lost error text
+	// ("<carrier>: <error>; ..."), carriers stopped by failure only.
+	ListenError           string                   `json:"listen_error,omitempty"`
 	DnsPorts              string                   `json:"dns_ports,omitempty"`
 	ConnectionCount       int                      `json:"connection_count,omitempty"`
 	PeerPingCount         int                      `json:"peer_ping_count,omitempty"`
@@ -124,16 +127,56 @@ func defaultDns53Probe() error {
 	return err
 }
 
-func dnsPortsContain53(dnsPorts string) bool {
+func dnsPortsContain(dnsPorts, port string) bool {
 	fields := strings.FieldsFunc(dnsPorts, func(r rune) bool {
 		return r == ',' || r == ' ' || r == ';'
 	})
 	for _, f := range fields {
-		if f == "53" {
+		if f == port {
 			return true
 		}
 	}
 	return false
+}
+
+func dnsPortsContain53(dnsPorts string) bool { return dnsPortsContain(dnsPorts, "53") }
+
+// listenCarrierErrors parses the SDK status ListenError text into per-carrier
+// bind errors: "<carrier>: <error>" entries joined by "; ".
+func listenCarrierErrors(text string) map[string]string {
+	out := map[string]string{}
+	for _, part := range strings.Split(text, "; ") {
+		carrier, msg, ok := strings.Cut(strings.TrimSpace(part), ": ")
+		if !ok {
+			continue
+		}
+		switch carrier {
+		case "tcp", "quic", "dns":
+			out[carrier] = strings.TrimSpace(msg)
+		}
+	}
+	return out
+}
+
+func detailListenError(detail *providerExtenderDetail, carrier string) string {
+	if detail == nil {
+		return ""
+	}
+	return listenCarrierErrors(detail.ListenError)[carrier]
+}
+
+// bindReasonFromText classifies the SDK's listen error text (the only form the
+// status carries) for the port reason shown to an operator.
+func bindReasonFromText(msg string) string {
+	lower := strings.ToLower(msg)
+	switch {
+	case strings.Contains(lower, "address already in use"):
+		return BindFailureAddressInUse
+	case strings.Contains(lower, "permission denied"), strings.Contains(lower, "operation not permitted"):
+		return BindFailurePermissionDenied
+	default:
+		return BindFailureUnknown
+	}
 }
 
 func determineDns53State(obs *providerExtenderObservation, detail *providerExtenderDetail, state *controlState) string {
@@ -145,6 +188,9 @@ func determineDns53State(obs *providerExtenderObservation, detail *providerExten
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("URNETWORK_EXTENDER_DNS53"))) {
 	case "off", "0", "false", "no":
 		return "not_requested"
+	}
+	if msg := detailListenError(detail, "dns"); msg != "" {
+		return bindReasonFromText(msg)
 	}
 	if detail != nil && dnsPortsContain53(detail.DnsPorts) {
 		return "bound"
@@ -170,9 +216,30 @@ func buildExtenderPortReadings(obs *providerExtenderObservation, detail *provide
 	}
 	cfg := extenderCarrierConfigFromState(state)
 	var ports []extenderPortReading
-	ports = append(ports, extenderPortReading{Name: "tcp 443", Up: obs.Listening})
-	ports = append(ports, extenderPortReading{Name: "udp 443", Up: obs.Listening && cfg.udp443, Disabled: !cfg.udp443})
-	ports = append(ports, extenderPortReading{Name: "dns 4053", Up: obs.Listening && cfg.udp4053, Disabled: !cfg.udp4053})
+	// A port is Up only from an observed bind result this process has: the SDK
+	// reports failed carriers in ListenError and the bound DNS ports in
+	// DnsPorts. Anything else requested is unverified, not claimed bound.
+	portReading := func(name string, requested bool, carrier string, bound bool) extenderPortReading {
+		if !requested {
+			return extenderPortReading{Name: name, Disabled: true}
+		}
+		if msg := detailListenError(detail, carrier); msg != "" {
+			return extenderPortReading{Name: name, Error: extenderDetailText(msg), Reason: bindReasonFromText(msg)}
+		}
+		if bound {
+			return extenderPortReading{Name: name, Up: true}
+		}
+		return extenderPortReading{Name: name, Reason: "unverified"}
+	}
+	dns4053Bound := obs.Listening
+	if detail != nil {
+		dns4053Bound = obs.Listening && dnsPortsContain(detail.DnsPorts, "4053")
+	}
+	ports = append(ports,
+		portReading("tcp 443", true, "tcp", obs.Listening),
+		portReading("udp 443", cfg.udp443, "quic", obs.Listening),
+		portReading("dns 4053", cfg.udp4053, "dns", dns4053Bound),
+	)
 	dns53 := determineDns53State(obs, detail, state)
 	switch dns53 {
 	case "disabled":
@@ -234,6 +301,7 @@ func extenderDetailFromStatus(status *sdk.ExtenderProvideStatus) providerExtende
 		Ipv4:                  extenderDetailText(status.Ipv4),
 		Ipv6:                  extenderDetailText(status.Ipv6),
 		LastActivationError:   extenderDetailError(status.LastActivationError),
+		ListenError:           extenderDetailText(status.ListenError),
 		DnsPorts:              extenderDetailText(status.DnsPorts),
 		ConnectionCount:       status.ConnectionCount,
 		PeerPingCount:         status.PeerPingCount,
