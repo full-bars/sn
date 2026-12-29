@@ -125,6 +125,16 @@ func (m *topModel) drawNowPopup(content *tui.Buffer) {
 		}
 	}
 	used := fixed + whyLines
+	// The sessions row already carries the encryption counts, so the table
+	// gives way before the state reason or the family rates do.
+	familyRows := 0
+	if canFamily {
+		familyRows = 1
+	}
+	if m.showEncryption && used+familyRows > content.Height() {
+		m.showEncryption = false
+		used += 1 - encRows
+	}
 	m.showFamilyRates = canFamily && used+1 <= content.Height()
 	if m.showFamilyRates {
 		used++

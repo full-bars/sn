@@ -30,6 +30,7 @@ func newExtenderSecretsCmd() *cobra.Command {
 		Use:                "secrets [status|set|clear]",
 		Short:              "make this extender private with one or more shared secrets",
 		Long:               "Manage this extender's shared secrets. Secrets are read from stdin or --from-file, never argv.",
+		Example:            "  urnet-tools extender secrets status\n  urnet-tools extender secrets set --from-file secrets.txt",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if hasHelpFlag(args) {
@@ -45,6 +46,7 @@ func newExtenderPrivateCmd() *cobra.Command {
 		Use:                "private [status|set <address>|clear]",
 		Short:              "make the provider use a private extender by address and shared secret",
 		Long:               "Manage the provider's client-side private extender override. The secret is read from stdin or --from-file, never argv.",
+		Example:            "  urnet-tools extender private status\n  urnet-tools extender private set extender.example.com --from-file secret.txt",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if hasHelpFlag(args) {
