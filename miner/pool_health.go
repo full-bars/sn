@@ -745,13 +745,22 @@ func (r proxyPoolHealthReading) scopeSentence() string {
 // log carries the pool verdict beside the per-member report.
 func logProxyPoolHealth(r proxyPoolHealthReading) {
 	tlog("%s\n", proxyPoolHealthLine(r))
-	sentence := proxyPoolVerdictSentence(r)
-	// A tcp 443 that stays unbound keeps this host out of the extender list,
-	// which the proxy counts above never show.
-	if clause := providerExtenderBlockedClause(time.Now()); clause != "" {
-		sentence += " " + clause
+	sentence := withExtenderClause(proxyPoolVerdictSentence(r), providerExtenderBlockedClause(time.Now()))
+	if sentence != "" {
+		tlog("%s\n", sentence)
 	}
-	tlog("%s\n", sentence)
+}
+
+// withExtenderClause appends the blocked-port clause to the verdict. A node with
+// no proxies has no verdict, so the clause gets a line of its own there.
+func withExtenderClause(verdict, clause string) string {
+	switch {
+	case clause == "":
+		return verdict
+	case verdict == "":
+		return "❤️ [health] " + clause
+	}
+	return verdict + " " + clause
 }
 
 // writeProxyPoolHealthMetrics emits the two facts the urnet_proxy_pool_size

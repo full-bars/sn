@@ -400,6 +400,9 @@ func formatExtenderBlock(w io.Writer, reading ExtenderReading) {
 			switch {
 			case port.Disabled:
 				ports = append(ports, port.Name+" disabled by setting")
+			case port.Name == "webrtc" && port.Up:
+				// webrtc binds no port; it offers the host over the direct slot
+				ports = append(ports, port.Name+" active")
 			case port.Up:
 				ports = append(ports, port.Name+" bound")
 			case port.Reason == "not_requested":

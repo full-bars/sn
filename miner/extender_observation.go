@@ -74,6 +74,7 @@ func providerExtenderBlockedClause(now time.Time) string {
 	since := extenderListenFailedSince
 	known := extenderObservationKnown
 	state := extenderObservationState
+	detail := extenderDetailState
 	extenderObservationLock.Unlock()
 	if !known || !state.Enabled || since.IsZero() || state.Listening {
 		return ""
@@ -87,7 +88,11 @@ func providerExtenderBlockedClause(now time.Time) string {
 	if minutes >= 60 {
 		span = fmt.Sprintf("%dh%02dm", minutes/60, minutes%60)
 	}
-	return fmt.Sprintf("Extender not listed: tcp 443 could not be bound for %s.", span)
+	label := "Extender not listed"
+	if detail.WebRtcCarrier {
+		label = "Extender on webrtc"
+	}
+	return fmt.Sprintf("%s: tcp 443 could not be bound for %s.", label, span)
 }
 
 // retireProviderExtenderObservation stops this listener from publishing and

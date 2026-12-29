@@ -80,3 +80,34 @@ func TestExtenderBlockedClauseEmptyWhenExtenderOff(t *testing.T) {
 		t.Fatalf("clause with nothing published = %q", got)
 	}
 }
+
+// While webrtc offers the host, the tcp 443 clause must not say the host is
+// not listed.
+func TestExtenderBlockedClauseUsesWebRtcWording(t *testing.T) {
+	resetProviderExtenderObservation()
+	t.Cleanup(resetProviderExtenderObservation)
+
+	start := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	failed := providerExtenderObservation{Known: true, Enabled: true, ListenFailed: true}
+	extenderObservationLock.Lock()
+	extenderObservationKnown = true
+	extenderObservationState = failed
+	extenderDetailState = providerExtenderDetail{WebRtcCarrier: true}
+	noteExtenderListenLocked(failed, start)
+	extenderObservationLock.Unlock()
+
+	got := providerExtenderBlockedClause(start.Add(20 * time.Minute))
+	if !strings.Contains(got, "Extender on webrtc:") || strings.Contains(got, "not listed") {
+		t.Fatalf("webrtc clause = %q", got)
+	}
+}
+
+// A direct-only node with no verdict still prints the clause as its own line.
+func TestWithExtenderClauseGivesDirectOnlyNodeALine(t *testing.T) {
+	if got := withExtenderClause("", "Extender not listed: tcp 443 could not be bound for 20m."); got != "❤️ [health] Extender not listed: tcp 443 could not be bound for 20m." {
+		t.Fatalf("direct-only clause line = %q", got)
+	}
+	if got := withExtenderClause("❤️ [health] Verdict: healthy — all 3 wanted proxies up.", ""); got != "❤️ [health] Verdict: healthy — all 3 wanted proxies up." {
+		t.Fatalf("verdict without clause = %q", got)
+	}
+}

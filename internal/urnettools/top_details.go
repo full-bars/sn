@@ -187,10 +187,21 @@ func extenderPopupRows(r ExtenderReading, maxRows int) []extenderPopupRow {
 		return rows
 	}
 
+	webRtcOffering := false
+	for _, port := range r.Ports {
+		if port.Name == "webrtc" && port.Up {
+			webRtcOffering = true
+			break
+		}
+	}
 	state, level := strings.ReplaceAll(r.RoleState, "_", " "), topGood
 	switch r.RoleState {
 	case "tcp_unavailable":
-		state, level = "tcp 443 blocked: NOT listed", topBad
+		if webRtcOffering {
+			state, level = "tcp 443 blocked: webrtc active", topGood
+		} else {
+			state, level = "tcp 443 blocked: NOT listed", topBad
+		}
 	case "unavailable", "error":
 		level = topBad
 	case "starting":
@@ -231,6 +242,9 @@ func extenderPopupRows(r ExtenderReading, maxRows int) []extenderPopupRow {
 			seen53 = true
 		}
 		value, level := "bound", topGood
+		if port.Name == "webrtc" && port.Up && !port.Disabled {
+			value, level = "active", topGood
+		}
 		if port.Disabled {
 			value, level = "off by setting", topInfo
 		} else if !port.Up {

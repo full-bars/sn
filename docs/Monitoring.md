@@ -294,7 +294,7 @@ A pool where every admitted member is on such a hold reads `held` and not
 `starting up` or `down`. The `[profit]` line gives `reason=held` when no proxy is
 up and members are held, where it gave `no_proxies`.
 
-With the extender on and tcp 443 unbound for more than 15 minutes, the `Verdict` line ends with a clause such as `Extender not listed: tcp 443 could not be bound for 1h20m.` It leaves when the extender listens again and never appears while the extender is off.
+With the extender on and tcp 443 unbound for more than 15 minutes, the `Verdict` line ends with a clause such as `Extender not listed: tcp 443 could not be bound for 1h20m.` While the webrtc carrier offers the host it reads `Extender on webrtc: tcp 443 could not be bound for 1h20m.` A node with no proxies still prints the clause on a `❤️ [health]` line of its own. It leaves when the extender listens again and never appears while the extender is off.
 
 ## Proxy capability scan
 
