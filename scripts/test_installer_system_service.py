@@ -232,6 +232,8 @@ Environment="HOST_HOSTNAME=testhost"
 ExecStart={tmp}/install/bin/urnetwork provide
 Restart=on-failure
 RestartForceExitStatus=SIGPIPE
+# 3 means this device is not signed in: a restart cannot fix that
+RestartPreventExitStatus=3
 RestartSec=5
 # the one privilege the extender needs: to listen on ports below 1024 (TCP 443)
 AmbientCapabilities=CAP_NET_BIND_SERVICE
