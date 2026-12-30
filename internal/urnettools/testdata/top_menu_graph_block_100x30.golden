@@ -10,7 +10,7 @@
 │    40 MiB/s┤   ███▇▆▆▅▄▅▆│▸ Graph style       ◂ block ▸               │oved        90G        -  │
 ╰ Cube-root scale  ◆ peak ─│  Proxy afterglow   ◂ 5 s ▸                 │                          │
 ╭ Total traffic, 10m ──────│  Dot motion        ◂ pulse ▸               │ients   212               │
-│    60 MiB/s┤  ▁▂▃▃▄▅▅▆▆▆▅│  Heatmap style     ◂ Glow ▸                │ssions  pq200 cl12 tls3   │
+│    60 MiB/s┤  ▁▂▃▃▄▅▅▆▆▆▅│  Heatmap style     ◂ Glow ▸                │ssions pqe 200 cl 12 tls 3│
 │            │███          │  Heatmap view      ◂ Health ▸              │essure  ██▊░░░░░░░░░░ 0.21│
 │            │             │  Capability scan   ◂ press Enter ▸         │                          │
 │       0 B/s┤             │  Reset lifetime traffic ◂ confirm ▸        │                          │

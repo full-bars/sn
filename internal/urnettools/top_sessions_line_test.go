@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/urnetwork/connect/internal/tui"
+	"github.com/urfoundation/sn/internal/tui"
 )
 
 // The Now box names each session count with a word and a space, and never cuts

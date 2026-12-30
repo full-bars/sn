@@ -113,6 +113,9 @@ func (m *topModel) render(b *tui.Buffer) {
 			m.drawProxyPopup(b)
 		}
 	}
+	if m.extTipY > 0 && m.panel == "" {
+		m.drawExtenderTip(b)
+	}
 	if m.panel != "" {
 		m.drawDetails(b)
 	}
@@ -177,6 +180,7 @@ func (m *topModel) drawFrame(b *tui.Buffer) {
 		}
 	}
 	m.contentRect = content
+	m.extRect, m.extCuts = tui.Rect{}, nil
 	m.selectedPage().draw(m, b, content)
 }
 
@@ -307,6 +311,7 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 	m.drawResources(box(side[1], "resources", "Resources"))
 	internalsAt := 2
 	if showExtender {
+		m.extRect = tui.Rect{X: side[2].X + 1, Y: side[2].Y + 1, W: max(0, side[2].W-2), H: max(0, side[2].H-2)}
 		m.drawExtender(box(side[2], "extender", "Extender"))
 		internalsAt = 3
 	}
@@ -1591,16 +1596,6 @@ func (m *topModel) extenderLinesFor(maxRows int) []extenderLine {
 // topCarrierShort is a carrier name that fits the narrow key column of the side box.
 func topCarrierShort(carrier string) string {
 	return strings.ReplaceAll(carrier, "-", "")
-}
-
-// drawExtender draws the extender role and activation status.
-func (m *topModel) drawExtender(b *tui.Buffer) {
-	for y, l := range m.extenderLinesFor(b.Height()) {
-		if y >= b.Height() {
-			break
-		}
-		m.kvAt(b, 7, y, l.key, l.value, l.style) // narrow key column: the side box is 28 wide and an address must fit
-	}
 }
 
 // drawCompact is the single-panel view for terminals below topMin.
