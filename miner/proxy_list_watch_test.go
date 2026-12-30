@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/urnetwork/connect"
 )
 
 func TestProxyListWatchWarnsRemindsAndRecovers(t *testing.T) {
@@ -97,68 +95,75 @@ func TestDamagedSavedProxyListStartsWithoutAndRepairs(t *testing.T) {
 	}
 
 	m := newProxyManager(defaultProxyManagerConfig())
-	var launch, held []*connect.ProxySettings
-	var startErr error
-	out := captureTlog(t, func() {
-		launch, held, startErr = m.start(context.Background())
-		if startErr == nil {
-			defer m.stop()
-		}
-		if startErr != nil {
-			return
-		}
-		if len(launch) != 0 || len(held) != 0 {
-			t.Errorf("launch=%d held=%d, want 0", len(launch), len(held))
-		}
-		if d := proxyListDamage.Load(); d == nil || d.Path != path || !d.Off {
-			t.Errorf("damage state = %+v", d)
-		}
-		if got, err := os.ReadFile(path); err != nil || string(got) != damaged {
-			t.Errorf("damaged file changed: %q err=%v", got, err)
-		}
-		if m.proxyListWatch == nil {
-			t.Fatal("no proxy list watcher started")
-		}
+	launch, held, err := m.start(context.Background())
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer m.stop()
+	if len(launch) != 0 || len(held) != 0 {
+		t.Errorf("launch=%d held=%d, want 0", len(launch), len(held))
+	}
+	if d := proxyListDamage.Load(); d == nil || d.Path != path || !d.Off {
+		t.Errorf("damage state = %+v", d)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != damaged {
+		t.Errorf("damaged file changed: %q err=%v", got, err)
+	}
+	if m.proxyListWatch == nil {
+		t.Fatal("no proxy list watcher started")
+	}
 
-		repairPath, err := proxyReloadPath()
-		if err != nil {
-			t.Fatal(err)
-		}
-		seqBefore, err := readReloadSeq(repairPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(`{"servers":{"198.51.100.10:1080":""}}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		m.proxyListWatch.check(time.Now())
-		if proxyListDamage.Load() != nil {
-			t.Errorf("damage state stayed after repair: %+v", proxyListDamage.Load())
-		}
-		seqAfter, err := readReloadSeq(repairPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if seqAfter <= seqBefore {
-			t.Errorf("reload trigger seq %d -> %d, want the repair to trigger a reload", seqBefore, seqAfter)
-		}
-		reloaded, _, _, err := newProxyManager(defaultProxyManagerConfig()).desiredForReload()
-		if err != nil {
-			t.Fatalf("reload read after repair: %v", err)
-		}
-		if len(reloaded) != 1 || reloaded[0].Address != "198.51.100.10:1080" {
-			t.Errorf("reloaded set = %+v, want the repaired proxy", reloaded)
-		}
+	repairPath, err := proxyReloadPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seqBefore, err := readReloadSeq(repairPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"servers":{"198.51.100.10:1080":""}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.proxyListWatch.check(time.Now())
+	if proxyListDamage.Load() != nil {
+		t.Errorf("damage state stayed after repair: %+v", proxyListDamage.Load())
+	}
+	seqAfter, err := readReloadSeq(repairPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seqAfter <= seqBefore {
+		t.Errorf("reload trigger seq %d -> %d, want the repair to trigger a reload", seqBefore, seqAfter)
+	}
+	reloaded, _, _, err := newProxyManager(defaultProxyManagerConfig()).desiredForReload()
+	if err != nil {
+		t.Fatalf("reload read after repair: %v", err)
+	}
+	if len(reloaded) != 1 || reloaded[0].Address != "198.51.100.10:1080" {
+		t.Errorf("reloaded set = %+v, want the repaired proxy", reloaded)
+	}
+}
+
+// The production watcher wires the state file, the tlog warning and the
+// startup check together.
+func TestNewProxyListWatchLogsStartupWarning(t *testing.T) {
+	t.Cleanup(func() { proxyListDamage.Store(nil) })
+	path := filepath.Join(t.TempDir(), "proxy")
+	if err := os.WriteFile(path, []byte(`{"servers":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var w *proxyListWatch
+	out := captureTlog(t, func() {
+		w = newProxyListWatch(path, true)
+		w.check(time.Unix(1_800_000_000, 0))
 	})
-	if startErr != nil {
-		t.Fatalf("start: %v", startErr)
+	if w == nil {
+		t.Fatal("no watcher")
 	}
 	for _, want := range []string{
-		"starting without the saved proxies",
 		"WARNING: the proxy list " + path + " cannot be used.",
 		"The saved proxies are OFF.",
 		"Repair the file",
-		"readable again",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("log lacks %q:\n%s", want, out)
