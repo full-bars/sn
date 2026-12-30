@@ -4200,7 +4200,7 @@ func loadProxySettingsLegacy() ([]*connect.ProxySettings, error) {
 }
 
 // loadInternalProxies is resolveInternalProxies on the saved config.
-func loadInternalProxies(kept map[serverAuthRef]*connect.ProxySettings) ([]*connect.ProxySettings, map[string]string, error) {
+func loadInternalProxies(kept map[serverAuthRef]*connect.ProxySettings) ([]*connect.ProxySettings, map[string][]string, error) {
 	proxyConfig, err := loadProxyConfig()
 	if err != nil {
 		return nil, nil, err

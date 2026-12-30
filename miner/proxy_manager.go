@@ -254,9 +254,9 @@ type proxyManager struct {
 	// diff against. Nil outside a reload.
 	running func() []*connect.ProxySettings
 
-	// authKeys names the auth key behind each internal identity that has one, as
+	// authKeys names the auth keys behind each internal identity that has any, as
 	// read by primarySource.
-	authKeys map[string]string
+	authKeys map[string][]string
 
 	// skipped counts malformed lines skipped during the last desired-set build.
 	skipped int
