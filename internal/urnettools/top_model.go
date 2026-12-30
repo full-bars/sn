@@ -393,6 +393,10 @@ type topModel struct {
 	// set by drawProxies when a heatmap style is on screen. The run loop reads
 	// both to decide whether the fast redraw ticker runs.
 	sonarVisible bool
+	// menuRect and menuArrowX are where the menu and each row's left arrow
+	// were last drawn, in screen cells, for the mouse.
+	menuRect   tui.Rect
+	menuArrowX [topMenuRows]int
 	// scanViewShown says the last frame was the full screen capability scan
 	// view. Esc hides it for that scan only, named by its start time.
 	scanViewShown   bool
