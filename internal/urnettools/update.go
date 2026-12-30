@@ -456,6 +456,9 @@ func cmdUpdate(args []string, force, dryRun bool) error {
 		}
 		if skip {
 			fmt.Printf("provider %s already on %s\n", providerLabel(p), cfg.Tag)
+			if err := ensureSetupStopDropIn(p); err != nil {
+				fmt.Fprintf(os.Stderr, "warning: %s: not-signed-in restart setting: %v\n", p.Unit, err)
+			}
 			if _, err := ensureSigpipeRestartDropIn(p); err != nil {
 				fmt.Fprintf(os.Stderr, "warning: %s: SIGPIPE restart reconciliation: %v\n", p.Unit, err)
 			}
@@ -945,6 +948,9 @@ func updateProvider(p Provider, cfg updateConfig) error {
 	// A standard restart re-execs the provider under the new Type=notify
 	// unit, which DOES set NOTIFY_SOCKET, so the new process starts
 	// correctly.
+	if err := ensureSetupStopDropIn(p); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: %s: not-signed-in restart setting: %v\n", p.Unit, err)
+	}
 	if _, err := ensureSigpipeRestartDropIn(p); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: %s: SIGPIPE restart reconciliation: %v\n", p.Unit, err)
 	}
