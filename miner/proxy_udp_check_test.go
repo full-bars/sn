@@ -9,10 +9,12 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/connect"
+	"golang.org/x/net/proxy"
 )
 
 // proxy_udp_check_test.go covers the UDP path check ported from the 3.23-fix
@@ -631,7 +633,7 @@ func TestProxyUDPLogNamesSlotAndNextAction(t *testing.T) {
 	logProxyUDPResult(settings, nil, proxyUDPResult{Status: proxyUDPOK, UDPExit: "65.111.8.178"})
 
 	text := buffer.String()
-	want := "[proxy][udp] slot=proxy:65.111.8.178:1081 udp relay unavailable (dial error); h3 and client udp disabled for this slot, tcp only; action: check proxy credentials\n"
+	want := "[proxy][udp] slot=proxy:65.111.8.178:1081 udp relay unavailable (authentication failed); h3 and client udp disabled for this slot, tcp only; action: check the proxy credentials\n"
 	if !strings.Contains(text, want) {
 		t.Fatalf("missing the no-relay line:\n%s", text)
 	}
@@ -644,5 +646,62 @@ func TestProxyUDPLogNamesSlotAndNextAction(t *testing.T) {
 	}
 	if strings.Contains(text, "tcp modes only") {
 		t.Fatalf("old wording survived:\n%s", text)
+	}
+}
+
+// TestProxyUDPRelayFailureActionsForEachCause pins that the credentials hint
+// appears only for an authentication failure. Every other cause names itself
+// and the check that actually fits it, and no line carries the user or
+// password the proxy settings hold.
+func TestProxyUDPRelayFailureActionsForEachCause(t *testing.T) {
+	cases := []struct {
+		name       string
+		err        error
+		wantClass  string
+		wantAction string
+	}{
+		{"auth sentinel", errSocks5AuthRejected, "authentication failed", "check the proxy credentials"},
+		{"auth text", errors.New("socks connect tcp 10.0.0.1:1080->host:443: username/password authentication failed"), "authentication failed", "check the proxy credentials"},
+		{"credentials missing", errSocks5CredentialsMissing, "authentication failed", "check the proxy credentials"},
+		{"no acceptable method", errSocks5NoAcceptableMethod, "authentication failed", "check the proxy credentials"},
+		{"refused", &net.OpError{Op: "socks connect", Err: &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}}, "connection refused", "check the proxy address and port"},
+		{"timeout", context.DeadlineExceeded, "timed out", "check the proxy is reachable and not overloaded"},
+		{"handshake", errors.New("socks5: unexpected version 4"), "handshake failed", "check the proxy speaks SOCKS5"},
+		{"associate refused", &socks5ReplyError{Reply: 0x07}, "udp associate refused: command not supported", "use a proxy that allows UDP ASSOCIATE"},
+		{"dial", errors.New("network is unreachable"), "dial error", "check the proxy address and network path"},
+		{"canceled", context.Canceled, "check cancelled", "the check was cancelled and runs again later"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			class, action := proxyUDPRelayFailure(tc.err)
+			if class != tc.wantClass || action != tc.wantAction {
+				t.Fatalf("proxyUDPRelayFailure(%v) = (%q, %q), want (%q, %q)", tc.err, class, action, tc.wantClass, tc.wantAction)
+			}
+			if tc.wantClass != "authentication failed" && strings.Contains(action, "credential") {
+				t.Fatalf("%s suggests credentials: %q", tc.name, action)
+			}
+		})
+	}
+
+	// The rendered no-relay line carries neither the user nor the password.
+	previous := proxyManagerLogWriter
+	buffer := &providerBringUpLogBuffer{}
+	proxyManagerLogWriter = buffer
+	t.Cleanup(func() { proxyManagerLogWriter = previous })
+	settings := &connect.ProxySettings{
+		Network: "socks5",
+		Address: "203.0.113.10:1080",
+		Auth:    &proxy.Auth{User: "secret-user", Password: "secret-password"},
+	}
+	logProxyUDPResult(settings, nil, proxyUDPResult{Status: proxyUDPNoRelay, Err: syscall.ECONNREFUSED})
+	text := buffer.String()
+	if !strings.Contains(text, "action: check the proxy address and port") {
+		t.Fatalf("refused no-relay line missing its action:\n%s", text)
+	}
+	if strings.Contains(text, "credential") {
+		t.Fatalf("a refusal suggested credentials:\n%s", text)
+	}
+	if strings.Contains(text, "secret-user") || strings.Contains(text, "secret-password") {
+		t.Fatalf("no-relay line leaked proxy credentials:\n%s", text)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/urnetwork/connect"
@@ -827,6 +828,45 @@ func proxyUDPUnfinishedReason(err error) string {
 	return dialFailureClass(err)
 }
 
+// proxyUDPRelayFailure names why the proxy's UDP relay could not be used and
+// the action that fits that cause. Only an authentication failure points at
+// the credentials; a timeout, refusal, handshake failure or refused UDP
+// ASSOCIATE each needs a different check. The address and credentials never
+// appear in either string.
+func proxyUDPRelayFailure(err error) (class string, action string) {
+	if err == nil {
+		return "dial error", "check the proxy address and that it allows UDP ASSOCIATE"
+	}
+	var replyErr *socks5ReplyError
+	if errors.As(err, &replyErr) {
+		return "udp associate refused: " + replyErr.reason(), "use a proxy that allows UDP ASSOCIATE"
+	}
+	text := strings.ToLower(err.Error())
+	switch {
+	case errors.Is(err, errSocks5AuthRejected),
+		errors.Is(err, errSocks5CredentialsMissing),
+		errors.Is(err, errSocks5CredentialsInvalid),
+		errors.Is(err, errSocks5NoAcceptableMethod),
+		strings.Contains(text, "authentication failed"),
+		strings.Contains(text, "no acceptable authentication method"),
+		strings.Contains(text, "requires credentials"):
+		return "authentication failed", "check the proxy credentials"
+	case errors.Is(err, context.Canceled):
+		return "check cancelled", "the check was cancelled and runs again later"
+	case errors.Is(err, syscall.ECONNREFUSED), strings.Contains(text, "connection refused"):
+		return "connection refused", "check the proxy address and port"
+	case errors.Is(err, context.DeadlineExceeded), isTimeoutError(err), strings.Contains(text, "timeout"):
+		return "timed out", "check the proxy is reachable and not overloaded"
+	case strings.Contains(text, "udp associate"):
+		return "udp associate refused", "use a proxy that allows UDP ASSOCIATE"
+	case strings.Contains(text, "socks5"),
+		strings.Contains(text, "eof"),
+		strings.Contains(text, "connection reset"):
+		return "handshake failed", "check the proxy speaks SOCKS5"
+	}
+	return "dial error", "check the proxy address and network path"
+}
+
 // logProxyUDPResult says so once per change of answer for an identity, so a
 // fleet of proxies produces one line each, not one per attempt. The slot is
 // named in the same `slot=proxy:<addr>` form every other provider line uses,
@@ -843,7 +883,8 @@ func logProxyUDPResult(settings *connect.ProxySettings, previous *proxyUDPResult
 	case proxyUDPExitMismatch:
 		tlog("[proxy][udp] slot=%s udp relay exits from %s but tcp from %s; h3 and client udp disabled for this slot, tcp only; action: check where udp and tcp egress diverge on this proxy\n", slot, result.UDPExit, result.TCPExit)
 	case proxyUDPNoRelay:
-		tlog("[proxy][udp] slot=%s udp relay unavailable (%s); h3 and client udp disabled for this slot, tcp only; action: check proxy credentials\n", slot, dialFailureClass(result.Err))
+		class, action := proxyUDPRelayFailure(result.Err)
+		tlog("[proxy][udp] slot=%s udp relay unavailable (%s); h3 and client udp disabled for this slot, tcp only; action: %s\n", slot, class, action)
 	default:
 		if result.UDPExit == "" {
 			// no UDP exit was learned, so say nothing about the relay

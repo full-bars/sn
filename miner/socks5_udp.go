@@ -52,29 +52,31 @@ type socks5ReplyError struct {
 	Reply byte
 }
 
-func (self *socks5ReplyError) Error() string {
-	reason := ""
+func (self *socks5ReplyError) reason() string {
 	switch self.Reply {
 	case 0x01:
-		reason = "general failure"
+		return "general failure"
 	case 0x02:
-		reason = "not allowed by the proxy's rules"
+		return "not allowed by the proxy's rules"
 	case 0x03:
-		reason = "network unreachable"
+		return "network unreachable"
 	case 0x04:
-		reason = "host unreachable"
+		return "host unreachable"
 	case 0x05:
-		reason = "connection refused"
+		return "connection refused"
 	case 0x06:
-		reason = "ttl expired"
+		return "ttl expired"
 	case 0x07:
-		reason = "command not supported"
+		return "command not supported"
 	case 0x08:
-		reason = "address type not supported"
+		return "address type not supported"
 	default:
-		reason = fmt.Sprintf("reply %d", self.Reply)
+		return fmt.Sprintf("reply %d", self.Reply)
 	}
-	return "socks5: the proxy refused UDP ASSOCIATE (" + reason + ")"
+}
+
+func (self *socks5ReplyError) Error() string {
+	return "socks5: the proxy refused UDP ASSOCIATE (" + self.reason() + ")"
 }
 
 var (
