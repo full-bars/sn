@@ -137,18 +137,18 @@ func TestLifetimeMetricsExposeTotalsAndStartGauges(t *testing.T) {
 	}
 }
 
-// The health report is the exclusive consumer of transition events, so it
-// feeds the recovered/lost deltas exactly once per event.
+// The health report carries process totals, so the store is fed what each
+// report adds to them.
 func TestHealthTransitionsFeedTheLifetimeStore(t *testing.T) {
 	store := withLifetimeStore(t)
-	noteHealthReportForLifetime(proxyHealthReport{
-		Recovered:     []proxyEvent{{Index: 1}, {Index: 2}},
-		NewlyDegraded: []proxyEvent{{Index: 3}},
-		NewlyDead:     []proxyEvent{{Index: 4}},
-	})
+	lifetimeFedRecovery.recovered, lifetimeFedRecovery.lost = 0, 0
+	t.Cleanup(func() { lifetimeFedRecovery.recovered, lifetimeFedRecovery.lost = 0, 0 })
+
+	noteHealthReportForLifetime(proxyHealthReport{LifetimeRecovered: 2, LifetimeLost: 3})
+	noteHealthReportForLifetime(proxyHealthReport{LifetimeRecovered: 5, LifetimeLost: 3})
 	_, _, _, _, recovered, lost, _ := store.Snapshot()
-	if recovered != 2 || lost != 2 {
-		t.Fatalf("recovered=%d lost=%d, want 2 and 2", recovered, lost)
+	if recovered != 5 || lost != 3 {
+		t.Fatalf("recovered=%d lost=%d, want 5 and 3", recovered, lost)
 	}
 }
 

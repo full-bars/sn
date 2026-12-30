@@ -25,6 +25,7 @@ type proxyVitals struct {
 func readProxyVitals() proxyVitals {
 	var v proxyVitals
 	proxyLiveHealthRegistry.Lock()
+	expireConnectingLocked(time.Now())
 	for _, entry := range proxyLiveHealthRegistry.byKey {
 		switch entry.Health {
 		case "up":

@@ -289,7 +289,11 @@ func formatEventLines(r proxyHealthReport, now time.Time) []string {
 		if e.After > 0 {
 			lines = append(lines, fmt.Sprintf("| %s | %-9s | %-16s | %-21s | after=%-7s |", ts, "RECOVERED", p, e.Address, e.After.Round(time.Second)))
 		} else {
-			lines = append(lines, fmt.Sprintf("| %s | %-9s | %-16s | %-21s | %-13s |", ts, "RECOVERED", p, e.Address, ""))
+			label := "RECOVERED"
+			if e.First {
+				label = "CONNECTED"
+			}
+			lines = append(lines, fmt.Sprintf("| %s | %-9s | %-16s | %-21s | %-13s |", ts, label, p, e.Address, ""))
 		}
 	}
 	for _, e := range r.NewlyDegraded {
@@ -810,6 +814,8 @@ type proxyEvent struct {
 	Index   int
 	Address string
 	After   time.Duration
+	// First marks a proxy that connected for the first time.
+	First bool
 }
 
 // heldProxy identifies a platform-held proxy and its retry time.

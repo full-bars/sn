@@ -80,6 +80,7 @@ func proxyBackendStates() []connect.BackendProxyState {
 	states := make([]connect.BackendProxyState, 0, len(slots))
 	proxyLiveHealthRegistry.Lock()
 	defer proxyLiveHealthRegistry.Unlock()
+	expireConnectingLocked(now)
 	for i, index := range indices {
 		slot := slots[i]
 		entry := proxyLiveHealthRegistry.byKey[slot.key]

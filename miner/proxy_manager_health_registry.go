@@ -78,6 +78,61 @@ type proxyLiveHealthEntry struct {
 	// network is struggling (see isTimeoutFamilyError).
 	LastFailureTimeout bool
 	PlatformHoldUntil  time.Time
+	// ConnectingSince is when the identity logged in without a transport yet.
+	ConnectingSince time.Time
+	// EverUp is true once this process saw the transport connected.
+	EverUp bool
+	// HeldDrop is true when the last drop was a platform client limit hold.
+	HeldDrop bool
+}
+
+// proxyConnectingStaleAfter is how long an identity may stay "connecting"
+// before it counts as down, the same window as connect's connectingStaleAfter.
+const proxyConnectingStaleAfter = 65 * time.Minute
+
+// expireConnectingLocked ends the connecting state of an identity whose
+// transport never came. One that was up before is down, one that never was is
+// dead. Every reader calls it first, so the verdict, the reaper and the state
+// file agree.
+func expireConnectingLocked(now time.Time) {
+	for key, entry := range proxyLiveHealthRegistry.byKey {
+		if entry.Health != "connecting" || entry.ConnectingSince.IsZero() ||
+			now.Sub(entry.ConnectingSince) < proxyConnectingStaleAfter {
+			continue
+		}
+		if entry.EverUp {
+			entry.Health = "recently_offline"
+			if entry.DownSince.IsZero() {
+				entry.DownSince = now
+			}
+		} else {
+			entry.Health = "dead"
+		}
+		proxyLiveHealthRegistry.byKey[key] = entry
+	}
+}
+
+// countProxyUpLocked and countProxyDownLocked feed the "recovered" and "lost"
+// totals at each connection change, so a flap between two reports is in them.
+// A first connection is not a recovery, and a client limit hold is neither a
+// loss nor, when it lifts, a recovery. The direct connection is not a proxy.
+func countProxyUpLocked(key string, entry *proxyLiveHealthEntry) {
+	if key != directProxyKey && entry.Health != "up" && entry.EverUp && !entry.HeldDrop {
+		proxyHealthLifetimeRecovered++
+	}
+	entry.EverUp = true
+	entry.HeldDrop = false
+}
+
+func countProxyDownLocked(key string, entry *proxyLiveHealthEntry) {
+	if key == directProxyKey || entry.Health != "up" || !entry.EverUp {
+		return
+	}
+	if entry.platformHoldUntil(time.Now()).IsZero() {
+		proxyHealthLifetimeLost++
+	} else {
+		entry.HeldDrop = true
+	}
 }
 
 func (e proxyLiveHealthEntry) platformHoldUntil(now time.Time) time.Time {
@@ -220,6 +275,7 @@ var proxyLiveHealthEvidenceFn = liveProxyHealthEvidence
 func liveProxyHealthEvidence() map[string]proxyLiveEvidence {
 	proxyLiveHealthRegistry.Lock()
 	defer proxyLiveHealthRegistry.Unlock()
+	expireConnectingLocked(time.Now())
 	now := time.Now()
 	var out map[string]proxyLiveEvidence
 	for key, entry := range proxyLiveHealthRegistry.byKey {
@@ -251,11 +307,13 @@ func noteLiveProxyHealthUp(key string) {
 	proxyLiveHealthRegistry.Lock()
 	defer proxyLiveHealthRegistry.Unlock()
 	entry := proxyLiveHealthRegistry.byKey[key]
+	countProxyUpLocked(key, &entry)
 	proxyLiveHealthRegistry.byKey[key] = proxyLiveHealthEntry{
 		Health:         "up",
 		Observed:       true,
 		TransportDrops: entry.TransportDrops,
 		LastSeen:       time.Now(),
+		EverUp:         true,
 	}
 	clearSavedProxyUpLocked(key)
 }
@@ -280,11 +338,20 @@ func noteLiveProxyAuthSuccess(key string) {
 	proxyLiveHealthRegistry.Lock()
 	defer proxyLiveHealthRegistry.Unlock()
 	entry := proxyLiveHealthRegistry.byKey[key]
+	// a new login does not restart a wait that is already running
+	since := entry.ConnectingSince
+	if entry.Health != "connecting" || since.IsZero() {
+		since = time.Now()
+	}
+	countProxyDownLocked(key, &entry)
 	proxyLiveHealthRegistry.byKey[key] = proxyLiveHealthEntry{
-		Health:         "connecting",
-		Observed:       true,
-		TransportDrops: entry.TransportDrops,
-		LastSeen:       time.Now(),
+		Health:          "connecting",
+		Observed:        true,
+		TransportDrops:  entry.TransportDrops,
+		LastSeen:        time.Now(),
+		ConnectingSince: since,
+		EverUp:          entry.EverUp,
+		HeldDrop:        entry.HeldDrop,
 	}
 }
 
@@ -301,6 +368,7 @@ func noteLiveProxyTransportUp(key string) {
 	proxyLiveHealthRegistry.Lock()
 	defer proxyLiveHealthRegistry.Unlock()
 	entry := proxyLiveHealthRegistry.byKey[key]
+	countProxyUpLocked(key, &entry)
 	entry.Health = "up"
 	entry.Observed = true
 	entry.DownSince = time.Time{}
@@ -324,6 +392,7 @@ func noteLiveProxyHealthDrop(key string) {
 	proxyLiveHealthRegistry.Lock()
 	defer proxyLiveHealthRegistry.Unlock()
 	entry := proxyLiveHealthRegistry.byKey[key]
+	countProxyDownLocked(key, &entry)
 	entry.Observed = true
 	if entry.Health == "up" || entry.Health == "connecting" || entry.Health == "" {
 		entry.Health = "recently_offline"
@@ -369,6 +438,7 @@ func noteLiveProxyHealthFailureCause(key string, err error) {
 	proxyLiveHealthRegistry.Lock()
 	defer proxyLiveHealthRegistry.Unlock()
 	entry := proxyLiveHealthRegistry.byKey[key]
+	countProxyDownLocked(key, &entry)
 	if entry.Health == "up" || entry.Health == "connecting" || entry.Health == "" {
 		entry.Health = "recently_offline"
 	}
@@ -468,6 +538,7 @@ func noteLiveProxyHealth(key, health string, downSince time.Time) {
 func proxyLiveHealthSnapshot() map[string]proxyHealthStatus {
 	proxyLiveHealthRegistry.Lock()
 	defer proxyLiveHealthRegistry.Unlock()
+	expireConnectingLocked(time.Now())
 	if len(proxyLiveHealthRegistry.byKey) == 0 {
 		return nil
 	}
@@ -553,6 +624,7 @@ func overlayLiveProxyHealth(proxies map[string]ProxyEntry) int {
 	now := time.Now()
 	proxyLiveHealthRegistry.Lock()
 	defer proxyLiveHealthRegistry.Unlock()
+	expireConnectingLocked(time.Now())
 	for key, entry := range proxies {
 		live, ok := proxyLiveHealthRegistry.byKey[key]
 		if !ok {
@@ -679,14 +751,14 @@ func buildProxyHealthReport(state *ProxyState, now time.Time) proxyHealthReport 
 			} else {
 				report.NewlyDegraded = append(report.NewlyDegraded, proxyEvent{Index: cur.id, Address: addr})
 			}
-			proxyHealthLifetimeLost++
 		case seen && prev != "up" && cur.bucket == "up":
-			report.Recovered = append(report.Recovered, proxyEvent{Index: cur.id, Address: addr})
-			proxyHealthLifetimeRecovered++
+			report.Recovered = append(report.Recovered, proxyEvent{Index: cur.id, Address: addr, First: prev == "dead"})
 		}
 	}
+	proxyLiveHealthRegistry.Lock()
 	report.LifetimeRecovered = proxyHealthLifetimeRecovered
 	report.LifetimeLost = proxyHealthLifetimeLost
+	proxyLiveHealthRegistry.Unlock()
 
 	// Connecting is not an outcome. Keep the bucket from before it, so a
 	// relogin is neither a loss nor a recovery and a first connection stays a
@@ -849,6 +921,7 @@ func runProxyHealthLog(ctx context.Context, interval time.Duration) {
 func proxyHealthRegistryCounts() (up, connecting, degraded, dead int, authFailures int64) {
 	proxyLiveHealthRegistry.Lock()
 	defer proxyLiveHealthRegistry.Unlock()
+	expireConnectingLocked(time.Now())
 	now := time.Now()
 	for _, entry := range proxyLiveHealthRegistry.byKey {
 		health := entry.Health

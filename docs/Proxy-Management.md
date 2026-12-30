@@ -324,9 +324,10 @@ docker exec -it urfix urnet-tools proxy health    # Docker
 > authenticating at once, so the provider staggers the startup of newly added
 > proxies. A large deployment takes minutes, not seconds, to fully
 > initialize, and proxies show as `connecting` until their staggered slot
-> comes up. A proxy that never connects falls back to `dead` after the
-> health tracker's confirmation window; investigate those. In the first hour
-> after a big add, `connecting` labels are normal and expected.
+> comes up. A proxy that logged in and has had no connection for 65 minutes
+> is shown as `dead` if it never connected, and as offline if it did;
+> investigate those. In the first hour after a big add, `connecting` labels
+> are normal and expected.
 
 ### Proxy traffic
 

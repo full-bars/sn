@@ -874,15 +874,23 @@ func lifetimeSeamSnapshot() *seamLifetime {
 	}
 }
 
-// noteHealthReportForLifetime feeds the proxy transition deltas into the store.
-// The health snapshot writer is the exclusive consumer of the report, so each
-// event is counted exactly once here. Lost counts up->down events only:
-// NewlyDegraded plus NewlyDead, never the complete dead list, which would
-// inflate the counter on every tick a proxy stays dead.
+// noteHealthReportForLifetime feeds the store with the proxies lost and
+// recovered since the last report. The health snapshot writer is the exclusive
+// consumer of the report, so each event is counted exactly once here. A proxy
+// that never connected was not lost.
 func noteHealthReportForLifetime(report proxyHealthReport) {
-	lifetimeStore.Add(0, 0, 0, 0,
-		uint64(len(report.Recovered)),
-		uint64(len(report.NewlyDegraded))+uint64(len(report.NewlyDead)), 0)
+	lifetimeFedRecovery.Lock()
+	recovered := max(report.LifetimeRecovered-lifetimeFedRecovery.recovered, 0)
+	lost := max(report.LifetimeLost-lifetimeFedRecovery.lost, 0)
+	lifetimeFedRecovery.recovered, lifetimeFedRecovery.lost = report.LifetimeRecovered, report.LifetimeLost
+	lifetimeFedRecovery.Unlock()
+	lifetimeStore.Add(0, 0, 0, 0, uint64(recovered), uint64(lost), 0)
+}
+
+// lifetimeFedRecovery is the report totals the store already has.
+var lifetimeFedRecovery struct {
+	sync.Mutex
+	recovered, lost int
 }
 
 // lifetimeDepartedTTL is how long a departed identity's traffic baseline is
