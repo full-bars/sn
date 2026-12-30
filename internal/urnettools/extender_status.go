@@ -181,6 +181,22 @@ type ExtenderDiscovery struct {
 	LastAcceptedUnixMilli *int64  `json:"last_accepted_unix_milli,omitempty"`
 }
 
+// unknownFamily is the part of a carrier's bytes and connections that is in
+// neither IP family. Only webrtc has it, for a peer whose address the provider
+// cannot read.
+func (c ExtenderCarrierBytes) unknownFamily() (in, out, live, total uint64) {
+	rest := func(all, v4, v6 uint64) uint64 {
+		if all < v4+v6 {
+			return 0
+		}
+		return all - v4 - v6
+	}
+	return rest(c.IngressBytes, c.IngressBytesV4, c.IngressBytesV6),
+		rest(c.EgressBytes, c.EgressBytesV4, c.EgressBytesV6),
+		rest(c.LiveConns, c.LiveConnsV4, c.LiveConnsV6),
+		rest(c.ConnsTotal, c.ConnsTotalV4, c.ConnsTotalV6)
+}
+
 // ExtenderReading holds the provider's live control-socket observation.
 type ExtenderReading struct {
 	Source                 string
@@ -487,6 +503,9 @@ func formatExtenderTraffic(w io.Writer, carriers []ExtenderCarrierBytes) {
 			// rate of its own, so the column is left blank rather than zeroed.
 			row("  ipv4:", c.IngressBytesV4, c.EgressBytesV4, "-", "-", c.LiveConnsV4, c.ConnsTotalV4)
 			row("  ipv6:", c.IngressBytesV6, c.EgressBytesV6, "-", "-", c.LiveConnsV6, c.ConnsTotalV6)
+		}
+		if in, out, live, total := c.unknownFamily(); in > 0 || out > 0 || live > 0 || total > 0 {
+			row("  unknown:", in, out, "-", "-", live, total)
 		}
 	}
 	fmt.Fprintf(w, "    %-9s %11s %11s\n", "all:", formatBytes(float64(in)), formatBytes(float64(out)))

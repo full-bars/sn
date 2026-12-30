@@ -1556,7 +1556,7 @@ func (m *topModel) extenderLinesFor(maxRows int) []extenderLine {
 		lines = append(lines, extenderLine{"error", ex.LastRefusal, th.Warn})
 	}
 	if ex.ConnectionCount > 0 {
-		lines = append(lines, extenderLine{"conns", strconv.Itoa(ex.ConnectionCount), th.Dim})
+		lines = append(lines, extenderLine{"conns", strconv.Itoa(ex.ConnectionCount) + " open", th.Dim})
 	}
 	// The traffic this extender relayed, one row per carrier, in human units: the
 	// bytes in from clients and the bytes out to them since the provider started.
@@ -1589,6 +1589,10 @@ func (m *topModel) extenderLinesFor(maxRows int) []extenderLine {
 			down + tui.Bytes(float64(c.IngressBytesV4)) + " " + up + tui.Bytes(float64(c.EgressBytesV4)), th.Dim})
 		lines = append(lines, extenderLine{"  ipv6",
 			down + tui.Bytes(float64(c.IngressBytesV6)) + " " + up + tui.Bytes(float64(c.EgressBytesV6)), th.Dim})
+		if in, out, _, _ := c.unknownFamily(); in > 0 || out > 0 {
+			lines = append(lines, extenderLine{"  other",
+				down + tui.Bytes(float64(in)) + " " + up + tui.Bytes(float64(out)) + " family unknown", th.Dim})
+		}
 	}
 	return lines
 }

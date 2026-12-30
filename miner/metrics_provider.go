@@ -810,6 +810,11 @@ func writeExtenderMetrics(b *strings.Builder, observation providerExtenderObserv
 		fmt.Fprintf(b, "urnet_extender_carrier_bytes_total{carrier=%s,direction=\"in\",family=\"v6\"} %d\n", carrier, c.IngressBytesV6)
 		fmt.Fprintf(b, "urnet_extender_carrier_bytes_total{carrier=%s,direction=\"out\",family=\"v4\"} %d\n", carrier, c.EgressBytesV4)
 		fmt.Fprintf(b, "urnet_extender_carrier_bytes_total{carrier=%s,direction=\"out\",family=\"v6\"} %d\n", carrier, c.EgressBytesV6)
+		// a webrtc peer address is not always readable
+		if c.Carrier == connect.ExtenderCarrierWebRtc {
+			fmt.Fprintf(b, "urnet_extender_carrier_bytes_total{carrier=%s,direction=\"in\",family=\"unknown\"} %d\n", carrier, c.IngressBytes-c.IngressBytesV4-c.IngressBytesV6)
+			fmt.Fprintf(b, "urnet_extender_carrier_bytes_total{carrier=%s,direction=\"out\",family=\"unknown\"} %d\n", carrier, c.EgressBytes-c.EgressBytesV4-c.EgressBytesV6)
+		}
 	}
 	fmt.Fprintf(b, "# HELP urnet_extender_carrier_connections Relayed connections open now by carrier and address family.\n")
 	fmt.Fprintf(b, "# TYPE urnet_extender_carrier_connections gauge\n")
@@ -817,6 +822,9 @@ func writeExtenderMetrics(b *strings.Builder, observation providerExtenderObserv
 		carrier := prometheusLabelValue(c.Carrier)
 		fmt.Fprintf(b, "urnet_extender_carrier_connections{carrier=%s,family=\"v4\"} %d\n", carrier, c.LiveConnsV4)
 		fmt.Fprintf(b, "urnet_extender_carrier_connections{carrier=%s,family=\"v6\"} %d\n", carrier, c.LiveConnsV6)
+		if c.Carrier == connect.ExtenderCarrierWebRtc {
+			fmt.Fprintf(b, "urnet_extender_carrier_connections{carrier=%s,family=\"unknown\"} %d\n", carrier, c.LiveConns-c.LiveConnsV4-c.LiveConnsV6)
+		}
 	}
 
 	fmt.Fprintf(b, "# HELP urnet_extender_dns53_state 1 for the current state of dns port 53.\n")
