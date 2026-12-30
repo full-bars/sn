@@ -684,6 +684,15 @@ func seedLiveProxyHealthFromState(state *ProxyState) int {
 		if entry.Health == "" {
 			continue
 		}
+		// A connecting wait belongs to the process that started it. A restart
+		// cannot resume the old slot's wait, so restore it as dropped: the
+		// URL reaper must not keep shielding an identity this run never
+		// launched, and the wait must not live forever without a clock.
+		if entry.Health == "connecting" {
+			entry.Health = "recently_offline"
+			entry.DownSince = now.UTC().Format(time.RFC3339)
+			state.Proxies[key] = entry
+		}
 		var downSince time.Time
 		if entry.DownSince != "" {
 			if t, err := time.Parse(time.RFC3339, entry.DownSince); err == nil {
