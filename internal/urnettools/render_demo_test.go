@@ -28,7 +28,7 @@ func TestStatusPanelRenders(t *testing.T) {
 		NetworkID:  "abcd-1234",
 		JWTExpires: time.Now().Add(24 * time.Hour),
 	}
-	stubPanelSnapshot(t, &NodeSnapshot{Proxies: SnapshotProxies{Up: 3, Connecting: 2}})
+	stubPanelSnapshot(t, &NodeSnapshot{Proxies: SnapshotProxies{Up: 3, Connecting: 2, DirectExcluded: true}})
 	out := capturePanel(t, p)
 	for _, want := range []string{
 		"PROVIDER STATUS", "example-net", "RUNNING",

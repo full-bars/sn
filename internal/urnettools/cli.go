@@ -748,6 +748,12 @@ func panelProxyText(p Provider) string {
 		}
 		return "n/a  (the provider did not answer)"
 	}
+	if snap.ProxiesKnown != nil && !*snap.ProxiesKnown {
+		return "n/a  (the provider could not read its proxy state)"
+	}
+	if !snap.Proxies.DirectExcluded {
+		return "n/a  (the provider's counts do not say the direct connection is excluded)"
+	}
 	badge := "DOWN"
 	if snap.Proxies.Up > 0 {
 		badge = "UP"

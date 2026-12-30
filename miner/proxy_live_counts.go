@@ -31,13 +31,26 @@ func liveProxyCounts() (snapshotProxies, error) {
 	if !resp.OK || resp.Snapshot == nil {
 		return snapshotProxies{}, fmt.Errorf("no snapshot in the reply %s", resp.Error)
 	}
+	if !resp.Snapshot.ProxiesKnown {
+		return snapshotProxies{}, fmt.Errorf("%w: the provider could not read its proxy state", errProxyCountsUnavailable)
+	}
+	if !resp.Snapshot.Proxies.DirectExcluded {
+		return snapshotProxies{}, fmt.Errorf("%w: the provider's counts do not say the direct connection is excluded", errProxyCountsUnavailable)
+	}
 	return resp.Snapshot.Proxies, nil
 }
+
+// errProxyCountsUnavailable marks a reply that cannot be rendered as counts:
+// the proxy state was unreadable or its direct-slot provenance is unknown.
+var errProxyCountsUnavailable = errors.New("proxy counts unavailable")
 
 // liveCountsUnavailable says why there are no counts.
 func liveCountsUnavailable(err error) string {
 	if errors.Is(err, errNoProviderControlSocket) {
 		return "the provider is not running"
+	}
+	if errors.Is(err, errProxyCountsUnavailable) {
+		return strings.TrimPrefix(err.Error(), errProxyCountsUnavailable.Error()+": ")
 	}
 	return "the provider did not answer: " + strings.TrimSpace(err.Error())
 }

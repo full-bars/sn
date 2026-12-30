@@ -47,8 +47,9 @@ type nodeSnapshot struct {
 	ClientIDs *snapshotClientIDs `json:"client_ids,omitempty"`
 	// ProxiesKnown is false when the proxy state could not be read. The
 	// counts are then zeros that mean "unknown", not "no proxies", and a
-	// sample must not publish them as if they were measurements.
-	ProxiesKnown bool `json:"-"`
+	// sample must not publish them as if they were measurements. Sent on the
+	// wire so a reader can refuse to render an unknown zero.
+	ProxiesKnown bool `json:"proxies_known"`
 	// IdentityRecovery counts identity self-heal events since start.
 	IdentityRecovery map[string]uint64 `json:"identity_recovery,omitempty"`
 	// ProxyListDamaged reports a saved proxy list that cannot be used, so

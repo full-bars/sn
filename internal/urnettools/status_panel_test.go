@@ -92,9 +92,9 @@ func TestPanelProxyTextUsesTheLiveSnapshot(t *testing.T) {
 		snap *NodeSnapshot
 		want string
 	}{
-		{"mostly down", running, &NodeSnapshot{Proxies: SnapshotProxies{Up: 100, Dead: 400}},
+		{"mostly down", running, &NodeSnapshot{Proxies: SnapshotProxies{Up: 100, Dead: 400, DirectExcluded: true}},
 			"100 connected, 400 not connected: 400 dead   [UP]"},
-		{"none up", running, &NodeSnapshot{Proxies: SnapshotProxies{Connecting: 3}},
+		{"none up", running, &NodeSnapshot{Proxies: SnapshotProxies{Connecting: 3, DirectExcluded: true}},
 			"0 connected, 3 not connected: 3 connecting   [DOWN]"},
 		{"silent", running, nil, "n/a  (the provider did not answer)"},
 		{"stopped", Provider{StateDir: dir}, nil, "n/a  (provider not running)"},
