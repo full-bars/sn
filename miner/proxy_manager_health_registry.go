@@ -302,6 +302,65 @@ func liveProxyHealthEvidence() map[string]proxyLiveEvidence {
 	return out
 }
 
+// proxyKeyIsCurrent reports whether key is still part of this run's pool: a
+// configured identity or a launched slot. An unresolved configured set cannot
+// rule a key out. Late events from a removed slot are dropped here so they
+// cannot restore health evidence for an identity that left the pool.
+func proxyKeyIsCurrent(key string) bool {
+	if key == "" {
+		return false
+	}
+	if configured := configuredProxyKeys(); configured != nil {
+		if _, ok := configured[key]; ok {
+			return true
+		}
+		for _, running := range controlRuntime.runningKeySnapshot() {
+			if running == key {
+				return true
+			}
+		}
+		return false
+	}
+	return true
+}
+
+// retireDepartedProxyTrackerLocked retires the live evidence of a slot's
+// identity when its last connected tracker leaves. The caller holds
+// proxyStatusTrackers. An identity no longer configured loses its evidence;
+// one still configured falls to a bounded connecting wait so a replacement
+// that logged in while the old slot was live cannot stay up without its own
+// transport.
+func retireDepartedProxyTrackerLocked(key string) {
+	if key == "" || key == directProxyKey {
+		return
+	}
+	for tracker, live := range proxyStatusTrackers.live {
+		if tracker.key == key && live {
+			return
+		}
+	}
+	proxyLiveHealthRegistry.Lock()
+	defer proxyLiveHealthRegistry.Unlock()
+	entry, ok := proxyLiveHealthRegistry.byKey[key]
+	if !ok {
+		return
+	}
+	if configuredProxies != nil {
+		if _, configured := configuredProxies[key]; !configured {
+			delete(proxyLiveHealthRegistry.byKey, key)
+			clearSavedProxyUpLocked(key)
+			return
+		}
+	}
+	if entry.Health == "up" {
+		entry.Health = "connecting"
+		entry.Observed = true
+		entry.ConnectingSince = time.Now()
+		entry.LastSeen = time.Now()
+		proxyLiveHealthRegistry.byKey[key] = entry
+	}
+}
+
 // noteLiveProxyHealthUp records a successful, live proxy: the reaper shields
 // it and its down clock is cleared. TransportDrops survives the reset: a
 // re-authentication says nothing about connections this identity lost, and
@@ -331,7 +390,7 @@ func noteLiveProxyHealthUp(key string) {
 // mark it up again. The tracker lock is held across the write so a connect
 // cannot land between the check and the write.
 func noteLiveProxyAuthSuccess(key string) {
-	if key == "" {
+	if key == "" || !proxyKeyIsCurrent(key) {
 		return
 	}
 	proxyStatusTrackers.Lock()
@@ -369,7 +428,7 @@ func noteLiveProxyAuthSuccess(key string) {
 // vanish on the very recovery that proves it, and would fold the auth and
 // transport histories back into one.
 func noteLiveProxyTransportUp(key string) {
-	if key == "" {
+	if key == "" || !proxyKeyIsCurrent(key) {
 		return
 	}
 	proxyLiveHealthRegistry.Lock()
@@ -392,10 +451,20 @@ func noteLiveProxyTransportUp(key string) {
 // stops shielding it and its down clock starts, and the drop is counted in
 // TransportDrops — never in AuthFailures, which counts rejected logins.
 func noteLiveProxyHealthDrop(key string) {
-	if key == "" {
+	if key == "" || !proxyKeyIsCurrent(key) {
 		return
 	}
 	now := time.Now()
+	// A shared identity stays up while another live slot's transport is still
+	// connected. Publish the aggregate transition rather than demoting the
+	// whole identity on one slot's drop.
+	proxyStatusTrackers.Lock()
+	defer proxyStatusTrackers.Unlock()
+	for tracker, live := range proxyStatusTrackers.live {
+		if tracker.key == key && live {
+			return
+		}
+	}
 	proxyLiveHealthRegistry.Lock()
 	defer proxyLiveHealthRegistry.Unlock()
 	entry := proxyLiveHealthRegistry.byKey[key]
@@ -438,13 +507,32 @@ func noteLiveProxyHealthFailure(key string) {
 // skips it on that basis (selectMinerProxiesToReap). A nil error records the
 // failure with no reason, exactly as before.
 func noteLiveProxyHealthFailureCause(key string, err error) {
-	if key == "" {
+	if key == "" || !proxyKeyIsCurrent(key) {
 		return
 	}
 	now := time.Now()
+	// A failed login on a parallel slot says nothing about an identity whose
+	// other live transport is still connected: keep that slot up and do not
+	// count a loss.
+	proxyStatusTrackers.Lock()
+	defer proxyStatusTrackers.Unlock()
+	otherConnected := false
+	for tracker, live := range proxyStatusTrackers.live {
+		if tracker.key == key && live {
+			otherConnected = true
+			break
+		}
+	}
 	proxyLiveHealthRegistry.Lock()
 	defer proxyLiveHealthRegistry.Unlock()
 	entry := proxyLiveHealthRegistry.byKey[key]
+	if otherConnected {
+		entry.AuthFailures++
+		entry.LastSeen = now
+		entry.LastFailureTimeout = isTimeoutFamilyError(err)
+		proxyLiveHealthRegistry.byKey[key] = entry
+		return
+	}
 	countProxyDownLocked(key, &entry)
 	if entry.Health == "up" || entry.Health == "connecting" || entry.Health == "" {
 		entry.Health = "recently_offline"

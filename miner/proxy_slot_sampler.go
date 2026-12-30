@@ -26,6 +26,7 @@ func (t *proxyTransportTracker) updateSystemdStatus(connected, remove bool) {
 	defer proxyStatusTrackers.Unlock()
 	if remove {
 		delete(proxyStatusTrackers.live, t)
+		retireDepartedProxyTrackerLocked(t.key)
 	} else {
 		proxyStatusTrackers.live[t] = connected
 	}

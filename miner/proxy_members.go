@@ -52,6 +52,12 @@ func proxyRunMembers(state *ProxyState, now time.Time) map[string]proxyMember {
 	members := map[string]proxyMember{}
 	for key, entry := range state.Proxies {
 		_, isRunning := running[key]
+		// A configured identity is in the pool even when it is not running
+		// (parked by the trim cap). An identity that was removed from every
+		// source is not, even if this run still holds health evidence for it.
+		if key != directProxyKey && !isRunning && !isConfigured(key) {
+			continue
+		}
 		// The trim cap holds proxies back on purpose, so they are parked.
 		if trimmed && key != directProxyKey && !isRunning && isConfigured(key) {
 			members[key] = proxyMember{bucket: proxyPoolHealthParked}
@@ -72,6 +78,9 @@ func proxyRunMembers(state *ProxyState, now time.Time) map[string]proxyMember {
 	}
 	for key, ev := range evidence {
 		if _, known := state.Proxies[key]; !known {
+			if key != directProxyKey && !isConfigured(key) {
+				continue
+			}
 			members[key] = observed(ev, ev.DownSince)
 		}
 	}
