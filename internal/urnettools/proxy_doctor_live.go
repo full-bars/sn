@@ -26,6 +26,11 @@ func applyDoctorLiveHealth(state *doctorProxyState, cells map[int]ProxyCellDetai
 			continue
 		}
 		cell, live := cells[entry.ID]
+		// a trim cap placeholder was never launched: its parked cell must not
+		// turn it into a connecting proxy
+		if isDoctorHeldPlaceholder(entry) && (!live || cell.State != ProxyCellUp) {
+			continue
+		}
 		switch {
 		case live:
 			entry.Health = doctorCellHealth(cell.State)
