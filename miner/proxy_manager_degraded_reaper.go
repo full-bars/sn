@@ -502,9 +502,9 @@ func (r *minerDegradedReaper) cycle() minerDegradedReapResult {
 	// would only come back when an unrelated trigger fired.
 	if released := releaseExpiredReapedProxyHolds(now); len(released) > 0 {
 		result.Released = len(released)
-		if _, err := r.reloader.reload(); err != nil {
+		if _, err := r.reloader.reload(); err != nil && reloadNonRefusalError(err) != nil {
 			tlog("[proxy][quality] could not re-apply the desired set after %s came off hold: %v\n",
-				plural(len(released), "reaped proxy", "reaped proxies"), err)
+				plural(len(released), "reaped proxy", "reaped proxies"), reloadNonRefusalError(err))
 		} else {
 			tlog("[proxy][quality] %s came off hold and may rejoin the pool\n",
 				plural(len(released), "reaped proxy", "reaped proxies"))

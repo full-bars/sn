@@ -132,6 +132,16 @@ func (p *proxyRetrier) schedule(key string, attempt int) {
 				tlog("[proxy][retry] reload for %s waited on a held proxy lock; trying again in %s\n", proxyKeyDisplay(key), delay)
 				continue
 			}
+			if reloadRefusalOnly(err) {
+				// Permanent refusals of other entries (such as a second
+				// identity at an already-served address) are logged once by
+				// the reloader until the proxy list changes and must not
+				// count as this slot failing or re-trigger the reload loop.
+				return
+			}
+			if nonRefusal := reloadNonRefusalError(err); nonRefusal != nil {
+				err = nonRefusal
+			}
 			tlog("[proxy][retry] reload for %s failed: %v\n", proxyKeyDisplay(key), err)
 			// A failed reload applied nothing, so nothing else will bring the
 			// slot back: try again until the attempts run out.

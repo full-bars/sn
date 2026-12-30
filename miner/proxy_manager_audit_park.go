@@ -71,9 +71,11 @@ func liveProxyAuditUnpark(keys []string) {
 		return
 	}
 	if _, err := reloader.reload(); err != nil {
-		tlog("[proxy][audit] warn: released %s but could not re-apply the desired set: %v\n",
-			plural(len(released), "parked proxy", "parked proxies"), err)
-		return
+		if nonRefusal := reloadNonRefusalError(err); nonRefusal != nil {
+			tlog("[proxy][audit] warn: released %s but could not re-apply the desired set: %v\n",
+				plural(len(released), "parked proxy", "parked proxies"), nonRefusal)
+			return
+		}
 	}
 	tlog("[proxy][audit] %s rejoined the pool\n", plural(len(released), "released proxy", "released proxies"))
 }

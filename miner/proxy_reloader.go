@@ -2,6 +2,8 @@ package miner
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"sort"
@@ -184,6 +186,14 @@ type minerProxyReloader struct {
 	// really succeeded, so a restart retries the pending sequence.
 	lastSeq int64
 	seeded  bool
+
+	// loggedRefusals tracks permanent refusal keys already logged for the
+	// current desired proxy list (refusalDesiredDigest), so repeated reloads
+	// from retries or periodic reconciliation do not re-print the same refusal
+	// until the proxy list changes. Guarded by mu.
+	hasRefusalDigest     bool
+	refusalDesiredDigest [sha256.Size]byte
+	loggedRefusals       map[string]struct{}
 }
 
 func newMinerProxyReloader(
@@ -309,7 +319,9 @@ func (r *minerProxyReloader) beginDrainLocked(key string, slot *minerReloadSlot)
 		// address, or a slot left down earlier) starts without waiting for an
 		// unrelated trigger.
 		if _, err := r.reloadContext(ctx); err != nil && !errors.Is(err, errProxyReloaderStopped) && ctx.Err() == nil {
-			tlog("[proxy] reload after drain of %s failed: %v\n", proxyKeyDisplay(key), err)
+			if nonRefusal := reloadNonRefusalError(err); nonRefusal != nil {
+				tlog("[proxy] reload after drain of %s failed: %v\n", proxyKeyDisplay(key), nonRefusal)
+			}
 		}
 	}()
 }
@@ -622,6 +634,11 @@ func (r *minerProxyReloader) reloadContext(ctx context.Context) (minerReloadSumm
 		}
 		wanted[settings.Key()] = settings
 	}
+	if digest := desiredListDigest(wanted); !r.hasRefusalDigest || r.refusalDesiredDigest != digest {
+		r.hasRefusalDigest = true
+		r.refusalDesiredDigest = digest
+		r.loggedRefusals = nil
+	}
 
 	// A desired identity at an address this run still serves is a replacement,
 	// not a drain: the old slot must release the address claim in this same
@@ -716,7 +733,17 @@ func (r *minerProxyReloader) reloadContext(ctx context.Context) (minerReloadSumm
 			if cancel != nil {
 				cancel()
 			}
-			errs = append(errs, fmt.Errorf("start %s: %w", proxyKeyDisplay(key), spawnErr))
+			wrappedErr := fmt.Errorf("start %s: %w", proxyKeyDisplay(key), spawnErr)
+			if errors.Is(spawnErr, errProxyReloadRefused) {
+				if r.loggedRefusals == nil {
+					r.loggedRefusals = map[string]struct{}{}
+				}
+				if _, already := r.loggedRefusals[key]; !already {
+					r.loggedRefusals[key] = struct{}{}
+					tlog("[proxy] reload refused: %v (not retrying until the proxies change)\n", wrappedErr)
+				}
+			}
+			errs = append(errs, wrappedErr)
 			if ok {
 				// The old slot is gone and the replacement is not running.
 				summary.Lost++
@@ -834,7 +861,9 @@ func (r *minerProxyReloader) relaunchIdentityContext(ctx context.Context, key st
 	r.mu.Unlock()
 
 	if _, err := r.reloadContext(ctx); err != nil {
-		tlog("[h3] reload after detaching %s failed: %v\n", proxyKeyDisplay(key), err)
+		if nonRefusal := reloadNonRefusalError(err); nonRefusal != nil {
+			tlog("[h3] reload after detaching %s failed: %v\n", proxyKeyDisplay(key), nonRefusal)
+		}
 	}
 	return true
 }
@@ -941,6 +970,61 @@ func reloadRefusalOnly(err error) bool {
 		return true
 	}
 	return errors.Is(err, errProxyReloadRefused)
+}
+
+// reloadNonRefusalError returns err with permanent refusal leaves removed, or
+// nil when every cause in err is a permanent refusal.
+func reloadNonRefusalError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var kept []error
+		for _, child := range joined.Unwrap() {
+			if rem := reloadNonRefusalError(child); rem != nil {
+				kept = append(kept, rem)
+			}
+		}
+		return errors.Join(kept...)
+	}
+	if errors.Is(err, errProxyReloadRefused) {
+		return nil
+	}
+	return err
+}
+
+// desiredListDigest hashes the desired proxy set so refusal log suppression
+// resets whenever the proxy list changes (add, remove, or credential edit),
+// without storing or printing credentials.
+func desiredListDigest(wanted map[string]*connect.ProxySettings) [sha256.Size]byte {
+	keys := make([]string, 0, len(wanted))
+	for k := range wanted {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	h := sha256.New()
+	writeField := func(s string) {
+		var lenBuf [8]byte
+		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(s)))
+		h.Write(lenBuf[:])
+		h.Write([]byte(s))
+	}
+	for _, k := range keys {
+		s := wanted[k]
+		writeField(k)
+		writeField(s.Network)
+		writeField(s.Address)
+		if s.Auth != nil {
+			h.Write([]byte{1})
+			writeField(s.Auth.User)
+			writeField(s.Auth.Password)
+		} else {
+			h.Write([]byte{0})
+		}
+	}
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	return sum
 }
 
 // cancelSlots cancels the given identities, for the degraded-proxy reaper, the
@@ -1153,7 +1237,6 @@ func (r *minerProxyReloader) watch(ctx context.Context, path string, interval ti
 					return
 				}
 				if reloadRefusalOnly(err) {
-					tlog("[proxy] reload refused: %v (not retrying until the proxies change)\n", err)
 					r.advanceReloadSeq(int64(seq))
 					failedSeq = -1
 					retryDelay = 0
@@ -1169,6 +1252,9 @@ func (r *minerProxyReloader) watch(ctx context.Context, path string, interval ti
 				}
 				failedSeq = int64(seq)
 				failedAt = time.Now()
+				if nonRefusal := reloadNonRefusalError(err); nonRefusal != nil {
+					err = nonRefusal
+				}
 				tlog("[proxy] reload failed: %v (retrying in %s)\n", err, retryDelay)
 				continue
 			}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -194,5 +195,133 @@ func TestReloadTransientErrorBacksOff(t *testing.T) {
 	}
 	if seq, _ := r.reloadSeq(); seq != 1 {
 		t.Fatalf("recorded sequence = %d, want the failed trigger still pending at 1", seq)
+	}
+}
+
+// A retry reload whose only errors are permanent address refusals must not
+// count as the retrying slot failing, and each refusal is logged once until
+// the proxy list changes (with credentials redacted).
+func TestRetryRefusalOnlyDoesNotCountAsFailureAndLogsOnceUntilListChanges(t *testing.T) {
+	first := reloadTestSettings("198.51.100.70:443", "alice-secret-user", "alice-secret-pass")
+	second := reloadTestSettings("198.51.100.70:443", "bob-secret-user", "bob-secret-pass")
+	other := reloadTestSettings("198.51.100.71:443", "carol-secret-user", "carol-secret-pass")
+	extra := reloadTestSettings("198.51.100.72:443", "dave-secret-user", "dave-secret-pass")
+
+	desired := []*connect.ProxySettings{first, second, other}
+	var reloads atomic.Int64
+	r := newMinerProxyReloader(func() ([]*connect.ProxySettings, int, error) {
+		reloads.Add(1)
+		return desired, 0, nil
+	}, nil)
+	r.spawnGeneration = func(s *connect.ProxySettings, _ uint64) (context.CancelFunc, <-chan struct{}, error) {
+		if err := r.reserveAddress(s); err != nil {
+			return nil, nil, err
+		}
+		done := make(chan struct{})
+		close(done)
+		return func() {}, done, nil
+	}
+	r.seedWorker(first, func() {}, nil)
+
+	join := newSlotJoin()
+	join.add()
+	retrier := newProxyRetrier(t.Context(), join, func(c context.Context) error {
+		_, err := r.reloadContext(c)
+		return err
+	})
+	retrier.wait = func(int) time.Duration { return 0 }
+
+	out := captureTlog(t, func() {
+		retrier.retry(other.Key())
+		waitAtLeast(t, &reloads, 1, "first retry reload")
+		// A second reload with the same proxy list (e.g. another slot's retry
+		// or a periodic reconcile) must not repeat the refusal.
+		retrier.retry(second.Key())
+		waitAtLeast(t, &reloads, 2, "second retry reload")
+		join.done()
+		join.wait(nil)
+	})
+
+	if got := reloads.Load(); got != 2 {
+		t.Fatalf("reloads = %d, want 2 (1 per retry call, no cascading retries on refusal-only reloads)", got)
+	}
+	retrier.mu.Lock()
+	otherAttempts := retrier.attempts[other.Key()]
+	secondAttempts := retrier.attempts[second.Key()]
+	retrier.mu.Unlock()
+	if otherAttempts != 1 || secondAttempts != 1 {
+		t.Fatalf("attempts = (other:%d, second:%d), want (1, 1)", otherAttempts, secondAttempts)
+	}
+	if got := strings.Count(out, "is already served by identity"); got != 1 {
+		t.Fatalf("refusal log count = %d, want 1 before proxy list changes:\n%s", got, out)
+	}
+	if strings.Contains(out, "[proxy][retry] reload for") {
+		t.Fatalf("refusal-only reload should not log a retry failure:\n%s", out)
+	}
+	for _, secret := range []string{"alice-secret-user", "alice-secret-pass", "bob-secret-user", "bob-secret-pass", "carol-secret-user", "carol-secret-pass"} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("refusal log leaked secret %q:\n%s", secret, out)
+		}
+	}
+
+	// Changing the proxy list resets the suppression so a still-clashing entry
+	// is logged once again.
+	desired = []*connect.ProxySettings{first, second, other, extra}
+	outAfterChange := captureTlog(t, func() {
+		_, _ = r.reloadContext(t.Context())
+		_, _ = r.reloadContext(t.Context())
+	})
+	if got := strings.Count(outAfterChange, "is already served by identity"); got != 1 {
+		t.Fatalf("refusal log count after list change = %d, want 1:\n%s", got, outAfterChange)
+	}
+}
+
+// A real failure alongside a permanent refusal must still retry up to the
+// attempt cap, and the retry log must report only the real failure rather than
+// repeating the permanent refusal.
+func TestRetryWithRealFailureNextToRefusalStillRetries(t *testing.T) {
+	first := reloadTestSettings("198.51.100.75:443", "alice", "pw")
+	second := reloadTestSettings("198.51.100.75:443", "bob", "pw")
+	broken := reloadTestSettings("198.51.100.76:443", "carol", "pw")
+
+	desired := []*connect.ProxySettings{first, second, broken}
+	var reloads atomic.Int64
+	r := newMinerProxyReloader(func() ([]*connect.ProxySettings, int, error) {
+		reloads.Add(1)
+		return desired, 0, nil
+	}, nil)
+	r.spawnGeneration = func(s *connect.ProxySettings, _ uint64) (context.CancelFunc, <-chan struct{}, error) {
+		if err := r.reserveAddress(s); err != nil {
+			return nil, nil, err
+		}
+		if s.Key() == broken.Key() {
+			return nil, nil, errors.New("synthetic spawn failure")
+		}
+		done := make(chan struct{})
+		close(done)
+		return func() {}, done, nil
+	}
+	r.seedWorker(first, func() {}, nil)
+
+	join := newSlotJoin()
+	retrier := newProxyRetrier(t.Context(), join, func(c context.Context) error {
+		_, err := r.reloadContext(c)
+		return err
+	})
+	retrier.wait = func(int) time.Duration { return 0 }
+
+	out := captureTlog(t, func() {
+		retrier.retry(broken.Key())
+		join.wait(nil)
+	})
+
+	if got := reloads.Load(); got != proxyRetryMaxAttempts {
+		t.Fatalf("reloads = %d, want %d (real failure next to refusal must still retry)", got, proxyRetryMaxAttempts)
+	}
+	if got := strings.Count(out, "is already served by identity"); got != 1 {
+		t.Fatalf("refusal log count = %d, want 1 across all retries:\n%s", got, out)
+	}
+	if got := strings.Count(out, "synthetic spawn failure"); got != proxyRetryMaxAttempts {
+		t.Fatalf("real failure log count = %d, want %d:\n%s", got, proxyRetryMaxAttempts, out)
 	}
 }
