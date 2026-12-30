@@ -264,6 +264,14 @@ type proxyManager struct {
 	// gate is the startup grading gate (proxy_manager_gate.go) the active
 	// probe loops wait on. It is armed by start and never closed.
 	gate *gradingGate
+
+	// savedListFailure is the startup error when the saved internal proxy list
+	// was damaged and the provider started without it. The watcher reports the
+	// damage until the list is repaired.
+	savedListFailure error
+	// proxyListWatch watches the saved internal proxy list, when this run uses
+	// it. Nil when an external proxy file replaces the saved list.
+	proxyListWatch *proxyListWatch
 }
 
 func newProxyManager(cfg proxyManagerConfig) *proxyManager {
@@ -401,8 +409,19 @@ func (m *proxyManager) desiredWith(importLegacy, liveApply, strictURL bool) (lau
 		kept = keptStateLogins(state.Proxies)
 	}
 	tag, primary, skipped, err := m.primarySource(state, kept)
+	primaryDamaged := false
 	if err != nil {
-		return nil, nil, false, err
+		// A damaged saved list at startup must not stop the provider: the
+		// direct slot and the URL proxies still run, the file stays as it is
+		// for the operator to repair, and the watcher warns until it is fixed.
+		// An external --proxy_file is still fatal, as in 3.23-fix.
+		if importLegacy && state.Source == "" && m.cfg.ProxyFile == "" {
+			primaryDamaged = true
+			m.savedListFailure = err
+			tag, primary, skipped = "internal", nil, 0
+		} else {
+			return nil, nil, false, err
+		}
 	}
 	// Every ingest, not just startup, refuses a file-backed configuration
 	// whose source file read as empty or yielded no valid entries: silently
@@ -440,6 +459,11 @@ func (m *proxyManager) desiredWith(importLegacy, liveApply, strictURL bool) (lau
 	} else {
 		mergeProxyURLCache(desiredSet, sourceOf, urlState)
 	}
+	// The desired set is complete only when both sources read. A damaged saved
+	// list leaves every curated proxy out just as an unreadable URL cache
+	// leaves the URL proxies out: neither may record a startup decision,
+	// prune saved state, or count as a configured set that came back empty.
+	desiredComplete := urlErr == nil && !primaryDamaged
 	// Runtime APPLY is the first point at which a fetched URL proxy is accepted
 	// into the serving set. Persist its ID and original provenance here, in the
 	// same state transaction, without replaying startup-only migrations,
@@ -507,9 +531,10 @@ func (m *proxyManager) desiredWith(importLegacy, liveApply, strictURL bool) (lau
 	// old login of a configured proxy is never pruned and can be renewed with
 	// its client_id. This is the full set, before the trim cap and the give-up
 	// backoff take proxies out of the launch, because a parked, held or trimmed
-	// proxy is still configured. With proxy_url.json unreadable the set lacks
-	// every URL-sourced proxy, so it is not recorded and nothing new is pruned.
-	if urlErr == nil {
+	// proxy is still configured. With proxy_url.json or the saved list
+	// unreadable the set is incomplete, so it is not recorded and nothing new
+	// is pruned.
+	if desiredComplete {
 		loadGlobalClientJWTStore().SetConfigured(proxySettingsStoreKeys(all))
 		// Same gate as the store prune: without the URL cache the desired
 		// set is incomplete and cannot say what is still configured.
@@ -536,7 +561,7 @@ func (m *proxyManager) desiredWith(importLegacy, liveApply, strictURL bool) (lau
 	// configured; the last complete decision stays in place instead. On a first
 	// start there is none, and no report is better than a wrong one: the reader
 	// then falls back to the operator file.
-	if importLegacy && urlErr == nil {
+	if importLegacy && desiredComplete {
 		// The decision must run first: it is what writes this start's cap, and
 		// the note reports the cap in force. Running the note first made the
 		// snapshot describe the previous start's decision.
@@ -585,9 +610,12 @@ func (m *proxyManager) desiredWith(importLegacy, liveApply, strictURL bool) (lau
 			resolveProxyID(state, key)
 			tagProxySourceIfUnset(state, key, src)
 		}
-		adopted, split := adoptLegacyProxyState(state, all)
-		if adopted > 0 {
-			tlog("[proxy][identity] adopted %d legacy proxy.state entries (%d shared-address splits)\n", adopted, split)
+		adopted, split := 0, 0
+		if !primaryDamaged {
+			adopted, split = adoptLegacyProxyState(state, all)
+			if adopted > 0 {
+				tlog("[proxy][identity] adopted %d legacy proxy.state entries (%d shared-address splits)\n", adopted, split)
+			}
 		}
 		// Earnings history (v33 main startup): load the persisted store and
 		// migrate any legacy bare-address entries onto the identity keys the
@@ -596,10 +624,15 @@ func (m *proxyManager) desiredWith(importLegacy, liveApply, strictURL bool) (lau
 		if loadErr := globalProxyEarningsStore.Load(); loadErr != nil {
 			tlog("[proxy][earn] warn: could not load proxy earnings history: %v\n", loadErr)
 		}
-		if adoptedEarn, splitEarn := globalProxyEarningsStore.adoptLegacy(all); adoptedEarn > 0 {
-			tlog("[proxy][identity] adopted %d legacy earnings entries (%d shared-address splits)\n", adoptedEarn, splitEarn)
+		if !primaryDamaged {
+			if adoptedEarn, splitEarn := globalProxyEarningsStore.adoptLegacy(all); adoptedEarn > 0 {
+				tlog("[proxy][identity] adopted %d legacy earnings entries (%d shared-address splits)\n", adoptedEarn, splitEarn)
+			}
 		}
-		authKeysChanged := recordProxyAuthKeys(state, m.authKeys)
+		authKeysChanged := false
+		if !primaryDamaged {
+			authKeysChanged = recordProxyAuthKeys(state, m.authKeys)
+		}
 		state.NextID = currentProxyIDCounter()
 		if len(state.Proxies) != before || adopted > 0 || authKeysChanged {
 			writeState = true
@@ -665,9 +698,9 @@ func (m *proxyManager) desiredWith(importLegacy, liveApply, strictURL bool) (lau
 		// pool and claim a baseline the operator never configured (the same
 		// guard the OOM decision and the start marker use above/below).
 		switch {
-		case importLegacy && urlErr == nil:
+		case importLegacy && desiredComplete:
 			ledgerTrimApplied(len(all), trimCap, trimSource, len(held), time.Now())
-		case liveApply && urlErr == nil:
+		case liveApply && desiredComplete:
 			ledgerTrimLiveApplied(len(all), trimCap, trimSource, len(held), time.Now())
 		}
 		primeTrimCapSeen(trimCap, trimSource)
@@ -696,7 +729,7 @@ func (m *proxyManager) desiredWith(importLegacy, liveApply, strictURL bool) (lau
 	// above. Recording a start when the decision was skipped makes the next
 	// desired() compare against a marker from this boot and forget an OOM kill
 	// that happened before it.
-	if importLegacy && urlErr == nil {
+	if importLegacy && desiredComplete {
 		recordOOMCapStartup(len(launch))
 	}
 	// The h3 count setting ranks over the proxies this box runs, so the
@@ -716,7 +749,7 @@ func (m *proxyManager) desiredWith(importLegacy, liveApply, strictURL bool) (lau
 	// touched the key. A source that was configured but yielded nothing is
 	// not a completed zero-proxy setup, and neither is a node that serves
 	// nothing at all.
-	anySourceConfigured := state.Source != "" || (urlErr == nil && urlState != nil && len(urlState.Sources) > 0)
+	anySourceConfigured := state.Source != "" || primaryDamaged || (urlErr == nil && urlState != nil && len(urlState.Sources) > 0)
 	switch {
 	case len(launch) > 0 || len(held) > 0:
 		setProxyResolutionStatus(proxyResolutionOK, "")
@@ -784,6 +817,9 @@ func (m *proxyManager) start(parent context.Context) ([]*connect.ProxySettings, 
 	if err != nil {
 		return nil, nil, err
 	}
+	if m.savedListFailure != nil {
+		tlog("[proxy] Error: starting without the saved proxies: %v\n", m.savedListFailure)
+	}
 	// Publish the launch set to the systemd STATUS line: this process's pool is
 	// fixed here, and the line reports what it actually runs (v33's
 	// setConfiguredProxyCount, called once the proxy list is resolved).
@@ -830,6 +866,16 @@ func (m *proxyManager) start(parent context.Context) ([]*connect.ProxySettings, 
 	ctx, cancel := context.WithCancel(parent)
 	m.cancel = cancel
 	m.started = true
+	// A proxy file replaces the saved list, so there is nothing to watch then.
+	// The first check is synchronous, so any warning is part of startup.
+	if m.cfg.ProxyFile == "" {
+		if path, pathErr := providerStatePath("proxy"); pathErr == nil {
+			w := newProxyListWatch(path, m.savedListFailure != nil)
+			w.check(time.Now())
+			m.proxyListWatch = w
+			m.startLoop(ctx, "proxy_list_watch", func() { runProxyListWatch(ctx, w) })
+		}
+	}
 	setCleanupProcessStart(time.Now())
 	// The startup grading gate: the active probe loops below (the paid/file
 	// grader, the URL fetch + stage-1 probe cycles, the stale-reaper pass)

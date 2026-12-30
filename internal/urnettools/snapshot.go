@@ -51,6 +51,16 @@ type NodeSnapshot struct {
 	Actions []SnapshotAction `json:"actions,omitempty"`
 	// IdentityRecovery counts identity self-heal events since start.
 	IdentityRecovery map[string]uint64 `json:"identity_recovery,omitempty"`
+	// ProxyListDamaged reports a saved proxy list that cannot be used. Nil
+	// from a provider that predates the field.
+	ProxyListDamaged *ProxyListDamage `json:"proxy_list_damaged,omitempty"`
+}
+
+// ProxyListDamage mirrors the provider's report of a saved proxy list that
+// cannot be used.
+type ProxyListDamage struct {
+	Path string `json:"path"`
+	Off  bool   `json:"off"`
 }
 
 // SnapshotAction is one entry of the provider's operator feed. Seq counts up for
@@ -498,6 +508,25 @@ func printLiveBlock(p Provider) {
 	}
 	fmt.Println()
 	fmt.Print(renderLiveBlock(snap, statusLiveOpts(), pressureSummaryLine(p.StateDir)))
+	if d := snap.ProxyListDamaged; d != nil {
+		fmt.Println()
+		for _, line := range proxyListDamageLines(d) {
+			fmt.Println(line)
+		}
+	}
+}
+
+// proxyListDamageLines says what a damaged proxy list means and what to do.
+func proxyListDamageLines(d *ProxyListDamage) []string {
+	path := sanitizeSummary(d.Path)
+	what := "WARNING: the proxy list " + path + " is damaged. Running proxies are unchanged, but a restart starts with the saved proxies OFF."
+	if d.Off {
+		what = "WARNING: the saved proxies are OFF. The proxy list " + path + " is damaged."
+	}
+	return []string{
+		what,
+		"  Repair the file, or move it away and add your proxies again: urnet-tools proxy add <file>",
+	}
 }
 
 // pressureSummaryLine reads the provider's persisted one-sentence pressure

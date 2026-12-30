@@ -51,8 +51,11 @@ type nodeSnapshot struct {
 	ProxiesKnown bool `json:"-"`
 	// IdentityRecovery counts identity self-heal events since start.
 	IdentityRecovery map[string]uint64 `json:"identity_recovery,omitempty"`
-	Pressure         float64           `json:"pressure"`
-	Restart          snapshotRestart   `json:"restart"`
+	// ProxyListDamaged reports a saved proxy list that cannot be used, so
+	// status and top can warn until it is repaired.
+	ProxyListDamaged *ProxyListDamage `json:"proxy_list_damaged,omitempty"`
+	Pressure         float64          `json:"pressure"`
+	Restart          snapshotRestart  `json:"restart"`
 
 	Resources snapshotResources `json:"resources"`
 

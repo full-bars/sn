@@ -4263,7 +4263,10 @@ func loadProxyConfig() (*ProxyConfig, error) {
 // config. Any other failure is returned, because a caller that edits the config
 // would otherwise write an empty one over the operator's list.
 func readProxyConfigIn(dir string) (*ProxyConfig, error) {
-	proxyPath := filepath.Join(dir, "proxy")
+	return readProxyConfigAt(filepath.Join(dir, "proxy"))
+}
+
+func readProxyConfigAt(proxyPath string) (*ProxyConfig, error) {
 	b, err := os.ReadFile(proxyPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return &ProxyConfig{}, nil

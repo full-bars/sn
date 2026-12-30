@@ -186,6 +186,7 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 		Restart:          restart,
 		Resources:        collectMinerResources(),
 		IdentityRecovery: identityRecoveryStatus(),
+		ProxyListDamaged: proxyListDamage.Load(),
 	}
 	// The running pool's identity provenance, when a provide run has started.
 	// A provider that has not run yet omits the block rather than claiming
