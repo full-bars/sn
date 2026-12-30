@@ -21,8 +21,8 @@ func TestHeatmapAuroraPromotedGroupWithoutUpProxyUsesUncheckedUDP(t *testing.T) 
 		return false
 	}
 
-	// One Dead and one Parked proxy in a single group: dead*2 <= size promotes
-	// Dead to Up with no Up proxy, so every cell must use the unchecked ramp.
+	// One Dead and one Parked proxy in a single group: a tile is dead only when
+	// every member is dead, so it shows parked and no up color.
 	mNoUp := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
 	mNoUp.colorDepth = tui.DepthTrue
 	mNoUp.proxyHeatmapStyle = heatmapAurora
@@ -35,11 +35,11 @@ func TestHeatmapAuroraPromotedGroupWithoutUpProxyUsesUncheckedUDP(t *testing.T) 
 	for y := 0; y < bNoUp.Height()-1; y++ {
 		for x := 0; x < bNoUp.Width(); x++ {
 			fg := bNoUp.Cell(x, y).Style.FG
-			if inRamp(pal.UpUDPOKRamp, fg) {
-				t.Fatalf("promoted Dead+Parked group painted UDP-OK color %+v at (%d,%d)", fg, x, y)
+			if inRamp(pal.UpUDPOKRamp, fg) || inRamp(pal.UpUncheckedRamp, fg) {
+				t.Fatalf("Dead+Parked group painted up color %+v at (%d,%d)", fg, x, y)
 			}
-			if !inRamp(pal.UpUncheckedRamp, fg) {
-				t.Fatalf("promoted Dead+Parked group painted %+v at (%d,%d), want UpUncheckedRamp", fg, x, y)
+			if want := mNoUp.proxyCellStyle(ProxyCellParked, 0).FG; fg != want {
+				t.Fatalf("Dead+Parked group painted %+v at (%d,%d), want parked %+v", fg, x, y, want)
 			}
 		}
 	}

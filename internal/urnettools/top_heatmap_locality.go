@@ -46,6 +46,7 @@ func (m *topModel) drawProxyLocality(b *tui.Buffer) {
 		ipv6       proxyIPv6Class
 		indices    []int
 		count      int
+		tally      proxyTileTally
 		phaseIndex int
 		flashing   bool
 	}
@@ -59,9 +60,6 @@ func (m *topModel) drawProxyLocality(b *tui.Buffer) {
 			a = &aggregate{state: c.state, bucket: m.proxyGlowBucket(c, now), udp: m.proxyUDPClassFor(c.index), ipv6: m.proxyIPv6ClassFor(c), phaseIndex: c.index}
 			aggregates[point] = a
 		} else {
-			if proxyCellSeverity(c.state) > proxyCellSeverity(a.state) {
-				a.state = c.state
-			}
 			a.bucket = max(a.bucket, m.proxyGlowBucket(c, now))
 			if c.state == ProxyCellUp && m.proxyUDPClassFor(c.index) > a.udp {
 				a.udp = m.proxyUDPClassFor(c.index)
@@ -70,6 +68,7 @@ func (m *topModel) drawProxyLocality(b *tui.Buffer) {
 				a.ipv6 = cls
 			}
 		}
+		a.tally.add(c.state)
 		if m.proxyCellFlashing(c.index, c.state, now) {
 			a.flashing = true
 		}
@@ -78,6 +77,7 @@ func (m *topModel) drawProxyLocality(b *tui.Buffer) {
 	}
 	visibleUp, flashingCells := 0, 0
 	for _, a := range aggregates {
+		a.state = a.tally.state()
 		if a.state == ProxyCellUp {
 			visibleUp++
 			if a.flashing {

@@ -137,6 +137,7 @@ func (m *topModel) drawSonar(b *tui.Buffer, scan *SnapshotProxyScan) {
 	// Several proxies can land on one cell. Group them so one dot reports
 	// every proxy under it, worst state first, and record the hit point.
 	type sonarAggregate struct {
+		tally   proxyTileTally
 		cell    proxyCell
 		udp     proxyUDPClass
 		ipv6    proxyIPv6Class
@@ -167,7 +168,20 @@ func (m *topModel) drawSonar(b *tui.Buffer, scan *SnapshotProxyScan) {
 			}
 			aggregate.bucket = max(aggregate.bucket, c.bucket)
 		}
+		aggregate.tally.add(c.state)
 		aggregate.indices = append(aggregate.indices, c.index)
+	}
+	// A dot shared by several proxies stands for a member in the tile state.
+	// The scan view keeps its own order.
+	if scan == nil {
+		shown := make(map[proxyHeatmapPoint]bool, len(aggregates))
+		for i, c := range cells {
+			x, y := sonarPosition(cx, cy, rx, ry, i, len(cells), c)
+			point := proxyHeatmapPoint{x: x, y: y}
+			if aggregate := aggregates[point]; !shown[point] && c.state == aggregate.tally.state() {
+				aggregate.cell, aggregate.angle, shown[point] = c, sonarAngle(i, len(cells)), true
+			}
+		}
 	}
 	for _, point := range order {
 		aggregate := aggregates[point]

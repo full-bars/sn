@@ -14,6 +14,15 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 
 ---
 
+## `urnet-tools top` fixes (2026-12-29)
+
+- The proxy grid draws only the proxies that status counts (`proxyRunMembers` in `miner/proxy_members.go`). Keep the grid and the counts on one rule.
+- A shared heat map tile shows live proxies first. `dropped` wins when it is at least as common as `up`, and `dead` shows only when every member is dead (`proxyTileTally` in `internal/urnettools/top_heatmap_tile.go`). Keep this rule in a sync.
+- Cut lines in the Extender box show in full on hover, the box scrolls, and the Bytes page shows the full extender status (`top_extender_view.go`).
+- Status, `top` and metrics are ready for WebRTC extender traffic. The counters come from connect and need a pin that has them.
+
+---
+
 ## Extender carrier switches, private extenders and encryption counts (2026-12-29)
 
 **Purpose**: Let an operator turn each extender carrier on or off, keep an extender for clients with a shared secret, and see how peers are protected.

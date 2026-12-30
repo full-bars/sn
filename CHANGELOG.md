@@ -46,6 +46,12 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Fixed
 
+- **The `top` heat map shows the proxies that status counts.** It drew a tile for every proxy in the saved state file, so a rotating URL pool showed many more proxies than the provider runs.
+- **A large proxy pool no longer looks all dead.** A tile that holds many proxies shows live ones first. It shows `dead` only when all of its proxies are dead. The legend has the exact count of each state.
+- **The sessions row reads `sessions pqe 200 cl 12 tls 3`.**
+- **Cut lines in the Extender box can be read.** Hover a cut line to see all of it. Use the mouse wheel to scroll rows that do not fit.
+- **The Bytes page shows the full Extender status** under its tables.
+- **The Extender box and pop-out say `conns`.** The number is open connections, so one client can count more than once.
 - **A refused platform login is not posted with again** (connect pin). When the platform answers 401, an extender slot stops its timing reports and, on the direct slot, its activation posts. It says so once and tries again when the login renews or once a day. Hot restart keeps the saved login until it expires, about 24 hours.
 - **A client's IPv6 dial through a proxy is always tried** (connect pin). The 15 minute IPv6 suppression covers only the provider's own connections, so a client asking for IPv6 is no longer refused because earlier dials failed.
 - **Slow clients are cut off** (connect pin). A proxied client that stops reading is ended after 30 seconds. HTTP/3 request headers and bodies have a 10 second budget, and a v1 connection header has one 10 second deadline. Unfinished QUIC handshakes are bounded: once 64 are in progress, or half the connection limit if that is lower, a new client must answer a Retry, and an IPv6 `/64` counts as one source.

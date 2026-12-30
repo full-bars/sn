@@ -132,9 +132,9 @@ func TestNonGlowGroupedPopupListsWorstFirstInIPv6Layer(t *testing.T) {
 	}
 }
 
-// Two proxies can land on one radar cell. The dot must show the worst state
-// under it and the popup must still reach every proxy there.
-func TestSonarCollisionKeepsWorstStateVisible(t *testing.T) {
+// Two proxies can land on one radar cell. The dot must show the tile state of
+// the proxies under it and the popup must still reach every proxy there.
+func TestSonarCollisionShowsTileState(t *testing.T) {
 	m := topHeatGridModel(t, tui.MonoTheme(), 400)
 	m.proxyHeatmapStyle = heatmapSonar
 	b := tui.New(100, 30)
@@ -151,14 +151,12 @@ func TestSonarCollisionKeepsWorstStateVisible(t *testing.T) {
 	if len(indices) < 2 {
 		t.Fatal("a 400-proxy radar frame put every proxy on its own cell")
 	}
-	worst := ProxyCellUp
+	var tally proxyTileTally
 	for _, index := range indices {
-		if s := m.proxyCells[index].state; proxyCellSeverity(s) > proxyCellSeverity(worst) {
-			worst = s
-		}
+		tally.add(m.proxyCells[index].state)
 	}
-	if got, want := b.Cell(point.x, point.y).Rune, proxyCellASCII(worst); got != want {
-		t.Fatalf("colliding Sonar glyph = %q, want the worst state %q", got, want)
+	if got, want := b.Cell(point.x, point.y).Rune, proxyCellASCII(tally.state()); got != want {
+		t.Fatalf("colliding Sonar glyph = %q, want the tile state %q", got, want)
 	}
 	if got := m.proxyCellAt(point.x, point.y); len(got) != len(indices) {
 		t.Fatalf("colliding Sonar hit = %v, want %v", got, indices)

@@ -63,8 +63,9 @@ func proxyCellStateName(state uint8) string {
 	return "unknown"
 }
 
-// proxyCellSeverity ranks states for the worst-state rule: dead is worst,
-// parked is best (it is resting on purpose, not broken).
+// proxyCellSeverity orders the proxies listed for one tile or one group: dead
+// comes first, parked last (it is resting on purpose, not broken). The color of
+// a shared tile comes from proxyTileTally.
 func proxyCellSeverity(state uint8) int {
 	switch state {
 	case ProxyCellDead:
@@ -410,6 +411,7 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 			worstPhaseIdx := 0
 			worstFlash := false
 			upperState, lowerState := uint8(ProxyCellUp), uint8(ProxyCellUp)
+			var worstTally, upperTally, lowerTally proxyTileTally
 			var upperBucket, lowerBucket uint8
 			var upperUDP, lowerUDP proxyUDPClass
 			upperPhaseIdx, lowerPhaseIdx := 0, 0
@@ -426,9 +428,8 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 						worstPhaseIdx = c.index
 					}
 					hasUpper = true
-					if proxyCellSeverity(c.state) > proxyCellSeverity(upperState) {
-						upperState = c.state
-					}
+					upperTally.add(c.state)
+					worstTally.add(c.state)
 					if c.state == ProxyCellUp {
 						u := m.proxyUDPClassFor(c.index)
 						if !hasUpperUp || u > upperUDP {
@@ -444,9 +445,6 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 					}
 					bucket := m.proxyGlowBucket(c, now)
 					upperBucket = max(upperBucket, bucket)
-					if proxyCellSeverity(c.state) > proxyCellSeverity(worst) {
-						worst = c.state
-					}
 					if bucket > worstBucket {
 						worstBucket = bucket
 					}
@@ -460,9 +458,8 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 						worstPhaseIdx = c.index
 					}
 					hasLower = true
-					if proxyCellSeverity(c.state) > proxyCellSeverity(lowerState) {
-						lowerState = c.state
-					}
+					lowerTally.add(c.state)
+					worstTally.add(c.state)
 					if c.state == ProxyCellUp {
 						u := m.proxyUDPClassFor(c.index)
 						if !hasLowerUp || u > lowerUDP {
@@ -478,9 +475,6 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 					}
 					bucket := m.proxyGlowBucket(c, now)
 					lowerBucket = max(lowerBucket, bucket)
-					if proxyCellSeverity(c.state) > proxyCellSeverity(worst) {
-						worst = c.state
-					}
 					if bucket > worstBucket {
 						worstBucket = bucket
 					}
@@ -488,6 +482,13 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 			}
 			if !hasUpper && !hasLower {
 				continue
+			}
+			worst = worstTally.state()
+			if hasUpper {
+				upperState = upperTally.state()
+			}
+			if hasLower {
+				lowerState = lowerTally.state()
 			}
 			slots = append(slots, gridSlot{
 				x:             x,
