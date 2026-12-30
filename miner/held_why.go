@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	mathrand "math/rand/v2"
 	"net/http"
 	"net/url"
@@ -205,11 +206,15 @@ func (t *heldWhyTracker) forgetEnded() {
 	}
 }
 
-// heldLocked is the held clients, one source per client id. The device clears
-// the status when the hold ends.
-func (t *heldWhyTracker) heldLocked() map[string]*heldWhySource {
+// held is the held clients, one source per client id. The device clears the
+// status when the hold ends. A device call takes the sdk's device lock, so it is
+// made without the tracker's lock.
+func (t *heldWhyTracker) held() map[string]*heldWhySource {
+	t.mu.Lock()
+	sources := slices.Collect(maps.Keys(t.sources))
+	t.mu.Unlock()
 	held := map[string]*heldWhySource{}
-	for source := range t.sources {
+	for _, source := range sources {
 		if source.held() {
 			held[source.clientId] = source
 		}
@@ -236,13 +241,13 @@ func (t *heldWhyTracker) causeLocked(clientId string, now time.Time) string {
 
 // counts is nil while nothing is held or the server says nothing about checks.
 func (t *heldWhyTracker) counts() *SnapshotHeldWhy {
+	held := t.held()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if !t.supported {
 		return nil
 	}
 	now := t.now()
-	held := t.heldLocked()
 	if len(held) == 0 {
 		return nil
 	}
@@ -316,6 +321,7 @@ func (t *heldWhyTracker) step(ctx context.Context, apiUrl string) {
 // next picks the held client that has waited longest to be asked, and marks it
 // asked. It is nil when it is not yet time to ask anything.
 func (t *heldWhyTracker) next() *heldWhySource {
+	held := t.held()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.now()
@@ -324,7 +330,7 @@ func (t *heldWhyTracker) next() *heldWhySource {
 	}
 	var pick *heldWhySource
 	var pickAsked time.Time
-	for clientId, source := range t.heldLocked() {
+	for clientId, source := range held {
 		var asked time.Time
 		if record := t.records[clientId]; record != nil {
 			if now.Before(record.askAfter) {
@@ -503,9 +509,9 @@ func (t *heldWhyTracker) failedLocked(now time.Time, record *heldWhyRecord, err 
 }
 
 // clientsLocked lists the held clients for the state file.
-func (t *heldWhyTracker) clientsLocked(now time.Time) []heldWhyClient {
+func (t *heldWhyTracker) clientsLocked(held map[string]*heldWhySource, now time.Time) []heldWhyClient {
 	var clients []heldWhyClient
-	for clientId, source := range t.heldLocked() {
+	for clientId, source := range held {
 		address, _ := connect.SplitProxyKey(source.proxyKey)
 		client := heldWhyClient{
 			Proxy:   redactedProxyAddress(address),
@@ -533,13 +539,14 @@ func (t *heldWhyTracker) clientsLocked(now time.Time) []heldWhyClient {
 
 // pending is the list to write now, ok false when the file needs no change.
 func (t *heldWhyTracker) pending() (clients []heldWhyClient, now time.Time, ok bool) {
+	held := t.held()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now = t.now()
 	if !t.supported || (!t.lastWrite.IsZero() && now.Sub(t.lastWrite) < heldWhyWriteGap) {
 		return nil, now, false
 	}
-	clients = t.clientsLocked(now)
+	clients = t.clientsLocked(held, now)
 	if len(clients) == 0 {
 		return nil, now, t.written != nil
 	}

@@ -459,3 +459,36 @@ func plainGet(ctx context.Context, _ *connect.ClientStrategy, requestUrl, byJwt 
 	}
 	return body, nil
 }
+
+// lockCheckDevice notes a call made while the tracker's lock is held.
+type lockCheckDevice struct {
+	fakeHeldDevice
+	tracker *heldWhyTracker
+	locked  int
+}
+
+func (d *lockCheckDevice) GetClientLimitStatus() *sdk.ClientLimitStatus {
+	if d.tracker.mu.TryLock() {
+		d.tracker.mu.Unlock()
+	} else {
+		d.locked++
+	}
+	return d.fakeHeldDevice.GetClientLimitStatus()
+}
+
+// A device call takes the sdk's device lock. Under the tracker's lock, one slow
+// device would stall every slot's start, the snapshot and the health log.
+func TestHeldWhyReadsDevicesOutsideItsLock(t *testing.T) {
+	f := newHeldWhyFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	device := &lockCheckDevice{fakeHeldDevice: fakeHeldDevice{clientId: "a", held: true}, tracker: f.tracker}
+	defer f.tracker.watch("a", "proxy-a:1080", 1, device, connect.NewClientStrategyWithDefaults(ctx))()
+	f.step()
+	if f.tracker.counts() == nil || f.tracker.logLine() == "" {
+		t.Fatal("the held client was not counted")
+	}
+	if device.locked != 0 {
+		t.Fatalf("%d device calls were made under the tracker's lock", device.locked)
+	}
+}
