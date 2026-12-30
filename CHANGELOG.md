@@ -47,6 +47,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Fixed
 
+- **The capability scan view fills the screen.** While a scan runs, `top` draws the scan radar over the whole terminal and returns to the dashboard when the scan ends. `Esc` returns early without stopping the scan. The per proxy results refresh every 5 seconds during a scan.
 - **The `top` heat map shows the proxies that status counts.** It drew a tile for every proxy in the saved state file, so a rotating URL pool showed many more proxies than the provider runs.
 - **A large proxy pool no longer looks all dead.** A tile that holds many proxies shows live ones first. It shows `dead` only when all of its proxies are dead. The legend has the exact count of each state.
 - **The sessions row reads `sessions pqe 200 cl 12 tls 3`.**

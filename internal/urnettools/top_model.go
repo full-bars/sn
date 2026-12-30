@@ -392,8 +392,13 @@ type topModel struct {
 	// sonarVisible is set by the Sonar renderer each frame. heatmapVisible is
 	// set by drawProxies when a heatmap style is on screen. The run loop reads
 	// both to decide whether the fast redraw ticker runs.
-	sonarVisible   bool
-	heatmapVisible bool
+	sonarVisible bool
+	// scanViewShown says the last frame was the full screen capability scan
+	// view. Esc hides it for that scan only, named by its start time.
+	scanViewShown   bool
+	scanHidden      bool
+	scanHiddenStart time.Time
+	heatmapVisible  bool
 	// proxyDetail is the full per-proxy records from proxy_cell_detail, keyed
 	// by index, for the hover/click popup. Fetched on demand, not polled.
 	proxyDetail   map[int]ProxyCellDetail
@@ -686,7 +691,9 @@ func (m *topModel) applyExtender(gen int, reading ExtenderReading) {
 
 // wantProxyDetail reports whether the run loop should fetch proxy detail now.
 func (m *topModel) wantProxyDetail(now time.Time) bool {
-	if (m.proxyPopup && m.proxyPopupFetch) || m.proxyLayerFetch {
+	// The scan view colors each checked proxy by its result, and shows one with
+	// an old record as partial. A running scan refreshes every 5 seconds, not 15.
+	if (m.proxyPopup && m.proxyPopupFetch) || m.proxyLayerFetch || m.scanRunning() {
 		if m.proxyDetailAt.IsZero() || now.Sub(m.proxyDetailAt) >= 5*time.Second {
 			m.proxyPopupFetch = false
 			m.proxyLayerFetch = false
@@ -1308,6 +1315,12 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 				m.help = false
 				return topNone
 			}
+			// The scan carries on. Only its view goes away.
+			if m.scanViewShown {
+				m.scanViewShown = false
+				m.scanHidden, m.scanHiddenStart = true, m.snap.Proxies.Scan.Started
+				return topNone
+			}
 			if m.proxyHeatmapLinked {
 				m.proxyHeatmapLinked = false
 				m.proxyLinkedState = linkedMapsState{}
@@ -1611,6 +1624,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.rt.showing = showing // the view choice is the user's, not the provider's
 	m.eventScroll, m.gorScroll = 0, 0
 	m.scanPending = nil
+	m.scanHidden = false
 	return topRefetch
 }
 
