@@ -661,6 +661,7 @@ func resetProxyLiveHealthRegistryForTest() {
 	defer proxyLiveHealthRegistry.Unlock()
 	proxyLiveHealthRegistry.byKey = map[string]proxyLiveHealthEntry{}
 	proxyHealthRegistrySeen = map[string]string{}
+	proxyHealthRegistryEverUp = map[string]bool{}
 	savedProxyUp = map[string]struct{}{}
 	configuredProxies = nil
 	proxyHealthLifetimeRecovered, proxyHealthLifetimeLost = 0, 0
@@ -873,18 +874,30 @@ func buildProxyHealthReport(state *ProxyState, now time.Time) proxyHealthReport 
 	sort.Strings(report.Dead)
 	sort.Strings(report.Degraded)
 
+	seenBefore := proxyHealthRegistrySeen
+	everUpBefore := proxyHealthRegistryEverUp
 	for key, cur := range current {
-		prev, seen := proxyHealthRegistrySeen[key]
+		prev, seen := seenBefore[key]
 		addr := proxyKeyDisplay(key)
+		everUp := everUpBefore[key]
 		switch {
-		case seen && prev == "up" && cur.bucket != "up" && cur.bucket != "held" && cur.bucket != "connecting":
+		case seen && prev == "up" && cur.bucket != "up" && cur.bucket != "held" && cur.bucket != "connecting" && cur.bucket != "parked":
 			if cur.bucket == "dead" {
 				report.NewlyDead = append(report.NewlyDead, proxyEvent{Index: cur.id, Address: addr})
 			} else {
 				report.NewlyDegraded = append(report.NewlyDegraded, proxyEvent{Index: cur.id, Address: addr})
 			}
 		case seen && prev != "up" && cur.bucket == "up":
-			report.Recovered = append(report.Recovered, proxyEvent{Index: cur.id, Address: addr, First: prev == "dead"})
+			switch {
+			case !everUp:
+				// first success is a connection, even when an earlier login
+				// failed (the lifetime counter never counted a recovery)
+				report.Recovered = append(report.Recovered, proxyEvent{Index: cur.id, Address: addr, First: true})
+			case prev == "held" || prev == "parked":
+				// a platform hold release or unpark is neither loss nor recovery
+			default:
+				report.Recovered = append(report.Recovered, proxyEvent{Index: cur.id, Address: addr})
+			}
 		}
 	}
 	proxyLiveHealthRegistry.Lock()
@@ -895,8 +908,8 @@ func buildProxyHealthReport(state *ProxyState, now time.Time) proxyHealthReport 
 	// Connecting is not an outcome. Keep the bucket from before it, so a
 	// relogin is neither a loss nor a recovery and a first connection stays a
 	// first connection.
-	seenBefore := proxyHealthRegistrySeen
 	proxyHealthRegistrySeen = map[string]string{}
+	proxyHealthRegistryEverUp = map[string]bool{}
 	for key, cur := range current {
 		bucket := cur.bucket
 		if bucket == "connecting" || bucket == "parked" {
@@ -907,6 +920,9 @@ func buildProxyHealthReport(state *ProxyState, now time.Time) proxyHealthReport 
 			bucket = prev
 		}
 		proxyHealthRegistrySeen[key] = bucket
+		if cur.bucket == "up" || everUpBefore[key] {
+			proxyHealthRegistryEverUp[key] = true
+		}
 	}
 	// The traffic table is a per-identity snapshot of the same counters the
 	// provide loop publishes for the earnings recorder: one object per running
@@ -963,6 +979,10 @@ func proxyTrafficBandwidth(proxies map[string]ProxyEntry, now time.Time) map[str
 var (
 	// proxyHealthRegistrySeen is the previous report's bucket per identity.
 	proxyHealthRegistrySeen = map[string]string{}
+	// proxyHealthRegistryEverUp remembers identities that reached up in an
+	// earlier report, so a first success after a failed login is labelled a
+	// connection while a later return is a recovery.
+	proxyHealthRegistryEverUp = map[string]bool{}
 	// proxyHealthLifetimeRecovered/Lost are the v33 lifetime transition
 	// counters the state file renders.
 	proxyHealthLifetimeRecovered int
