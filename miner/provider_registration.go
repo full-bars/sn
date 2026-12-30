@@ -320,6 +320,9 @@ func providerRegistrationAttempts(ctx context.Context, retrySettings *providerRe
 			return "", connect.Id{}, errors.Join(err, ctx.Err())
 		}
 		if !providerRegistrationRetryable(err, 0) {
+			if isHttpRequestAttemptsExhausted(err) {
+				return "", connect.Id{}, fmt.Errorf("provider api unreachable: %w", err)
+			}
 			return "", connect.Id{}, fmt.Errorf("provider client identity requires recovery: %w", err)
 		}
 		failures += 1

@@ -171,6 +171,11 @@ type providerBringUpTracker struct {
 	startedAt time.Time
 	finished  bool
 	stopCh    chan struct{}
+
+	// exhaustedAuth summarizes per-slot "http request attempts exhausted" auth
+	// failures into one human-readable count per 5 minutes instead of logging
+	// once per slot.
+	exhaustedAuth *authExhaustedSummary
 }
 
 func newProviderBringUpTracker(total int) *providerBringUpTracker {
@@ -187,6 +192,7 @@ func newProviderBringUpTracker(total int) *providerBringUpTracker {
 		authAt:            map[uint64]time.Time{},
 		dialFailure:       map[uint64]string{},
 		stopCh:            make(chan struct{}),
+		exhaustedAuth:     newAuthExhaustedSummary(authExhaustedSummaryInterval, nil, nil),
 	}
 }
 
@@ -640,6 +646,9 @@ func (self *providerBringUpTracker) shutdown() {
 	// read zero, not the tally of the run that just ended.
 	providerBringUpCurrent.CompareAndSwap(self, nil)
 	self.stop()
+	if self.exhaustedAuth != nil {
+		self.exhaustedAuth.stop()
+	}
 }
 
 // providerControlNameLimit is how many not-yet-connected slots one tick may
@@ -870,9 +879,149 @@ func (self *providerBringUpTracker) controlReached(index uint64, display string,
 	}
 }
 
+// authExhaustedSummaryInterval is the summary window for human-readable
+// "http request attempts exhausted" auth failure counts.
+var authExhaustedSummaryInterval = 5 * time.Minute
+
+// authExhaustedSummary aggregates per-slot "http request attempts exhausted"
+// failures into one human-readable count per interval instead of one line per
+// slot. Safe for concurrent callers; tests inject now and emit.
+type authExhaustedSummary struct {
+	mu          sync.Mutex
+	interval    time.Duration
+	now         func() time.Time
+	emit        func(count int, distinctSlots int, sample []string)
+	count       int
+	slots       map[string]struct{}
+	sample      []string
+	windowStart time.Time
+	timer       *time.Timer
+	stopped     bool
+}
+
+func newAuthExhaustedSummary(interval time.Duration, now func() time.Time, emit func(count int, distinctSlots int, sample []string)) *authExhaustedSummary {
+	if interval <= 0 {
+		interval = authExhaustedSummaryInterval
+	}
+	if now == nil {
+		now = time.Now
+	}
+	if emit == nil {
+		emit = func(count int, distinctSlots int, sample []string) {
+			if len(sample) > 0 {
+				tlog("[auth] %d provider auth attempts failed in the last %s: http request attempts exhausted (%d slots; sample: %s; check network/proxy connectivity and credentials)\n",
+					count, formatDuration(interval), distinctSlots, strings.Join(sample, ", "))
+				return
+			}
+			tlog("[auth] %d provider auth attempts failed in the last %s: http request attempts exhausted (check network/proxy connectivity and credentials)\n",
+				count, formatDuration(interval))
+		}
+	}
+	return &authExhaustedSummary{
+		interval: interval,
+		now:      now,
+		emit:     emit,
+	}
+}
+
+func (s *authExhaustedSummary) record(display string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		return
+	}
+	now := s.now()
+	var flushCount, flushSlots int
+	var flushSample []string
+	if !s.windowStart.IsZero() && now.Sub(s.windowStart) >= s.interval {
+		if s.timer != nil {
+			s.timer.Stop()
+			s.timer = nil
+		}
+		flushCount, flushSlots, flushSample = s.resetWindowLocked()
+	}
+	s.count++
+	if display != "" {
+		if s.slots == nil {
+			s.slots = map[string]struct{}{}
+		}
+		if _, seen := s.slots[display]; !seen {
+			s.slots[display] = struct{}{}
+			if len(s.sample) < 3 {
+				s.sample = append(s.sample, display)
+			}
+		}
+	}
+	if s.windowStart.IsZero() {
+		s.windowStart = now
+	}
+	if s.timer == nil {
+		remaining := s.interval - now.Sub(s.windowStart)
+		if remaining < 0 {
+			remaining = 0
+		}
+		s.timer = time.AfterFunc(remaining, s.flush)
+	}
+	emit := s.emit
+	s.mu.Unlock()
+	if flushCount > 0 && emit != nil {
+		emit(flushCount, flushSlots, flushSample)
+	}
+}
+
+func (s *authExhaustedSummary) resetWindowLocked() (int, int, []string) {
+	count := s.count
+	distinctSlots := len(s.slots)
+	sample := s.sample
+	s.count = 0
+	s.slots = nil
+	s.sample = nil
+	s.windowStart = time.Time{}
+	return count, distinctSlots, sample
+}
+
+func (s *authExhaustedSummary) flush() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	count, distinctSlots, sample := s.resetWindowLocked()
+	emit := s.emit
+	s.mu.Unlock()
+	if count > 0 && emit != nil {
+		emit(count, distinctSlots, sample)
+	}
+}
+
+func (s *authExhaustedSummary) stop() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.stopped = true
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	count, distinctSlots, sample := s.resetWindowLocked()
+	emit := s.emit
+	s.mu.Unlock()
+	if count > 0 && emit != nil {
+		emit(count, distinctSlots, sample)
+	}
+}
+
 // authFailed narrates one slot's failed authentication, with the reason and
 // what happens next (retry), and moves it to failed.
 func (self *providerBringUpTracker) authFailed(index uint64, display string, reason error, retry string) {
+	exhausted := isHttpRequestAttemptsExhausted(reason)
 	self.apply(index, "failed", func() {
 		self.displays[index] = display
 		if display == "direct" {
@@ -885,8 +1034,14 @@ func (self *providerBringUpTracker) authFailed(index uint64, display string, rea
 			tlog("[auth] provider %d skipped: provider client creation is disabled for this run (slot %s)\n", index, display)
 			return
 		}
+		if exhausted {
+			return
+		}
 		tlog("[auth] provider %d failed: %v (slot %s, retry %s)\n", index, reason, display, retry)
 	})
+	if exhausted && self != nil && self.exhaustedAuth != nil {
+		self.exhaustedAuth.record(display)
+	}
 }
 
 // workerFailed records a worker that ended with an error after authentication

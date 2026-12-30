@@ -106,16 +106,17 @@ type startTerminalUi struct {
 	log     io.Writer
 	logPath string
 
-	stateLock   sync.Mutex
-	lineBuffer  []byte
-	connected   bool
-	everDone    bool
-	warnedSlow  bool
-	registered  bool
-	signInIssue bool
-	startedAt   time.Time
-	stop        chan struct{}
-	stopped     chan struct{}
+	stateLock        sync.Mutex
+	lineBuffer       []byte
+	connected        bool
+	everDone         bool
+	warnedSlow       bool
+	registered       bool
+	signInIssue      bool
+	startedAt        time.Time
+	stop             chan struct{}
+	stopped          chan struct{}
+	exhaustedSummary *authExhaustedSummary
 }
 
 // newStartTerminalUi moves stderr (glog, Go log, crash output) to the log
@@ -222,8 +223,9 @@ func (self *startTerminalUi) watch() {
 func (self *startTerminalUi) Write(p []byte) (int, error) {
 	_, _ = self.log.Write(p)
 	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
 	self.lineBuffer = append(self.lineBuffer, p...)
+	var exhaustedEvents int
+	var summary *authExhaustedSummary
 	for {
 		i := bytes.IndexByte(self.lineBuffer, '\n')
 		if i < 0 {
@@ -231,17 +233,40 @@ func (self *startTerminalUi) Write(p []byte) (int, error) {
 		}
 		line := self.lineBuffer[:i]
 		self.lineBuffer = self.lineBuffer[i+1:]
-		self.diagnostic(line)
+		if self.diagnostic(line) {
+			exhaustedEvents++
+			summary = self.ensureExhaustedSummaryLocked()
+		}
+	}
+	self.stateLock.Unlock()
+	for range exhaustedEvents {
+		summary.record("")
 	}
 	return len(p), nil
 }
 
-func (self *startTerminalUi) diagnostic(line []byte) {
+func (self *startTerminalUi) ensureExhaustedSummaryLocked() *authExhaustedSummary {
+	if self.exhaustedSummary == nil {
+		self.exhaustedSummary = newAuthExhaustedSummary(authExhaustedSummaryInterval, nil, func(count int, _ int, _ []string) {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			fmt.Fprintf(self.out, "  %s %d provider auth attempts failed in the last %s: http request attempts exhausted.\n    Check network or proxy connectivity and proxy credentials.\n",
+				cliRed(self.out, "✗"), count, formatDuration(authExhaustedSummaryInterval))
+		})
+	}
+	return self.exhaustedSummary
+}
+
+// diagnostic handles one diagnostic JSON line and reports whether it was an
+// "http request attempts exhausted" startup_recovery_required record to count
+// in the 5-minute summary outside stateLock.
+func (self *startTerminalUi) diagnostic(line []byte) bool {
 	record := struct {
-		Event string `json:"event"`
+		Event    string `json:"event"`
+		Guidance string `json:"guidance"`
 	}{}
 	if json.Unmarshal(line, &record) != nil {
-		return
+		return false
 	}
 	switch record.Event {
 	case "network_sign_in_rejected", "network_sign_in_quarantined":
@@ -252,10 +277,14 @@ func (self *startTerminalUi) diagnostic(line []byte) {
 	case "network_sign_in_renewal_stopped":
 		self.check(false, "Sign-in", "can't be renewed; it keeps working until it expires. Run provider login soon")
 	case "startup_recovery_required":
+		if strings.Contains(record.Guidance, "http request attempts exhausted") {
+			return true
+		}
 		fmt.Fprintf(self.out, "  %s %s\n", cliRed(self.out, "✗"), "This device's miner identity is incomplete: files in "+displayStateDir()+" are missing or changed.\n    Restore your backup of that folder. Details: https://ur.xyz/docs/miner")
 	case "status_failed":
 		self.check(false, "Status server", "couldn't start (is the --port in use?)")
 	}
+	return false
 }
 
 // finish says how the run ended.
@@ -263,13 +292,19 @@ func (self *startTerminalUi) finish(err error, interrupted bool) {
 	close(self.stop)
 	<-self.stopped
 	self.stateLock.Lock()
+	summary := self.exhaustedSummary
+	self.stateLock.Unlock()
+	if summary != nil {
+		summary.stop()
+	}
+	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	switch {
 	case interrupted:
 		fmt.Fprintln(self.out, "\nStopped.")
 	case err != nil:
 		fmt.Fprintf(self.log, "provider start: the miner stopped: %v\n", err)
-		if strings.Contains(err.Error(), "requires recovery") || strings.Contains(err.Error(), "requires_explicit_recovery") || strings.Contains(err.Error(), "retained history") {
+		if !isHttpRequestAttemptsExhausted(err) && (strings.Contains(err.Error(), "requires recovery") || strings.Contains(err.Error(), "requires_explicit_recovery") || strings.Contains(err.Error(), "retained history")) {
 			fmt.Fprintf(self.out, "\n%s This device's miner identity in %s is incomplete or doesn't match,\n  so the miner won't start rather than risk making a second identity.\n  If you have a backup of that folder, restore it. Details: %s\n", cliRed(self.out, "✗"), displayStateDir(), displayStatePath(minerLogFileName))
 			return
 		}

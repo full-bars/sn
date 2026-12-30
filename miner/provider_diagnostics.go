@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -256,6 +257,13 @@ func (self *providerDiagnostics) offerLegacyImport(domain, code, clientID8, slot
 	self.offerRecord(domain, code, append(raw, '\n'))
 }
 
+// isHttpRequestAttemptsExhausted reports whether err came from the HTTP retry
+// loop exhausting its attempts (typically an unreachable API, dead proxy, or
+// bad proxy credentials rather than a missing or altered provider identity).
+func isHttpRequestAttemptsExhausted(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "http request attempts exhausted")
+}
+
 // Preserve the existing wire vocabulary without invoking foreign methods.
 // Opaque joins/custom wrappers remain unknown; original custody keeps the error.
 func providerDiagnosticCause(err error) string {
@@ -360,7 +368,11 @@ func (self *providerDiagnostics) observeFile(event providerDiagnosticEvent, prov
 	}
 	guidance := ""
 	if event == providerStartupRecoveryRequired {
-		guidance = "Check proxy slots and restore original provider custody. Known new work: --allow-client-registration. Verified original legacy key/JWT: --adopt-legacy-provider-key. See miner/PROVIDER-REGISTRATION.md."
+		if isHttpRequestAttemptsExhausted(err) {
+			guidance = "Could not reach the URnetwork API (http request attempts exhausted). Check network or proxy connectivity and proxy credentials; the provider's saved identity is intact."
+		} else {
+			guidance = "Check proxy slots and restore original provider custody. Known new work: --allow-client-registration. Verified original legacy key/JWT: --adopt-legacy-provider-key. See miner/PROVIDER-REGISTRATION.md."
+		}
 	}
 	// A client-limit refusal is the network's answer, not a custody fault: no
 	// key or credential was lost, and the recovery flags of the custody event

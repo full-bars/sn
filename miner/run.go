@@ -4301,5 +4301,8 @@ func proxyIdentityBandwidthIndex(settings *connect.ProxySettings) int {
 // reported. Both reload spawn paths call it, so the identity key never reaches
 // the line except through proxyKeyDisplay.
 func logReloadedSlotStopped(settings *connect.ProxySettings, index uint64, err error) {
+	if isHttpRequestAttemptsExhausted(err) {
+		return
+	}
 	tlog("❌ [proxy] reloaded slot %s (provider %d) stopped: %v\n", proxyKeyDisplay(settings.Key()), index, err)
 }
