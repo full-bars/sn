@@ -495,6 +495,11 @@ func (m *proxyManager) desiredWith(importLegacy, liveApply, strictURL bool) (lau
 		loadGlobalClientJWTStore().SetConfigured(proxySettingsStoreKeys(all))
 		// Same gate as the store prune: without the URL cache the desired
 		// set is incomplete and cannot say what is still configured.
+		keys := make([]string, 0, len(desiredSet))
+		for key := range desiredSet {
+			keys = append(keys, key)
+		}
+		setConfiguredProxyKeys(keys)
 		retainSavedProxyUp(func(key string) bool {
 			_, ok := desiredSet[key]
 			return ok

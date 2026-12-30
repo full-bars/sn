@@ -287,53 +287,34 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 	return snap, nil
 }
 
-// snapshotProxyCounts maps the proxy manager's desired set plus this run's
-// health evidence onto the snapshot's counters. A saved proxy.state grade is
-// not a live state: Up counts only identities this process saw up, a launched
-// proxy not yet observed is connecting, and the saved-up startup cohort is
-// reported separately in SavedUnreached.
+// snapshotProxyCounts maps the pool members (proxyRunMembers) onto the
+// snapshot's counters. A saved proxy.state grade is not a live state: Up counts
+// only identities this process saw up, a launched proxy not yet observed is
+// connecting, and the saved-up startup cohort is reported separately in
+// SavedUnreached.
 func snapshotProxyCounts() (snapshotProxies, string) {
 	counts := snapshotProxies{DirectExcluded: true}
 	state, err := readProxyState()
 	if err != nil {
 		return counts, fmt.Sprintf("proxy state is unreadable: %v", err)
 	}
-	evidence := proxyLiveHealthEvidenceFn()
-	running := map[string]struct{}{}
-	for _, key := range controlRuntime.runningKeySnapshot() {
-		if key != "" {
-			running[key] = struct{}{}
+	for key, member := range proxyRunMembers(state, time.Now()) {
+		if key == directProxyKey {
+			continue
 		}
-	}
-	// With a trim cap in force the persisted state still lists the proxies the
-	// cap holds back. They are parked on purpose, so they must not count as a
-	// down proxy or as part of the pool the state derivation judges.
-	parked := map[string]struct{}{}
-	if desired, cap, _, ok := currentTrimSelection(); ok && 0 < cap && cap < desired {
-		for key := range state.Proxies {
-			if key == directProxyKey {
+		switch member.bucket {
+		case proxyPoolHealthHeld:
+			counts.Held++
+			if member.heldUntil.IsZero() {
 				continue
 			}
-			if _, isRunning := running[key]; !isRunning {
-				parked[key] = struct{}{}
-			}
-		}
-	}
-	countOne := func(ev proxyLiveEvidence) {
-		if !ev.HeldUntil.IsZero() {
-			counts.Held++
-			u := ev.HeldUntil.Unix()
+			u := member.heldUntil.Unix()
 			if counts.HeldUntilMin == 0 || u < counts.HeldUntilMin {
 				counts.HeldUntilMin = u
 			}
 			if u > counts.HeldUntilMax {
 				counts.HeldUntilMax = u
 			}
-			return
-		}
-		switch proxyPoolMemberBucket(ev.Health) {
-		case proxyPoolHealthHeld:
-			counts.Held++
 		case proxyPoolHealthUp:
 			counts.Up++
 		case proxyPoolHealthDead:
@@ -345,33 +326,6 @@ func snapshotProxyCounts() (snapshotProxies, string) {
 		default:
 			counts.Connecting++
 		}
-	}
-	for key := range state.Proxies {
-		if key == directProxyKey {
-			continue
-		}
-		if _, isParked := parked[key]; isParked {
-			counts.Parked++
-			continue
-		}
-		if ev, ok := evidence[key]; ok {
-			countOne(ev)
-			continue
-		}
-		if _, isRunning := running[key]; isRunning {
-			// Launched this run, no health observation yet.
-			counts.Connecting++
-		}
-		// Otherwise only a saved proxy.state grade: not a live claim.
-	}
-	for key, ev := range evidence {
-		if key == directProxyKey {
-			continue
-		}
-		if _, known := state.Proxies[key]; known {
-			continue
-		}
-		countOne(ev)
 	}
 	counts.SavedUnreached = savedProxyUnreachedCount()
 	// Trim: only a process that made a trim decision reports one, so the fields

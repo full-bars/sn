@@ -143,6 +143,9 @@ var proxyLiveHealthRegistry = struct {
 // proxyLiveHealthRegistry's lock.
 var savedProxyUp = map[string]struct{}{}
 
+// configuredProxies is the last resolved desired set (setConfiguredProxyKeys).
+var configuredProxies map[string]struct{}
+
 // setSavedProxyUp records the startup cohort (configured identities whose
 // saved proxy.state grade is up). Called once at manager start.
 func setSavedProxyUp(keys []string) {
@@ -175,6 +178,26 @@ func retainSavedProxyUp(configured func(key string) bool) {
 	}
 }
 
+// setConfiguredProxyKeys records the identities the proxy sources currently
+// name, so a trim cap never counts a removed proxy as parked.
+func setConfiguredProxyKeys(keys []string) {
+	set := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		set[key] = struct{}{}
+	}
+	proxyLiveHealthRegistry.Lock()
+	defer proxyLiveHealthRegistry.Unlock()
+	configuredProxies = set
+}
+
+// configuredProxyKeys is the recorded set, nil before the first resolve. The
+// map is replaced on every write and must not be changed by a reader.
+func configuredProxyKeys() map[string]struct{} {
+	proxyLiveHealthRegistry.Lock()
+	defer proxyLiveHealthRegistry.Unlock()
+	return configuredProxies
+}
+
 func clearSavedProxyUpLocked(key string) {
 	if len(savedProxyUp) > 0 {
 		delete(savedProxyUp, key)
@@ -185,6 +208,7 @@ func clearSavedProxyUpLocked(key string) {
 type proxyLiveEvidence struct {
 	Health    string
 	HeldUntil time.Time // active platform hold, zero when none
+	DownSince time.Time // zero while up or when unknown
 }
 
 // proxyLiveHealthEvidenceFn is the live evidence read, a variable so tests
@@ -203,7 +227,7 @@ func liveProxyHealthEvidence() map[string]proxyLiveEvidence {
 		if !entry.Observed {
 			continue
 		}
-		ev := proxyLiveEvidence{Health: entry.Health}
+		ev := proxyLiveEvidence{Health: entry.Health, DownSince: entry.DownSince}
 		if until := entry.platformHoldUntil(now); !until.IsZero() {
 			ev.Health = "held"
 			ev.HeldUntil = until
@@ -441,6 +465,7 @@ func resetProxyLiveHealthRegistryForTest() {
 	proxyLiveHealthRegistry.byKey = map[string]proxyLiveHealthEntry{}
 	proxyHealthRegistrySeen = map[string]string{}
 	savedProxyUp = map[string]struct{}{}
+	configuredProxies = nil
 }
 
 // resetProxyHealthReportStateForTest clears the registry and the previous

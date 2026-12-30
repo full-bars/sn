@@ -117,29 +117,21 @@ func proxyDownLongEnough(downSince string, now time.Time) bool {
 	return err == nil && !t.IsZero() && now.Sub(t) >= proxyInactiveAfter
 }
 
-func proxyEntryCellState(health, downSince string, now time.Time) uint8 {
-	switch health {
-	case "parked":
-		return ProxyCellParked
-	case "held":
-		return ProxyCellHeld
-	case "up":
+// proxyMemberCellState is the grid state of a pool member bucket.
+func proxyMemberCellState(bucket string) uint8 {
+	switch bucket {
+	case proxyPoolHealthUp:
 		return ProxyCellUp
-	case "connecting":
-		return ProxyCellConnecting
-	case "recently_offline", "offline", "long_offline":
-		if proxyDownLongEnough(downSince, now) {
-			return ProxyCellDead
-		}
+	case proxyPoolHealthDegraded:
 		return ProxyCellDegraded
-	case "dead", "inactive":
+	case proxyPoolHealthDead:
 		return ProxyCellDead
-	default:
-		if health == "" {
-			return ProxyCellConnecting
-		}
-		return ProxyCellDead
+	case proxyPoolHealthParked:
+		return ProxyCellParked
+	case proxyPoolHealthHeld:
+		return ProxyCellHeld
 	}
+	return ProxyCellConnecting
 }
 
 func sampleProxyCellsRaw(now time.Time) []proxyCellRaw {
@@ -147,15 +139,42 @@ func sampleProxyCellsRaw(now time.Time) []proxyCellRaw {
 	if err != nil || state == nil || len(state.Proxies) == 0 {
 		return nil
 	}
-	overlayLiveProxyHealth(state.Proxies)
+	members := proxyRunMembers(state, now)
+	// The direct slot is drawn whenever it has a row. It is not counted.
+	if entry, ok := state.Proxies[directProxyKey]; ok {
+		if _, member := members[directProxyKey]; !member {
+			members[directProxyKey] = proxyMember{bucket: proxyPoolMemberBucket(entry.Health)}
+		}
+	}
 	liveBw := proxyEarnBandwidthSnapshot()
 
-	out := make([]proxyCellRaw, 0, len(state.Proxies))
-	for key, entry := range state.Proxies {
+	// A member without a saved row yet gets an index after the saved ones.
+	nextIndex := 1
+	for _, entry := range state.Proxies {
+		nextIndex = max(nextIndex, entry.ID+1)
+	}
+	unsaved := []string{}
+	for key := range members {
+		if _, ok := state.Proxies[key]; !ok {
+			unsaved = append(unsaved, key)
+		}
+	}
+	sort.Strings(unsaved)
+	ids := map[string]int{}
+	for i, key := range unsaved {
+		ids[key] = nextIndex + i
+	}
+
+	out := make([]proxyCellRaw, 0, len(members))
+	for key, member := range members {
+		index, ok := ids[key]
+		if !ok {
+			index = state.Proxies[key].ID
+		}
 		c := proxyCellRaw{
-			Index: entry.ID,
+			Index: index,
 			Key:   key,
-			State: proxyEntryCellState(entry.Health, entry.DownSince, now),
+			State: proxyMemberCellState(member.bucket),
 		}
 		addr, _ := connect.SplitProxyKey(key)
 		if addr == "" {
