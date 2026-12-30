@@ -534,17 +534,11 @@ func (sp *SystemPlatformConfigurer) sysctlPersisted() bool {
 			return false
 		}
 		for _, line := range strings.Split(string(b), "\n") {
-			line = strings.TrimSpace(strings.SplitN(line, "#", 2)[0])
-			line = strings.TrimPrefix(line, "-") // systemd sysctl ignore-error prefix
-			key, val, ok := strings.Cut(line, "=")
-			key = strings.TrimSpace(key)
-			if strings.HasPrefix(key, "/") {
-				key = strings.ReplaceAll(strings.TrimPrefix(key, "/"), "/", ".")
-			}
+			key, val, ok := parseSysctlLine(line)
 			if !ok || key != extenderSysctlKey {
 				continue
 			}
-			v, err := strconv.Atoi(strings.TrimSpace(val))
+			v, err := strconv.Atoi(val)
 			if err != nil {
 				return false
 			}
