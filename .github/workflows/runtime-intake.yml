@@ -134,6 +134,28 @@ jobs:
             --base-branch main \
             --propose-from "${RUNNER_TEMP}/runtime-intake-in"
 
+  # A later pass with no missing runtime closes the failure issues this
+  # workflow opened.
+  close-resolved:
+    needs: prepare-and-test
+    if: ${{ !inputs.dry_run && !inputs.runtime && needs.prepare-and-test.outputs.prepared_count == '0' }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Close resolved failure issues
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          numbers="$(gh api --paginate "repos/${GH_REPO}/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
+            -q '.[] | select(.pull_request | not) | select(.title | startswith("Runtime intake failed: manual port needed")) | .number')"
+          for number in $numbers; do
+            gh issue close "$number" --comment "The intake passed with no missing runtime: ${RUN_URL}"
+          done
+
   # A failed intake opens an issue, so a runtime that needs a manual port is
   # not only a red run. One open issue per title.
   report-failure:

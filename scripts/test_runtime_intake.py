@@ -517,6 +517,29 @@ sys.exit(1)
             ],
         )
 
+    def test_takes_readme_only_edit_before_runtime(self):
+        readme = self.up_work / "mainnet" / "fleet-runtime-authority" / "README.md"
+        readme.write_text(readme.read_text(encoding="utf-8") + "\nReleases from v1 work.\n", encoding="utf-8")
+        git(self.up_work, "commit", "-am", "Fleet runtime authority: name the releases")
+        git(self.up_work, "push", "origin", "main")
+        self._add_upstream_runtime(508)
+
+        res = run_cmd(
+            [
+                "bash", str(INTAKE_SCRIPT),
+                "--repo-dir", str(self.work_repo),
+                "--upstream-url", str(self.upstream_bare),
+                "--gh-bin", str(self.gh_bin),
+                "--skip-tests",
+                "--dry-run",
+            ],
+            check=False,
+        )
+
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("Selected 3 upstream commit(s)", res.stdout)
+        self.assertIn("processed=1 skipped=0 failures=0", res.stdout)
+
     def _port_upstream_admission_to_base(self, rt, resolved_body=None):
         """Cherry-pick (-x) upstream's admission commit for <rt> into the fork's main."""
         git(self.work_repo, "fetch", "upstream", "main")
@@ -809,6 +832,15 @@ sys.exit(1)
         propose_perms = dict(re.findall(r"(?m)^      ([a-z-]+):\s*([a-z]+)\s*$", propose_block.split("    steps:")[0]))
         self.assertEqual(propose_perms, {"contents": "write", "pull-requests": "write"})
         self.assertIn("--propose-from", propose_block)
+
+        # A pass with nothing missing closes the bot's own failure issues.
+        close_block = text.split("  close-resolved:\n", 1)[1]
+        self.assertIn("prepared_count == '0'", close_block)
+        self.assertIn("creator=github-actions", close_block)
+        self.assertEqual(
+            dict(re.findall(r"(?m)^      ([a-z-]+):\s*([a-z]+)\s*$", close_block.split("    steps:")[0])),
+            {"issues": "write"},
+        )
 
         # Workflow must never invoke git push directly (all pushes go through runtime-intake.sh guards).
         self.assertNotRegex(text, r"\bgit\s+push\b")

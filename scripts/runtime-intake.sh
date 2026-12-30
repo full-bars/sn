@@ -534,6 +534,41 @@ rev_list = subprocess.check_output(
     text=True,
 ).splitlines()
 
+def git_out(*args):
+    return subprocess.check_output(["git", "-C", repo_dir, *args], text=True)
+
+auth_dir = "mainnet/fleet-runtime-authority/"
+readme_path = auth_dir + "README.md"
+
+# Upstream also edits the authority README on its own, and a later runtime
+# commit builds on that text. Such an edit is taken when it came after the
+# base's newest runtime document and before any runtime newer than <rt>.
+def added_commit(number):
+    shas = git_out("log", "--format=%H", "--diff-filter=A", upstream_ref, "--",
+                   f"{auth_dir}runtime-{number}.json").split()
+    return shas[-1] if shas else None
+
+def runtime_numbers(ref):
+    names = git_out("ls-tree", "--name-only", ref, auth_dir).split()
+    return [int(m.group(1)) for m in (re.search(r"/runtime-([0-9]+)\.json$", n) for n in names) if m]
+
+def is_ancestor(a, b):
+    return subprocess.call(["git", "-C", repo_dir, "merge-base", "--is-ancestor", a, b]) == 0
+
+older = [n for n in runtime_numbers(base_ref) if n < int(rt)]
+after = added_commit(max(older)) if older else None
+newer = sorted(n for n in runtime_numbers(upstream_ref) if n > int(rt))
+before = added_commit(newer[0]) if newer else None
+base_readme = set(git_out("show", f"{base_ref}:{readme_path}").splitlines())
+
+def is_needed_readme_edit(sha):
+    if not after or not is_ancestor(after, sha) or (before and is_ancestor(before, sha)):
+        return False
+    diff = git_out("show", "--format=", "--unified=0", sha, "--", readme_path).splitlines()
+    added = [l[1:] for l in diff if l.startswith("+") and not l.startswith("+++")]
+    # already there when the base holds every line the edit adds
+    return not added or not all(line in base_readme for line in added)
+
 selected = []
 for sha in rev_list:
     sha = sha.strip()
@@ -567,7 +602,9 @@ for sha in rev_list:
     doc_path = f"mainnet/fleet-runtime-authority/runtime-{rt}.json"
     adds_rt_file = any(status.startswith("A") and path_rt_re.search(path) for status, path in entries)
     touches_rt_doc = any(path == doc_path for _, path in entries)
-    if adds_rt_file or touches_rt_doc or msg_rt_re.search(subject):
+    readme_only = all(path == readme_path for _, path in entries)
+    if (adds_rt_file or touches_rt_doc or msg_rt_re.search(subject)
+            or (readme_only and is_needed_readme_edit(sha))):
         selected.append(sha)
 
 for sha in selected:
