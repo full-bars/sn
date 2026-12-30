@@ -2,10 +2,10 @@ package urnettools
 
 // Saved proxy logins for the doctor's held-proxy tests. The provider stores
 // its internal proxy list in <state dir>/proxy as {"auths": {...}, "servers":
-// {...}} (provider/proxy_config_store.go, provider/main.go), and an external
-// --proxy_file list in the path proxy.state records as "source". The doctor
-// only reads these files to get a login for a held proxy; it never writes them
-// and never prints or marshals a password.
+// {...}} (miner/run.go), and an external --proxy_file list in the path
+// proxy.state records as "source". The doctor only reads these files to get a
+// login for a held proxy; it never writes them and never prints or marshals a
+// password.
 
 import (
 	"encoding/json"
@@ -13,122 +13,79 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
-
-	"github.com/urnetwork/connect"
 )
 
-// doctorProxyAddressWithCredentials mirrors the provider's compiled pattern
-// (provider/main.go) so both read the same host:port:user:password forms.
-var doctorProxyAddressWithCredentials = regexp.MustCompile("^(.*:\\d*):([^:]*):([^:]*)$")
-
-// doctorParseProxyAddress mirrors the provider's parseProxyAddress. Accepted
-// forms: host:port, host:port:user:password, the same two with a bracketed
-// IPv6 host, and a proxy URL carrying userinfo in front of the address
-// (user:password@host:port, with or without a scheme). Anything still holding
-// a credential after every form is rejected (every field empty).
+// doctorParseProxyAddress mirrors the provider's parseProxyAddress with no
+// auths (miner/run.go, parseProxyEntry). Accepted forms: host:port,
+// host:port:user:password, the same two with a bracketed IPv6 host, and a
+// userinfo form in front of the address (user:password@host:port, with or
+// without a scheme). Anything still holding a credential after every form is
+// rejected (every field empty).
 func doctorParseProxyAddress(proxyAddress string) (address string, user string, password string) {
-	address, user, password = doctorSplitProxyAddress(proxyAddress)
+	proxyAddress = strings.TrimSpace(proxyAddress)
+	for i := strings.LastIndex(proxyAddress, "@"); 0 <= i; i = strings.LastIndex(proxyAddress[:i], "@") {
+		if doctorValidProxyAddress(proxyAddress[i+1:]) {
+			userinfo := proxyAddress[:i]
+			address = proxyAddress[i+1:]
+			if j := strings.Index(userinfo, ":"); 0 <= j {
+				user, password = userinfo[:j], userinfo[j+1:]
+			}
+			break
+		}
+	}
+	if address == "" {
+		if n := doctorProxyAddressLen(proxyAddress); 0 < n && n < len(proxyAddress) && proxyAddress[n] == ':' {
+			rest := proxyAddress[n+1:]
+			if i := strings.Index(rest, ":"); 0 <= i {
+				address, user, password = proxyAddress[:n], rest[:i], rest[i+1:]
+			}
+		}
+	}
+	if address == "" {
+		address = proxyAddress
+	}
 	if strings.Contains(address, "@") {
 		return "", "", ""
 	}
 	return
 }
 
-func doctorSplitProxyAddress(proxyAddress string) (address string, user string, password string) {
-	if !doctorOpensWithHostPort(proxyAddress) {
-		if rest, urlUser, urlPassword, ok := doctorSplitProxyURLUserinfo(proxyAddress); ok {
-			proxyAddress, user, password = rest, urlUser, urlPassword
+// doctorProxyAddressLen returns the end of a leading host:port, or 0 when the
+// text does not start with one. A bracketed IPv6 host is one address, not
+// fields. Mirrors the provider's proxyAddressLen.
+func doctorProxyAddressLen(value string) int {
+	hostEnd := 0
+	if strings.HasPrefix(value, "[") {
+		i := strings.Index(value, "]")
+		if i < 0 {
+			return 0
 		}
-	}
-	if strings.HasPrefix(proxyAddress, "[") {
-		if end := strings.Index(proxyAddress, "]"); end > 0 {
-			rest := proxyAddress[end+1:]
-			if strings.HasPrefix(rest, ":") {
-				fields := strings.Split(rest[1:], ":")
-				if doctorIsDigits(fields[0]) {
-					switch len(fields) {
-					case 1:
-						return proxyAddress, user, password
-					case 3:
-						return proxyAddress[:end+1] + ":" + fields[0], fields[1], fields[2]
-					}
-				}
-			}
+		hostEnd = i + 1
+	} else {
+		i := strings.Index(value, ":")
+		if i <= 0 {
+			return 0
 		}
-		return proxyAddress, user, password
+		hostEnd = i
 	}
-	groups := doctorProxyAddressWithCredentials.FindStringSubmatch(proxyAddress)
-	if groups != nil {
-		return groups[1], groups[2], groups[3]
+	if len(value) <= hostEnd || value[hostEnd] != ':' {
+		return 0
 	}
-	if trailingAddress, trailingUser, trailingPassword, ok := doctorSplitTrailingAtSignCredential(proxyAddress); ok {
-		return trailingAddress, trailingUser, trailingPassword
+	portEnd := hostEnd + 1
+	for portEnd < len(value) && '0' <= value[portEnd] && value[portEnd] <= '9' {
+		portEnd++
 	}
-	return proxyAddress, user, password
+	if portEnd == hostEnd+1 {
+		return 0
+	}
+	return portEnd
 }
 
-func doctorOpensWithHostPort(line string) bool {
-	if _, _, _, ok := doctorSplitTrailingAtSignCredential(line); ok {
-		return true
-	}
-	first := strings.IndexByte(line, ':')
-	if first < 0 {
-		return false
-	}
-	rest := line[first+1:]
-	second := strings.IndexByte(rest, ':')
-	if second < 0 {
-		return false
-	}
-	return doctorPlainHostPort(line[:first+1+second])
-}
-
-func doctorSplitTrailingAtSignCredential(line string) (address string, user string, password string, ok bool) {
-	if !strings.Contains(line, "@") {
-		return "", "", "", false
-	}
-	first := strings.IndexByte(line, ':')
-	if first < 0 {
-		return "", "", "", false
-	}
-	rest := line[first+1:]
-	second := strings.IndexByte(rest, ':')
-	if second < 0 {
-		return "", "", "", false
-	}
-	hostPort := line[:first+1+second]
-	if !doctorPlainHostPort(hostPort) {
-		return "", "", "", false
-	}
-	fields := line[first+1+second+1:]
-	colon := strings.IndexByte(fields, ':')
-	if colon < 0 {
-		return "", "", "", false
-	}
-	return hostPort, fields[:colon], fields[colon+1:], true
-}
-
-func doctorSplitProxyURLUserinfo(line string) (address string, user string, password string, ok bool) {
-	at := strings.LastIndexByte(line, '@')
-	if at < 0 {
-		return "", "", "", false
-	}
-	userinfo, hostPort := line[:at], line[at+1:]
-	if scheme := strings.LastIndex(userinfo, "://"); 0 <= scheme {
-		userinfo = userinfo[scheme+3:]
-	}
-	if !doctorPlainHostPort(hostPort) {
-		return "", "", "", false
-	}
-	user, password, _ = strings.Cut(userinfo, ":")
-	if user == "" || strings.ContainsAny(user, " \t/") {
-		return "", "", "", false
-	}
-	return hostPort, user, password, true
+func doctorValidProxyAddress(value string) bool {
+	return doctorProxyAddressLen(value) == len(value)
 }
 
 func doctorIsDigits(s string) bool {
@@ -138,11 +95,6 @@ func doctorIsDigits(s string) bool {
 		}
 	}
 	return true
-}
-
-func doctorPlainHostPort(s string) bool {
-	host, port, err := net.SplitHostPort(s)
-	return err == nil && connect.ProxyHostAllowed(host) && connect.ProxyPortAllowed(port)
 }
 
 // doctorProxyLogin is one stored login. It is only ever handed to the SOCKS5
