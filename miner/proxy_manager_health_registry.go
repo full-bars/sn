@@ -84,6 +84,9 @@ type proxyLiveHealthEntry struct {
 	EverUp bool
 	// HeldDrop is true when the last drop was a platform client limit hold.
 	HeldDrop bool
+	// ReloginFromUp is true while a new login waits for the transport of an
+	// identity that was up. Nothing is lost until that wait fails.
+	ReloginFromUp bool
 }
 
 // proxyConnectingStaleAfter is how long an identity may stay "connecting"
@@ -100,6 +103,7 @@ func expireConnectingLocked(now time.Time) {
 			now.Sub(entry.ConnectingSince) < proxyConnectingStaleAfter {
 			continue
 		}
+		countProxyDownLocked(key, &entry)
 		if entry.EverUp {
 			entry.Health = "recently_offline"
 			if entry.DownSince.IsZero() {
@@ -117,15 +121,18 @@ func expireConnectingLocked(now time.Time) {
 // A first connection is not a recovery, and a client limit hold is neither a
 // loss nor, when it lifts, a recovery. The direct connection is not a proxy.
 func countProxyUpLocked(key string, entry *proxyLiveHealthEntry) {
-	if key != directProxyKey && entry.Health != "up" && entry.EverUp && !entry.HeldDrop {
+	if key != directProxyKey && entry.Health != "up" && entry.EverUp && !entry.HeldDrop && !entry.ReloginFromUp {
 		proxyHealthLifetimeRecovered++
 	}
 	entry.EverUp = true
 	entry.HeldDrop = false
+	entry.ReloginFromUp = false
 }
 
 func countProxyDownLocked(key string, entry *proxyLiveHealthEntry) {
-	if key == directProxyKey || entry.Health != "up" || !entry.EverUp {
+	wasUp := entry.Health == "up" || entry.ReloginFromUp
+	entry.ReloginFromUp = false
+	if key == directProxyKey || !wasUp || !entry.EverUp {
 		return
 	}
 	if entry.platformHoldUntil(time.Now()).IsZero() {
@@ -343,8 +350,8 @@ func noteLiveProxyAuthSuccess(key string) {
 	if entry.Health != "connecting" || since.IsZero() {
 		since = time.Now()
 	}
-	countProxyDownLocked(key, &entry)
 	proxyLiveHealthRegistry.byKey[key] = proxyLiveHealthEntry{
+		ReloginFromUp:   entry.ReloginFromUp || entry.Health == "up",
 		Health:          "connecting",
 		Observed:        true,
 		TransportDrops:  entry.TransportDrops,
@@ -564,6 +571,7 @@ func resetProxyLiveHealthRegistryForTest() {
 	proxyHealthRegistrySeen = map[string]string{}
 	savedProxyUp = map[string]struct{}{}
 	configuredProxies = nil
+	proxyHealthLifetimeRecovered, proxyHealthLifetimeLost = 0, 0
 }
 
 // resetProxyHealthReportStateForTest clears the registry and the previous

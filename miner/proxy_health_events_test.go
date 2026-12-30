@@ -67,3 +67,25 @@ func TestProxyConnectingExpires(t *testing.T) {
 		t.Fatalf("was up: %q, want recently_offline", got)
 	}
 }
+
+// A new login on a proxy that was up loses nothing until the wait fails.
+func TestProxyReloginLoss(t *testing.T) {
+	resetProxyLiveHealthRegistryForTest()
+	t.Cleanup(resetProxyLiveHealthRegistryForTest)
+	const back, gone = "198.51.100.10:1080", "198.51.100.11:1080"
+	for _, key := range []string{back, gone} {
+		noteLiveProxyAuthSuccess(key)
+		noteLiveProxyTransportUp(key)
+		noteLiveProxyAuthSuccess(key)
+	}
+	noteLiveProxyTransportUp(back)
+	if r, l := proxyRecoveryTotals(); r != 0 || l != 0 {
+		t.Fatalf("relogin that connects: recovered %d lost %d, want none", r, l)
+	}
+	proxyLiveHealthRegistry.Lock()
+	expireConnectingLocked(time.Now().Add(proxyConnectingStaleAfter + time.Minute))
+	proxyLiveHealthRegistry.Unlock()
+	if r, l := proxyRecoveryTotals(); r != 0 || l != 1 {
+		t.Fatalf("relogin that expires: recovered %d lost %d, want 0 1", r, l)
+	}
+}

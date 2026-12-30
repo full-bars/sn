@@ -112,7 +112,7 @@ func TestBuildProxyHealthReport_Transitions(t *testing.T) {
 	}
 
 	// proxy[1] goes down: one degraded transition, and the dead one stays dead.
-	noteLiveProxyHealth("203.0.113.1:1080", "offline", now.Add(-time.Minute))
+	noteLiveProxyHealthDrop("203.0.113.1:1080")
 	report = buildProxyHealthReport(state, now)
 	if len(report.NewlyDegraded) != 1 || report.NewlyDegraded[0].Index != 1 {
 		t.Fatalf("expected one NewlyDegraded transition for proxy[1], got %+v", report.NewlyDegraded)
