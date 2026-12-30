@@ -2646,34 +2646,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		reloadSlotIndex.Store(uint64(len(providers)))
 		reloader = newMinerProxyReloader(
 			func() ([]*connect.ProxySettings, int, error) {
-				// The manager-backed desired set, read fresh (proxy.state +
-				// URL cache + operator trim cap). Its error is the reload's
-				// abort signal: a transient read failure must not be read as
-				// "no proxies" and cancel the fleet.
-				//
-				// desiredForReload, not desired: this read's set IS applied
-				// below, so a binding trim cap here is a live capacity
-				// decision and belongs in the action ledger. The command
-				// readers keep the silent read.
-				pm := newProxyManager(defaultProxyManagerConfig())
-				launch, _, _, err := pm.desiredForReload()
-				if err != nil {
-					return nil, 0, err
-				}
-				desired := make([]*connect.ProxySettings, 0, len(launch))
-				for _, settings := range launch {
-					if settings == nil {
-						continue
-					}
-					desired = append(desired, settings)
-				}
-				// Identities the quality reaper cancelled are held out until
-				// their window elapses (proxy_manager_degraded_reaper.go).
-				// Without this the very next reload would re-add the proxy the
-				// reaper just judged: the desired set still contains it,
-				// because the reaper does not rewrite proxy.state or the URL
-				// cache.
-				return filterReapHeldProxySettings(desired, time.Now()), pm.Skipped(), nil
+				return managerDesiredForReload(reloader.runningLocked)
 			},
 			func(settings *connect.ProxySettings) (context.CancelFunc, error) {
 				// One identity per live address. provider_slot_identity.go
@@ -3759,23 +3732,28 @@ func proxyAuthAdd(opts docopt.Opts) error {
 	// The overwrite prompt waits on the operator, so it runs before the proxy
 	// lock is taken: holding the lock there would stall a startup for as long
 	// as the prompt sits unanswered. The write below re-reads under the lock.
-	stored, err := loadProxyConfig()
+	stored, err := loadProxyConfigForEdit()
 	if err != nil {
 		return err
 	}
-	if _, ok := stored.Auths[key]; ok {
-		if force, _ := opts.Bool("-f"); !force {
-			fmt.Printf("auth key \"%s\" exists. Overwrite? [yN]\n", key)
+	overwrite, _ := opts.Bool("-f")
+	if _, ok := stored.Auths[key]; ok && !overwrite {
+		fmt.Printf("auth key \"%s\" exists. Overwrite? [yN]\n", key)
 
-			reader := bufio.NewReader(os.Stdin)
-			confirm, _ := reader.ReadString('\n')
-			if strings.ToLower(strings.TrimSpace(confirm)) != "y" {
-				return nil
-			}
+		reader := bufio.NewReader(os.Stdin)
+		confirm, _ := reader.ReadString('\n')
+		if strings.ToLower(strings.TrimSpace(confirm)) != "y" {
+			return nil
 		}
+		overwrite = true
 	}
 
+	conflict := false
 	if err := updateProxyConfig(func(proxyConfig *ProxyConfig) bool {
+		if _, ok := proxyConfig.Auths[key]; ok && !overwrite {
+			conflict = true
+			return false
+		}
 		if proxyConfig.Auths == nil {
 			proxyConfig.Auths = map[string]*ProxyAuth{}
 		}
@@ -3786,6 +3764,9 @@ func proxyAuthAdd(opts docopt.Opts) error {
 		return true
 	}); err != nil {
 		return err
+	}
+	if conflict {
+		return fmt.Errorf("another command added this auth key at the same time. Nothing was changed. Run the command again")
 	}
 	// Tell a running provider: its reloader applies the stored list on the
 	// trigger, and without it the change waits for the next start.
@@ -3826,7 +3807,7 @@ func proxyAdd(opts docopt.Opts) error {
 		return proxyAddFileBacked(state.Source, opts)
 	}
 
-	stored, err := loadProxyConfig()
+	stored, err := loadProxyConfigForEdit()
 	if err != nil {
 		return err
 	}
@@ -3848,16 +3829,19 @@ func proxyAdd(opts docopt.Opts) error {
 	// before the proxy lock is taken: holding the lock across a prompt would
 	// stall a startup for as long as it sits unanswered. The stored list is
 	// then re-read and changed under the lock, with the answers already given.
+	confirmed := map[string]bool{}
 	if !force {
 		if _, ok := applyProxyAdd(stored, allKeyAddress, func(address, user, password string) bool {
 			fmt.Printf(
 				"server %s exists with different key. Change key? [yN]\n",
-				redactProxySource(canonicalProxyKey(address, user, password)),
+				proxyServerForDisplay(address, user, password),
 			)
 
 			reader := bufio.NewReader(os.Stdin)
 			confirm, _ := reader.ReadString('\n')
-			return strings.ToLower(strings.TrimSpace(confirm)) == "y"
+			server := canonicalProxyKey(address, user, password)
+			confirmed[server] = strings.ToLower(strings.TrimSpace(confirm)) == "y"
+			return confirmed[server]
 		}); !ok {
 			return nil
 		}
@@ -3875,7 +3859,12 @@ func proxyAdd(opts docopt.Opts) error {
 			}
 		}
 		var ok bool
-		added, ok = applyProxyAdd(proxyConfig, allKeyAddress, func(string, string, string) bool { return true })
+		added, ok = applyProxyAdd(proxyConfig, allKeyAddress, func(address, user, password string) bool {
+			return force || confirmed[canonicalProxyKey(address, user, password)]
+		})
+		if !ok {
+			validationErr = fmt.Errorf("another command changed one of these servers at the same time. Nothing was changed. Run the command again")
+		}
 		return ok
 	}); err != nil {
 		return err
@@ -3906,7 +3895,7 @@ func applyProxyAdd(proxyConfig *ProxyConfig, allKeyAddress []string, confirmChan
 		entry := parseProxyEntry(keyAddress, proxyConfig.Auths)
 		address, user, password := entry.address, entry.user, entry.password
 		if proxyConfig.Auths != nil {
-			if proxyAuth, ok := proxyConfig.Auths[entry.key]; ok {
+			if proxyAuth := proxyConfig.Auths[entry.key]; proxyAuth != nil {
 				user = proxyAuth.User
 				password = proxyAuth.Password
 			}
@@ -3926,7 +3915,7 @@ func applyProxyAdd(proxyConfig *ProxyConfig, allKeyAddress []string, confirmChan
 			}
 		}
 
-		added = append(added, "added server "+redactProxySource(canonicalProxyKey(address, user, password)))
+		added = append(added, "added server "+proxyServerForDisplay(address, user, password))
 
 		if entry.key == "" {
 			replaceInlineProxyCredentials(proxyConfig, proxyKey, entry)
@@ -4181,6 +4170,9 @@ type ProxyConfig struct {
 	// TODO is there a use case for multiple keys to the same address?
 	// address -> key
 	Servers map[string]string `json:"servers"`
+
+	// unknownField is set when the file holds a field that a save would drop.
+	unknownField bool
 }
 
 type ProxyAuth struct {
@@ -4203,16 +4195,24 @@ func readProxySettings() []*connect.ProxySettings {
 // that compares it with the running proxies must skip, or it would stop every
 // one of them.
 func loadProxySettingsLegacy() ([]*connect.ProxySettings, error) {
+	settings, _, err := loadProxySettingsAndNullLogins()
+	return settings, err
+}
+
+// loadProxySettingsAndNullLogins also returns the servers whose auth key is
+// null (nullLoginAddresses). Their settings are the fallback: the login in the
+// entry itself, or none.
+func loadProxySettingsAndNullLogins() ([]*connect.ProxySettings, map[string]string, error) {
 	proxyConfig, err := loadProxyConfig()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := checkProxyAuths(proxyConfig); err != nil {
 		// One bad entry must not stop the healthy proxies, so this is a
 		// warning here. Only the command that would use the entry refuses.
 		tlog("[proxy] warning: %v\n", err)
 	}
-	return proxySettingsOf(proxyConfig), nil
+	return proxySettingsOf(proxyConfig), nullLoginAddresses(proxyConfig), nil
 }
 
 // proxySettingsOf is one slot's settings for each proxy server of a proxy
@@ -4274,11 +4274,7 @@ func readProxyConfigIn(dir string) (*ProxyConfig, error) {
 		return nil, fmt.Errorf("could not read the proxy config: %w", err)
 	}
 
-	var proxyConfig ProxyConfig
-	if err := json.Unmarshal(b, &proxyConfig); err != nil {
-		return nil, proxyConfigDecodeError(proxyPath, err)
-	}
-	return &proxyConfig, nil
+	return decodeProxyConfig(proxyPath, b)
 }
 
 // proxyConfigDecodeError names the damaged file and the position. It leaves the
@@ -4292,7 +4288,7 @@ func proxyConfigDecodeError(proxyPath string, err error) error {
 	} else if errors.As(err, &typeErr) {
 		position = fmt.Sprintf(" near byte %d", typeErr.Offset)
 	}
-	return fmt.Errorf("the proxy config %s is damaged%s. It was left unchanged. Repair the file or move it away, then try again", proxyPath, position)
+	return proxyConfigDamagedError(proxyPath, position)
 }
 
 // checkProxyAuths refuses an auth key stored without credentials (a JSON null).

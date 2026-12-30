@@ -209,6 +209,52 @@ func newMinerProxyReloader(
 	}
 }
 
+// managerDesiredForReload is the desired read of a provide run. running returns
+// the pool the reload is about to diff against.
+func managerDesiredForReload(running func() []*connect.ProxySettings) ([]*connect.ProxySettings, int, error) {
+	// The manager-backed desired set, read fresh (proxy.state +
+	// URL cache + operator trim cap). Its error is the reload's
+	// abort signal: a transient read failure must not be read as
+	// "no proxies" and cancel the fleet.
+	//
+	// desiredForReload, not desired: this read's set IS applied
+	// below, so a binding trim cap here is a live capacity
+	// decision and belongs in the action ledger. The command
+	// readers keep the silent read.
+	pm := newProxyManager(defaultProxyManagerConfig())
+	pm.running = running
+	launch, _, _, err := pm.desiredForReload()
+	if err != nil {
+		return nil, 0, err
+	}
+	desired := make([]*connect.ProxySettings, 0, len(launch))
+	for _, settings := range launch {
+		if settings == nil {
+			continue
+		}
+		desired = append(desired, settings)
+	}
+	// Identities the quality reaper cancelled are held out until
+	// their window elapses (proxy_manager_degraded_reaper.go).
+	// Without this the very next reload would re-add the proxy the
+	// reaper just judged: the desired set still contains it,
+	// because the reaper does not rewrite proxy.state or the URL
+	// cache.
+	return filterReapHeldProxySettings(desired, time.Now()), pm.Skipped(), nil
+}
+
+// runningLocked returns the settings of the running slots. The caller holds mu:
+// reload calls the desired read under it.
+func (r *minerProxyReloader) runningLocked() []*connect.ProxySettings {
+	running := make([]*connect.ProxySettings, 0, len(r.running))
+	for _, slot := range r.running {
+		if slot.settings != nil && slot.settings.Address != "" {
+			running = append(running, slot.settings)
+		}
+	}
+	return running
+}
+
 // bindRunContext records the run that owns this reloader. reload() runs under
 // it from then on.
 func (r *minerProxyReloader) bindRunContext(ctx context.Context) {

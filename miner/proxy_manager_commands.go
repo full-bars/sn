@@ -134,7 +134,7 @@ func proxyAddSource(opts docopt.Opts) {
 	for _, existing := range state.Sources {
 		if existing == url {
 			release()
-			fmt.Printf("source already added: %s\n", sanitizeURLForDisplay(url))
+			fmt.Printf("source already added: %s\n", sourceURLForDisplay(url))
 			return
 		}
 	}
@@ -145,7 +145,7 @@ func proxyAddSource(opts docopt.Opts) {
 	}
 	release()
 
-	fmt.Printf("added source: %s\nfetching now...\n", sanitizeURLForDisplay(url))
+	fmt.Printf("added source: %s\nfetching now...\n", sourceURLForDisplay(url))
 	// Probe the chosen network's API, not a hardcoded host (v33 M6).
 	probeHost, probePort := defaultAPIHost, uint16(defaultAPIPort)
 	if apiUrl, err := resolveApiUrl(opts); err == nil {
@@ -185,7 +185,7 @@ func proxyRemoveSource(opts docopt.Opts) {
 		kept = append(kept, existing)
 	}
 	if !found {
-		fmt.Printf("source not found: %s\n", sanitizeURLForDisplay(url))
+		fmt.Printf("source not found: %s\n", sourceURLForDisplay(url))
 		return
 	}
 
@@ -193,7 +193,7 @@ func proxyRemoveSource(opts docopt.Opts) {
 	if err := writeProxyURLState(state); err != nil {
 		proxyCommandFatal(74, "could not write proxy_url.json: %v", err)
 	}
-	fmt.Printf("removed source: %s\n", sanitizeURLForDisplay(url))
+	fmt.Printf("removed source: %s\n", sourceURLForDisplay(url))
 	fmt.Println("note: previously fetched proxies from this source remain running; use 'proxy remove-dead' to prune any that go dead.")
 }
 
@@ -372,7 +372,7 @@ func removeMatchingProxiesLocked(pattern string) (int, error) {
 	}
 	defer release()
 
-	proxyConfig, err := loadProxyConfig()
+	proxyConfig, err := loadProxyConfigForEdit()
 	if err != nil {
 		return 0, err
 	}
@@ -415,6 +415,9 @@ func removeMatchingProxiesLocked(pattern string) (int, error) {
 // against a running provider's health-snapshot write and against a startup,
 // either of which would otherwise write an old snapshot back and silently
 // revive the removed proxies (v33 finding #11).
+//
+// A failure in one store does not stop the others, and the error names what was
+// and was not cleared.
 func clearProxyStores() error {
 	release, err := acquireProxyLockWithRetry()
 	if err != nil {
@@ -424,7 +427,7 @@ func clearProxyStores() error {
 	proxyStateMu.Lock()
 	defer proxyStateMu.Unlock()
 
-	proxyConfig, err := loadProxyConfig()
+	proxyConfig, err := loadProxyConfigForEdit()
 	if err != nil {
 		return err
 	}
@@ -432,28 +435,7 @@ func clearProxyStores() error {
 	if err := saveProxyConfig(proxyConfig); err != nil {
 		return err
 	}
-
-	// An unreadable proxy.state does not stop the URL cache reset, and it is
-	// returned: the caller must tell the operator the state was not cleared.
-	var stateErr error
-	if state, err := readProxyState(); err != nil {
-		stateErr = fmt.Errorf("proxy.state not cleared: %w", err)
-	} else {
-		state.Proxies = map[string]ProxyEntry{}
-		state.NextID = 0
-		if err := writeProxyState(state); err != nil {
-			return err
-		}
-	}
-
-	if urlState, err := readProxyURLState(); err == nil {
-		urlState.Cache = map[string]ProxyURLEntry{}
-		urlState.Sources = nil
-		if err := writeProxyURLState(urlState); err != nil {
-			return err
-		}
-	}
-	return stateErr
+	return finishProxyClear(clearProxyStateStore(), clearProxyURLStore())
 }
 
 // proxyClear implements `provider proxy clear` - the v33 surface the shipped
@@ -803,7 +785,7 @@ func proxySummary() {
 	if urlSources > 0 {
 		fmt.Println()
 		for _, s := range urlState.Sources {
-			fmt.Printf("    %s\n", s)
+			fmt.Printf("    %s\n", sourceURLForDisplay(s))
 		}
 	}
 	fmt.Println()
@@ -1112,7 +1094,7 @@ func updateProxyConfig(change func(*ProxyConfig) bool) error {
 		return fmt.Errorf("could not acquire proxy lock: %w", err)
 	}
 	defer release()
-	proxyConfig, err := loadProxyConfig()
+	proxyConfig, err := loadProxyConfigForEdit()
 	if err != nil {
 		return err
 	}

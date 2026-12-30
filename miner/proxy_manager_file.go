@@ -55,6 +55,18 @@ func expandPath(p string) string {
 	return p
 }
 
+// proxyServerForDisplay names a server whose entry was already parsed and
+// validated: the address, and whether a user and a password are set.
+func proxyServerForDisplay(address, user, password string) string {
+	presence := func(value string) string {
+		if value == "" {
+			return "absent"
+		}
+		return "present"
+	}
+	return fmt.Sprintf("%s (user=%s, password=%s)", address, presence(user), presence(password))
+}
+
 // redactProxySource returns the redacted representation of a proxy source line:
 // scheme (if present), host:port, and whether user and password were present.
 //
@@ -68,16 +80,15 @@ func redactProxySource(line string) string {
 	line = strings.TrimSpace(line)
 	scheme := ""
 	rest := line
-	if idx := strings.Index(line, "://"); idx != -1 {
+	// A "://" after a ':' or an '@' is part of a credential. Splitting there
+	// would print the rest of the password as the address.
+	if idx := strings.Index(line, "://"); idx != -1 && !strings.ContainsAny(line[:idx], "@:") {
 		scheme = line[:idx]
 		rest = line[idx+3:]
 	}
 	address, user, password := parseProxyAddress(rest)
 	unparsed := strings.Contains(rest, "@") && user == "" && password == ""
 	address = redactProxyLine(address)
-	if strings.ContainsAny(scheme, "@:") {
-		scheme = ""
-	}
 	hasUser := user != ""
 	hasPass := password != ""
 	uStr := "absent"

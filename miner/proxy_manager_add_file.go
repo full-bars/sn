@@ -107,10 +107,10 @@ func proxyAddFileBacked(sourcePath string, opts docopt.Opts) error {
 		lines, changed = upsertProxyFileLine(lines, trimmed)
 		address, user, password := parseProxyAddress(trimmed)
 		if !changed {
-			fmt.Printf("server %s already present in %s\n", redactProxySource(trimmed), sourcePath)
+			fmt.Printf("server %s already present in %s\n", proxyServerForDisplay(address, user, password), sourcePath)
 			continue
 		}
-		added = append(added, "added server "+redactProxySource(canonicalProxyKey(address, user, password)))
+		added = append(added, "added server "+proxyServerForDisplay(address, user, password))
 	}
 
 	if len(added) == 0 {

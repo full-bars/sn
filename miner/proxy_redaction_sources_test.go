@@ -58,7 +58,7 @@ func TestSourceCommandOutputIsSanitized(t *testing.T) {
 		t.Fatalf("cannot read proxy_manager_commands.go (%v); this assertion needs the package dir as CWD", err)
 	}
 	body := string(src)
-	if n := strings.Count(body, "sanitizeURLForDisplay(url)"); n != 4 {
+	if n := strings.Count(body, "sourceURLForDisplay(url)"); n != 4 {
 		t.Errorf("sanitized source lines = %d, want 4 (added, already added, not found, removed)", n)
 	}
 	for _, raw := range []string{

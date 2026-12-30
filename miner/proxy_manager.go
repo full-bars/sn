@@ -250,6 +250,14 @@ type proxyManager struct {
 	// "url"), for the reload attribution line.
 	sourceOf map[string]string
 
+	// running returns the proxies of the running pool that a reload is about to
+	// diff against. Nil outside a reload.
+	running func() []*connect.ProxySettings
+
+	// nullLogins is nullLoginAddresses of the internal config, as read by
+	// primarySource.
+	nullLogins map[string]string
+
 	// skipped counts malformed lines skipped during the last desired-set build.
 	skipped int
 
@@ -288,7 +296,7 @@ func (m *proxyManager) primarySource(state *ProxyState) (tag string, settings []
 		}
 		return "file", settings, skipped, nil
 	}
-	settings, err = loadProxySettingsLegacy()
+	settings, m.nullLogins, err = loadProxySettingsAndNullLogins()
 	if err != nil {
 		return "", nil, 0, err
 	}
@@ -421,6 +429,19 @@ func (m *proxyManager) desiredWith(importLegacy, liveApply, strictURL bool) (lau
 		tlog("[proxy][url] warning: could not read proxy_url.json, launching without the URL-sourced proxies: %v\n", urlErr)
 	} else {
 		mergeProxyURLCache(desiredSet, sourceOf, urlState)
+	}
+	switch {
+	case m.running != nil:
+		var running []*connect.ProxySettings
+		for _, settings := range m.running() {
+			if source := state.Proxies[settings.Key()].Source; source == "internal" || source == "" {
+				running = append(running, settings)
+			}
+		}
+		keepNullLoginProxies(desiredSet, sourceOf, m.nullLogins, running)
+	case strictURL:
+		// a preview in another process knows the pool from proxy.state only
+		keepNullLoginProxies(desiredSet, sourceOf, m.nullLogins, internalStateProxies(state.Proxies))
 	}
 	// Runtime APPLY is the first point at which a fetched URL proxy is accepted
 	// into the serving set. Persist its ID and original provenance here, in the
@@ -1011,7 +1032,7 @@ func (m *proxyManager) stop() {
 // internal config is only the Workflow B source. The mirror stays so a reader
 // that predates the Source field still sees the internal config whole.
 func (m *proxyManager) mirrorLegacyProxyConfig() {
-	cfg, err := loadProxyConfig()
+	cfg, err := loadProxyConfigForEdit()
 	if err != nil {
 		// Unreadable is not empty: a mirror written now would destroy it.
 		tlog("[proxy] warn: skipped the legacy proxy mirror: %v\n", err)
