@@ -81,27 +81,6 @@ func proxyHealthDir() (string, bool) {
 	return dir, true
 }
 
-// proxyHealthStateCounts parses the provider's proxy_health.state snapshot for
-// the up/down/dead/degraded counters v33 reads in summary and activity.
-// Absent or unparsable content reports zeroes, which is what v33 does when the
-// health files do not exist yet.
-func proxyHealthStateCounts() (up, down, dead, degraded int) {
-	healthDir, ok := proxyHealthDir()
-	if !ok {
-		return 0, 0, 0, 0
-	}
-	data, err := os.ReadFile(filepath.Join(healthDir, "proxy_health.state"))
-	if err != nil {
-		return 0, 0, 0, 0
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(line, " Up:") {
-			fmt.Sscanf(line, " Up: %d | Down: %d | Dead: %d | Degraded: %d", &up, &down, &dead, &degraded)
-		}
-	}
-	return up, down, dead, degraded
-}
-
 // previewViaControlSocket asks the running provider what a trim would shed
 // (v33's dialControlSocket path): the running provider computes the preview
 // because it is the only process that knows its running set.
@@ -704,23 +683,18 @@ func atoiNonNegative(s string) (int, error) {
 // ---- proxy summary ----
 
 // proxySummary prints the operator-facing state summary (v33 proxySummary).
-// The live up/degraded counters come from the provider's health snapshot file
-// when it exists; the source, cache and blacklist counts come from
+// The live counters come from the running provider over the control socket;
+// the source, cache and blacklist counts come from
 // proxy.state and proxy_url.json. v33's Contract Stats block is not printed:
 // the miner's contract count is scrape-only (urnet_contracts_total,
 // contract_metrics.go) and has no per-proxy split.
 func proxySummary() {
 	state, _ := readProxyState()
 
-	up, _, dead, degraded := proxyHealthStateCounts()
-	connecting := 0
-
 	fileCount := 0
 	urlCount := 0
 	internalCount := 0
-	total := 0
 	if state != nil {
-		total = len(state.Proxies)
 		for _, e := range state.Proxies {
 			switch e.Source {
 			case "url":
@@ -736,10 +710,6 @@ func proxySummary() {
 					internalCount++
 				}
 			}
-		}
-		connecting = total - up - dead - degraded
-		if connecting < 0 {
-			connecting = 0
 		}
 	}
 
@@ -760,11 +730,7 @@ func proxySummary() {
 	fmt.Printf(" Updated: %s\n", time.Now().UTC().Format(time.RFC3339))
 	fmt.Println("=========================================================================")
 	fmt.Println()
-	fmt.Printf("  Total proxies:      %d\n", total)
-	fmt.Printf("  Up:                 %d\n", up)
-	fmt.Printf("  Connecting:         %d\n", connecting)
-	fmt.Printf("  Degraded:           %d\n", degraded)
-	fmt.Printf("  Dead:               %d\n", dead)
+	fmt.Print(proxySummaryCounts(liveProxyCounts()))
 	fmt.Println()
 	fmt.Println(" --- Sources ---")
 	fileSource := "(internal)"
@@ -813,8 +779,11 @@ func proxyActivity() {
 	fmt.Println("Press Ctrl+C to exit")
 	fmt.Println()
 
-	up, _, _, degraded := proxyHealthStateCounts()
-	fmt.Printf("Up: %d | Degraded: %d\n", up, degraded)
+	counts, countsErr := liveProxyCounts()
+	fmt.Println(proxyActivityCounts(counts, countsErr))
+	if countsErr != nil {
+		fmt.Println("The table below is the last one the provider wrote. It may be old.")
+	}
 
 	healthDir, ok := proxyHealthDir()
 	if !ok {

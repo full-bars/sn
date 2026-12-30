@@ -671,10 +671,8 @@ func TestProxySummary_ReportsSourcesAndCache(t *testing.T) {
 
 	for _, want := range []string{
 		" PROXY SUMMARY",
-		"  Total proxies:      3",
-		"  Up:                 3",
-		"  Dead:               2",
-		"  Degraded:           1",
+		// no provider runs here, so the saved state file is not counted
+		"  Live counts:        n/a (the provider is not running)",
 		" --- Sources ---",
 		"  URL proxies:        1",
 		"  Internal proxies:   1",
@@ -712,7 +710,8 @@ func TestProxyActivity_Snapshot(t *testing.T) {
 	for _, want := range []string{
 		"Proxy Activity Monitor",
 		"Press Ctrl+C to exit",
-		"Up: 2 | Degraded: 1",
+		"Proxy counts: n/a (the provider is not running)",
+		"The table below is the last one the provider wrote.",
 		"| proxy[1] | 1.2.3.4:1080 |",
 	} {
 		if !strings.Contains(out, want) {
