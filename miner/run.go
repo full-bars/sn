@@ -789,7 +789,8 @@ func auth(opts docopt.Opts) error {
 
 	byJwt, err := networkLogin(ctx, opts, apiUrl, terminalLoginPrompts())
 	if err != nil {
-		panic(err)
+		// a rejected code or an unreachable API is an answer, not a crash
+		return fmt.Errorf("sign-in failed: %w", err)
 	}
 	if byJwt != "" {
 		if err := clientauth.WriteNetworkTokenWithContext(ctx, jwtPath, byJwt); err != nil {

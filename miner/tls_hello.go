@@ -3,6 +3,7 @@ package miner
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"strings"
 
 	"github.com/urnetwork/connect"
@@ -37,13 +38,17 @@ func initTlsHelloForCommand() {
 	if stateErr != nil {
 		state = newControlState()
 	}
-	if err := replayPendingTlsHello(state); err != nil {
+	// a host with no state folder yet has no queue: nothing to warn about
+	if err := replayPendingTlsHello(state); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		tlog("⚠️ [control] tls_hello queued overrides could not be read: %s\n", err)
 	}
 	connect.SetTlsClientHelloChrome(resolveTlsHelloChrome(state))
 	// These commands resolve names too, so the DNS backup setting holds for
 	// them. A claimed batch counts, the same as a queued op.
 	queueErr := replayPendingKey(state, "dns_backup")
+	if errors.Is(queueErr, fs.ErrNotExist) {
+		queueErr = nil
+	}
 	value := dnsBackupValue(state)
 	if stateErr != nil || queueErr != nil {
 		cause := ""
