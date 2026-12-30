@@ -517,6 +517,48 @@ sys.exit(1)
             ],
         )
 
+    def _port_upstream_admission_to_base(self, rt, resolved_body=None):
+        """Cherry-pick (-x) upstream's admission commit for <rt> into the fork's main."""
+        git(self.work_repo, "fetch", "upstream", "main")
+        sha = git(
+            self.work_repo, "log", "--format=%H", f"--grep=Admit enacted runtime {rt}", "upstream/main"
+        ).stdout.strip()
+        git(self.work_repo, "cherry-pick", "-x", sha)
+        if resolved_body is not None:
+            # A hand-resolved port no longer has upstream's patch id.
+            (self.work_repo / "crv4" / f"runtime{rt}_metadata_test.go").write_text(
+                resolved_body, encoding="utf-8"
+            )
+            git(self.work_repo, "commit", "-a", "--amend", "--no-edit")
+        git(self.work_repo, "push", "origin", "main")
+
+    def _assert_intake_skips_ported_admission(self, resolved_body=None):
+        self._add_upstream_runtime(508)
+        self._port_upstream_admission_to_base(508, resolved_body)
+
+        res = run_cmd(
+            [
+                "bash", str(INTAKE_SCRIPT),
+                "--repo-dir", str(self.work_repo),
+                "--upstream-url", str(self.upstream_bare),
+                "--gh-bin", str(self.gh_bin),
+                "--skip-tests",
+                "--dry-run",
+            ],
+            check=False,
+        )
+
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("Already in origin/main", res.stdout)
+        self.assertIn("Selected 1 upstream commit(s)", res.stdout)
+        self.assertIn("processed=1 skipped=0 failures=0", res.stdout)
+
+    def test_skips_admission_already_ported_unchanged(self):
+        self._assert_intake_skips_ported_admission()
+
+    def test_skips_admission_already_ported_with_hand_resolution(self):
+        self._assert_intake_skips_ported_admission("package crv4\n// runtime 508, resolved by hand\n")
+
     def test_cherry_pick_conflict_aborts_cleanly_without_push(self):
         # 601 and 602 append adjacent lines to README.md; 601 cherry-picks cleanly,
         # while 602 conflicts on README.md and must abort without pushing 602.

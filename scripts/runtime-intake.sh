@@ -596,6 +596,10 @@ run_default_tests() {
   )
 }
 
+# Upstream commits that the fork base records as ported.
+PORTED_COMMITS="$(git -C "$REPO_DIR" log --format=%B "${UPSTREAM_REF}..${BASE_REF}" \
+  | sed -nE 's/^\(cherry picked from commit ([0-9a-f]{40})\)$/\1/p')"
+
 failures=0
 processed=0
 skipped=0
@@ -636,7 +640,18 @@ for rt in "${MISSING_RUNTIMES[@]}"; do
   echo "Verified runtime_review_sha256:      ${review_sha256}"
 
   # Step 3c: Select upstream commits for runtime <n>.
-  mapfile -t selected_commits < <(select_runtime_commits "$rt")
+  # A commit the fork already ported with cherry-pick -x would conflict when
+  # applied again. A hand-resolved port has a different patch id, so match the
+  # trailer instead.
+  selected_commits=()
+  mapfile -t candidate_commits < <(select_runtime_commits "$rt")
+  for c in "${candidate_commits[@]}"; do
+    if grep -qxF "$c" <<< "$PORTED_COMMITS"; then
+      echo "Already in ${BASE_REF}: $(git -C "$REPO_DIR" show -s --format='%h %s' "$c")"
+    else
+      selected_commits+=("$c")
+    fi
+  done
   if [ "${#selected_commits[@]}" -eq 0 ]; then
     echo "ERROR: no safe upstream commits found for runtime ${rt}; manual port required." >&2
     failures=$((failures + 1))
