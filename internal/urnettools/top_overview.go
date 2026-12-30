@@ -53,7 +53,7 @@ func buildOverviewRows(providers []Provider, snaps []*NodeSnapshot, exts []Exten
 		row.billable = tui.Rate(s.Rate.NowBps)
 		row.clients = s.Clients
 		row.proxiesUp = s.Proxies.Up
-		row.proxiesTotal = s.Proxies.Up + s.Proxies.Degraded + s.Proxies.Connecting + s.Proxies.Dead
+		row.proxiesTotal = s.Proxies.Up + s.Proxies.Degraded + s.Proxies.Connecting + s.Proxies.Dead + s.Proxies.Held + s.Proxies.Parked
 		row.spark = overviewSpark(s.Rate.HistoryBps, th.ASCII)
 		rows = append(rows, row)
 	}

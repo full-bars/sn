@@ -96,6 +96,7 @@ type diagStats struct {
 	ProxyDegraded   int
 	ProxyConnecting int
 	ProxyDead       int
+	ProxyHeld       int
 	ProxyParked     int
 	StartedAt       time.Time
 	TopErrors       []diagErrorCount
@@ -223,12 +224,13 @@ func collectDiagStats() diagStats {
 	if snap, err := minerControlSnapshot(); err == nil && snap != nil {
 		st.Uptime = time.Duration(snap.UptimeSeconds * float64(time.Second))
 		st.Clients = snap.Clients
-		st.ProxyCount = snap.Proxies.Up + snap.Proxies.Degraded + snap.Proxies.Connecting + snap.Proxies.Dead
+		st.ProxyCount = snap.Proxies.Up + snap.Proxies.Degraded + snap.Proxies.Connecting + snap.Proxies.Dead + snap.Proxies.Held + snap.Proxies.Parked
 		st.ProxiesKnown = snap.ProxiesKnown
 		st.ProxyUp = snap.Proxies.Up
 		st.ProxyDegraded = snap.Proxies.Degraded
 		st.ProxyConnecting = snap.Proxies.Connecting
 		st.ProxyDead = snap.Proxies.Dead
+		st.ProxyHeld = snap.Proxies.Held
 		st.ProxyParked = snap.Proxies.Parked
 	}
 	st.StartedAt = controlRuntime.startedAtSnapshot()
@@ -760,8 +762,8 @@ func renderDiagSummary(stamp string, before, after diagStats, cpuCaptured bool, 
 	w("\nVERDICT\n")
 	w("  %s\n", diagVerdictLine(before, env.now()))
 	if before.ProxiesKnown {
-		w("  Proxies by state: %d up, %d degraded, %d connecting, %d dead, %d parked\n",
-			before.ProxyUp, before.ProxyDegraded, before.ProxyConnecting, before.ProxyDead, before.ProxyParked)
+		w("  Proxies by state: %d up, %d degraded, %d connecting, %d dead, %d held, %d parked\n",
+			before.ProxyUp, before.ProxyDegraded, before.ProxyConnecting, before.ProxyDead, before.ProxyHeld, before.ProxyParked)
 	}
 	if len(before.TopErrors) > 0 {
 		w("  Top proxy error reasons (cumulative since start):\n")

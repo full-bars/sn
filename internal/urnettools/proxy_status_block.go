@@ -30,6 +30,7 @@ func proxyPoolBreakdown(p SnapshotProxies) proxyPool {
 	}
 	add(p.Connecting, "connecting")
 	add(p.Held, "held by the platform")
+	add(p.Parked, "parked")
 	add(p.Degraded, "dropped")
 	add(p.Dead, "dead")
 	return b

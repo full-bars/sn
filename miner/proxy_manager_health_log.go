@@ -179,7 +179,11 @@ func formatStateFileWithHeartbeat(r proxyHealthReport, now time.Time, hb *health
 	if r.Connecting > 0 {
 		connecting = fmt.Sprintf(" | Connecting: %d", r.Connecting)
 	}
-	fmt.Fprintf(&b, " Up: %d | Down: %d (dropped %d, never-up %d) | Held by the platform: %d%s\n", r.Up, down, len(r.Degraded), len(r.Dead), len(r.Held), connecting)
+	parked := ""
+	if r.Parked > 0 {
+		parked = fmt.Sprintf(" | Parked: %d", r.Parked)
+	}
+	fmt.Fprintf(&b, " Up: %d | Down: %d (dropped %d, never-up %d) | Held by the platform: %d%s%s\n", r.Up, down, len(r.Degraded), len(r.Dead), len(r.Held), parked, connecting)
 	fmt.Fprintf(&b, " Transitions since process start: recovered %d | lost %d\n", r.LifetimeRecovered, r.LifetimeLost)
 	fmt.Fprintf(&b, "=======================================================================\n")
 	fmt.Fprintf(&b, "+----------+------------------+-----------------------------------------+------------+\n")
@@ -832,6 +836,7 @@ type proxyHealthReport struct {
 	// Connecting proxies logged in and have no platform connection yet. They
 	// are neither up nor down.
 	Connecting int
+	Parked     int
 	Dead       []string // formatted "proxy[idx] (addr)", index-sorted, complete (uncapped)
 	Degraded   []string
 

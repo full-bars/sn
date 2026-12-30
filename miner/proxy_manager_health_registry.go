@@ -822,13 +822,34 @@ func buildProxyHealthReport(state *ProxyState, now time.Time) proxyHealthReport 
 	}
 	overlayLiveProxyHealth(state.Proxies)
 
+	// Once the configured set is resolved, the health file counts the current
+	// pool only: saved rows from rotated URL sources are inventory, not
+	// members of this run.
+	configured := configuredProxyKeys()
+	var members map[string]proxyMember
+	if configured != nil {
+		members = proxyRunMembers(state, now)
+	}
+
 	type bucketEntry struct {
 		id     int
 		bucket string
 	}
 	current := map[string]bucketEntry{}
 	for key, entry := range state.Proxies {
-		bucket := proxyHealthReportBucket(entry)
+		var bucket string
+		if members != nil {
+			member, ok := members[key]
+			if !ok {
+				continue
+			}
+			bucket = member.bucket
+			if bucket == proxyPoolHealthParked {
+				bucket = "parked"
+			}
+		} else {
+			bucket = proxyHealthReportBucket(entry)
+		}
 		current[key] = bucketEntry{id: entry.ID, bucket: bucket}
 		switch bucket {
 		case "held":
@@ -840,6 +861,8 @@ func buildProxyHealthReport(state *ProxyState, now time.Time) proxyHealthReport 
 			report.Up++
 		case "connecting":
 			report.Connecting++
+		case "parked":
+			report.Parked++
 		case "dead":
 			report.Dead = append(report.Dead, fmt.Sprintf("proxy[%d] (%s)", entry.ID, proxyKeyDisplay(key)))
 		default:
@@ -876,7 +899,7 @@ func buildProxyHealthReport(state *ProxyState, now time.Time) proxyHealthReport 
 	proxyHealthRegistrySeen = map[string]string{}
 	for key, cur := range current {
 		bucket := cur.bucket
-		if bucket == "connecting" {
+		if bucket == "connecting" || bucket == "parked" {
 			prev, seen := seenBefore[key]
 			if !seen {
 				continue
@@ -1028,17 +1051,35 @@ func runProxyHealthLog(ctx context.Context, interval time.Duration) {
 // auth-failure total, under one lock so a heartbeat cannot report an
 // impossible pair (an identity counted up in one line and dead in the next).
 func proxyHealthRegistryCounts() (up, connecting, degraded, dead int, authFailures int64) {
+	up, connecting, degraded, dead, _, authFailures = proxyHealthRegistryPoolCounts()
+	return
+}
+
+// proxyHealthRegistryPoolCounts counts the registry's current pool (configured
+// identities only once the set is resolved), including held, under one lock so
+// a heartbeat cannot report an impossible pair.
+func proxyHealthRegistryPoolCounts() (up, connecting, degraded, dead, held int, authFailures int64) {
+	configured := configuredProxyKeys()
 	proxyLiveHealthRegistry.Lock()
 	defer proxyLiveHealthRegistry.Unlock()
 	expireConnectingLocked(time.Now())
 	now := time.Now()
-	for _, entry := range proxyLiveHealthRegistry.byKey {
+	for key, entry := range proxyLiveHealthRegistry.byKey {
+		if key == directProxyKey {
+			continue
+		}
+		if configured != nil {
+			if _, ok := configured[key]; !ok {
+				continue
+			}
+		}
 		health := entry.Health
 		if !entry.platformHoldUntil(now).IsZero() {
 			health = "held"
 		}
 		switch proxyHealthBucket(health) {
 		case "held":
+			held++
 		case "up":
 			up++
 		case "connecting":

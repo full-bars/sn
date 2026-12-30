@@ -402,11 +402,32 @@ func publishHealthHeartbeat(now time.Time, startTime time.Time, profile string, 
 	// (controlReached), which exists only for slots that completed a dial in
 	// this process. proxies stays the pool size so the line still describes the
 	// pool rather than this process's progress through it.
-	persistedUp, connecting, degraded, dead, _ := proxyHealthRegistryCounts()
+	persistedUp, connecting, degraded, dead, held, _ := proxyHealthRegistryPoolCounts()
 	lastKnownUp := persistedUp
 	reached := controlReachedCount()
 	down := degraded + dead
 	_, _, clients, countsKnown := controlRuntime.counterTotals()
+
+	// Denominator: the explicit configured (or launched) pool, including held
+	// and parked proxies. An unresolved pool falls back to the registry sum.
+	poolSize := 0
+	if configured := configuredProxyKeys(); configured != nil && len(configured) > 0 {
+		for key := range configured {
+			if key != directProxyKey {
+				poolSize++
+			}
+		}
+	} else if running := controlRuntime.runningKeySnapshot(); len(running) > 0 {
+		seen := map[string]struct{}{}
+		for _, key := range running {
+			if key != "" && key != directProxyKey {
+				seen[key] = struct{}{}
+			}
+		}
+		poolSize = len(seen)
+	} else {
+		poolSize = persistedUp + connecting + degraded + dead + held
+	}
 
 	version := RequireVersion()
 	if version == "" {
@@ -427,7 +448,7 @@ func publishHealthHeartbeat(now time.Time, startTime time.Time, profile string, 
 		HeapMiB:     heapBytes / 1024 / 1024,
 		SysMiB:      sysBytes / 1024 / 1024,
 		Goroutines:  runtime.NumGoroutine(),
-		Proxies:     lastKnownUp + connecting + down,
+		Proxies:     poolSize,
 		ProxiesUp:   reached,
 		LastKnownUp: lastKnownUp,
 		ProxiesDown: down,
