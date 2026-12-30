@@ -3,6 +3,10 @@
 Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build number derives from the tagged commit's time. Releases before 2026.10.22 carried a `-meso` suffix; the `-sn` suffix marks a fork release since then (#260). Upstream (`urfoundation/sn`) publishes the same date and build shape without a suffix, so the newest entry below the unreleased list, not the tag list, is the latest release of this fork.
 
 ## [Unreleased]
+### Extender logs
+
+- Failed extender attestation probes are summarized at most once every 5 minutes, with counts by cause, instead of one line each (connect pin).
+
 ### Held clients
 
 - **See why the client limit holds your providers.** `urnet-tools status`, `top` and the health log count the causes (network checks, reliability, unknown). `urnet-tools proxy doctor` and `proxy health` list each held proxy with its check status and next check time.
