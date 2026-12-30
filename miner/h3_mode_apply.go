@@ -36,17 +36,11 @@ func h3Enabled() bool {
 // application (the startup replay), which must not restart anything.
 var h3AppliedSetting atomic.Pointer[h3Setting]
 
-// h3DefaultModeName is the mode a cleared h3 key returns to: what a restart
-// would use, so the live state matches the persisted one. It is the
-// URNETWORK_H3 opt-in — "on" when the variable is on, 1, true or yes, else the
-// automatic fallbacks ("direct"). A settled direct-only node reaches "on"
-// through defaultH3Setting at its next transport build, exactly as it would
-// after a restart.
+// h3DefaultModeName is the mode of an unset h3 key at the current proxy
+// resolution: on for a settled direct-only node or with URNETWORK_H3, otherwise
+// direct. It is what a restart would settle on, and it is never off.
 func h3DefaultModeName() string {
-	if h3Enabled() {
-		return h3ModeOnName
-	}
-	return h3ModeDirectName
+	return resolveH3Mode(nil, currentProxyResolution()).String()
 }
 
 // applyH3Mode applies an h3 setting to the running miner. It records the setting
