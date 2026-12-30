@@ -454,6 +454,9 @@ func publishHealthHeartbeat(now time.Time, startTime time.Time, profile string, 
 	if line := directConnectionDownLine(); line != "" {
 		tlog("%s\n", line)
 	}
+	if line := globalHeldWhy.logLine(); line != "" {
+		tlog("%s\n", line)
+	}
 
 	return hb
 }

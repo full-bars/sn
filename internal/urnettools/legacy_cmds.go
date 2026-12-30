@@ -1393,6 +1393,10 @@ func cmdProxyHealthTarget(p Provider) error {
 	} else {
 		fmt.Printf("No snapshot yet at %s (waiting for first heartbeat?)\n", state)
 	}
+	if held := readHeldClients(p.StateDir, time.Now()); len(held) > 0 {
+		writeHeldClients(os.Stdout, held, doctorTextListMax)
+		fmt.Println()
+	}
 	if _, err := os.Stat(logf); err == nil {
 		fmt.Printf("Streaming proxy health events (%s). Ctrl-C to stop.\n", logf)
 		if runtime.GOOS == "windows" {

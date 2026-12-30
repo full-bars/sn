@@ -1566,6 +1566,8 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	if heartbeatStart.IsZero() {
 		heartbeatStart = time.Now()
 	}
+	// why the platform holds clients; nothing waits for it
+	go connect.HandleError(func() { runHeldWhy(ctx, self.apiUrl) })
 	healthHeartbeatDone := make(chan struct{})
 	go func() {
 		defer close(healthHeartbeatDone)
@@ -2496,6 +2498,11 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		// while the device is still live.
 		defer registerLiveProviderStatsSource(device)()
 		defer watchProxyClientLimitHold(device, clientId, jwtStoreKey(proxySettings))()
+		heldProxyId := 0
+		if proxySettings != nil {
+			heldProxyId = proxySettings.Index
+		}
+		defer globalHeldWhy.watch(clientId.String(), jwtStoreKey(proxySettings), heldProxyId, device, clientStrategy)()
 
 		// Fork hook: count this slot's acquired contracts for
 		// urnet_contracts_total. The provider reads its own per-index registry,

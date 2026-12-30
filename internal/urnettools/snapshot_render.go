@@ -306,6 +306,9 @@ func renderLiveBlock(s *NodeSnapshot, o liveOpts, pressureSummary string) string
 	if s.Proxies.Held > 0 && s.Proxies.HeldUntilMin > 0 && s.Proxies.HeldUntilMax > 0 {
 		emit(liveRow{label: "held by the platform", segs: []string{fmt.Sprintf("%d, retry between %s and %s", s.Proxies.Held, time.Unix(s.Proxies.HeldUntilMin, 0).Local().Format("15:04"), time.Unix(s.Proxies.HeldUntilMax, 0).Local().Format("15:04"))}})
 	}
+	if why := heldWhyCounts(s.Proxies.HeldWhy); why != "" {
+		emit(liveRow{label: "held because", segs: []string{why}})
+	}
 
 	// One-shot capability scan progress and the native direct identity. Both
 	// are omitted entirely by providers that do not report them.

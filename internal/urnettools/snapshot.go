@@ -288,14 +288,17 @@ type SnapshotProxies struct {
 	// SavedUnreached overlaps live states and is never part of the denominator.
 	SavedUnreached int `json:"saved_unreached,omitempty"`
 
-	Held           int   `json:"held,omitempty"`
-	HeldUntilMin   int64 `json:"held_until_min,omitempty"`
-	HeldUntilMax   int64 `json:"held_until_max,omitempty"`
-	Up             int   `json:"up"`
-	Degraded       int   `json:"degraded"`
-	Connecting     int   `json:"connecting"`
-	Dead           int   `json:"dead"`
-	DirectExcluded bool  `json:"direct_excluded,omitempty"`
+	Held         int   `json:"held,omitempty"`
+	HeldUntilMin int64 `json:"held_until_min,omitempty"`
+	HeldUntilMax int64 `json:"held_until_max,omitempty"`
+	// HeldWhy is the held clients per cause. Nil while nothing is held, or
+	// from a provider or platform that does not say why.
+	HeldWhy        *SnapshotHeldWhy `json:"held_why,omitempty"`
+	Up             int              `json:"up"`
+	Degraded       int              `json:"degraded"`
+	Connecting     int              `json:"connecting"`
+	Dead           int              `json:"dead"`
+	DirectExcluded bool             `json:"direct_excluded,omitempty"`
 	// Parked is the proxies the trim cap holds back on purpose: not running and
 	// not down, so they are not part of the four counts above. A provider that
 	// does not report it omits the field.

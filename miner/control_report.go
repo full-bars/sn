@@ -279,6 +279,9 @@ type snapshotProxies struct {
 	Held         int   `json:"held,omitempty"`
 	HeldUntilMin int64 `json:"held_until_min,omitempty"`
 	HeldUntilMax int64 `json:"held_until_max,omitempty"`
+	// HeldWhy is the held clients per cause. Omitted while nothing is held or
+	// the platform does not say why.
+	HeldWhy *SnapshotHeldWhy `json:"held_why,omitempty"`
 
 	// A provider that predates trim reporting omits these; zeros then mean
 	// "not reported", never "uncapped". TrimReported is the presence flag that
