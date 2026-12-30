@@ -4195,14 +4195,12 @@ func readProxySettings() []*connect.ProxySettings {
 // that compares it with the running proxies must skip, or it would stop every
 // one of them.
 func loadProxySettingsLegacy() ([]*connect.ProxySettings, error) {
-	settings, _, err := loadProxySettingsAndNullLogins()
+	settings, _, err := loadInternalProxies(nil)
 	return settings, err
 }
 
-// loadProxySettingsAndNullLogins also returns the servers whose auth key is
-// null (nullLoginAddresses). Their settings are the fallback: the login in the
-// entry itself, or none.
-func loadProxySettingsAndNullLogins() ([]*connect.ProxySettings, map[string]string, error) {
+// loadInternalProxies is resolveInternalProxies on the saved config.
+func loadInternalProxies(kept map[serverAuthRef]*connect.ProxySettings) ([]*connect.ProxySettings, map[string]string, error) {
 	proxyConfig, err := loadProxyConfig()
 	if err != nil {
 		return nil, nil, err
@@ -4212,22 +4210,15 @@ func loadProxySettingsAndNullLogins() ([]*connect.ProxySettings, map[string]stri
 		// warning here. Only the command that would use the entry refuses.
 		tlog("[proxy] warning: %v\n", err)
 	}
-	return proxySettingsOf(proxyConfig), nullLoginAddresses(proxyConfig), nil
+	settings, authKeys := resolveInternalProxies(proxyConfig, kept)
+	return settings, authKeys, nil
 }
 
 // proxySettingsOf is one slot's settings for each proxy server of a proxy
 // configuration.
 func proxySettingsOf(proxyConfig *ProxyConfig) []*connect.ProxySettings {
-	if proxyConfig.Servers == nil {
-		return nil
-	}
-
-	var allProxySettings []*connect.ProxySettings
-	for proxyAddress, key := range proxyConfig.Servers {
-		allProxySettings = append(allProxySettings, internalServerSettings(proxyConfig, proxyAddress, key))
-	}
-
-	return allProxySettings
+	settings, _ := resolveInternalProxies(proxyConfig, nil)
+	return settings
 }
 
 // parseProxyAddress splits one stored proxy-config key into its parts. It

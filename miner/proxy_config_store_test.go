@@ -366,12 +366,20 @@ func TestReloadKeepsThePoolOnAnEmptiedConfig(t *testing.T) {
 // running provider, so the proxy keeps running with it until the key is
 // repaired, and the healthy proxies follow the list.
 func TestReloadKeepsAProxyWhoseAuthKeyBecameNull(t *testing.T) {
-	for _, entry := range []string{"192.0.2.7:1080", "192.0.2.7:1080:inline:other"} {
+	for _, entry := range []string{"192.0.2.7:1080", "192.0.2.7:1080:inline:other", "192.0.2.7:1080:alice:other"} {
 		t.Run(entry, func(t *testing.T) {
-			seedRawProxyConfig(t, `{"auths":{"lab":null},"servers":{"`+entry+`":"lab"}}`)
+			path := seedRawProxyConfig(t, `{"auths":{"lab":{"user":"alice","password":"pw"}},"servers":{"`+entry+`":"lab","192.0.2.8:1080:bob:pw":""}}`)
 			live := proxyWithLogin("192.0.2.7:1080", "alice", "pw")
 			gone := proxyWithLogin("192.0.2.8:1080", "bob", "pw")
 			reloader, cancelled, spawned := poolReloader(t, live, gone)
+			reload := func() {
+				t.Helper()
+				if _, err := reloader.reload(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reload()
+			replaceRawProxyConfig(t, path, `{"auths":{"lab":null},"servers":{"`+entry+`":"lab"}}`)
 
 			state, err := readProxyState()
 			if err != nil {
@@ -389,12 +397,6 @@ func TestReloadKeepsAProxyWhoseAuthKeyBecameNull(t *testing.T) {
 				t.Fatalf("the running identity is not desired: %v %v", keys, err)
 			}
 
-			reload := func() {
-				t.Helper()
-				if _, err := reloader.reload(); err != nil {
-					t.Fatal(err)
-				}
-			}
 			reload()
 			if cancelled(live.Key()) || len(spawned()) != 0 {
 				t.Fatalf("cancelled=%v spawned=%q, want the running proxy left alone", cancelled(live.Key()), spawned())
@@ -412,7 +414,7 @@ func TestReloadKeepsAProxyWhoseAuthKeyBecameNull(t *testing.T) {
 				t.Fatal("the repair restarted the proxy")
 			}
 			// removing the server stops it
-			if err := proxyRemove(parseArgsForTest(t, []string{"proxy", "remove", "192.0.2.7:1080"})); err != nil {
+			if err := proxyRemove(parseArgsForTest(t, []string{"proxy", "remove", entry})); err != nil {
 				t.Fatal(err)
 			}
 			reload()
@@ -420,6 +422,88 @@ func TestReloadKeepsAProxyWhoseAuthKeyBecameNull(t *testing.T) {
 				t.Fatal("the removed proxy still runs")
 			}
 		})
+	}
+}
+
+func replaceRawProxyConfig(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Two accounts share one gateway address. Only the one whose own entry names the
+// null key keeps running. The other one was removed, so it must stop.
+func TestNullAuthKeyDoesNotKeepARemovedAccount(t *testing.T) {
+	path := seedRawProxyConfig(t, `{"auths":{"lab":{"user":"alice","password":"pw"}},"servers":{"192.0.2.7:1080":"lab","192.0.2.7:1080:bob:pw":""}}`)
+	alice := proxyWithLogin("192.0.2.7:1080", "alice", "pw")
+	bob := proxyWithLogin("192.0.2.7:1080", "bob", "pw")
+	reloader, cancelled, spawned := poolReloader(t, alice, bob)
+	reload := func() {
+		t.Helper()
+		if _, err := reloader.reload(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reload()
+	if cancelled(alice.Key()) || cancelled(bob.Key()) || len(spawned()) != 0 {
+		t.Fatal("the healthy list changed the pool")
+	}
+
+	replaceRawProxyConfig(t, path, `{"auths":{"lab":null},"servers":{"192.0.2.7:1080":"lab"}}`)
+	state, err := readProxyState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, _, err := newProxyManager(defaultProxyManagerConfig()).desiredForPreview()
+	if err != nil {
+		t.Fatal(err)
+	}
+	added, removed := planProxyRefresh(preview, state.Proxies)
+	if len(added) != 0 || len(removed) != 1 || removed[0].key != bob.Key() {
+		t.Fatalf("preview: added=%q removed=%v", added, removed)
+	}
+	if keys, err := currentDesiredProxyIdentities(); err != nil || !keys[alice.Key()] || keys[bob.Key()] {
+		t.Fatalf("desired identities = %v err = %v", keys, err)
+	}
+	for range 2 {
+		reload()
+		if cancelled(alice.Key()) || !cancelled(bob.Key()) || len(spawned()) != 0 {
+			t.Fatalf("alice stopped=%v bob stopped=%v spawned=%q", cancelled(alice.Key()), cancelled(bob.Key()), spawned())
+		}
+	}
+}
+
+// The key moved from alice to bob before it became null, so alice was removed.
+// The old record must not bring alice back, for example during a drain.
+func TestRecordProxyAuthKeysForgetsAReplacedLogin(t *testing.T) {
+	alice := proxyWithLogin("192.0.2.7:1080", "alice", "pw")
+	bob := proxyWithLogin("192.0.2.7:1080", "bob", "pw")
+	state := &ProxyState{Proxies: map[string]ProxyEntry{alice.Key(): {AuthKey: "lab"}, bob.Key(): {}}}
+	servers := map[string]string{"192.0.2.7:1080": "lab"}
+	_, authKeys := resolveInternalProxies(&ProxyConfig{Auths: map[string]*ProxyAuth{"lab": {User: "bob", Password: "pw"}}, Servers: servers}, nil)
+	if !recordProxyAuthKeys(state, authKeys) {
+		t.Fatal("no change recorded")
+	}
+	kept := keptLogins(state.Proxies, []*connect.ProxySettings{bob, alice})
+	settings, _ := resolveInternalProxies(&ProxyConfig{Auths: map[string]*ProxyAuth{"lab": nil}, Servers: servers}, kept)
+	if len(settings) != 1 || settings[0] != bob {
+		t.Fatalf("kept %d proxies, want only bob", len(settings))
+	}
+}
+
+// A start records the key names, so the first damaged reload can use them.
+func TestStartupRecordsAuthKeys(t *testing.T) {
+	seedRawProxyConfig(t, `{"auths":{"lab":{"user":"alice","password":"pw"}},"servers":{"192.0.2.7:1080":"lab","192.0.2.8:1080:bob:pw":"gone"}}`)
+	manager := newProxyManager(defaultProxyManagerConfig())
+	if _, _, write, err := manager.desired(true); err != nil || !write {
+		t.Fatalf("write=%v err=%v", write, err)
+	}
+	state := manager.state
+	alice := proxyWithLogin("192.0.2.7:1080", "alice", "pw").Key()
+	bob := proxyWithLogin("192.0.2.8:1080", "bob", "pw").Key()
+	if len(state.Proxies) != 2 || state.Proxies[alice].AuthKey != "lab" || state.Proxies[bob].AuthKey != "" {
+		t.Fatalf("proxies = %+v", state.Proxies)
 	}
 }
 

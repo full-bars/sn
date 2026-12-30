@@ -254,9 +254,9 @@ type proxyManager struct {
 	// diff against. Nil outside a reload.
 	running func() []*connect.ProxySettings
 
-	// nullLogins is nullLoginAddresses of the internal config, as read by
-	// primarySource.
-	nullLogins map[string]string
+	// authKeys names the auth key behind each internal identity that has one, as
+	// read by primarySource.
+	authKeys map[string]string
 
 	// skipped counts malformed lines skipped during the last desired-set build.
 	skipped int
@@ -288,7 +288,9 @@ func (m *proxyManager) proxySourceOf() map[string]string {
 // primarySource returns the source label and settings of the operator-curated
 // half of the desired set: the external file named by proxy.state.Source when
 // one is configured (v33 workflow A), else the internal config (workflow B).
-func (m *proxyManager) primarySource(state *ProxyState) (tag string, settings []*connect.ProxySettings, skipped int, err error) {
+// kept holds the logins to keep for servers whose auth key is null.
+func (m *proxyManager) primarySource(state *ProxyState, kept map[serverAuthRef]*connect.ProxySettings) (tag string, settings []*connect.ProxySettings, skipped int, err error) {
+	m.authKeys = nil
 	if state.Source != "" {
 		settings, skipped, err = readProxySettingsFromFile(state.Source)
 		if err != nil {
@@ -296,7 +298,7 @@ func (m *proxyManager) primarySource(state *ProxyState) (tag string, settings []
 		}
 		return "file", settings, skipped, nil
 	}
-	settings, m.nullLogins, err = loadProxySettingsAndNullLogins()
+	settings, m.authKeys, err = loadInternalProxies(kept)
 	if err != nil {
 		return "", nil, 0, err
 	}
@@ -390,7 +392,15 @@ func (m *proxyManager) desiredWith(importLegacy, liveApply, strictURL bool) (lau
 		tlog("[proxy][health] overlaid live health onto %s before the desired-set build\n", plural(overlaid, "proxy", "proxies"))
 	}
 
-	tag, primary, skipped, err := m.primarySource(state)
+	var kept map[serverAuthRef]*connect.ProxySettings
+	switch {
+	case m.running != nil:
+		kept = keptLogins(state.Proxies, m.running())
+	case strictURL:
+		// a preview in another process knows the pool from proxy.state only
+		kept = keptStateLogins(state.Proxies)
+	}
+	tag, primary, skipped, err := m.primarySource(state, kept)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -429,19 +439,6 @@ func (m *proxyManager) desiredWith(importLegacy, liveApply, strictURL bool) (lau
 		tlog("[proxy][url] warning: could not read proxy_url.json, launching without the URL-sourced proxies: %v\n", urlErr)
 	} else {
 		mergeProxyURLCache(desiredSet, sourceOf, urlState)
-	}
-	switch {
-	case m.running != nil:
-		var running []*connect.ProxySettings
-		for _, settings := range m.running() {
-			if source := state.Proxies[settings.Key()].Source; source == "internal" || source == "" {
-				running = append(running, settings)
-			}
-		}
-		keepNullLoginProxies(desiredSet, sourceOf, m.nullLogins, running)
-	case strictURL:
-		// a preview in another process knows the pool from proxy.state only
-		keepNullLoginProxies(desiredSet, sourceOf, m.nullLogins, internalStateProxies(state.Proxies))
 	}
 	// Runtime APPLY is the first point at which a fetched URL proxy is accepted
 	// into the serving set. Persist its ID and original provenance here, in the
@@ -486,6 +483,9 @@ func (m *proxyManager) desiredWith(importLegacy, liveApply, strictURL bool) (lau
 			// every time: the history prune drops the in-memory tag of a proxy
 			// that left, and a persisted row can bring the same proxy back
 			tagProxySourceIfUnset(state, key, source)
+		}
+		if recordProxyAuthKeys(state, m.authKeys) {
+			changed = true
 		}
 		state.NextID = currentProxyIDCounter()
 		if changed {
@@ -599,8 +599,9 @@ func (m *proxyManager) desiredWith(importLegacy, liveApply, strictURL bool) (lau
 		if adoptedEarn, splitEarn := globalProxyEarningsStore.adoptLegacy(all); adoptedEarn > 0 {
 			tlog("[proxy][identity] adopted %d legacy earnings entries (%d shared-address splits)\n", adoptedEarn, splitEarn)
 		}
+		authKeysChanged := recordProxyAuthKeys(state, m.authKeys)
 		state.NextID = currentProxyIDCounter()
-		if len(state.Proxies) != before || adopted > 0 {
+		if len(state.Proxies) != before || adopted > 0 || authKeysChanged {
 			writeState = true
 		}
 		if m.state == nil || m.state.StartedAt.IsZero() {
