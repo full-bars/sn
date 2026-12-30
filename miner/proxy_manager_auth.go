@@ -147,9 +147,10 @@ func noteProviderAuthSuccess(settings *connect.ProxySettings) {
 	globalProvenProxies.MarkSucceeded(key)
 	globalProxyFailureHistory.Reset(key)
 	globalProxySlowRetryState.ClearDropped(key)
-	// Live health: a proxy that just authenticated is up, so the URL reaper
-	// shields it and the health report shows it (v33 connect health parity).
-	noteLiveProxyHealthUp(key)
+	// Live health: a login is not a platform connection. The identity reads
+	// connecting, which still holds it for the URL reaper, until its transport
+	// connects (proxy_transport_health.go).
+	noteLiveProxyAuthSuccess(key)
 }
 
 // noteProviderAuthFailure is the miner auth path's failure hook. A cancelled

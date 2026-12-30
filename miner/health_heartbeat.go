@@ -402,7 +402,7 @@ func publishHealthHeartbeat(now time.Time, startTime time.Time, profile string, 
 	// (controlReached), which exists only for slots that completed a dial in
 	// this process. proxies stays the pool size so the line still describes the
 	// pool rather than this process's progress through it.
-	persistedUp, degraded, dead, _ := proxyHealthRegistryCounts()
+	persistedUp, connecting, degraded, dead, _ := proxyHealthRegistryCounts()
 	lastKnownUp := persistedUp
 	reached := controlReachedCount()
 	down := degraded + dead
@@ -427,7 +427,7 @@ func publishHealthHeartbeat(now time.Time, startTime time.Time, profile string, 
 		HeapMiB:     heapBytes / 1024 / 1024,
 		SysMiB:      sysBytes / 1024 / 1024,
 		Goroutines:  runtime.NumGoroutine(),
-		Proxies:     lastKnownUp + down,
+		Proxies:     lastKnownUp + connecting + down,
 		ProxiesUp:   reached,
 		LastKnownUp: lastKnownUp,
 		ProxiesDown: down,
@@ -448,9 +448,13 @@ func publishHealthHeartbeat(now time.Time, startTime time.Time, profile string, 
 	// control plane at some point in this process, not that it is up now. The
 	// word is the whole point of the fix - a figure that cannot fall must not be
 	// labelled with a word that implies it can.
-	tlog("❤️ [health] uptime=%s profile=%s heap=%dMiB sys=%dMiB goroutines=%d proxies=%d reached=%d last_known_up=%d down=%d clients=%d interval=%s\n",
+	connectingField := ""
+	if connecting > 0 {
+		connectingField = fmt.Sprintf(" connecting=%d", connecting)
+	}
+	tlog("❤️ [health] uptime=%s profile=%s heap=%dMiB sys=%dMiB goroutines=%d proxies=%d reached=%d last_known_up=%d down=%d%s clients=%d interval=%s\n",
 		hb.Uptime, hb.Profile, hb.HeapMiB, hb.SysMiB, hb.Goroutines,
-		hb.Proxies, hb.ProxiesUp, hb.LastKnownUp, hb.ProxiesDown, hb.Clients, hb.Interval)
+		hb.Proxies, hb.ProxiesUp, hb.LastKnownUp, hb.ProxiesDown, connectingField, hb.Clients, hb.Interval)
 	if line := directConnectionDownLine(); line != "" {
 		tlog("%s\n", line)
 	}

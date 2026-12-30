@@ -175,7 +175,11 @@ func formatStateFileWithHeartbeat(r proxyHealthReport, now time.Time, hb *health
 	// was up, now down or long offline; never-up = never connected) so the sum
 	// is obvious and the word "degraded" is not reused for a hard gone state.
 	// The transition counters describe this process only.
-	fmt.Fprintf(&b, " Up: %d | Down: %d (dropped %d, never-up %d) | Held by the platform: %d\n", r.Up, down, len(r.Degraded), len(r.Dead), len(r.Held))
+	connecting := ""
+	if r.Connecting > 0 {
+		connecting = fmt.Sprintf(" | Connecting: %d", r.Connecting)
+	}
+	fmt.Fprintf(&b, " Up: %d | Down: %d (dropped %d, never-up %d) | Held by the platform: %d%s\n", r.Up, down, len(r.Degraded), len(r.Dead), len(r.Held), connecting)
 	fmt.Fprintf(&b, " Transitions since process start: recovered %d | lost %d\n", r.LifetimeRecovered, r.LifetimeLost)
 	fmt.Fprintf(&b, "=======================================================================\n")
 	fmt.Fprintf(&b, "+----------+------------------+-----------------------------------------+------------+\n")
@@ -817,10 +821,13 @@ type heldProxy struct {
 // proxyHealthReport is the full per-heartbeat health result, shaped exactly
 // like v33's connect.ProxyHealthReport.
 type proxyHealthReport struct {
-	Held     []heldProxy
-	Up       int
-	Dead     []string // formatted "proxy[idx] (addr)", index-sorted, complete (uncapped)
-	Degraded []string
+	Held []heldProxy
+	Up   int
+	// Connecting proxies logged in and have no platform connection yet. They
+	// are neither up nor down.
+	Connecting int
+	Dead       []string // formatted "proxy[idx] (addr)", index-sorted, complete (uncapped)
+	Degraded   []string
 
 	Recovered     []proxyEvent // down->up since the last heartbeat
 	NewlyDegraded []proxyEvent // up->down since the last heartbeat

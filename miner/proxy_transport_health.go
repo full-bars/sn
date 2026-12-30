@@ -57,13 +57,10 @@ package miner
 // away, whatever the cause. Same family of complaint, different evidence, and
 // the counters stay separate so neither is read as the other.
 //
-// One boundary is kept from the existing miner design: the auth path still marks
-// the identity up on a successful authentication (noteProviderAuthSuccess),
-// because that authentication is an API round trip through this slot's proxy and
-// proves the relay carried it. What it cannot prove is that the connection stays
-// up, which is what this watch adds. An identity that authenticates and then
-// never establishes a transport stays "up" until the auth path observes a
-// failure; only a connection that existed and was lost is a drop.
+// This watch is the only thing that marks an identity up. A successful login
+// (noteProviderAuthSuccess) is an API round trip through the slot's proxy, so
+// it marks the identity connecting. An identity that logs in and never
+// establishes a transport stays connecting.
 
 import (
 	"context"
@@ -104,8 +101,8 @@ func watchProxyTransportHealth(ctx context.Context, key string, transport proxyT
 // watchProxyTransportConnection marks the identity up on each transition to
 // connected and down (counting a transport drop) on each confirmed transition
 // back to disconnected. It never marks the identity up before the transport has
-// reported a live connection: an identity that never connects is an auth or
-// reachability problem, which the auth path already records.
+// reported a live connection: an identity that never connects keeps the state
+// the auth path recorded.
 func watchProxyTransportConnection(ctx context.Context, key string, transport proxyTransportState, interval time.Duration) {
 	if interval <= 0 {
 		interval = proxyTransportWatchInterval

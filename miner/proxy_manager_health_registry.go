@@ -22,12 +22,11 @@ import (
 // observe:
 //
 //   - the auth path (noteProviderAuthSuccess / noteProviderAuthFailure): a
-//     proxy that just authenticated is "up"; one that just failed is not, so
-//     the URL reaper stops shielding it from demotion;
+//     proxy that just authenticated is "connecting"; one that just failed is
+//     not, so the URL reaper stops shielding it from demotion;
 //   - the transport path (proxy_transport_health.go): a live slot's provider
-//     transport is watched, so an identity that authenticated and then lost its
-//     connection is marked down and counted in TransportDrops. Without it a
-//     dead relay stayed "up" until something else observed a failure;
+//     transport is watched. Only a connected transport marks an identity "up",
+//     and a lost connection marks it down and counts in TransportDrops;
 //   - the persisted proxy.state health, seeded at manager start and overlaid
 //     after each health cycle, so health survives a restart exactly as v33's
 //     state write does.
@@ -261,6 +260,34 @@ func noteLiveProxyHealthUp(key string) {
 	clearSavedProxyUpLocked(key)
 }
 
+// noteLiveProxyAuthSuccess records a successful login. It is "connecting"
+// until the platform transport connects. An identity whose transport is already
+// connected stays up, because its tracker reports changes only and would never
+// mark it up again. The tracker lock is held across the write so a connect
+// cannot land between the check and the write.
+func noteLiveProxyAuthSuccess(key string) {
+	if key == "" {
+		return
+	}
+	proxyStatusTrackers.Lock()
+	defer proxyStatusTrackers.Unlock()
+	for tracker, live := range proxyStatusTrackers.live {
+		if live && tracker.key == key {
+			noteLiveProxyHealthUp(key)
+			return
+		}
+	}
+	proxyLiveHealthRegistry.Lock()
+	defer proxyLiveHealthRegistry.Unlock()
+	entry := proxyLiveHealthRegistry.byKey[key]
+	proxyLiveHealthRegistry.byKey[key] = proxyLiveHealthEntry{
+		Health:         "connecting",
+		Observed:       true,
+		TransportDrops: entry.TransportDrops,
+		LastSeen:       time.Now(),
+	}
+}
+
 // noteLiveProxyTransportUp records that the identity's platform transport has
 // routes again (proxy_transport_health.go). Unlike noteLiveProxyHealthUp it
 // does not start a fresh entry: a reconnect is not a new identity, so the
@@ -298,7 +325,7 @@ func noteLiveProxyHealthDrop(key string) {
 	defer proxyLiveHealthRegistry.Unlock()
 	entry := proxyLiveHealthRegistry.byKey[key]
 	entry.Observed = true
-	if entry.Health == "up" || entry.Health == "" {
+	if entry.Health == "up" || entry.Health == "connecting" || entry.Health == "" {
 		entry.Health = "recently_offline"
 	}
 	// The down clock starts on the first down observation of an episode, which
@@ -342,7 +369,7 @@ func noteLiveProxyHealthFailureCause(key string, err error) {
 	proxyLiveHealthRegistry.Lock()
 	defer proxyLiveHealthRegistry.Unlock()
 	entry := proxyLiveHealthRegistry.byKey[key]
-	if entry.Health == "up" || entry.Health == "" {
+	if entry.Health == "up" || entry.Health == "connecting" || entry.Health == "" {
 		entry.Health = "recently_offline"
 	}
 	// A new episode starts a new clock even when Health already said down: a
@@ -574,14 +601,17 @@ func overlayLiveProxyHealth(proxies map[string]ProxyEntry) int {
 }
 
 // proxyHealthBuckets classifies a persisted health value the way the v33
-// report does: "up" is up, a never-up proxy is dead, everything else is a
-// degraded (dropped) entry.
+// report does: "up" is up, a never-up proxy is dead, a logged-in proxy with no
+// connection yet is connecting, and everything else is a degraded (dropped)
+// entry.
 func proxyHealthBucket(health string) string {
 	switch health {
 	case "held":
 		return "held"
 	case "up":
 		return "up"
+	case "connecting":
+		return "connecting"
 	case "", "dead", "inactive":
 		return "dead"
 	default:
@@ -627,6 +657,8 @@ func buildProxyHealthReport(state *ProxyState, now time.Time) proxyHealthReport 
 			})
 		case "up":
 			report.Up++
+		case "connecting":
+			report.Connecting++
 		case "dead":
 			report.Dead = append(report.Dead, fmt.Sprintf("proxy[%d] (%s)", entry.ID, proxyKeyDisplay(key)))
 		default:
@@ -641,7 +673,7 @@ func buildProxyHealthReport(state *ProxyState, now time.Time) proxyHealthReport 
 		prev, seen := proxyHealthRegistrySeen[key]
 		addr := proxyKeyDisplay(key)
 		switch {
-		case seen && prev == "up" && cur.bucket != "up" && cur.bucket != "held":
+		case seen && prev == "up" && cur.bucket != "up" && cur.bucket != "held" && cur.bucket != "connecting":
 			if cur.bucket == "dead" {
 				report.NewlyDead = append(report.NewlyDead, proxyEvent{Index: cur.id, Address: addr})
 			} else {
@@ -656,9 +688,21 @@ func buildProxyHealthReport(state *ProxyState, now time.Time) proxyHealthReport 
 	report.LifetimeRecovered = proxyHealthLifetimeRecovered
 	report.LifetimeLost = proxyHealthLifetimeLost
 
+	// Connecting is not an outcome. Keep the bucket from before it, so a
+	// relogin is neither a loss nor a recovery and a first connection stays a
+	// first connection.
+	seenBefore := proxyHealthRegistrySeen
 	proxyHealthRegistrySeen = map[string]string{}
 	for key, cur := range current {
-		proxyHealthRegistrySeen[key] = cur.bucket
+		bucket := cur.bucket
+		if bucket == "connecting" {
+			prev, seen := seenBefore[key]
+			if !seen {
+				continue
+			}
+			bucket = prev
+		}
+		proxyHealthRegistrySeen[key] = bucket
 	}
 	// The traffic table is a per-identity snapshot of the same counters the
 	// provide loop publishes for the earnings recorder: one object per running
@@ -799,10 +843,10 @@ func runProxyHealthLog(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// proxyHealthRegistryCounts is the registry's up/degraded/dead tally and the
+// proxyHealthRegistryCounts is the registry's up/connecting/degraded/dead tally and the
 // auth-failure total, under one lock so a heartbeat cannot report an
 // impossible pair (an identity counted up in one line and dead in the next).
-func proxyHealthRegistryCounts() (up, degraded, dead int, authFailures int64) {
+func proxyHealthRegistryCounts() (up, connecting, degraded, dead int, authFailures int64) {
 	proxyLiveHealthRegistry.Lock()
 	defer proxyLiveHealthRegistry.Unlock()
 	now := time.Now()
@@ -815,6 +859,8 @@ func proxyHealthRegistryCounts() (up, degraded, dead int, authFailures int64) {
 		case "held":
 		case "up":
 			up++
+		case "connecting":
+			connecting++
 		case "dead":
 			dead++
 		default:
@@ -826,10 +872,10 @@ func proxyHealthRegistryCounts() (up, degraded, dead int, authFailures int64) {
 }
 
 // proxyHealthRegistrySummary is the one-line state of the registry for the
-// per-cycle log (up/degraded/dead counts and the auth-failure total).
+// per-cycle log (up/connecting/degraded/dead counts and the auth-failure total).
 func proxyHealthRegistrySummary() string {
-	up, degraded, dead, authFailures := proxyHealthRegistryCounts()
-	return fmt.Sprintf("live health: up=%d degraded=%d dead=%d auth_failures=%d", up, degraded, dead, authFailures)
+	up, connecting, degraded, dead, authFailures := proxyHealthRegistryCounts()
+	return fmt.Sprintf("live health: up=%d connecting=%d degraded=%d dead=%d auth_failures=%d", up, connecting, degraded, dead, authFailures)
 }
 
 // proxyLiveHealthKeys returns the registry's identity keys, sorted. Tests and

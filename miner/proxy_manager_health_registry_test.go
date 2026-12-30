@@ -20,7 +20,7 @@ import (
 // builder and the health file writer.
 
 // TestLiveProxyHealthSeam_ReflectsAuthOutcomes pins the wiring: a proxy that
-// authenticated is "up" (and therefore shielded from reaper demotion), and one
+// authenticated is "connecting" (and therefore held for the reaper), and one
 // that failed authentication is not.
 func TestLiveProxyHealthSeam_ReflectsAuthOutcomes(t *testing.T) {
 	withTempHome(t)
@@ -32,13 +32,13 @@ func TestLiveProxyHealthSeam_ReflectsAuthOutcomes(t *testing.T) {
 	noteProviderAuthSuccess(settings)
 	live := liveProxyHealthByKey()
 	h, ok := live[key]
-	if !ok || h.Health != "up" {
-		t.Fatalf("a successful auth must register the proxy as up, got %+v", live)
+	if !ok || h.Health != "connecting" {
+		t.Fatalf("a successful auth must register the proxy as connecting, got %+v", live)
 	}
 	// The reaper's live shield is "up" (see the isLive check in
 	// runURLProxyReaperOnce), while proxyHeldOrConnecting holds a proxy that is
 	// still coming up.
-	if !proxyHeldOrConnecting(ProxyURLEntry{}, key, map[string]proxyHealthStatus{key: {Health: "connecting"}}) {
+	if !proxyHeldOrConnecting(ProxyURLEntry{}, key, live) {
 		t.Fatal("a connecting proxy must be held for the reaper")
 	}
 

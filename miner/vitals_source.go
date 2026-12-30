@@ -29,7 +29,7 @@ func readProxyVitals() proxyVitals {
 		switch entry.Health {
 		case "up":
 			v.Up++
-		case "":
+		case "", "connecting":
 			v.Connecting++
 		case "parked":
 			v.Parked++
