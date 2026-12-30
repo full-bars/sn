@@ -11,6 +11,14 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 - **See why the client limit holds your providers.** `urnet-tools status`, `top` and the health log count the causes (network checks, reliability, unknown). `urnet-tools proxy doctor` and `proxy health` list each held proxy with its check status and next check time.
 
+### Proxy counts
+
+- `proxy summary`, `proxy activity` and the Windows and macOS `status` panel show the running provider's counts. They no longer count lines of `proxy_health.state`. Without a running provider they say so.
+- A logged in proxy that has had no connection for 65 minutes no longer shows as "connecting". It is dead, or offline if it had been up.
+- "recovered" and "lost" count dropped connections that came back and connections that dropped. First connections, shown as "CONNECTED" in the log, and platform client limit holds are not counted.
+- `proxy doctor` counts a proxy as up only when the running provider says so.
+- The top alert no longer counts proxies the trim cap keeps from starting.
+
 ### Security
 
 - Root uninstall on Unix checks both removal paths before stopping the provider and keeps directory handles open so a changed link cannot redirect cleanup.
