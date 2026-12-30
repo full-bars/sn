@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -100,7 +101,7 @@ func TestExtenderSecretFilesWriteReadClear(t *testing.T) {
 	if string(data) != "one\ntwo\n" {
 		t.Fatalf("state file = %q", data)
 	}
-	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+	if info, err := os.Stat(path); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 		t.Fatalf("state file mode = %v, %v", info, err)
 	}
 
@@ -130,7 +131,7 @@ func TestExtenderSecretFilesWriteReadClear(t *testing.T) {
 	if string(data) != "203.0.113.5 one\n2001:db8::1 two\n" {
 		t.Fatalf("private file = %q", data)
 	}
-	if info, err := os.Stat(privatePath); err != nil || info.Mode().Perm() != 0o600 {
+	if info, err := os.Stat(privatePath); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 		t.Fatalf("private file mode = %v, %v", info, err)
 	}
 	if _, err := clearPrivateExtenderFile(p); err != nil {
