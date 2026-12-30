@@ -526,6 +526,10 @@ func noteLiveProxyHealthFailureCause(key string, err error) {
 	proxyLiveHealthRegistry.Lock()
 	defer proxyLiveHealthRegistry.Unlock()
 	entry := proxyLiveHealthRegistry.byKey[key]
+	// A failed login for an identity this run has never seen before is still
+	// this run's observation: publish it so status and members read the
+	// failure instead of an unobserved connecting row.
+	entry.Observed = true
 	if otherConnected {
 		entry.AuthFailures++
 		entry.LastSeen = now
