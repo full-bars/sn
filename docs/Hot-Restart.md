@@ -43,7 +43,7 @@ urnet-tools proxy ids
 Reuse decisions are logged:
 
 ```
-🔥 [hot-restart] loaded 12 stored identities (0 pruned as stale >30d); carrying forward 12
+🔥 [identity] loaded 12 stored identities (0 pruned as stale >30d); carrying forward 12
 ♻️ client_id: 4f2c... (reused)
 ✨ client_id: 91bd... (new)
 ```
@@ -184,7 +184,7 @@ These routes replace the identity for every slot that connects. Turning reuse ba
 
 **Ids churn on every restart.** Check `urnet-tools set hot-restart` first, then `URNETWORK_HOT_RESTART` in the unit environment or the container spec. A container recreated without a persistent state volume also churns, because the credentials are gone each time.
 
-**`🔥 [hot-restart] network_id mismatch` in the log.** The account token now carries a different `network_id` than the stored entry, usually after switching accounts or networks. The old entries cannot be reused and are replaced on the next auth.
+**`🔥 [identity] network_id mismatch` in the log.** The account token now carries a different `network_id` than the stored entry, usually after switching accounts or networks. The old entries cannot be reused and are replaced on the next auth.
 
 **`client limit exceeded`.** The platform refused a new client because the account is at its concurrent client limit. Churn makes this more likely, since every fresh mint adds a row.
 
@@ -192,7 +192,7 @@ These routes replace the identity for every slot that connects. Turning reuse ba
 
 **A slot fails with `failed to persist minted client JWT`.** The new identity was minted but the store write failed, so the slot is left not running rather than serving a client no later restart could find. The entry is also removed from the store's memory, so a retry cannot reuse a token that was never written. Check free space and permissions on the state directory.
 
-**Store reported as corrupt.** The provider logs `⚠️ [jwt-store] corrupt ... starting fresh` and mints new identities. The previous bytes are kept in a snapshot beside the store for inspection.
+**Store reported as corrupt.** The provider logs `⚠️ [identity] corrupt ... starting fresh` and mints new identities. The previous bytes are kept in a snapshot beside the store for inspection.
 
 ## Verifying reuse after a restart
 
@@ -206,4 +206,4 @@ diff /tmp/before.txt /tmp/after.txt
 
 An empty diff, plus `♻️ client_id: ... (reused)` lines in the startup log, means every slot kept its identity. A `✨ ... (new)` line for a slot you did not change is the one worth investigating.
 
-On the miner, `proxy ids` does not enumerate the per-slot credential files, so use the `🔥 [hot-restart]` lines in the miner log for the same check.
+On the miner, `proxy ids` does not enumerate the per-slot credential files, so use the `🔥 [identity]` lines in the miner log for the same check.
