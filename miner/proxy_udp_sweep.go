@@ -46,7 +46,10 @@ func udpPaidDesiredSet(state *ProxyState) (map[string]*connect.ProxySettings, bo
 		}
 		return out, true
 	}
-	cfg := readProxyConfig()
+	cfg, err := loadProxyConfig()
+	if err != nil {
+		return nil, false
+	}
 	for address, key := range cfg.Servers {
 		ps := internalServerSettings(cfg, address, key)
 		if _, exists := out[ps.Key()]; !exists {

@@ -270,6 +270,16 @@ const defaultAPIPort = 443
 // removeProxiesLocked is the store edit behind removeDeadProxies. The caller
 // holds the cross-process proxy lock and triggers the reload afterwards.
 func removeProxiesLocked(state *ProxyState, addrsBySource map[string][]string) error {
+	// Read first: a damaged internal config must fail before the file source
+	// is edited.
+	var proxyConfig *ProxyConfig
+	if 0 < len(addrsBySource["internal"]) {
+		var err error
+		if proxyConfig, err = loadProxyConfig(); err != nil {
+			return err
+		}
+	}
+
 	if fileAddrs := addrsBySource["file"]; len(fileAddrs) > 0 {
 		if state.Source == "" {
 			tlog("[proxy] warning: %d proxies tagged source=file but no file source is configured; skipping\n", len(fileAddrs))
@@ -279,7 +289,6 @@ func removeProxiesLocked(state *ProxyState, addrsBySource map[string][]string) e
 	}
 
 	if internalAddrs := addrsBySource["internal"]; len(internalAddrs) > 0 {
-		proxyConfig := readProxyConfig()
 		removeSet := map[string]bool{}
 		for _, a := range internalAddrs {
 			removeSet[a] = true
@@ -289,7 +298,9 @@ func removeProxiesLocked(state *ProxyState, addrsBySource map[string][]string) e
 				delete(proxyConfig.Servers, proxyAddress)
 			}
 		}
-		writeProxyConfig(proxyConfig)
+		if err := saveProxyConfig(proxyConfig); err != nil {
+			return fmt.Errorf("could not update proxy config: %w", err)
+		}
 	}
 
 	if urlAddrs := addrsBySource["url"]; len(urlAddrs) > 0 {
@@ -548,7 +559,10 @@ func currentDesiredProxyAddresses() (map[string]bool, error) {
 			return nil, fmt.Errorf("could not read proxy file %s: %w", state.Source, err)
 		}
 	} else {
-		desired = readProxySettingsLegacy()
+		desired, err = loadProxySettingsLegacy()
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	addrs := make(map[string]bool, len(desired))
@@ -585,7 +599,10 @@ func currentDesiredProxyIdentities() (map[string]bool, error) {
 			return nil, fmt.Errorf("could not read proxy file %s: %w", state.Source, err)
 		}
 	} else {
-		desired = readProxySettingsLegacy()
+		desired, err = loadProxySettingsLegacy()
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	keys := make(map[string]bool, len(desired))

@@ -553,7 +553,7 @@ func atomicWriteFileOwned(path string, data []byte, perm os.FileMode, owner *fil
 		os.Remove(tmp)
 		return err
 	}
-	if err := f.Sync(); err != nil {
+	if err := atomicFileSync(f); err != nil {
 		f.Close()
 		os.Remove(tmp)
 		return err

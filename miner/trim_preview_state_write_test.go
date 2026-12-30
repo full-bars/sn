@@ -27,7 +27,7 @@ func TestTrimPreviewDoesNotWriteStateButReloadDoes(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := readProxyConfig()
-	if !applyProxyAdd(cfg, []string{"192.0.2.10:1080", "192.0.2.11:1080"}, false, func(string, string, string) bool { return true }) {
+	if _, ok := applyProxyAdd(cfg, []string{"192.0.2.10:1080", "192.0.2.11:1080"}, func(string, string, string) bool { return true }); !ok {
 		t.Fatal("applyProxyAdd refused")
 	}
 	writeProxyConfig(cfg)

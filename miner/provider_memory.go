@@ -289,16 +289,16 @@ func applyProviderProcessMemory(plan providerMemoryPlan) {
 }
 
 // parseProviderMaxMemory returns the explicit --max-memory, or 0 when absent.
-func parseProviderMaxMemory(opts docopt.Opts) connect.ByteCount {
+func parseProviderMaxMemory(opts docopt.Opts) (connect.ByteCount, error) {
 	humanReadable, err := opts.String("--max-memory")
 	if err != nil {
-		return 0
+		return 0, nil
 	}
 	maxMemory, err := connect.ParseByteCount(humanReadable)
 	if err != nil {
-		panic(fmt.Errorf("Bad mem argument: %s", humanReadable))
+		return 0, fmt.Errorf("--max-memory=%s is not a memory size. Use a number with a unit, for example 512mib or 2gib", humanReadable)
 	}
-	return maxMemory
+	return maxMemory, nil
 }
 
 // effectiveHostMemory is the smaller positive of physical memory and a

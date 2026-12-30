@@ -12,6 +12,7 @@ package miner
 // provider, or the relay), and reports the same missing-file fatal otherwise.
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -57,12 +58,25 @@ func readSHMLog(path string, n int) (string, error) {
 	return strings.Join(lines[len(lines)-n:], "\n") + "\n", nil
 }
 
+// ramLogReadFailure explains why the RAM log could not be read. Only a missing
+// file means that RAM logs may be off.
+func ramLogReadFailure(path string, err error) string {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return fmt.Sprintf("no ramlogs found at %s. Is URNETWORK_RAMLOGS=1 set?", path)
+	case errors.Is(err, os.ErrPermission):
+		return fmt.Sprintf("could not read the RAM log: %v. Run the command as the user that runs the provider, or as root", err)
+	default:
+		return fmt.Sprintf("could not read the RAM log: %v", err)
+	}
+}
+
 // providerLogs implements `provider logs [-n <lines>]`: tails the RAM log.
 func providerLogs(opts docopt.Opts) {
 	n, _ := opts.Int("-n")
 	out, err := readSHMLog(minerSHMLogPath, n)
 	if err != nil {
-		minerCmdFatal(40, "no ramlogs found at %s — is URNETWORK_RAMLOGS=1 set?", minerSHMLogPath)
+		minerCmdFatal(40, "%s", ramLogReadFailure(minerSHMLogPath, err))
 	}
 	fmt.Print(out)
 

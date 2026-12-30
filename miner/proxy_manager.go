@@ -277,13 +277,6 @@ func (m *proxyManager) proxySourceOf() map[string]string {
 	return out
 }
 
-// legacyProxySettings reads the miner's internal `<state>/proxy` config. This
-// is the fallback the manager uses when proxy.state has no external source
-// file configured.
-func legacyProxySettings() []*connect.ProxySettings {
-	return readProxySettingsLegacy()
-}
-
 // primarySource returns the source label and settings of the operator-curated
 // half of the desired set: the external file named by proxy.state.Source when
 // one is configured (v33 workflow A), else the internal config (workflow B).
@@ -295,7 +288,11 @@ func (m *proxyManager) primarySource(state *ProxyState) (tag string, settings []
 		}
 		return "file", settings, skipped, nil
 	}
-	return "internal", legacyProxySettings(), 0, nil
+	settings, err = loadProxySettingsLegacy()
+	if err != nil {
+		return "", nil, 0, err
+	}
+	return "internal", settings, 0, nil
 }
 
 // desired builds the desired set: primary source first (operator-curated
@@ -1014,7 +1011,12 @@ func (m *proxyManager) stop() {
 // internal config is only the Workflow B source. The mirror stays so a reader
 // that predates the Source field still sees the internal config whole.
 func (m *proxyManager) mirrorLegacyProxyConfig() {
-	cfg := readProxyConfig()
+	cfg, err := loadProxyConfig()
+	if err != nil {
+		// Unreadable is not empty: a mirror written now would destroy it.
+		tlog("[proxy] warn: skipped the legacy proxy mirror: %v\n", err)
+		return
+	}
 	b, err := json.Marshal(cfg)
 	if err != nil {
 		tlog("[proxy] warn: could not marshal the legacy proxy mirror: %v\n", err)
@@ -1035,18 +1037,25 @@ func (m *proxyManager) mirrorLegacyProxyConfig() {
 // desired set is primary source + URL cache + operator trim cap, and the
 // legacy file remains the operator's store for curated proxies.
 func proxyManagerReadSettings() []*connect.ProxySettings {
+	legacy := func() []*connect.ProxySettings {
+		settings, err := loadProxySettingsLegacy()
+		if err != nil {
+			tlog("[proxy] warning: %v\n", err)
+		}
+		return settings
+	}
 	path, err := proxyStatePath()
 	if err != nil {
-		return readProxySettingsLegacy()
+		return legacy()
 	}
 	if _, err := os.Stat(path); err != nil {
-		return readProxySettingsLegacy()
+		return legacy()
 	}
 	m := newProxyManager(defaultProxyManagerConfig())
 	launch, _, _, err := m.desired(false)
 	if err != nil {
-		tlog("[proxy] warning: could not read proxy.state: %v\n", err)
-		return readProxySettingsLegacy()
+		tlog("[proxy] warning: could not resolve the proxy list: %v\n", err)
+		return legacy()
 	}
 	return launch
 }

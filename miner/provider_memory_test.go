@@ -41,8 +41,8 @@ func capturePlan(
 // Pools are untouched.
 func TestProviderMemoryPlanNoFlagDefault(t *testing.T) {
 	opts := parseArgsForTest(t, []string{"provide"})
-	if explicit := parseProviderMaxMemory(opts); explicit != 0 {
-		t.Fatalf("absent flag parsed as %d", explicit)
+	if explicit, err := parseProviderMaxMemory(opts); err != nil || explicit != 0 {
+		t.Fatalf("absent flag parsed as %d, err %v", explicit, err)
 	}
 	// the 80% composition, written out: four fifths of the host, a third of
 	// that per provider
@@ -462,7 +462,10 @@ func assertProviderMemoryPlanConstraints(
 // it is also the process budget.
 func TestProviderMemoryPlanExplicitFlagKeepsMeaning(t *testing.T) {
 	opts := parseArgsForTest(t, []string{"provide", "--max-memory=2gib"})
-	explicit := parseProviderMaxMemory(opts)
+	explicit, err := parseProviderMaxMemory(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		count  int
 		target connect.ByteCount

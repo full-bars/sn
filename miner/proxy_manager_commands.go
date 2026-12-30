@@ -278,11 +278,14 @@ func proxyExclude(opts docopt.Opts) {
 // matches pattern from the internal config, the proxy state and the URL cache
 // in one pass, and persist the pattern as a URL-fetch exclusion so a refresh
 // cannot silently bring the matches back.
-func proxyRemoveMatch(pattern string, opts docopt.Opts) {
+func proxyRemoveMatch(pattern string, opts docopt.Opts) error {
 	autoYes, _ := opts.Bool("--yes")
 	preview, _ := opts.Bool("--preview")
 
-	proxyConfig := readProxyConfig()
+	proxyConfig, err := loadProxyConfig()
+	if err != nil {
+		return err
+	}
 
 	// state and urlState are optional: the provider may never have run, or
 	// there may be no URL sources. Missing stores just mean fewer places to
@@ -306,7 +309,7 @@ func proxyRemoveMatch(pattern string, opts docopt.Opts) {
 
 	if len(display) == 0 {
 		fmt.Printf("no proxies matched %q - nothing to do\n", pattern)
-		return
+		return nil
 	}
 
 	const sampleMax = 10
@@ -321,22 +324,22 @@ func proxyRemoveMatch(pattern string, opts docopt.Opts) {
 
 	if preview {
 		fmt.Println("=== PREVIEW (no changes will be made) ===")
-		return
+		return nil
 	}
 
 	if !autoYes && !confirm(fmt.Sprintf("Remove %d proxies and exclude %q from future URL fetches?", len(display), pattern)) {
 		fmt.Println("Aborted.")
-		return
+		return nil
 	}
 
 	removed, err := removeMatchingProxies(pattern)
 	if err != nil {
-		fmt.Printf("removal failed: %v\n", err)
-		return
+		return fmt.Errorf("removal failed: %w", err)
 	}
 
 	fmt.Printf("Removed %d proxies matching %q. Pattern excluded from future URL fetches.\n", removed, pattern)
 	fmt.Println("The running provider will apply the change via hot reload (no restart).")
+	return nil
 }
 
 // removeMatchingProxies is the transaction behind `proxy remove --match`. The
@@ -369,6 +372,10 @@ func removeMatchingProxiesLocked(pattern string) (int, error) {
 	}
 	defer release()
 
+	proxyConfig, err := loadProxyConfig()
+	if err != nil {
+		return 0, err
+	}
 	urlState, err := readProxyURLState()
 	if err != nil {
 		return 0, fmt.Errorf("could not read the exclude patterns, nothing removed: %w", err)
@@ -384,7 +391,7 @@ func removeMatchingProxiesLocked(pattern string) (int, error) {
 		state = &ProxyState{}
 	}
 	addrsBySource, display := collectMatchingProxies(
-		pattern, readProxyConfig(), state.Proxies, state.Source, urlState.Cache)
+		pattern, proxyConfig, state.Proxies, state.Source, urlState.Cache)
 	if err := removeProxiesLocked(state, addrsBySource); err != nil {
 		return 0, err
 	}
@@ -417,9 +424,14 @@ func clearProxyStores() error {
 	proxyStateMu.Lock()
 	defer proxyStateMu.Unlock()
 
-	proxyConfig := readProxyConfig()
+	proxyConfig, err := loadProxyConfig()
+	if err != nil {
+		return err
+	}
 	clear(proxyConfig.Servers)
-	writeProxyConfig(proxyConfig)
+	if err := saveProxyConfig(proxyConfig); err != nil {
+		return err
+	}
 
 	// An unreadable proxy.state does not stop the URL cache reset, and it is
 	// returned: the caller must tell the operator the state was not cleared.
@@ -450,7 +462,10 @@ func clearProxyStores() error {
 // then triggers a reload so a running provider applies the reset without a
 // restart.
 func proxyClear(opts docopt.Opts) {
-	previousServers := len(readProxyConfig().Servers)
+	previousServers := 0
+	if proxyConfig, err := loadProxyConfig(); err == nil {
+		previousServers = len(proxyConfig.Servers)
+	}
 
 	err := clearProxyStores()
 	// A failed or partial clear still changed the stores a running provider
@@ -1097,11 +1112,14 @@ func updateProxyConfig(change func(*ProxyConfig) bool) error {
 		return fmt.Errorf("could not acquire proxy lock: %w", err)
 	}
 	defer release()
-	proxyConfig := readProxyConfig()
-	if change(proxyConfig) {
-		writeProxyConfig(proxyConfig)
+	proxyConfig, err := loadProxyConfig()
+	if err != nil {
+		return err
 	}
-	return nil
+	if !change(proxyConfig) {
+		return nil
+	}
+	return saveProxyConfig(proxyConfig)
 }
 
 // updateProxyURLState is updateProxyConfig for proxy_url.json: change sees the

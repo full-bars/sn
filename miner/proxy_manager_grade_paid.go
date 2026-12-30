@@ -207,7 +207,12 @@ func runPaidProxyGradeOnce(ctx context.Context, apiHost string, apiPort uint16) 
 			// internal config here; the miner's manager-backed
 			// readProxySettings() would also return URL-cached entries, so the
 			// legacy reader is used (see paidDesiredSet).
-			for _, ps := range readProxySettingsLegacy() {
+			internal, ierr := loadProxySettingsLegacy()
+			if ierr != nil {
+				tlog("[proxy][grade] warning: %v\n", ierr)
+				return
+			}
+			for _, ps := range internal {
 				desired = append(desired, paidCandidate{key: ps.Key(), ps: ps})
 			}
 		}
@@ -499,7 +504,7 @@ func runPaidProxyGradeOnce(ctx context.Context, apiHost string, apiPort uint16) 
 // operator's internal config there. The miner's readProxySettings() is
 // manager-backed and returns the whole desired set INCLUDING URL-cached
 // addresses, which would misclassify URL-sourced proxies as paid-owned here;
-// the port therefore uses readProxySettingsLegacy(), the same internal-config
+// the port therefore uses loadProxySettingsLegacy(), the same internal-config
 // reader the pre-port miner used.
 //
 // The second return (fileOK) reports whether the source-file leg of the union
@@ -528,7 +533,13 @@ func paidDesiredSet(state *ProxyState) (map[string]*connect.ProxySettings, bool)
 			}
 		}
 	}
-	for _, s := range readProxySettingsLegacy() {
+	internal, err := loadProxySettingsLegacy()
+	if err != nil {
+		// Unreadable: membership cannot prove non-ownership.
+		fileOK = false
+		tlog("[proxy][grade] warning: %v\n", err)
+	}
+	for _, s := range internal {
 		if _, ok := out[s.Key()]; !ok {
 			out[s.Key()] = s
 		}

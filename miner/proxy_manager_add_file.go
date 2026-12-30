@@ -32,8 +32,15 @@ func proxyAddFileBacked(sourcePath string, opts docopt.Opts) error {
 	}
 	defer release()
 
-	allKeyAddress := proxyAddCollectAddresses(opts)
-	auths := readProxyConfig().Auths
+	allKeyAddress, err := proxyAddCollectAddresses(opts)
+	if err != nil {
+		return err
+	}
+	proxyConfig, err := loadProxyConfig()
+	if err != nil {
+		return err
+	}
+	auths := proxyConfig.Auths
 	entries := make([]string, 0, len(allKeyAddress))
 	for _, raw := range allKeyAddress {
 		entry, err := checkedProxyAddEntry(raw, auths)
@@ -93,7 +100,8 @@ func proxyAddFileBacked(sourcePath string, opts docopt.Opts) error {
 		return fmt.Errorf("could not read source: %w", err)
 	}
 
-	added := 0
+	// Printed after the write, so a failed write never reads as a success.
+	var added []string
 	for _, trimmed := range entries {
 		var changed bool
 		lines, changed = upsertProxyFileLine(lines, trimmed)
@@ -102,11 +110,10 @@ func proxyAddFileBacked(sourcePath string, opts docopt.Opts) error {
 			fmt.Printf("server %s already present in %s\n", redactProxySource(trimmed), sourcePath)
 			continue
 		}
-		fmt.Printf("added server %s\n", redactProxySource(canonicalProxyKey(address, user, password)))
-		added++
+		added = append(added, "added server "+redactProxySource(canonicalProxyKey(address, user, password)))
 	}
 
-	if added == 0 {
+	if len(added) == 0 {
 		fmt.Println("no new proxies to add")
 		return nil
 	}
@@ -119,7 +126,10 @@ func proxyAddFileBacked(sourcePath string, opts docopt.Opts) error {
 	if err := atomicWriteFileOwned(sourcePath, []byte(content), perm, owner); err != nil {
 		return fmt.Errorf("could not write source: %w", err)
 	}
-	fmt.Printf("appended %d proxy(ies) to %s\n", added, sourcePath)
+	for _, line := range added {
+		fmt.Println(line)
+	}
+	fmt.Printf("appended %d proxy(ies) to %s\n", len(added), sourcePath)
 
 	// Apply immediately without a restart: a file-backed reload re-reads the
 	// source file, so a reload trigger is all that is needed (paste writes the
@@ -137,7 +147,7 @@ func proxyAddFileBacked(sourcePath string, opts docopt.Opts) error {
 // positional <key_address> entries plus the lines of --proxy_file. A leading ~
 // is expanded (the paste hand-off passes a temp path; operators pass files
 // like ~/proxies.txt).
-func proxyAddCollectAddresses(opts docopt.Opts) []string {
+func proxyAddCollectAddresses(opts docopt.Opts) ([]string, error) {
 	allKeyAddress := []string{}
 	if allKeyAddressAny, ok := opts["<key_address>"]; ok {
 		allKeyAddress = append(allKeyAddress, allKeyAddressAny.([]string)...)
@@ -145,7 +155,7 @@ func proxyAddCollectAddresses(opts docopt.Opts) []string {
 	if proxyPath, _ := opts.String("--proxy_file"); proxyPath != "" {
 		b, err := os.ReadFile(expandPath(proxyPath))
 		if err != nil {
-			panic(err)
+			return nil, fmt.Errorf("could not read the proxy file: %w", err)
 		}
 		for _, line := range strings.Split(string(b), "\n") {
 			line = strings.TrimSpace(line)
@@ -154,7 +164,7 @@ func proxyAddCollectAddresses(opts docopt.Opts) []string {
 			}
 		}
 	}
-	return allKeyAddress
+	return allKeyAddress, nil
 }
 
 // proxyFileLine is one line of the source file. proxy is the trimmed proxy
