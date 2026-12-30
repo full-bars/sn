@@ -1703,6 +1703,8 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// its identity is staged and before any provider child starts, the same
 	// line the v33 provider writes from provideSetupMemory.
 	providerStartupCritLog()
+	// carrier counts still waiting for their window are written when the run ends
+	defer flushExtenderCarrierSummary()
 
 	// READY=1 marks startup complete for a Type=notify unit, and this is the
 	// same point the 3.23-fix provider sends it. It deliberately does NOT wait

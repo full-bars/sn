@@ -99,6 +99,7 @@ func providerExtenderBlockedClause(now time.Time) string {
 // drops its reading if it is the published one. A late callback that already
 // started cannot store a reading after this returns.
 func retireProviderExtenderObservation(listener *providerExtenderStatusListener) {
+	extenderCarriers.retire(listener)
 	extenderObservationLock.Lock()
 	defer extenderObservationLock.Unlock()
 	if listener != nil {

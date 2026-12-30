@@ -896,12 +896,14 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 				captureIncidentBundle(incidentTriggerRestart, reason, nil)
 			})
 			flushVitalsOnExit(5 * time.Second)
+			flushExtenderCarrierSummary()
 			exitDrain(1)
 			return
 		}
 		hotswapLog("♻️⚡ [hotswap] Graceful drain complete -> parent PID %d exiting cleanly.\n", parentPID)
 		flushClientLimitLogOnExit(5 * time.Second)
 		flushVitalsOnExit(5 * time.Second)
+		flushExtenderCarrierSummary()
 		exitDrain(0)
 	}()
 	return workerDone
@@ -1351,6 +1353,7 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		flushClientLimitLogOnExit(5 * time.Second)
 		// execve replaces this image, so pending vitals must reach disk now
 		flushVitalsOnExit(5 * time.Second)
+		flushExtenderCarrierSummary()
 
 		hotswapLog("⚡ [hotswap] Executing in-place syscall.Exec (container stays up)...\n")
 

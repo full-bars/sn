@@ -14,6 +14,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Added
 
+- **The log says when a carrier is lost or recovered.** At most one `[extender]` line per 5 minutes counts the losses and recoveries of tcp 443, udp 443, udp 4053, udp 53 and WebRTC. A window without a change writes nothing, and pending counts are written when the provider stops.
 - **WebRTC extender carrier, on by default.** The extender can be reached by hole punching, so a host with no public inbound address can serve. `URNETWORK_EXTENDER_WEBRTC=off` turns it off. One extender answers at most 64 sessions, 8 from one source. `/metrics` exports `urnet_extender_carrier_listening{carrier}`.
 - **Extender carrier switches.** `urnet-tools set extender-tcp443` is new, and `URNETWORK_EXTENDER_TCP443`, `_UDP443`, `_UDP4053` and `_UDP53` set the startup values. A saved setting beats the variable.
 - **Private extenders.** `urnet-tools extender secrets set` makes the extender admit only clients that hold a shared secret. A private extender skips public activation, public discovery and gossip, the feed service and the WebRTC answerer, so nothing is posted and the host is not listed. `urnet-tools extender private set <IP>` points the direct slot at a private extender. Restart the provider after a change: the running extender and direct slot keep their old settings until then. An invalid or unreadable secret source fails the start.

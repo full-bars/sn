@@ -271,6 +271,7 @@ func (self *providerExtenderStatusListener) ExtenderProvideStatusChanged(status 
 		}
 	}
 	self.portMapping.observe(status)
+	extenderCarriers.observe(self, status)
 	var detail uint64
 	if status != nil {
 		detail = activationDetailDigest(status.LastActivationError)
