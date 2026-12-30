@@ -3,6 +3,7 @@ package miner
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // Every identity log line uses the [identity] tag; the old [hot-restart] and
