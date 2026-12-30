@@ -264,15 +264,26 @@ func TestRetryRefusalOnlyDoesNotCountAsFailureAndLogsOnceUntilListChanges(t *tes
 		}
 	}
 
-	// Changing the proxy list resets the suppression so a still-clashing entry
-	// is logged once again.
+	// A change elsewhere in the list does not repeat the refusal.
 	desired = []*connect.ProxySettings{first, second, other, extra}
 	outAfterChange := captureTlog(t, func() {
 		_, _ = r.reloadContext(t.Context())
 		_, _ = r.reloadContext(t.Context())
 	})
-	if got := strings.Count(outAfterChange, "is already served by identity"); got != 1 {
-		t.Fatalf("refusal log count after list change = %d, want 1:\n%s", got, outAfterChange)
+	if got := strings.Count(outAfterChange, "is already served by identity"); got != 0 {
+		t.Fatalf("refusal log count after an unrelated list change = %d, want 0:\n%s", got, outAfterChange)
+	}
+
+	// An entry that left the list and came back is new, and is logged again.
+	desired = []*connect.ProxySettings{first, extra}
+	_, _ = r.reloadContext(t.Context())
+	desired = []*connect.ProxySettings{first, second, other, extra}
+	outAfterReturn := captureTlog(t, func() {
+		_, _ = r.reloadContext(t.Context())
+		_, _ = r.reloadContext(t.Context())
+	})
+	if got := strings.Count(outAfterReturn, "is already served by identity"); got != 1 {
+		t.Fatalf("refusal log count after the entry returned = %d, want 1:\n%s", got, outAfterReturn)
 	}
 }
 
