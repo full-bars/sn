@@ -1848,6 +1848,9 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		clientStrategySettings.Log = withSlotSelectLabel(clientStrategySettings.Log, slotSelectLabel(index, proxyAddr), func(dur time.Duration, via string) {
 			bringUp.controlReached(index, slotDisplay, dur, via)
 		})
+		// Report the slot's control-dial results to the tracker so the
+		// not-connected tally can count the last failure class.
+		clientStrategySettings.Log = &bringUpDialObserver{Logger: clientStrategySettings.Log, tracker: bringUp, index: index}
 		// The one strategy the run itself drives for this identity. The slot's
 		// API and its device keep the strategies the SDK builds from these
 		// same settings (the space builds one, and a non-hosted device shares
@@ -2313,8 +2316,18 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		}
 		// The transport's own logger observes control dials, so a dial that
 		// fails inside this slot's proxy connect step lands on this slot's
-		// leg evidence (proxy_leg.go, proxy_leg_observer.go).
-		settings.Log = withProxyLegObserver(settings.Log, proxyLegId)
+		// leg evidence (proxy_leg.go, proxy_leg_observer.go) and the bring-up
+		// tracker's failure-class tally. nil is the library's default logger;
+		// naming it explicitly lets the observers wrap it.
+		baseLog := settings.Log
+		if baseLog == nil {
+			baseLog = connect.DefaultLogger()
+		}
+		settings.Log = &bringUpDialObserver{
+			Logger:  withProxyLegObserver(baseLog, proxyLegId),
+			tracker: bringUp,
+			index:   index,
+		}
 		// The extender role binds this host's carrier ports and publishes this
 		// host's address, and it can do neither more than once per process: a
 		// second space's bind fails and its record names an address the host

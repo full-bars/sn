@@ -8,10 +8,13 @@
 package miner
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/urnetwork/connect"
@@ -145,6 +148,10 @@ type providerBringUpTracker struct {
 	// authAt is when each authenticated slot was admitted, so the tally can
 	// report the age of the wait rather than the age of the process.
 	authAt map[uint64]time.Time
+	// dialFailure is the last control-dial failure class observed for each
+	// slot since it authenticated, keyed like authAt. The tally counts the
+	// not-connected slots by it so the warning names the likely cause.
+	dialFailure map[uint64]string
 	// lastNotConnected and lastSummaryAt rate-limit the tally: a change in the
 	// count prints on the next tick, an unchanged count at most once per
 	// providerControlSummaryInterval. Without the second rule one stuck slot
@@ -178,6 +185,7 @@ func newProviderBringUpTracker(total int) *providerBringUpTracker {
 		overdueSet:        map[uint64]bool{},
 		displays:          map[uint64]string{},
 		authAt:            map[uint64]time.Time{},
+		dialFailure:       map[uint64]string{},
 		stopCh:            make(chan struct{}),
 	}
 }
@@ -650,6 +658,7 @@ func (self *providerBringUpTracker) watchControl(index uint64, display string) {
 	}
 	self.displays[index] = display
 	self.authAt[index] = time.Now()
+	delete(self.dialFailure, index)
 	if previous := self.watches[index]; previous != nil {
 		previous.Stop()
 	}
@@ -700,6 +709,7 @@ func (self *providerBringUpTracker) reportOverdue() {
 	distinct := 0
 	oldestAge := time.Duration(0)
 	sample := make([]string, 0, providerControlNameLimit)
+	failureCounts := map[string]int{}
 	// Several slots can sit behind one proxy address, so a per-identity sample
 	// repeats the same address and hides how broad the problem is. Count and
 	// name each address once.
@@ -709,6 +719,11 @@ func (self *providerBringUpTracker) reportOverdue() {
 			continue
 		}
 		notConnected++
+		class := self.dialFailure[index]
+		if class == "" {
+			class = "no dial result"
+		}
+		failureCounts[class]++
 		name := strings.TrimPrefix(self.displays[index], "proxy:")
 		if !seen[name] {
 			seen[name] = true
@@ -721,6 +736,12 @@ func (self *providerBringUpTracker) reportOverdue() {
 			if age := now.Sub(authAt); oldestAge < age {
 				oldestAge = age
 			}
+		}
+	}
+	failureParts := make([]string, 0, 6)
+	for _, class := range []string{"authentication failed", "connection refused", "timed out", "handshake failed", "dial error", "no dial result"} {
+		if count := failureCounts[class]; count > 0 {
+			failureParts = append(failureParts, fmt.Sprintf("%d %s", count, class))
 		}
 	}
 	self.overdue = nil
@@ -747,8 +768,72 @@ func (self *providerBringUpTracker) reportOverdue() {
 	if !due {
 		return
 	}
-	tlog("⚠️ [control] %d of %d identities authenticated but not control-connected after %s; oldest %s; sample: %s\n",
-		notConnected, identities, formatDuration(providerControlGrace), formatDuration(oldestAge), strings.Join(sample, ", "))
+	tlog("⚠️ [control] %d of %d identities have a client login but are not control-connected after %s; oldest %s; last dial failure: %s; sample: %s\n",
+		notConnected, identities, formatDuration(providerControlGrace), formatDuration(oldestAge), strings.Join(failureParts, ", "), strings.Join(sample, ", "))
+}
+
+// controlDialFailureClass names why a slot's control dial failed in terms of
+// the operator's remedy. Addresses and credentials never appear.
+func controlDialFailureClass(err error) string {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return ""
+	}
+	text := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(text, "authentication failed"),
+		errors.Is(err, errSocks5AuthRejected),
+		errors.Is(err, errSocks5NoAcceptableMethod),
+		errors.Is(err, errSocks5CredentialsMissing),
+		errors.Is(err, errSocks5CredentialsInvalid):
+		return "authentication failed"
+	case errors.Is(err, syscall.ECONNREFUSED), strings.Contains(text, "connection refused"):
+		return "connection refused"
+	case errors.Is(err, context.DeadlineExceeded), isTimeoutError(err), strings.Contains(text, "timeout"):
+		return "timed out"
+	case strings.Contains(text, "socks5"),
+		strings.Contains(text, "eof"),
+		strings.Contains(text, "connection reset"):
+		return "handshake failed"
+	default:
+		return "dial error"
+	}
+}
+
+// noteControlDial stores the last platform control-dial outcome for one slot,
+// so the not-connected tally can count the causes. A dial that succeeded
+// clears the slot's class; the slot is excluded from the tally by reached.
+func (self *providerBringUpTracker) noteControlDial(index uint64, tag string, err error) {
+	if self == nil || tag != "platform" {
+		return
+	}
+	self.mu.Lock()
+	defer self.mu.Unlock()
+	if self.reached[index] {
+		return
+	}
+	if err == nil {
+		delete(self.dialFailure, index)
+		return
+	}
+	if class := controlDialFailureClass(err); class != "" {
+		self.dialFailure[index] = class
+	}
+}
+
+// bringUpDialObserver reports one slot's control-dial results to the bring-up
+// tracker and forwards to the logger the slot already carried. It changes no
+// log output; it exists so the tally can name the last failure class.
+type bringUpDialObserver struct {
+	connect.Logger
+	tracker *providerBringUpTracker
+	index   uint64
+}
+
+func (self *bringUpDialObserver) ObserveControlDial(tag string, network string, addr string, err error) {
+	if observer, ok := self.Logger.(connect.ControlDialObserver); ok {
+		observer.ObserveControlDial(tag, network, addr, err)
+	}
+	self.tracker.noteControlDial(self.index, tag, err)
 }
 
 // controlReached records a slot's first successful dial through its proxy. The

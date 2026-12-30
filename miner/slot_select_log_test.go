@@ -2,9 +2,13 @@ package miner
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -179,7 +183,7 @@ func TestProviderBringUpCountsControlReachedAndWarnsWhenMissing(t *testing.T) {
 
 	deadline := time.Now().Add(2 * time.Second)
 	// Wait for the overdue tick to fire and emit the summary.
-	for strings.Count(buffer.String(), "identities authenticated but not control-connected") == 0 && time.Now().Before(deadline) {
+	for strings.Count(buffer.String(), "identities have a client login but are not control-connected") == 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	text := buffer.String()
@@ -196,8 +200,14 @@ func TestProviderBringUpCountsControlReachedAndWarnsWhenMissing(t *testing.T) {
 		t.Fatalf("warned about a slot that did reach:\n%s", text)
 	}
 	// Summary carries total and sample.
-	if !strings.Contains(text, "⚠️ [control] 1 of 2 identities authenticated but not control-connected after") {
+	if !strings.Contains(text, "⚠️ [control] 1 of 2 identities have a client login but are not control-connected after") {
 		t.Fatalf("missing the not-connected summary with oldest age:\n%s", text)
+	}
+	if strings.Contains(text, "authenticated but not control-connected") {
+		t.Fatalf("summary still says authenticated:\n%s", text)
+	}
+	if !strings.Contains(text, "last dial failure: 1 no dial result") {
+		t.Fatalf("summary missing the last dial failure counts:\n%s", text)
 	}
 	if !strings.Contains(text, "oldest") {
 		t.Fatalf("summary missing oldest age:\n%s", text)
@@ -238,7 +248,7 @@ func TestProviderBringUpCapsPerSlotControlWarnings(t *testing.T) {
 
 	deadline := time.Now().Add(2 * time.Second)
 	// Wait for the overdue tick to fire and emit the summary.
-	for strings.Count(buffer.String(), "identities authenticated but not control-connected") == 0 && time.Now().Before(deadline) {
+	for strings.Count(buffer.String(), "identities have a client login but are not control-connected") == 0 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	text := buffer.String()
@@ -250,11 +260,11 @@ func TestProviderBringUpCapsPerSlotControlWarnings(t *testing.T) {
 	// One wave of expiries is one tally, not one per slot. The size limit is 5
 	// slots per tick in the old design; with the shared summary it must be a
 	// single line for the whole wave.
-	if summaries := strings.Count(text, "identities authenticated but not control-connected"); summaries != 1 {
+	if summaries := strings.Count(text, "identities have a client login but are not control-connected"); summaries != 1 {
 		t.Fatalf("expected one summary line for %d expiring slots, got %d:\n%s", total, summaries, text)
 	}
 	// Summary should carry the total and a sample.
-	if !strings.Contains(text, fmt.Sprintf("%d of %d identities authenticated but not control-connected", total, total)) {
+	if !strings.Contains(text, fmt.Sprintf("%d of %d identities have a client login but are not control-connected", total, total)) {
 		t.Fatalf("summary does not carry the total not-connected count:\\n%s", text)
 	}
 	if !strings.Contains(text, "sample:") {
@@ -300,4 +310,67 @@ func TestSlotSelectPrintsFamilyDialOnlyOnChange(t *testing.T) {
 	if n := strings.Count(buf.String(), "connection refused"); n != 2 {
 		t.Fatalf("repeated failure printed %d times, want 2:\n%s", n, buf.String())
 	}
+}
+
+// TestProviderBringUpTallyCountsLastDialFailureClass pins the cause clause:
+// the not-connected tally counts each slot by the class of its last platform
+// control dial failure, slots with no dial result get their own bucket, and a
+// non-platform dial does not count.
+func TestProviderBringUpTallyCountsLastDialFailureClass(t *testing.T) {
+	if got := controlDialFailureClass(nil); got != "" {
+		t.Fatalf("nil error class = %q, want empty", got)
+	}
+	if got := controlDialFailureClass(context.Canceled); got != "" {
+		t.Fatalf("cancelled dial class = %q, want empty", got)
+	}
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{errors.New("socks connect tcp 10.0.0.1:1080->host:443: username/password authentication failed"), "authentication failed"},
+		{&net.OpError{Op: "socks connect", Err: syscall.ECONNREFUSED}, "connection refused"},
+		{context.DeadlineExceeded, "timed out"},
+		{errors.New("socks connect tcp 10.0.0.1:1080->host:443: EOF"), "handshake failed"},
+		{errors.New("network is unreachable"), "dial error"},
+	} {
+		if got := controlDialFailureClass(tc.err); got != tc.want {
+			t.Fatalf("controlDialFailureClass(%v) = %q, want %q", tc.err, got, tc.want)
+		}
+	}
+
+	oldGrace := providerControlGrace
+	providerControlGrace = 30 * time.Millisecond
+	defer func() { providerControlGrace = oldGrace }()
+	buffer := captureProviderBringUpLog(t)
+	tracker := newProviderBringUpTracker(3)
+	tracker.start()
+	defer tracker.shutdown()
+
+	tracker.authReused(0, connect.NewId(), "proxy:10.0.0.1:1080")
+	tracker.authReused(1, connect.NewId(), "proxy:10.0.0.2:1080")
+	tracker.authReused(2, connect.NewId(), "proxy:10.0.0.3:1080")
+	tracker.noteControlDial(0, "platform", &net.OpError{Op: "socks connect", Err: errors.New("username/password authentication failed")})
+	tracker.noteControlDial(1, "platform", &net.OpError{Op: "socks connect", Err: syscall.ECONNREFUSED})
+	tracker.noteControlDial(2, "api", errors.New("not platform: must not count"))
+
+	deadline := time.Now().Add(2 * time.Second)
+	for strings.Count(buffer.String(), "last dial failure:") == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	text := buffer.String()
+	want := "last dial failure: 1 authentication failed, 1 connection refused, 1 no dial result;"
+	if !strings.Contains(text, want) {
+		t.Fatalf("tally missing failure classes (want %q):\n%s", want, text)
+	}
+	if strings.Contains(text, "authenticated but not control-connected") {
+		t.Fatalf("tally still says authenticated:\n%s", text)
+	}
+	// A dial-free slot starts in no-dial-result and a later failure replaces it.
+	tracker.noteControlDial(2, "platform", errors.New("socks connect tcp 10.0.0.3:1080->host:443: EOF"))
+	tracker.mu.Lock()
+	if got := tracker.dialFailure[2]; got != "handshake failed" {
+		tracker.mu.Unlock()
+		t.Fatalf("slot 2 class = %q, want handshake failed", got)
+	}
+	tracker.mu.Unlock()
 }
