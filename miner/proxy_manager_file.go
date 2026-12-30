@@ -176,9 +176,19 @@ func removeKeysFromFile(path string, keys []string) error {
 	return os.Rename(tmp, path)
 }
 
-// formatDuration renders a duration at minute granularity for log lines
-// (v33 formatDuration): "7m" under an hour, "3h 20m" above it.
+// formatDuration renders a delay for log lines: seconds below one minute,
+// whole minutes under an hour, then hours and minutes. A delay under a second
+// prints "<1s" rather than "0s".
 func formatDuration(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	if d < time.Second {
+		return "<1s"
+	}
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", int(d/time.Second))
+	}
 	h := int(d.Hours())
 	m := int(d.Minutes()) % 60
 	if h == 0 {
