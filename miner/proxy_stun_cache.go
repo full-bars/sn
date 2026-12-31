@@ -116,4 +116,14 @@ func (c *proxyIPv4STUNCache) forget(server string) {
 	}
 }
 
-var defaultProxyIPv4STUNCache = newProxyIPv4STUNCache(time.Now, net.DefaultResolver.LookupIP)
+var defaultProxyIPv4STUNCache = newProxyIPv4STUNCache(time.Now, func(ctx context.Context, network, host string) ([]net.IP, error) {
+	addrs, err := connect.LookupPlatformNetIP(ctx, network, host)
+	if err != nil {
+		return nil, err
+	}
+	ips := make([]net.IP, len(addrs))
+	for i, addr := range addrs {
+		ips[i] = net.IP(addr.AsSlice())
+	}
+	return ips, nil
+})

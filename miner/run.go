@@ -1234,6 +1234,7 @@ func (self providerRunSettings) replayStartupControlSettings(controlState *contr
 	// on by default. The persisted value is replayed before any provider
 	// starts a lookup, so an off applies to the first lookup after a restart.
 	replayDnsBackupAtStartup(controlState)
+	applyConnectionPolicy(controlState, self.hotSwapCandidate)
 	// The profile tiers' Go runtime knobs (profiles/memory, PM-04) and the
 	// once-per-start resource check are one ordered step
 	// (applyStartupMemoryTuning). That step replays a persisted
@@ -1897,15 +1898,21 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		} else {
 			defer func() { foldLifetimeSlotTraffic("direct:0", bw, time.Now()) }()
 		}
+		clientStrategySettings.SetPlatformNames(self.apiUrl, self.connectUrl)
 		if proxySettings == nil {
 			if err := applyPrivateExtendersToSettings(clientStrategySettings); err != nil {
 				return err
 			}
+			clientStrategySettings.SetExtenderFallback(globalConnectionRecovery)
 		}
 		clientStrategy := connect.NewClientStrategy(proxyCtx, clientStrategySettings)
 		defer clientStrategy.Close()
 		networkSpace := sdk.NewNetworkSpaceWithUrls(proxyCtx, self.apiUrl, self.connectUrl, clientStrategySettings)
 		defer networkSpace.Close()
+		if proxySettings == nil && clientStrategySettings.ExtenderDirectory != nil {
+			setRecoveryExtenderDirectory(clientStrategySettings.ExtenderDirectory)
+			defer setRecoveryExtenderDirectory(nil)
+		}
 		api := networkSpace.GetApi()
 		// Authentication refusal also joins the API before the shared key owner
 		// is released; later callback cleanup may join this same owner again.

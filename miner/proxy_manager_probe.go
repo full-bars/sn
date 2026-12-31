@@ -218,7 +218,9 @@ func resolveAPIProbeAddr(host string, port uint16) (net.IP, uint16) {
 	if apiProbeAddr.ip != nil && apiProbeAddr.host == host && apiProbeAddr.port == port {
 		return apiProbeAddr.ip, apiProbeAddr.port
 	}
-	ips, err := net.DefaultResolver.LookupNetIP(context.Background(), "ip4", host)
+	resolveCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	ips, err := connect.LookupPlatformNetIP(resolveCtx, "ip4", host)
 	if err != nil || len(ips) == 0 {
 		return nil, 0
 	}

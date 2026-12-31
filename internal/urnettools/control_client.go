@@ -229,6 +229,10 @@ var controlKeyCanonical = map[string]string{
 	"tls_hello":                   "tls_hello",
 	"dns-backup":                  "dns_backup",
 	"dns_backup":                  "dns_backup",
+	"connection-region":           "connection_region",
+	"connection_region":           "connection_region",
+	"connection-recovery":         "connection_recovery",
+	"connection_recovery":         "connection_recovery",
 	"p2p-source-binding":          "p2p_source_binding",
 	"p2p_source_binding":          "p2p_source_binding",
 	"p2p-forged-source-drop":      "p2p_forged_source_drop",
@@ -337,11 +341,18 @@ func validateControlValue(canonicalKey, value string) error {
 		default:
 			return fmt.Errorf("log-level: must be quiet or normal (got %q)", value)
 		}
-	case "extender", "fast_auth", "proxy_self_heal", "proxy_audit", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "extender_tcp443", "extender_udp443", "extender_udp4053", "extender_udp53", "p2p_forged_source_drop", "dns_backup", "identity_self_heal":
+	case "extender", "fast_auth", "proxy_self_heal", "proxy_audit", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "extender_tcp443", "extender_udp443", "extender_udp4053", "extender_udp53", "p2p_forged_source_drop", "dns_backup", "identity_self_heal", "connection_recovery":
 		switch strings.ToLower(value) {
 		case "on", "off":
 		default:
 			return fmt.Errorf("%s: must be on or off (got %q)", canonicalKey, value)
+		}
+	case "connection_region":
+		if strings.TrimSpace(value) == "" {
+			return fmt.Errorf("connection-region: value must not be empty (use off to clear)")
+		}
+		if _, err := connect.ParseIngressCountryCode(value); err != nil {
+			return fmt.Errorf("connection-region: %w", err)
 		}
 	case "p2p_source_binding":
 		switch strings.ToLower(value) {
@@ -872,12 +883,27 @@ func queuedControlKeyEffect(canonicalKey string) string {
 // unreadable setting leaves the default on; a read error is returned so the
 // caller can warn instead of silently using the default.
 func applyDnsBackupSetting(stateDir string) error {
-	value, _, found, err := queryControlOverride(Provider{StateDir: stateDir}, "dns_backup")
-	if err != nil {
+	p := Provider{StateDir: stateDir}
+	value, _, found, err := queryControlOverride(p, "dns_backup")
+	if err == nil {
+		connect.SetDohBackupEnabled(!(found && strings.EqualFold(strings.TrimSpace(value), "off")))
+	}
+	regionVal, _, regionFound, regionErr := queryControlOverride(p, "connection_region")
+	if regionErr != nil {
+		connect.RequireEncryptedPlatformDNS()
+		if err == nil {
+			return regionErr
+		}
 		return err
 	}
-	connect.SetDohBackupEnabled(!(found && strings.EqualFold(strings.TrimSpace(value), "off")))
-	return nil
+	if regionFound {
+		if setErr := connect.SetIngressCountryCode(regionVal); setErr != nil {
+			connect.RequireEncryptedPlatformDNS()
+		}
+	} else {
+		_ = connect.SetIngressCountryCode("")
+	}
+	return err
 }
 
 // queryControlOverride retrieves the current value for canonicalKey on provider p. Checks the socket first, then pending_overrides.json, then legacy files.
@@ -913,8 +939,15 @@ func queryControlOverride(p Provider, canonicalKey string) (value string, source
 	// start, so a file left beside one is not in effect and is not its answer.
 	if data, err := readProviderFile(p, "pending_overrides.json", maxStateFileBytes); err == nil && !socketAnswered {
 		var ops []pendingOp
-		if json.Unmarshal(data, &ops) == nil {
+		parseErr := json.Unmarshal(data, &ops)
+		if canonicalKey == "connection_region" && parseErr != nil {
+			return "", "", false, fmt.Errorf("invalid pending_overrides.json")
+		}
+		if parseErr == nil {
 			for i := len(ops) - 1; i >= 0; i-- {
+				if canonicalKey == "connection_region" && ops[i].Key == canonicalKey && ops[i].Op != "clear" && ops[i].Op != "set" {
+					return "", "", false, fmt.Errorf("invalid queued setting")
+				}
 				if ops[i].Key == canonicalKey {
 					if ops[i].Op == "clear" {
 						return "", "pending", false, nil
@@ -923,6 +956,8 @@ func queryControlOverride(p Provider, canonicalKey string) (value string, source
 				}
 			}
 		}
+	} else if canonicalKey == "connection_region" && !socketAnswered && !errors.Is(err, fs.ErrNotExist) {
+		return "", "", false, err
 	}
 
 	// Then the provider's own persisted record. A value set live is written to

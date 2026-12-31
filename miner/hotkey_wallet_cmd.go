@@ -34,6 +34,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -144,8 +145,12 @@ func hotkeyWalletCall(ctx context.Context, target hotkeyWalletTarget, method str
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
+	connect.ProtectPlatformNames(target.apiUrl)
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = connect.PlatformDialContext((&net.Dialer{Timeout: 30 * time.Second}).DialContext)
 	client := http.Client{
 		Timeout:       30 * time.Second,
+		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	response, err := client.Do(request)

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -339,8 +340,11 @@ func (self RefreshSettings) normalized() (RefreshSettings, error) {
 	if self.FetchTimeout <= 0 {
 		self.FetchTimeout = 30 * time.Second
 	}
+	connect.ProtectPlatformNames(self.Url)
 	if self.Client == nil {
-		self.Client = &http.Client{Timeout: self.FetchTimeout}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.DialContext = connect.PlatformDialContext((&net.Dialer{Timeout: self.FetchTimeout}).DialContext)
+		self.Client = &http.Client{Timeout: self.FetchTimeout, Transport: transport}
 	}
 	if self.Signer == (common.Address{}) {
 		self.Signer = MainnetSigner()

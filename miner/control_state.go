@@ -154,6 +154,7 @@ type controlState struct {
 	// order these, because the socket transaction can finish before the merge
 	// reads the queue.
 	serveGate sync.RWMutex
+	handoff   bool // protected by serveGate
 	// shutdownFn triggers the same graceful shutdown path as SIGTERM: it is
 	// set by the provide run before the socket is opened.
 	shutdownFn func()
@@ -243,6 +244,8 @@ var controlKeys = map[string]bool{
 	"h3":                          true,
 	"tls_hello":                   true,
 	"dns_backup":                  true,
+	"connection_region":           true,
+	"connection_recovery":         true,
 	"p2p_source_binding":          true,
 	"p2p_forged_source_drop":      true,
 	"h3_datagram":                 true,
@@ -459,6 +462,10 @@ func loadControlState() (*controlState, error) {
 	if err != nil {
 		return nil, err
 	}
+	return loadControlStateFrom(path)
+}
+
+func loadControlStateFrom(path string) (*controlState, error) {
 	s := newControlState()
 	data, err := os.ReadFile(path)
 	if err != nil {

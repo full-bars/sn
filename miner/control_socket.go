@@ -615,6 +615,8 @@ var controlLiveEffectKeys = map[string]bool{
 	"h3":                          true,
 	"tls_hello":                   true,
 	"dns_backup":                  true,
+	"connection_region":           true,
+	"connection_recovery":         true,
 	"metrics":                     true,
 	"metrics_listen":              true,
 	"proxy_self_heal":             true,
@@ -769,6 +771,9 @@ var controlLiveDefaults = map[string]string{
 	// Clearing the DNS backup key turns the backup servers back on, the
 	// pinned connect default.
 	"dns_backup": "on",
+	// Clearing the connection region or recovery turns it off.
+	"connection_region":   "off",
+	"connection_recovery": "off",
 	// Clearing audit reapplies the runtime default (off = observe mode),
 	// releasing the live override so the persisted value rules.
 	"proxy_audit": "off",
@@ -994,11 +999,18 @@ func validateControlValue(key, value string) error {
 		default:
 			return fmt.Errorf("ip-version: must be dual, ipv4, ipv6 or legacy (got %q)", value)
 		}
-	case "extender", "fast_auth", "proxy_self_heal", "proxy_audit", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "p2p_forged_source_drop", "dns_backup", "identity_self_heal":
+	case "extender", "fast_auth", "proxy_self_heal", "proxy_audit", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "p2p_forged_source_drop", "dns_backup", "identity_self_heal", "connection_recovery":
 		switch valLower {
 		case "on", "off":
 		default:
 			return fmt.Errorf("%s: must be on or off (got %q)", key, value)
+		}
+	case "connection_region":
+		if strings.TrimSpace(value) == "" {
+			return fmt.Errorf("connection_region: value must not be empty (use off to clear)")
+		}
+		if _, err := connect.ParseIngressCountryCode(value); err != nil {
+			return fmt.Errorf("connection_region: %w", err)
 		}
 	case "p2p_source_binding":
 		switch valLower {
@@ -1888,6 +1900,10 @@ var applyControlLiveSideEffect = func(key, value string) error {
 		enabled := dnsBackupEnabledValue(value)
 		previous := connect.SetDohBackupEnabled(enabled)
 		tlog("⚙️ [control] applied dns_backup=%s (was %s)\n", onOffLabel(enabled), onOffLabel(previous))
+	case "connection_region":
+		applyConnectionRegion(value)
+	case "connection_recovery":
+		applyConnectionRecovery(value)
 	case "h3":
 		// The mode (see h3Mode) is read when an identity builds its transport.
 		// A change relaunches the identities whose policy moved: the direct

@@ -418,6 +418,11 @@ func cmdSet(args []string, force, dryRun bool) error {
 	if len(rest) > 2 {
 		return fmt.Errorf("set takes <key> [<value>|off] (got %v)", rest[1:])
 	}
+	if ck, _ := canonicalControlKey(key); ck == "connection_recovery" && strings.EqualFold(strings.TrimSpace(rest[1]), "on") {
+		fmt.Fprintln(os.Stderr, "Note: connection-recovery lets sign-in and API requests use an extender relay when direct connections fail. A relay learns this machine's public address and that it contacts the platform (TLS still ends at the platform).")
+	} else if ck == "connection_region" && strings.EqualFold(strings.TrimSpace(rest[1]), "off") {
+		fmt.Fprintln(os.Stderr, "Note: turning connection-region off allows plain DNS again, so your network may see platform names you look up.")
+	}
 	// Gate before mutating the state dir, like the other single-target write
 	// commands (audit line to stderr even under -f; explicit yes otherwise).
 	ok, err := confirmGate(fmt.Sprintf("set %s on %s", key, providerLabel(p)), p, force, dryRun)
@@ -729,6 +734,8 @@ func formatSets(p Provider, want string) error {
 		{"h3", "h3"},
 		{"tls-hello", "tls_hello"},
 		{"dns-backup", "dns_backup"},
+		{"connection-region", "connection_region"},
+		{"connection-recovery", "connection_recovery"},
 		{"p2p-source-binding", "p2p_source_binding"},
 		{"p2p-forged-source-drop", "p2p_forged_source_drop"},
 		{"h3-datagram", "h3_datagram"},

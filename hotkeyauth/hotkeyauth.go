@@ -24,11 +24,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/urnetwork/connect"
 
 	"github.com/urfoundation/sn/crv4"
 	"github.com/urfoundation/sn/operatorlist"
@@ -81,8 +84,11 @@ func SignIn(ctx context.Context, settings Settings) (*Network, error) {
 	if _, err := settings.challengeOperator(); err != nil {
 		return nil, err
 	}
+	connect.ProtectPlatformNames(settings.ApiUrl)
 	if settings.Client == nil {
-		settings.Client = &http.Client{Timeout: 30 * time.Second}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.DialContext = connect.PlatformDialContext((&net.Dialer{Timeout: 30 * time.Second}).DialContext)
+		settings.Client = &http.Client{Timeout: 30 * time.Second, Transport: transport}
 	}
 	settings.ApiUrl = strings.TrimSuffix(settings.ApiUrl, "/")
 	baseName := settings.NetworkName

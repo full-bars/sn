@@ -174,7 +174,17 @@ func newProxyIPv6AAAACache(ttl time.Duration, now func() time.Time, lookup func(
 		now = time.Now
 	}
 	if lookup == nil {
-		lookup = net.DefaultResolver.LookupIPAddr
+		lookup = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+			addrs, err := connect.LookupPlatformNetIP(ctx, "ip", host)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]net.IPAddr, len(addrs))
+			for i, addr := range addrs {
+				out[i] = net.IPAddr{IP: net.IP(addr.AsSlice()), Zone: addr.Zone()}
+			}
+			return out, nil
+		}
 	}
 	return &proxyIPv6AAAACache{
 		entries: make(map[string]proxyIPv6AAAACacheEntry),
