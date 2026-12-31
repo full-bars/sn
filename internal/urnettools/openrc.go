@@ -956,6 +956,21 @@ func openrcInstallService(binary, user, home string, dryRun bool) error {
 	return nil
 }
 
+// openrcCrontabRunsPeriodicHourly reports whether crontab has an active
+// (uncommented) line that invokes periodic/hourly.
+func openrcCrontabRunsPeriodicHourly(crontab string) bool {
+	for _, line := range strings.Split(crontab, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.Contains(trimmed, "periodic/hourly") {
+			return true
+		}
+	}
+	return false
+}
+
 // openrcReviveTarget picks the hourly queue the host's cron runs and the
 // service that runs it, like openrc_revive_target in the installer: busybox
 // crond runs /etc/periodic from its crontab, other crons run /etc/cron.hourly.
@@ -965,7 +980,7 @@ func openrcReviveTarget() (path, cronService string, ok bool) {
 	crontab, _ := os.ReadFile(openrcCrontabPath)
 	if openrcPathExists(filepath.Join(openrcInitDir, "crond")) &&
 		openrcPathExists(filepath.Dir(periodic)) &&
-		strings.Contains(string(crontab), "periodic/hourly") {
+		openrcCrontabRunsPeriodicHourly(string(crontab)) {
 		return periodic, "crond", true
 	}
 	if !openrcPathExists(openrcCronHourlyDir) {

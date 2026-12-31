@@ -169,3 +169,19 @@ func TestOpenRCInstallServiceAddsTheHourlyRevive(t *testing.T) {
 		})
 	}
 }
+
+// TestOpenRCReviveTargetIgnoresCommentedCrontab: a commented-out
+// periodic/hourly entry in /etc/crontabs/root must not match busybox crond.
+func TestOpenRCReviveTargetIgnoresCommentedCrontab(t *testing.T) {
+	newOpenRCTestRig(t, true, false)
+	writeOpenRCTestFile(t, filepath.Join(openrcInitDir, "crond"))
+	if err := os.MkdirAll(filepath.Join(openrcPeriodicBaseDir, "hourly"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(openrcCrontabPath, []byte("# 0 * * * * run-parts /etc/periodic/hourly\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if path, cron, ok := openrcReviveTarget(); ok {
+		t.Fatalf("commented crontab matched path=%q cron=%q", path, cron)
+	}
+}
