@@ -282,6 +282,7 @@ func uninstallProviderPrepared(p Provider, removeBinary, removeState func(string
 		return fmt.Errorf("uninstall %s: partial — some paths could not be removed (see warnings)", providerLabel(p))
 	}
 	if removedAny {
+		removeInstallLeftovers(p)
 		fmt.Printf("Uninstalled %s (binary removed, unit disabled)\n", providerLabel(p))
 	} else {
 		fmt.Printf("Uninstall %s: nothing removable found (unit disabled if present)\n", providerLabel(p))
