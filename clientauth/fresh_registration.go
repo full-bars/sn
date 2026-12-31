@@ -185,7 +185,7 @@ func registerFreshClientJwtWithCustody(ctx context.Context, api *sdk.Api, networ
 	if err := hooks.freshStep("guard"); err != nil {
 		return "", connect.Id{}, err
 	}
-	result, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{
+	result, err := api.AuthNetworkClientSyncWithContext(connect.WithSinglePostAttempt(ctx), &sdk.AuthNetworkClientArgs{
 		DeviceDescription: description,
 		DeviceSpec:        "",
 		ProvideIntent:     true,

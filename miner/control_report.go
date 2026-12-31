@@ -63,6 +63,10 @@ type nodeSnapshot struct {
 	// IdleHint says why the node is idle. Set only when State is idle.
 	IdleHint string `json:"idle_hint,omitempty"`
 
+	// Offline is set while the direct connection has been down long enough to
+	// tell the operator: what failed and what to try.
+	Offline *OfflineReport `json:"offline,omitempty"`
+
 	// Traffic carries the byte totals and the total-traffic rate.
 	Traffic *snapshotTraffic `json:"traffic,omitempty"`
 

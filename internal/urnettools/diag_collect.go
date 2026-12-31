@@ -737,6 +737,14 @@ func blankOr(s, fallback string) string {
 // carry an account id in its path, so only its host is kept. The provider here
 // has no such key, but a state directory last used by one that has keeps it.
 func diagSettingValue(key string, value string) string {
+	if key == "connection_region" {
+		// the country is the operator's location; a bundle gets sent to
+		// others, so hide any value that is not the plain off
+		if strings.EqualFold(strings.TrimSpace(value), "off") {
+			return "off"
+		}
+		return "(set)"
+	}
 	if key != "dns_servers" {
 		return value
 	}

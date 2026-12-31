@@ -223,7 +223,7 @@ func LoadOrCreateClientJwt(
 		return "", connect.Id{}, markerErr
 	}
 	api.SetByJwt(byJwt)
-	result, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{
+	result, err := api.AuthNetworkClientSyncWithContext(connect.WithSinglePostAttempt(ctx), &sdk.AuthNetworkClientArgs{
 		DeviceDescription: description,
 		DeviceSpec:        "",
 	})

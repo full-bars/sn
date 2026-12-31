@@ -1595,9 +1595,15 @@ func (o *hotSwapControlSocketOwner) start() error {
 	// apply an older queued op on top of it.
 	releaseMutations := o.state.holdMutations()
 	defer releaseMutations()
-	cleanup, err := startControlSocketHooked(o.ctx, o.state, o.state.holdMutations, func() {
+	afterBind := func() {
 		applyMergedControlOverrideEffects(mergePendingControlOverrides(o.state))
-	})
+		// The socket is ours now: this process owns the settings again, so a
+		// takeover candidate stops following the files and applies the
+		// connection policy as the owner (recovery from the state, region
+		// from the files).
+		applyConnectionPolicy(o.state, false)
+	}
+	cleanup, bound, err := startControlSocketHookedBound(o.ctx, o.state, o.state.holdMutations, afterBind)
 	if err != nil {
 		return err
 	}
@@ -1615,12 +1621,22 @@ func (o *hotSwapControlSocketOwner) start() error {
 	// part exactly as the socket's own set/clear would: the startup replay
 	// (applyStartupMemoryTuning, replayH3ModeAtStartup and the rest) already ran
 	// and does not repeat, so an op merged now has no other consumer.
-	applyMergedControlOverrideEffects(mergePendingControlOverrides(o.state))
+	// Without the bind (another process still holds the path, e.g. a parent
+	// whose takeover socket is delayed), the binder's retry runs this once the
+	// socket does answer; until then the queue and the shared policy stand.
+	if bound {
+		afterBind()
+	}
 	// The hotswap commit point quiesces (closes) this socket so no command
 	// accepted after the audit flush can be lost in the parent's memory. The
 	// wrapper nils the closure on the way out, so a later graceful exit cannot
 	// clean up again and delete a successor's freshly bound socket.
-	setQuiesceHook(func() { o.quiesce() })
+	setQuiesceHook(func() {
+		// The retiring process may no longer see a withdrawal: recovery ends
+		// and the region follows the files, so the successor's choice counts.
+		o.state.setHandoff(true)
+		o.quiesce()
+	})
 	o.unreg = RegisterCoordinatorCloser(func() { o.quiesce() })
 	return nil
 }

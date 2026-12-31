@@ -54,7 +54,19 @@ type snStatusAPI interface {
 
 // newSnStatusAPI is a seam for testing; overridden in tests to inject a mock.
 var newSnStatusAPI = func(_ context.Context, apiUrl string, byJwt string) snStatusAPI {
-	strategy := connect.NewClientStrategyWithDefaults(context.Background())
+	// this command runs outside the provider, so the hello follows
+	// URNETWORK_TLS_HELLO and the Chrome default
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("URNETWORK_TLS_HELLO"))) {
+	case "go", "off", "0", "false", "no":
+		connect.SetTlsClientHelloChrome(false)
+	default:
+		connect.SetTlsClientHelloChrome(true)
+	}
+	settings := connect.DefaultClientStrategySettings()
+	// under a connection region the provider's names resolve over what the
+	// settings admit; a custom api url must be named here or its dial is plain
+	settings.SetPlatformNames(apiUrl)
+	strategy := connect.NewClientStrategy(context.Background(), settings)
 	api := &rankingAPI{
 		BringYourApi: connect.NewBringYourApi(context.Background(), strategy, apiUrl),
 		ctx:          context.Background(),
@@ -206,8 +218,8 @@ func FetchSnStatus(p Provider) (*SnStatusInfo, error) {
 	// status read fail, they show as a warning line.
 	var warnings []string
 	epochKnown := false
-	if err := applyDnsBackupSetting(stateDir); err != nil {
-		warnings = append(warnings, fmt.Sprintf("dns_backup setting could not be read; falling back to the default: %v", err))
+	if err := applyDnsSettings(stateDir); err != nil {
+		warnings = append(warnings, err.Error())
 	}
 	api := newSnStatusAPI(context.Background(), apiUrl, byJwt)
 

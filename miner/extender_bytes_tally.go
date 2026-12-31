@@ -3,6 +3,7 @@ package miner
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"sync"
 	"time"
@@ -15,9 +16,10 @@ import (
 //
 // The serving core counts bytes in memory and starts again at zero with every
 // provider process. This tally reads those cumulative counters on the same tick
-// as the request tally and adds what is new to a saved total. It counts relayed
-// bytes only, the same figure the status shows as "relayed". Nothing records who
-// the bytes belonged to.
+// as the request tally and adds what is new to a saved total. The carriers hold
+// relayed bytes only, the same figure the status shows as "relayed". The services
+// hold every byte the extender moved, by service. Nothing records who the bytes
+// belonged to.
 
 const extenderBytesTallyFileName = "extender_bytes_tally.json"
 
@@ -37,6 +39,9 @@ type extenderBytesTallyFile struct {
 	// SinceUnix is when the tally first saw the extender, in unix seconds.
 	SinceUnix int64                            `json:"since_unix"`
 	Carriers  map[string]extenderBytesLifetime `json:"carriers"`
+	// Services began later than Carriers in a file an older provider started.
+	ServicesSinceUnix int64                            `json:"services_since_unix,omitempty"`
+	Services          map[string]extenderBytesLifetime `json:"services,omitempty"`
 }
 
 type extenderBytesTally struct {
@@ -50,9 +55,13 @@ type extenderBytesTally struct {
 	sinceUnix int64
 	carriers  map[string]extenderBytesLifetime
 
-	// the cumulative reading last taken from the running role, in this process
-	last  map[string]extenderBytesLifetime
-	dirty bool
+	servicesSinceUnix int64
+	services          map[string]extenderBytesLifetime
+
+	// the cumulative readings last taken from the running role, in this process
+	last         map[string]extenderBytesLifetime
+	lastServices map[string]extenderBytesLifetime
+	dirty        bool
 	// gen counts the changes to the totals. Save keeps the tally dirty when
 	// the totals changed while it was writing.
 	gen uint64
@@ -71,6 +80,9 @@ func newExtenderBytesTally(path string) *extenderBytesTally {
 		now:      time.Now,
 		carriers: map[string]extenderBytesLifetime{},
 		last:     map[string]extenderBytesLifetime{},
+
+		services:     map[string]extenderBytesLifetime{},
+		lastServices: map[string]extenderBytesLifetime{},
 	}
 }
 
@@ -156,6 +168,28 @@ func (t *extenderBytesTally) Rebase() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.last = map[string]extenderBytesLifetime{}
+	t.lastServices = map[string]extenderBytesLifetime{}
+}
+
+// ObserveServices folds the running role's cumulative per-service readings into
+// the lifetime totals, as Observe does for the carriers.
+func (t *extenderBytesTally) ObserveServices(readings map[string]extender.ExtenderByteCount) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for service, count := range readings {
+		current := extenderBytesLifetime{IngressBytes: count.IngressBytes, EgressBytes: count.EgressBytes}
+		delta := current.minus(t.lastServices[service])
+		t.lastServices[service] = current
+		if delta.zero() {
+			continue
+		}
+		if t.servicesSinceUnix == 0 {
+			t.servicesSinceUnix = t.now().Unix()
+		}
+		t.services[service] = t.services[service].plus(delta)
+		t.dirty = true
+		t.gen++
+	}
 }
 
 // Lifetime returns a copy of the saved totals and when the tally began.
@@ -170,6 +204,17 @@ func (t *extenderBytesTally) Lifetime() (since time.Time, carriers map[string]ex
 		since = time.Unix(t.sinceUnix, 0)
 	}
 	return since, carriers
+}
+
+// ServicesLifetime returns a copy of the saved per-service totals and when they
+// began.
+func (t *extenderBytesTally) ServicesLifetime() (since time.Time, services map[string]extenderBytesLifetime) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.servicesSinceUnix != 0 {
+		since = time.Unix(t.servicesSinceUnix, 0)
+	}
+	return since, maps.Clone(t.services)
 }
 
 // Load reads the saved totals. A missing file is an empty tally.
@@ -197,6 +242,9 @@ func (t *extenderBytesTally) Load() error {
 	for carrier, total := range file.Carriers {
 		t.carriers[carrier] = total
 	}
+	t.servicesSinceUnix = file.ServicesSinceUnix
+	t.services = map[string]extenderBytesLifetime{}
+	maps.Copy(t.services, file.Services)
 	return nil
 }
 
@@ -233,6 +281,15 @@ func (t *extenderBytesTally) recoverUnread() error {
 		merged[carrier] = m
 	}
 	t.carriers = merged
+	services := map[string]extenderBytesLifetime{}
+	maps.Copy(services, file.Services)
+	for service, add := range t.services {
+		services[service] = services[service].plus(add)
+	}
+	t.services = services
+	if file.ServicesSinceUnix != 0 && (t.servicesSinceUnix == 0 || file.ServicesSinceUnix < t.servicesSinceUnix) {
+		t.servicesSinceUnix = file.ServicesSinceUnix
+	}
 	if file.SinceUnix != 0 && (t.sinceUnix == 0 || file.SinceUnix < t.sinceUnix) {
 		t.sinceUnix = file.SinceUnix
 	}
@@ -265,6 +322,8 @@ func (t *extenderBytesTally) Save() error {
 	for carrier, total := range t.carriers {
 		file.Carriers[carrier] = total
 	}
+	file.ServicesSinceUnix = t.servicesSinceUnix
+	file.Services = maps.Clone(t.services)
 	hook := t.afterSnapshot
 	t.mu.Unlock()
 	if hook != nil {
@@ -309,6 +368,10 @@ var extenderBytesTallyPath = func() (string, error) {
 // extenderProcessStats reads the process wide carrier counters. A test replaces it.
 var extenderProcessStats = extender.ProcessCarrierByteStats
 
+// extenderProcessServiceStats reads the process wide service counters. A test
+// replaces it.
+var extenderProcessServiceStats = extender.ProcessServiceByteCounts
+
 const extenderBytesSaveEvery = 15 * time.Second
 
 // extenderBytesLifetimeUpdate folds the given cumulative carrier counters into
@@ -318,7 +381,7 @@ func extenderBytesLifetimeUpdate(stats map[string]extender.ExtenderCarrierByteSt
 	p := &extenderBytesProcess
 	p.Lock()
 	defer p.Unlock()
-	return p.updateLocked(stats, now)
+	return p.updateLocked(stats, nil, now)
 }
 
 // extenderBytesObserveProcess reads the process counters and folds them into the
@@ -330,13 +393,27 @@ func extenderBytesObserveProcess(now time.Time) (map[string]extender.ExtenderCar
 	p.Lock()
 	defer p.Unlock()
 	stats := extenderProcessStats(now)
-	since, lifetime := p.updateLocked(stats, now)
+	services := extenderLiveServiceByteCounts(extenderProcessServiceStats()).byService()
+	since, lifetime := p.updateLocked(stats, services, now)
 	return stats, since, lifetime
+}
+
+// extenderServiceBytesReadingSnapshot reads the process wide service counts and
+// folds them into the saved lifetime totals under the same lock, and returns the
+// live counts, when the saved totals began and the saved totals.
+func extenderServiceBytesReadingSnapshot(now time.Time) (extenderServiceByteCounts, time.Time, map[string]extenderBytesLifetime) {
+	p := &extenderBytesProcess
+	p.Lock()
+	defer p.Unlock()
+	live := extenderLiveServiceByteCounts(extenderProcessServiceStats())
+	p.updateLocked(nil, live.byService(), now)
+	since, saved := p.tally.ServicesLifetime()
+	return live, since, saved
 }
 
 // updateLocked loads the tally the first time, folds in the stats, saves when
 // the interval has passed and returns the totals. The caller holds the lock.
-func (p *extenderBytesProcessState) updateLocked(stats map[string]extender.ExtenderCarrierByteStats, now time.Time) (time.Time, map[string]extenderBytesLifetime) {
+func (p *extenderBytesProcessState) updateLocked(stats map[string]extender.ExtenderCarrierByteStats, services map[string]extender.ExtenderByteCount, now time.Time) (time.Time, map[string]extenderBytesLifetime) {
 	if p.tally == nil {
 		path, err := extenderBytesTallyPath()
 		if err != nil {
@@ -358,6 +435,11 @@ func (p *extenderBytesProcessState) updateLocked(stats map[string]extender.Exten
 	}
 	if stats != nil {
 		p.tally.Observe(stats)
+	}
+	if services != nil {
+		p.tally.ObserveServices(services)
+	}
+	if stats != nil || services != nil {
 		if p.tally.path != "" && now.Sub(p.lastSave) >= extenderBytesSaveEvery {
 			p.lastSave = now
 			if err := p.tally.Save(); err != nil {
@@ -375,5 +457,6 @@ func extenderBytesTallyLoop() {
 	defer ticker.Stop()
 	for now := range ticker.C {
 		extenderBytesObserveProcess(now)
+		logExtenderTraffic(now)
 	}
 }

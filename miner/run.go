@@ -867,6 +867,9 @@ func terminalLoginPrompts() loginPrompts {
 // The network jwt from a user and password, or else from an auth code,
 // prompting for the password or code when the command line has none.
 func networkLogin(ctx context.Context, opts docopt.Opts, apiUrl string, prompts loginPrompts) (string, error) {
+	// a command runs outside the provider: it never uses a relay, so when the
+	// platform gives no answer it prints the steps to try instead
+	ctx, lookupFailed := connect.WithPlatformLookupReport(ctx)
 	clientStrategy := connect.NewClientStrategyWithDefaults(ctx)
 	defer clientStrategy.Close()
 	api := sdk.NewApi(ctx, clientStrategy, apiUrl)
@@ -888,6 +891,7 @@ func networkLogin(ctx context.Context, opts docopt.Opts, apiUrl string, prompts 
 			Password: password,
 		})
 		if err != nil {
+			printAuthSteps(os.Stderr, err, lookupFailed())
 			return "", err
 		}
 		if loginResult.Error != nil {
@@ -914,6 +918,7 @@ func networkLogin(ctx context.Context, opts docopt.Opts, apiUrl string, prompts 
 		AuthCode: authCode,
 	})
 	if err != nil {
+		printAuthSteps(os.Stderr, err, lookupFailed())
 		return "", err
 	}
 	if authCodeLoginResult.Error != nil {
@@ -1234,6 +1239,7 @@ func (self providerRunSettings) replayStartupControlSettings(controlState *contr
 	// on by default. The persisted value is replayed before any provider
 	// starts a lookup, so an off applies to the first lookup after a restart.
 	replayDnsBackupAtStartup(controlState)
+	applyConnectionPolicy(controlState, self.hotSwapCandidate)
 	// The profile tiers' Go runtime knobs (profiles/memory, PM-04) and the
 	// once-per-start resource check are one ordered step
 	// (applyStartupMemoryTuning). That step replays a persisted
@@ -1454,13 +1460,13 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// is served. The control state is the miner's record of every socket-set
 	// setting; the queue urnet-tools wrote while the provider was stopped is
 	// merged once here.
-	controlState, err := loadStartupControlState()
-	if err != nil {
-		output.observe(providerStartupRecoveryRequired, 0, false, err, 0, nil)
-		return startupRefusal(ctx, err)
+	controlState, loadErr := loadStartupControlState()
+	if loadErr != nil && !errors.Is(loadErr, errControlStateCorrupt) {
+		output.observe(providerStartupRecoveryRequired, 0, false, loadErr, 0, nil)
+		return startupRefusal(ctx, loadErr)
 	}
 	queueMergedAt := time.Now()
-	mergePendingOverridesAtStartup(controlState)
+	prepareStartupOverrides(controlState, loadErr, self.hotSwapCandidate)
 	globalControlState = controlState
 	self.replayStartupControlSettings(controlState)
 	defer stopSmartDialerScheduler()
@@ -1826,6 +1832,21 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		}()
 		proxyCtx, proxyCancel := context.WithCancel(slotCtx)
 		defer proxyCancel()
+		// The direct slot's offline notice: it watches whether the connection
+		// that carries traffic is up, once the slot has a device to ask.
+		var trafficReady atomic.Pointer[func() bool]
+		if proxySettings == nil {
+			authWatch, stopWatch := context.WithCancel(proxyCtx)
+			watched := make(chan struct{})
+			go func() {
+				defer close(watched)
+				globalOfflineNotice.watch(authWatch, func() bool {
+					check := trafficReady.Load()
+					return check != nil && (*check)()
+				})
+			}()
+			defer func() { stopWatch(); <-watched }()
+		}
 		if proxySettings == nil {
 			// The startup head start reads this launch's extender verdict. Start
 			// it undecided, and withdraw it if the launch returns without
@@ -1897,15 +1918,21 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		} else {
 			defer func() { foldLifetimeSlotTraffic("direct:0", bw, time.Now()) }()
 		}
+		clientStrategySettings.SetPlatformNames(self.apiUrl, self.connectUrl)
 		if proxySettings == nil {
 			if err := applyPrivateExtendersToSettings(clientStrategySettings); err != nil {
 				return err
 			}
+			clientStrategySettings.SetExtenderFallback(globalConnectionRecovery)
 		}
 		clientStrategy := connect.NewClientStrategy(proxyCtx, clientStrategySettings)
 		defer clientStrategy.Close()
 		networkSpace := sdk.NewNetworkSpaceWithUrls(proxyCtx, self.apiUrl, self.connectUrl, clientStrategySettings)
 		defer networkSpace.Close()
+		if proxySettings == nil && clientStrategySettings.ExtenderDirectory != nil {
+			setRecoveryExtenderDirectory(clientStrategySettings.ExtenderDirectory)
+			defer setRecoveryExtenderDirectory(nil)
+		}
 		api := networkSpace.GetApi()
 		// Authentication refusal also joins the API before the shared key owner
 		// is released; later callback cleanup may join this same owner again.
@@ -2079,7 +2106,17 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			if err = admission.reacquire(proxyCtx, deferredFailures); err != nil {
 				break
 			}
-			byClientJwt, clientId, reused, err = provideClientJWT(provideCtx, provideCfg)
+			attemptCtx, lookupFailedAttempt := connect.WithPlatformLookupReport(provideCtx)
+			byClientJwt, clientId, reused, err = provideClientJWT(attemptCtx, provideCfg)
+			if proxySettings == nil {
+				// The direct slot's sign-in: the offline notice counts the
+				// failures and says whether encrypted DNS was the cause.
+				if err != nil && proxyCtx.Err() == nil {
+					globalOfflineNotice.failedAttempt(lookupFailedAttempt())
+				} else if err == nil {
+					globalOfflineNotice.signedIn()
+				}
+			}
 			admission.release()
 			if err == nil || proxyCtx.Err() != nil {
 				break
@@ -2476,6 +2513,23 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			// a slot relaunched in the meantime keeps its own registration.
 			setExtenderRoleReleaser(device)
 			defer clearExtenderRoleReleaser(device)
+		}
+		if proxySettings == nil {
+			// The direct slot's traffic readiness for the offline notice: the
+			// platform carrier has a route, or the limit says the platform
+			// answered, so this node is not offline.
+			dev := device
+			ready := func() bool {
+				if dev.GetProviderConnected() {
+					return true
+				}
+				if st := dev.GetClientLimitStatus(); st != nil && st.Status == sdk.ClientLimitStatusExceeded {
+					return true
+				}
+				return false
+			}
+			trafficReady.Store(&ready)
+			defer trafficReady.Store(nil)
 		}
 
 		// Step 2: a proxied slot whose proxy has proven IPv6 egress also runs

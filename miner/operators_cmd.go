@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -211,6 +212,8 @@ func provideAllOperatorsCmd(opts docopt.Opts) {
 		fmt.Fprintf(os.Stderr, "provide --all-operators: %v\n", err)
 		os.Exit(1)
 	}
+	useStoredConnectionRegion()
+	warnOperatorChildRecovery(settings.baseStateDir, os.Stderr)
 	supervisor := newOperatorSupervisor(settings, defaultOperatorSupervisorHooks(), os.Stderr)
 	status, err := supervisor.serveStatus(settings.port)
 	if err != nil {
@@ -269,9 +272,18 @@ func operatorAuth(ctx context.Context, opts docopt.Opts, prompts loginPrompts, o
 	if err != nil {
 		return err
 	}
+	ctx, lookupFailed := connect.WithPlatformLookupReport(ctx)
+	// the clients below report a failed request as a url error
+	explain := func(err error) error {
+		var requestErr *url.Error
+		if errors.As(err, &requestErr) {
+			printAuthSteps(os.Stderr, err, lookupFailed())
+		}
+		return err
+	}
 	snapshot, err := loadOperatorList(ctx, opts, base)
 	if err != nil {
-		return err
+		return explain(err)
 	}
 	operator, ok := snapshot.List.Operator(domain)
 	if !ok {

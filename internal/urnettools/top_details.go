@@ -333,6 +333,8 @@ func extenderPopupRows(r ExtenderReading, maxRows int) []extenderPopupRow {
 		}
 		carriers = append(carriers, c)
 	}
+	// everything the extender moved, its own services included
+	services := extenderServiceRows(r.ServiceBytes, down, up)
 	for i, c := range carriers {
 		rows = append(rows, extenderPopupRow{strings.ReplaceAll(c.Carrier, "-", ""),
 			down + tui.Bytes(float64(c.IngressBytes)) + " " + up + tui.Bytes(float64(c.EgressBytes)), topInfo})
@@ -341,8 +343,8 @@ func extenderPopupRows(r ExtenderReading, maxRows int) []extenderPopupRow {
 			continue
 		}
 		// The pair is optional: it is drawn only while the rows left still hold
-		// one row for every carrier after this one.
-		if 0 <= maxRows && len(rows)+2+len(carriers)-i-1 > maxRows {
+		// one row for every carrier after this one and the total rows.
+		if 0 <= maxRows && len(rows)+2+len(carriers)-i-1+len(services) > maxRows {
 			continue
 		}
 		rows = append(rows, extenderPopupRow{"  ipv4",
@@ -350,6 +352,7 @@ func extenderPopupRows(r ExtenderReading, maxRows int) []extenderPopupRow {
 		rows = append(rows, extenderPopupRow{"  ipv6",
 			down + tui.Bytes(float64(c.IngressBytesV6)) + " " + up + tui.Bytes(float64(c.EgressBytesV6)), topInfo})
 	}
+	rows = append(rows, services...)
 	rows = append(rows, extenderPopupRow{"served", extenderServedText(r.Served), topInfo})
 	return rows
 }

@@ -63,6 +63,13 @@ func initTlsHelloForCommand() {
 		tlog("⚠️ [control] dns_backup setting could not be read: %s; in force: %s\n", cause, value)
 	}
 	connect.SetDohBackupEnabled(dnsBackupEnabledValue(value))
+	// not from state: an unreadable region must not count as off
+	if dir, err := controlStateDir(); err != nil {
+		connect.RequireEncryptedPlatformDNS()
+		tlog("⚠️ [control] connection_region setting could not be read; using encrypted DNS only for platform names\n")
+	} else {
+		applyConnectionRegion(storedConnectionRegion(dir))
+	}
 }
 
 // replayPendingTlsHello applies the tls_hello ops that urnet-tools queued while
@@ -80,12 +87,16 @@ func replayPendingTlsHello(state *controlState) error {
 // executes. A read error in the middle of the plan is returned so a caller can
 // warn that the setting fell back to its default.
 func replayPendingKey(state *controlState, key string) error {
-	if state == nil {
-		return nil
-	}
 	dir, err := controlStateDir()
 	if err != nil {
 		return err
+	}
+	return replayPendingKeyFrom(state, key, dir)
+}
+
+func replayPendingKeyFrom(state *controlState, key string, dir string) error {
+	if state == nil {
+		return nil
 	}
 	snap := state.snapshotValues()
 	plan := planControlOverlay(dir, snap.claims)

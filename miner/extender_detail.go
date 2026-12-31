@@ -95,9 +95,13 @@ type providerExtenderDetail struct {
 	// CarrierBytes is the traffic this extender relayed, per carrier.
 	CarrierBytes []extenderCarrierBytesReading `json:"carrier_bytes,omitempty"`
 	// CarrierBytesSinceUnixMs is when the saved lifetime byte totals began.
-	CarrierBytesSinceUnixMs int64                 `json:"carrier_bytes_since_unix_ms,omitempty"`
-	Ports                   []extenderPortReading `json:"ports,omitempty"`
-	Dns53State              string                `json:"dns53_state,omitempty"`
+	CarrierBytesSinceUnixMs int64 `json:"carrier_bytes_since_unix_ms,omitempty"`
+	// ServiceBytes is every byte the extender moved, by service, and
+	// ServiceBytesSinceUnixMs when its saved lifetime totals began.
+	ServiceBytes            []extenderServiceBytesReading `json:"service_bytes,omitempty"`
+	ServiceBytesSinceUnixMs int64                         `json:"service_bytes_since_unix_ms,omitempty"`
+	Ports                   []extenderPortReading         `json:"ports,omitempty"`
+	Dns53State              string                        `json:"dns53_state,omitempty"`
 	// WebRtcCarrier is true while the extender offers the peer-to-peer webrtc
 	// carrier. It binds no port; the control reading lists it as a carrier port.
 	WebRtcCarrier bool `json:"webrtc_carrier,omitempty"`

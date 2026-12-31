@@ -15,6 +15,8 @@ import (
 func defaultClaimReadStrategySettings() *connect.ClientStrategySettings {
 	settings := connect.DefaultClientStrategySettings()
 	settings.RequestTimeout = 60 * time.Second
+	settings.SetPlatformNames(DefaultApiUrl)
+	settings.SetExtenderFallback(globalConnectionRecovery)
 	return settings
 }
 

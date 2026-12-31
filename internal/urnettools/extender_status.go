@@ -239,6 +239,11 @@ type ExtenderReading struct {
 	// CarrierBytesSinceUnixMs is when the provider's saved lifetime byte totals
 	// began. Zero from a provider that does not save them.
 	CarrierBytesSinceUnixMs int64
+	// ServiceBytes is everything the extender moved, by service. It is empty from
+	// a provider that does not count it. ServiceBytesSinceUnixMs is when the saved
+	// lifetime counts began, 0 when there are none.
+	ServiceBytes            []ExtenderServiceBytes
+	ServiceBytesSinceUnixMs int64
 	Ports                   []ExtenderPort
 	Dns53State              string
 	Discovery               *ExtenderDiscovery
@@ -349,6 +354,7 @@ func queryExtenderFromSocket(p Provider) (*ExtenderReading, error) {
 		PeerPingRejectedCount: ex.PeerPingRejectedCount, PeerPingUnknownCount: ex.PeerPingUnknownCount,
 		LastPeerPingTime: ex.LastPeerPingTime, LimitedBySubnetsCount: ex.LimitedBySubnetsCount,
 		LimitedBySourceCount: ex.LimitedBySourceCount, Carriers: ex.Carriers, CarrierBytes: ex.CarrierBytes, CarrierBytesSinceUnixMs: ex.CarrierBytesSinceUnixMs,
+		ServiceBytes: ex.ServiceBytes, ServiceBytesSinceUnixMs: ex.ServiceBytesSinceUnixMs,
 		Ports: ex.Ports, Dns53State: ex.Dns53State,
 		Discovery: ex.Discovery,
 	}, nil
@@ -444,6 +450,7 @@ func formatExtenderBlock(w io.Writer, reading ExtenderReading) {
 	fmt.Fprintf(w, "  Connections:       %d\n", reading.ConnectionCount)
 	formatExtenderCarrierStats(w, reading.Carriers)
 	formatExtenderTraffic(w, reading.CarrierBytes)
+	formatExtenderServiceBytes(w, reading)
 }
 
 func formatExtenderCarrierStats(w io.Writer, carriers []ExtenderCarrierStats) {

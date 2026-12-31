@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"github.com/docopt/docopt-go"
+	"github.com/urnetwork/connect"
 )
 
 // networkConfigFileName is the saved network, in the provider state
@@ -278,6 +279,7 @@ func resolveApiUrlIn(opts docopt.Opts, dir string) (string, error) {
 		if err := validateApiUrl(apiUrl); err != nil {
 			return "", err
 		}
+		connect.ProtectPlatformNames(apiUrl)
 		return apiUrl, nil
 	}
 	cfg, ok, err := readNetworkConfig(dir)
@@ -285,8 +287,10 @@ func resolveApiUrlIn(opts docopt.Opts, dir string) (string, error) {
 		return "", err
 	}
 	if ok {
+		connect.ProtectPlatformNames(cfg.ApiUrl)
 		return cfg.ApiUrl, nil
 	}
+	connect.ProtectPlatformNames(DefaultApiUrl)
 	return DefaultApiUrl, nil
 }
 
@@ -298,6 +302,7 @@ func resolveConnectUrlIn(opts docopt.Opts, dir string) (string, error) {
 		if err := validateConnectUrl(connectUrl); err != nil {
 			return "", err
 		}
+		connect.ProtectPlatformNames(connectUrl)
 		return connectUrl, nil
 	}
 	cfg, ok, err := readNetworkConfig(dir)
@@ -305,8 +310,10 @@ func resolveConnectUrlIn(opts docopt.Opts, dir string) (string, error) {
 		return "", err
 	}
 	if ok {
+		connect.ProtectPlatformNames(cfg.ConnectUrl)
 		return cfg.ConnectUrl, nil
 	}
+	connect.ProtectPlatformNames(DefaultConnectUrl)
 	return DefaultConnectUrl, nil
 }
 
@@ -319,6 +326,7 @@ func resolveApiUrl(opts docopt.Opts) (string, error) {
 		if err := validateApiUrl(apiUrl); err != nil {
 			return "", err
 		}
+		connect.ProtectPlatformNames(apiUrl)
 		return apiUrl, nil
 	}
 	dir, err := providerStateDir()
@@ -335,6 +343,7 @@ func resolveConnectUrl(opts docopt.Opts) (string, error) {
 		if err := validateConnectUrl(connectUrl); err != nil {
 			return "", err
 		}
+		connect.ProtectPlatformNames(connectUrl)
 		return connectUrl, nil
 	}
 	dir, err := providerStateDir()

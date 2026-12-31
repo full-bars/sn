@@ -3,6 +3,10 @@
 Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build number derives from the tagged commit's time. Releases before 2026.10.22 carried a `-meso` suffix; the `-sn` suffix marks a fork release since then (#260). Upstream (`urfoundation/sn`) publishes the same date and build shape without a suffix, so the newest entry below the unreleased list, not the tag list, is the latest release of this fork.
 
 ## [Unreleased]
+### Extender byte counting
+
+- **Every byte the extender moves is counted.** Gossip, the directory feed, probes, the site for visitors, name lookups and handshakes were in no counter. `urnet-tools extender status` and `top` show relayed traffic, extender services and the total, and keep the lifetime figures across restarts. `/metrics` adds `urnet_extender_service_bytes_total{service,carrier,direction}` and `urnet_extender_all_bytes_total{direction}`. The existing relay counters keep their meaning.
+
 ### Extender logs
 
 - Failed extender attestation probes are summarized at most once every 5 minutes, with counts by cause, instead of one line each (connect pin).

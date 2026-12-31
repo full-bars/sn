@@ -14,6 +14,16 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 
 ---
 
+## Every byte the extender moves is counted (2026-12-31)
+
+- `extender/extender_byte_count.go` in the connect fork counts bytes per service and carrier while they move, on client connections and on the connections the extender opens itself (`outbound`), in `ProcessServiceByteCounts()` for the process. The relay and carrier counters keep their meaning. Keep the two apart in a sync.
+- A tcp connection starts as `other` and moves to its service when the header is read. On the udp carriers the socket is counted, a stream gives its payload to its service, and the rest is `other`. The socket wrapper must keep the batch read and out-of-band methods, or quic-go bypasses the count.
+- `ConnectSettings.ConnWrapper` (`net.go` in connect) wraps every connection the settings dial. sn does not yet set it on the gossip node, so gossip dials are not counted here; sdk would have to pass it through the node settings.
+- `miner/extender_service_bytes.go` exports `urnet_extender_service_bytes_total` and `urnet_extender_all_bytes_total`, logs a summary every 15 minutes, and feeds the control reading. `extender_bytes_tally.json` keeps the lifetime figures in `services`.
+- No billable figure is derived from these bytes. The network credits contracts, which the extender cannot see.
+
+---
+
 ## Client IPv6 counts, Top 200 auto-signing and vitals (2026-12-30)
 
 - The provider counts client IPv6 dials through proxies as `ok`, `failed` and `rescued`. `rescued` counts dials that connected where the older per-proxy rule would have refused them. The counts show in `/metrics` as `urnet_client_ipv6_*` and in the important log as `[ipv6][client]`.

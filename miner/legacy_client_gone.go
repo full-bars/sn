@@ -57,7 +57,7 @@ func askSavedClientGone(ctx context.Context, apiUrl, networkJwt string, clientId
 	if strategy == nil {
 		strategy = connect.NewClientStrategyWithDefaults(ctx)
 	}
-	api := connect.NewBringYourApi(ctx, strategy, apiUrl)
+	api := connect.NewBringYourApi(connect.WithSinglePostAttempt(ctx), strategy, apiUrl)
 	api.SetByJwt(networkJwt)
 	callback, channel := connect.NewBlockingApiCallback[*connect.AuthNetworkClientResult](ctx)
 	api.AuthNetworkClient(newProviderAuthClientArgsForRenewal(minerProviderDescription(), clientId), callback)
