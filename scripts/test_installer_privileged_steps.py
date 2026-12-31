@@ -365,7 +365,7 @@ chmod() { [ "$FAIL" != chmod ]; }
 mkdir() { :; }; touch() { :; }; tee() { :; }
 openrc_stage_root_owned_tool() { :; }
 pr_info() { :; }; pr_warn() { :; }
-''' + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
+''' + 'openrc_own_state_dir() { :; }\n' + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
                 result = subprocess.run(["sh", "-c", harness], env={"FAIL": failed_step}, text=True, capture_output=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("sudo " + failed_step, result.stdout)
@@ -429,7 +429,7 @@ pr_info() { printf "$@\\n"; }
 find() { :; }; mkdir() { :; }; chmod() { :; }; touch() { :; }; tee() { :; }
 chown() { case "$*" in *urnetwork.log*) printf 'log denied\\n' >&2; return 1 ;; esac; }
 openrc_stage_root_owned_tool() { return 1; }
-''' + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
+''' + 'openrc_own_state_dir() { :; }\n' + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
         result = subprocess.run(["sh", "-c", harness], text=True, capture_output=True)
         self.assertIn("log denied", result.stderr)
         self.assertIn("sudo chown 'alice' /var/log/urnetwork.log /var/log/urnetwork.err", result.stdout)
@@ -451,7 +451,7 @@ chmod() {
 mkdir() { :; }; touch() { :; }; tee() { :; }
 openrc_stage_root_owned_tool() { :; }
 pr_info() { :; }; pr_warn() { :; }
-''' + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
+''' + 'openrc_own_state_dir() { :; }\n' + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
         result = subprocess.run(["sh", "-c", harness], text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Could not set install directory mode; retry: sudo chmod 0755 '/stub'", result.stdout)
@@ -472,7 +472,7 @@ chmod() {{
 mkdir() {{ :; }}; touch() {{ :; }}; tee() {{ :; }}
 openrc_stage_root_owned_tool() {{ :; }}
 pr_info() {{ :; }}; pr_warn() {{ :; }}
-''' + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
+''' + 'openrc_own_state_dir() { :; }\n' + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
             result = subprocess.run(["sh", "-c", harness], text=True, capture_output=True)
             self.assertEqual(result.returncode, 0)
             calls = chmod_log.read_text().splitlines()
@@ -493,7 +493,7 @@ touch() {
 tee() { :; }
 openrc_stage_root_owned_tool() { :; }
 pr_info() { :; }; pr_warn() { :; }
-''' + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
+''' + 'openrc_own_state_dir() { :; }\n' + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
         result = subprocess.run(["sh", "-c", harness], text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Could not create /var/log/urnetwork.log; run: sudo touch '/var/log/urnetwork.log'", result.stdout)
@@ -520,7 +520,7 @@ touch() {{
 tee() {{ :; }}
 openrc_stage_root_owned_tool() {{ :; }}
 pr_info() {{ :; }}; pr_warn() {{ :; }}
-''' + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
+''' + 'openrc_own_state_dir() { :; }\n' + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
             result = subprocess.run(["sh", "-c", harness], text=True, capture_output=True)
             self.assertEqual(result.returncode, 0)
             touches = touch_log.read_text().splitlines()
@@ -549,7 +549,7 @@ chmod() {
 tee() { :; }
 openrc_stage_root_owned_tool() { :; }
 pr_info() { :; }; pr_warn() { :; }
-''' + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
+''' + 'openrc_own_state_dir() { :; }\n' + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
         result = subprocess.run(["sh", "-c", harness], text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Could not set log modes; run: sudo chmod 0644 /var/log/urnetwork.log /var/log/urnetwork.err", result.stdout)
@@ -875,7 +875,7 @@ pr_err() { fmt="$1"; shift; printf "$fmt\\n" "$@"; }
 pr_info() { fmt="$1"; shift; printf "$fmt\\n" "$@"; }
 find() { :; }; chown() { :; }; chmod() { :; }; touch() { :; }; tee() { :; }
 mkdir() { case "$*" in */stub/.urnetwork*) printf 'mkdir denied\n' >&2; return 1 ;; esac; }
-''' + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
+''' + 'openrc_own_state_dir() { :; }\n' + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
         result = subprocess.run(["sh", "-c", harness], text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("mkdir denied", result.stderr)
