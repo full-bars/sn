@@ -18,6 +18,9 @@ package miner
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -314,10 +317,24 @@ func (d *directSlot) launchOnce() (error, bool) {
 	onStart := d.onStart
 	d.mu.Unlock()
 
-	if onStart != nil {
-		onStart(index)
-	}
-	err := d.launch(launchCtx, index)
+	err := func() (err error) {
+		// A panic is a failed launch: the cleanup below runs and serve retries.
+		defer func() {
+			if cause := recover(); cause != nil {
+				captureIncidentBundle(incidentTriggerPanic,
+					fmt.Sprintf("direct slot %d launch panicked: %v", index, cause), debug.Stack())
+				if original, ok := cause.(error); ok {
+					err = original
+				} else {
+					err = errors.New("direct launch panicked")
+				}
+			}
+		}()
+		if onStart != nil {
+			onStart(index)
+		}
+		return d.launch(launchCtx, index)
+	}()
 
 	d.mu.Lock()
 	stopping := d.stopping

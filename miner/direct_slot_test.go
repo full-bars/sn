@@ -585,3 +585,57 @@ func TestDirectSlotRetryStopsWhenNoOtherSlotIsLeft(t *testing.T) {
 		t.Fatalf("starts = %d, want 1", starts)
 	}
 }
+
+// A direct launch that panics is retried like one that returns an error, and
+// the slot stays under the operator's control.
+func TestDirectSlotPanicIsRetriedWhileOtherSlotsServe(t *testing.T) {
+	t.Setenv("URNETWORK_STATE_DIR", t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	boom := errors.New("direct launch exploded")
+	starts := 0
+	slot := newDirectSlot(ctx, func(context.Context, uint64) error {
+		starts++
+		if starts == 1 {
+			panic(boom)
+		}
+		cancel()
+		return nil
+	}, 0, true, nil)
+	slot.othersServing = func() bool { return true }
+	var failure error
+	slot.onFailure = func(_ uint64, err error) { failure = err }
+	slot.wait = func(context.Context, <-chan struct{}, time.Duration) {
+		if slot.running() {
+			t.Error("the panicked launch still counts as running")
+		}
+	}
+	defer func() {
+		if cause := recover(); cause != nil {
+			t.Fatalf("serve ended on a panic after %d start, no retry: %v", starts, cause)
+		}
+	}()
+
+	if err := slot.serve(); err != nil {
+		t.Fatalf("serve = %v", err)
+	}
+	if starts != 2 || !errors.Is(failure, boom) {
+		t.Fatalf("starts=%d failure=%v, want 2 and the panic cause", starts, failure)
+	}
+}
+
+// Without another slot at work a panic ends the run, as an error does.
+func TestDirectSlotPanicEndsADirectOnlyRun(t *testing.T) {
+	t.Setenv("URNETWORK_STATE_DIR", t.TempDir())
+	slot := newDirectSlot(context.Background(), func(context.Context, uint64) error {
+		panic("direct launch exploded")
+	}, 0, true, nil)
+	defer func() {
+		if cause := recover(); cause != nil {
+			t.Fatalf("the panic left serve: %v", cause)
+		}
+	}()
+	if err := slot.serve(); err == nil {
+		t.Fatal("a panicked direct-only launch ended without an error")
+	}
+}
