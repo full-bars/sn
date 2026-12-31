@@ -171,10 +171,14 @@ type ExtenderObservation struct {
 	Carriers               []ExtenderCarrierStats `json:"carriers,omitempty"`
 	CarrierBytes           []ExtenderCarrierBytes `json:"carrier_bytes,omitempty"`
 	// CarrierBytesSinceUnixMs is when the saved lifetime byte totals began.
-	CarrierBytesSinceUnixMs int64              `json:"carrier_bytes_since_unix_ms,omitempty"`
-	Ports                   []ExtenderPort     `json:"ports,omitempty"`
-	Dns53State              string             `json:"dns53_state,omitempty"`
-	Discovery               *ExtenderDiscovery `json:"discovery,omitempty"`
+	CarrierBytesSinceUnixMs int64 `json:"carrier_bytes_since_unix_ms,omitempty"`
+	// ServiceBytes is every byte the extender moved, by service, and
+	// ServiceBytesSinceUnixMs when its saved lifetime totals began.
+	ServiceBytes            []ExtenderServiceBytes `json:"service_bytes,omitempty"`
+	ServiceBytesSinceUnixMs int64                  `json:"service_bytes_since_unix_ms,omitempty"`
+	Ports                   []ExtenderPort         `json:"ports,omitempty"`
+	Dns53State              string                 `json:"dns53_state,omitempty"`
+	Discovery               *ExtenderDiscovery     `json:"discovery,omitempty"`
 }
 
 // pendingOp is an entry in ~/.urnetwork/pending_overrides.json.
