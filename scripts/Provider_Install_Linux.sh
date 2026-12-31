@@ -2618,6 +2618,8 @@ openrc_teardown_service ()
     # no longer exists, and come back on every boot.
     if [ "$(id -u)" -eq 0 ] || { [ -n "${SUDO:-}" ] && ${SUDO:-} -n true > /dev/null 2>&1; }; then
         ${SUDO:-} rc-service urnetwork stop 2>/dev/null || true
+        ${SUDO:-} rc-service urnetwork zap 2>/dev/null || true
+        ${SUDO:-} rm -f "$openrc_failed_dir/urnetwork" 2>/dev/null || true
         ${SUDO:-} rc-update del urnetwork default 2>/dev/null || true
         ${SUDO:-} rm -f "$openrc_initd_file" 2>/dev/null || pr_err "warning: could not remove %s" "$openrc_initd_file"
         ${SUDO:-} rm -f "$openrc_periodic_dir/urnetwork-revive" "$openrc_cron_dir/urnetwork-revive" 2>/dev/null || true
@@ -2634,6 +2636,7 @@ openrc_teardown_service ()
     else
         pr_warn "Removing the system service needs root; run:"
         pr_info "    sudo rc-service urnetwork stop"
+        pr_info "    sudo rc-service urnetwork zap"
         pr_info "    sudo rc-update del urnetwork default"
         pr_info "    sudo rm -f %s" "$openrc_initd_file"
         pr_info "    sudo rm -f %s/urnetwork-revive %s/urnetwork-revive" "$openrc_periodic_dir" "$openrc_cron_dir"
