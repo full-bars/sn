@@ -63,6 +63,16 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 
 ### Fixed
 
+- **The Linux service stops restart loops when the device is not signed in.** The provider exits with code 3 in that case, and a unit written before this fix restarted it every few seconds. The unit gets `RestartPreventExitStatus=3` from the next reinstall, or from the update where the drop-in can be written.
+- **A panic in the direct slot is retried.** A panic counts as a failed launch, so the direct path and the extender role come back. Proxy slots keep serving.
+- **A panic in the slot UDP loop or the sign-in progress loop is contained.** The process keeps running.
+- **A crashing proxy probe no longer ends the process.** The proxy keeps its last verdict.
+- **A busy status port no longer stops the provider.** The first bind uses the retry that a failed listener already had. A failed status listener is opened again every 30 seconds.
+- **More than 4096 slots no longer refuse the start.** The start keeps the direct slot and the curated proxies, then as many URL proxies as fit, and logs how many were left out.
+- **The slot cap no longer changes the identity of a kept proxy.** The count is taken before the cut, so a kept account keeps its credential file.
+- **Docker login panics no longer log their text.** A panic is logged as `PANIC: [redacted]`.
+- **Unix uninstall keeps files it cannot confirm.** If the provider does not confirm its exit, the files stay.
+- **`urnet-tools` reads the process state after the full Linux task name.**
 - **`urnet-tools unset h3` on a direct-only node now gives `on`,** the same as a restart. Before, it applied `direct`.
 - **Menu rows can be clicked in `top`.** A click on a row steps it forward, the left arrow steps it back and a click outside the menu closes it. Before, any click closed the menu.
 - **The capability scan view fills the screen.** While a scan runs, `top` draws the scan radar over the whole terminal and returns to the dashboard when the scan ends. `Esc` returns early without stopping the scan. The per proxy results refresh every 5 seconds during a scan.
