@@ -26,6 +26,25 @@ func defaultServiceBinary(goos string) string {
 	return ""
 }
 
+// renderOpenRCReviveScript returns the hourly job that starts the service
+// again after supervise-daemon gave up on it. It must equal what
+// openrc_revive_script in scripts/Provider_Install_Linux.sh prints, which
+// TestOpenRCReviveRenderMatchesInstaller asserts.
+func renderOpenRCReviveScript() string {
+	return `#!/bin/sh
+# URnetwork: start the provider again after supervise-daemon gave up on it.
+# Written by URnetwork setup. Cron runs this every hour.
+# To cancel the retries of a service that gave up: rc-service urnetwork zap
+PATH="$PATH:/usr/sbin:/usr/bin:/sbin:/bin"
+failed="/run/openrc/failed/urnetwork"
+[ -e "$failed" ] || exit 0
+# Disabled at boot means the operator does not want it running.
+ls /etc/runlevels/*/urnetwork > /dev/null 2>&1 || exit 0
+rc-service urnetwork start && exit 0
+ln -sf "/etc/init.d/urnetwork" "$failed"
+`
+}
+
 // renderOpenRCServiceScript returns the openrc-run script for a provider. It is
 // a pure function of its inputs so the script shape can be asserted without
 // writing to /etc/init.d, and so the FreeBSD build (which also compiles this

@@ -41,6 +41,10 @@ The installer does **not** start the service. It finishes by printing the comman
 
 `supervise-daemon` restarts the provider 5 seconds after it exits. It gives up after 10 restarts within an hour, so a binary that cannot start stops instead of spinning. There is no growing backoff: `openrc-run(8)` exposes only a constant `respawn_delay`, `respawn_max` and `respawn_period`, and the delay between attempts stays at 5 seconds. An earlier revision of this page described a delay that stepped up to 60 seconds; that was never the behaviour, because `openrc-run` silently ignores a step or cap setting.
 
+About an hour after the supervisor gives up, the service is tried again. The installer adds an hourly cron job for this and enables the cron service. The job is `/etc/periodic/hourly/urnetwork-revive` on Alpine and `/etc/cron.hourly/urnetwork-revive` elsewhere. It starts `urnetwork` only when OpenRC marks the service as failed and the service is enabled at boot, so a provider that you stopped stays stopped. On a host with no cron service the installer warns and adds no job.
+
+To cancel the retries of a service that has already given up, run `rc-service urnetwork zap` or `urnet-tools stop`. `rc-service urnetwork stop` does nothing for such a service, because OpenRC already counts it as stopped.
+
 ## Authenticate
 
 The provider needs an auth code from <https://ur.io>, and the login token it produces has to land in the `urnet` user's home, not root's. A token written to `/root/.urnetwork` is invisible to the service, which would start and then have no credentials.

@@ -14,14 +14,9 @@ import (
 // not START the service (authentication has to happen first), so neither does
 // this, and the caller is told the next command.
 func TestOpenRCInstallServiceWritesScriptAndEnables(t *testing.T) {
-	dir := t.TempDir()
-	scriptPath := filepath.Join(dir, "urnetwork")
+	newOpenRCTestRig(t, true, false) // no cron here: keeps the hourly job off the host
+	scriptPath := filepath.Join(t.TempDir(), "urnetwork")
 	var calls [][]string
-	oldPath, oldRun := openrcInitScriptPath, openrcRunFn
-	t.Cleanup(func() {
-		openrcInitScriptPath = oldPath
-		openrcRunFn = oldRun
-	})
 	openrcInitScriptPath = scriptPath
 	openrcRunFn = func(args ...string) error {
 		calls = append(calls, append([]string(nil), args...))
@@ -111,5 +106,66 @@ func TestOpenRCInstallServiceDryRunChangesNothing(t *testing.T) {
 	}
 	if _, statErr := os.Stat(scriptPath); !os.IsNotExist(statErr) {
 		t.Error("dry-run wrote the init script")
+	}
+}
+
+// TestOpenRCInstallServiceAddsTheHourlyRevive: a unit written by the tool
+// gets the same hourly job as one written by the installer.
+func TestOpenRCInstallServiceAddsTheHourlyRevive(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		busybox bool
+		cron    string
+	}{
+		{"busybox crond", true, "crond"},
+		{"cronie with cron.hourly", false, "cronie"},
+		{"no cron service", false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newOpenRCTestRig(t, true, false)
+			if tc.cron != "" {
+				writeOpenRCTestFile(t, filepath.Join(openrcInitDir, tc.cron))
+			}
+			if tc.busybox {
+				if err := os.MkdirAll(filepath.Join(openrcPeriodicBaseDir, "hourly"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(openrcCrontabPath, []byte("0 * * * * run-parts /etc/periodic/hourly\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.MkdirAll(openrcCronHourlyDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := openrcInstallService("/bin/true", "urnet", "/home/urnet", false); err != nil {
+				t.Fatal(err)
+			}
+
+			var got []string
+			for _, argv := range rig.argv {
+				got = append(got, strings.Join(argv, " "))
+			}
+			want := []string{"rc-update add urnetwork default"}
+			if tc.cron != "" {
+				want = append(want, "rc-update add "+tc.cron+" default", "rc-service "+tc.cron+" status")
+			}
+			if strings.Join(got, "; ") != strings.Join(want, "; ") {
+				t.Fatalf("ran %q, want %q", got, want)
+			}
+			path := openrcReviveScheduled()
+			if (path != "") != (tc.cron != "") {
+				t.Fatalf("job path = %q for cron %q", path, tc.cron)
+			}
+			if path == "" {
+				return
+			}
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(b) != renderOpenRCReviveScript() {
+				t.Errorf("job content differs from the renderer:\n%s", b)
+			}
+		})
 	}
 }

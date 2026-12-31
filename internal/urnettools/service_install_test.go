@@ -381,3 +381,27 @@ func TestBSDInstallServiceDryRunChangesNothing(t *testing.T) {
 		t.Error("dry-run wrote the rc.d script")
 	}
 }
+
+// The hourly job exists twice, in the installer and in Go. They must be the
+// same script.
+func TestOpenRCReviveRenderMatchesInstaller(t *testing.T) {
+	raw, err := os.ReadFile("../../scripts/Provider_Install_Linux.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	installer := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	_, body, ok := strings.Cut(installer, "openrc_revive_script ()\n{\n    cat <<EOF\n")
+	body, _, ok2 := strings.Cut(body, "\nEOF\n")
+	if !ok || !ok2 {
+		t.Fatal("openrc_revive_script heredoc not found in the installer")
+	}
+	want := strings.NewReplacer(
+		`\$`, "$",
+		"$openrc_failed_dir", "/run/openrc/failed",
+		"$openrc_runlevels_dir", "/etc/runlevels",
+		"$openrc_initd_file", "/etc/init.d/urnetwork",
+	).Replace(body) + "\n"
+	if got := renderOpenRCReviveScript(); got != want {
+		t.Errorf("Go and installer revive scripts differ.\ngo:\n%s\ninstaller:\n%s", got, want)
+	}
+}
