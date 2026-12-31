@@ -425,11 +425,15 @@ func (self *v6PinController) probeOne(slot *v6PinSlot) {
 func (self *v6PinController) probeOneWithContext(ctx context.Context, slot *v6PinSlot) (v6ProbeRound, bool) {
 	defer self.workers.Done()
 	var round v6ProbeRound
-	var probePanic any
 	var endedErr error
 	func() {
 		defer func() {
-			probePanic = recover()
+			// A panic leaves round at unknown, which records the usual retry
+			// backoff. The scheduler runs this on a bare goroutine.
+			if cause := recover(); cause != nil {
+				markScanIncomplete(ctx)
+				reportRecoveredPanic("ipv6 probe of "+slot.label, cause)
+			}
 			endedErr = ctx.Err()
 		}()
 		probeSettings := slot.probe
@@ -444,11 +448,6 @@ func (self *v6PinController) probeOneWithContext(ctx context.Context, slot *v6Pi
 	self.running--
 	slot.probing = false
 	self.notifyForceWaitersLocked()
-	if probePanic != nil {
-		self.mu.Unlock()
-		self.signal()
-		panic(probePanic)
-	}
 	recorded := false
 	changed := false
 	if !slot.removed && slot.ctx.Err() == nil && (endedErr == nil || round.verdict == v6Yes || round.verdict == v6No) {

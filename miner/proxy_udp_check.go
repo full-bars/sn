@@ -449,6 +449,9 @@ func checkProxyUDP(ctx context.Context, settings *connect.ProxySettings) proxyUD
 	return checkProxyUDPWith(defaultProxyUDPCheckDeps(), ctx, settings)
 }
 
+// errProbePanicked is the error of a verdict whose probe crashed.
+var errProbePanicked = errors.New("probe panicked")
+
 type proxyUDPCheckEntry struct {
 	result proxyUDPResult
 	at     time.Time
@@ -680,11 +683,19 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 		self.mu.Unlock()
 
 		var result proxyUDPResult
-		var probePanic any
+		probePanicked := false
 		select {
 		case slots <- struct{}{}:
 			func() {
-				defer func() { <-slots; probePanic = recover() }()
+				// a panic here is one proxy's probe; it must not end the
+				// process, and these callers have no recover of their own
+				defer func() {
+					<-slots
+					if cause := recover(); cause != nil {
+						probePanicked = true
+						reportRecoveredPanic("udp probe of "+providerSlotDisplay(settings), cause)
+					}
+				}()
 				result = self.probe(ctx, settings)
 			}()
 		case <-ctx.Done():
@@ -692,7 +703,20 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 		}
 
 		self.mu.Lock()
-		if ctx.Err() != nil || probePanic != nil {
+		if probePanicked {
+			markScanIncomplete(ctx)
+			// Keep what was known, or unknown, for one lifetime, so the same
+			// crash is not run again at once.
+			held := proxyUDPResult{Status: proxyUDPUnknown, Err: errProbePanicked}
+			if previous != nil {
+				held = *previous
+			}
+			self.entries[key] = &proxyUDPCheckEntry{result: held, at: now}
+			close(running.done)
+			self.mu.Unlock()
+			return held
+		}
+		if ctx.Err() != nil {
 			// an interrupted check says nothing: forget it
 			delete(self.entries, key)
 			if previous != nil {
@@ -700,9 +724,6 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 			}
 			close(running.done)
 			self.mu.Unlock()
-			if probePanic != nil {
-				panic(probePanic)
-			}
 			return proxyUDPResult{Status: proxyUDPUnknown, Err: ctx.Err()}
 		}
 		logProxyUDPResult(settings, previous, result)

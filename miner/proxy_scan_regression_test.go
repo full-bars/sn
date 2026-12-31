@@ -63,13 +63,18 @@ func TestScanProbePanicReleasesReservations(t *testing.T) {
 	settings := &connect.ProxySettings{Network: "tcp", Address: "198.51.100.10:1080"}
 	t.Run("udp", func(t *testing.T) {
 		store := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult { panic("udp") })
-		var recovered any
-		func() {
-			defer func() { recovered = recover() }()
-			store.Check(context.Background(), settings, time.Now())
-		}()
-		if recovered == nil {
-			t.Fatal("expected UDP probe panic")
+		logs := captureImportant(t)
+		incomplete := false
+		ctx := context.WithValue(context.Background(), proxyScanIncompleteKey{}, &incomplete)
+		result := store.Check(ctx, settings, time.Now())
+		if result.Status != proxyUDPUnknown || !errors.Is(result.Err, errProbePanicked) {
+			t.Fatalf("result = %+v, want unknown with errProbePanicked", result)
+		}
+		if !incomplete {
+			t.Fatal("a panicking probe left the scan candidate complete")
+		}
+		if joined := strings.Join(*logs, ""); !strings.Contains(joined, "udp") || !strings.Contains(joined, "goroutine ") {
+			t.Fatalf("panic not logged with its stack: %q", joined)
 		}
 		store.mu.Lock()
 		entry := store.entries[settings.Key()]
@@ -90,13 +95,15 @@ func TestScanProbePanicReleasesReservations(t *testing.T) {
 			"wss://connect-v6.test.invalid", "wss://connect-v4.test.invalid")
 		t.Cleanup(stop)
 
-		var recovered any
-		func() {
-			defer func() { recovered = recover() }()
-			controller.forceProbe(context.Background(), settings)
-		}()
-		if recovered == nil {
-			t.Fatal("expected IPv6 probe panic")
+		logs := captureImportant(t)
+		incomplete := false
+		ctx := context.WithValue(context.Background(), proxyScanIncompleteKey{}, &incomplete)
+		round, _ := controller.forceProbe(ctx, settings)
+		if round.verdict != v6Unknown || !incomplete {
+			t.Fatalf("verdict=%s incomplete=%v, want unknown and incomplete", round.verdict, incomplete)
+		}
+		if joined := strings.Join(*logs, ""); !strings.Contains(joined, "ipv6") || !strings.Contains(joined, "goroutine ") {
+			t.Fatalf("panic not logged with its stack: %q", joined)
 		}
 		controller.mu.Lock()
 		running := controller.running
