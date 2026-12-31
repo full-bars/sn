@@ -246,13 +246,8 @@ version.
 
 ### Secure DNS backup servers
 
-When none of the default DoH servers sends a response, the miner asks the
-backup DoH servers: AliDNS, DNSPod, Yandex, DNS4EU and AdGuard. They are on
-by default. On a host that uses IPv6, all of them except DNSPod are also
-asked over IPv6. A backup is not asked while a default server works, even one
-that answers with an error. Each server asked learns the names. AliDNS,
-DNSPod and Yandex are asked only for names the provider itself needs. Names
-the extender looks up for others use only DNS4EU and AdGuard as backups.
+When the default DoH servers do not answer, the miner asks backup DoH
+servers. They are on by default. Each server asked learns the names.
 
 Run `urnet-tools set dns-backup off` to turn the backup servers off. The
 change applies live and is saved. A restarted provider replays it before its

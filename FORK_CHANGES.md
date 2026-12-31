@@ -81,7 +81,7 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 **Files changed**: `miner/control_socket.go`, `miner/control_state.go`, `miner/run.go`, `miner/dns_settings.go` (new), `miner/dns_settings_control_test.go` (new), `internal/urnettools/control_client.go`, `internal/urnettools/restore_delegate.go`, `internal/urnettools/dns_backup_keys_test.go` (new), `docs/Configuration.md`, `docs/urnet-tools-go.md`, `docs/Log-Message-Reference.md`, `CHANGELOG.md`.
 
 **Behavior**:
-- The pinned connect asks AliDNS, DNSPod, Yandex, DNS4EU and AdGuard when none of the default DoH servers responds. They are on by default.
+- The pinned connect asks backup DoH servers when the default servers do not respond. They are on by default.
 - `urnet-tools set dns-backup off|on` applies live through the control socket and persists across restarts.
 - The persisted value is replayed at provider startup before the first lookup, and one-shot commands read it when they start. The setting is per operator state directory under `--all-operators`. `off` is a stored value; `urnet-tools unset dns-backup` restores the on default.
 - `claim-daemon` reads the setting only when it starts. A request already sent still finishes, and an answer already cached is used for up to a minute.
