@@ -197,6 +197,7 @@ func prioritizeAndScheduleProxies(
 	proxies []*connect.ProxySettings,
 	proxySourceOf map[string]string,
 	currentNetworkID string,
+	slotIdentities ...providerSlotIdentities,
 ) ([]ProxySchedule, int, int, int) {
 	if currentNetworkID == "" {
 		currentNetworkID = currentProviderNetworkID()
@@ -204,7 +205,11 @@ func prioritizeAndScheduleProxies(
 	// The slot resolver over the same proxy list the run will start: warmth
 	// must read the credential file this identity actually owns, identical to
 	// the path the provide path computes (see providerClientJwtPath).
+	// A cut launch list passes the run's own resolver.
 	identities := newProviderSlotIdentities(proxies)
+	if 0 < len(slotIdentities) {
+		identities = slotIdentities[0]
+	}
 	warmthMap := make(map[string]ProxyWarmthTier, len(proxies))
 	// Earnings are read once per proxy rather than inside the comparator:
 	// the store is mutex-guarded and a sort does O(n log n) comparisons, so
@@ -374,7 +379,7 @@ type proxyLaunchSlot struct {
 // unchanged. It also emits the two startup lines v33 logs beside the
 // prioritization — the tier counts and the earnings-history report the
 // earnings store exists to fill in.
-func scheduleProxyLaunch(providers []*connect.ProxySettings, proxySourceOf map[string]string, currentNetworkID string) []proxyLaunchSlot {
+func scheduleProxyLaunch(providers []*connect.ProxySettings, proxySourceOf map[string]string, currentNetworkID string, slotIdentities ...providerSlotIdentities) []proxyLaunchSlot {
 	// indexed carries each proxy's original slot position through the
 	// reorder, so the launch loop keeps labelling a provider by the slot it
 	// was configured as (see proxyLaunchSlot.Index).
@@ -396,7 +401,7 @@ func scheduleProxyLaunch(providers []*connect.ProxySettings, proxySourceOf map[s
 	for i, p := range proxies {
 		settings[i] = p.proxy
 	}
-	schedules, warmCount, renewableCount, coldCount := prioritizeAndScheduleProxies(settings, proxySourceOf, currentNetworkID)
+	schedules, warmCount, renewableCount, coldCount := prioritizeAndScheduleProxies(settings, proxySourceOf, currentNetworkID, slotIdentities...)
 	if 0 < len(proxies) {
 		tlog("[proxy][startup] launch prioritization: %d total (warm: %d, renewable: %d, cold: %d)\n",
 			len(proxies), warmCount, renewableCount, coldCount)

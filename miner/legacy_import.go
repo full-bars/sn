@@ -181,7 +181,10 @@ type legacyImportOptions struct {
 	networkJwtPath string
 	// providers mirrors the run's configured slots: empty means the single
 	// direct slot, exactly like providerRunSettings.run.
-	providers     []*connect.ProxySettings
+	providers []*connect.ProxySettings
+	// identities names the run's slots. It can know more addresses than
+	// providers when the launch list was cut. nil derives it from providers.
+	identities    *providerSlotIdentities
 	disabled      bool
 	explicitAdopt bool
 	// captureLaunch means a profile declares this run, so the identity each
@@ -440,6 +443,9 @@ func runLegacyProviderImport(ctx context.Context, opts legacyImportOptions) lega
 		providers = []*connect.ProxySettings{nil}
 	}
 	identities := newProviderSlotIdentities(providers)
+	if opts.identities != nil {
+		identities = *opts.identities
+	}
 	public := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
 	proofs := loadLegacyImportProofStore(opts.stateDir)
 	if proofs.corrupt != "" || proofs.dropped > 0 {

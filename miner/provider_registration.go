@@ -163,6 +163,14 @@ func capProviderSlots(providers []*connect.ProxySettings, sourceOf map[string]st
 	return kept, dropped
 }
 
+// limitProviderSlots cuts the launch list and resolves its slot identities. The
+// identities come from the whole list: an address shared by two accounts stays
+// shared when the cut drops one, so the kept slot reads the same credential file.
+func limitProviderSlots(providers []*connect.ProxySettings, sourceOf map[string]string, limit int) ([]*connect.ProxySettings, providerSlotIdentities, int) {
+	kept, dropped := capProviderSlots(providers, sourceOf, limit)
+	return kept, newProviderSlotIdentities(providers), dropped
+}
+
 // Full slot and legacy credential-path uniqueness both precede all workers.
 // A truncated filename collision is a refusal, never a shared client identity.
 func validateProviderRegistrationSlots(providers []*connect.ProxySettings) error {

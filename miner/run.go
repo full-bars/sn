@@ -1365,7 +1365,8 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// Refusing an oversized list would end every start the same way, so the
 	// run keeps what fits and serves.
 	var overBound int
-	self.proxySettings, overBound = capProviderSlots(self.proxySettings, self.proxySourceOf, protocol.MaxProviderProgressMembers)
+	var slotIdentities providerSlotIdentities
+	self.proxySettings, slotIdentities, overBound = limitProviderSlots(self.proxySettings, self.proxySourceOf, protocol.MaxProviderProgressMembers)
 	if 0 < overBound {
 		importantLogf("[provider] WARNING: more than %d slots are configured. %d are left out of this start (URL proxies first); a later proxy reload may add them. Trim the proxy list to choose which run.\n", protocol.MaxProviderProgressMembers, overBound)
 	}
@@ -1381,7 +1382,6 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// running provider is the only process that knows its running set, which
 	// is what `proxy trim --preview` asks it for. The direct slot has no key.
 	controlRuntime.setRunningProxies(providerSlotKeys(providers))
-	slotIdentities := newProviderSlotIdentities(providers)
 	workProfile, err := ReadProviderWorkCaptureProfile(ctx, self.workCapturePath, self.workCaptureSha256, self.requireWorkCapture)
 	if err != nil {
 		output.observe(providerWorkCaptureRequired, 0, false, err, 0, nil)
@@ -1634,6 +1634,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		stateDir:       stateDir,
 		networkJwtPath: filepath.Join(stateDir, "jwt"),
 		providers:      self.proxySettings,
+		identities:     &slotIdentities,
 		disabled:       self.noLegacyImport,
 		explicitAdopt:  self.adoptLegacyProviderKey,
 		captureLaunch:  captureLaunch,
@@ -2793,7 +2794,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// are up, and this is the moment their clocks (plateau, deadline) start
 	// from. The hook never blocks and changes nothing about the launches.
 	noteProviderWorkerLaunches()
-	launchSlots := scheduleProxyLaunch(providers, self.proxySourceOf, "")
+	launchSlots := scheduleProxyLaunch(providers, self.proxySourceOf, "", slotIdentities)
 	// Arm the warmup signal (proxy_manager_warmup.go): the hold releases
 	// once every curated worker below has passed its stagger, so the URL
 	// pool and the URL fetcher wait for an uncontested curated ramp, bounded
