@@ -31,6 +31,7 @@ import (
 	"github.com/docopt/docopt-go"
 
 	"github.com/urfoundation/sn/miner/bandwidth"
+	"github.com/urfoundation/sn/protocol"
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 
@@ -1360,6 +1361,13 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	if err := configureExtenderPrivate(); err != nil {
 		output.observe(providerStartupRecoveryRequired, 0, false, err, 0, nil)
 		return err
+	}
+	// Refusing an oversized list would end every start the same way, so the
+	// run keeps what fits and serves.
+	var overBound int
+	self.proxySettings, overBound = capProviderSlots(self.proxySettings, self.proxySourceOf, protocol.MaxProviderProgressMembers)
+	if 0 < overBound {
+		importantLogf("[provider] WARNING: more than %d slots are configured. %d are left out of this start (URL proxies first); a later proxy reload may add them. Trim the proxy list to choose which run.\n", protocol.MaxProviderProgressMembers, overBound)
 	}
 	if err := validateProviderRegistrationSlots(self.proxySettings); err != nil {
 		output.observe(providerStartupRecoveryRequired, 0, false, err, 0, nil)

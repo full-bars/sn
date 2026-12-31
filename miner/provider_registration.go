@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/urfoundation/sn/protocol"
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 
@@ -129,10 +130,43 @@ func legacySavedSlots(stateDir string) func(storeKey string) (json.RawMessage, b
 	}
 }
 
+// capProviderSlots cuts a launch list to limit entries, keeping its order. The
+// direct (nil) slot and curated proxies are kept first, so URL-sourced entries
+// are the ones left out.
+func capProviderSlots(providers []*connect.ProxySettings, sourceOf map[string]string, limit int) ([]*connect.ProxySettings, int) {
+	dropped := len(providers) - limit
+	if dropped <= 0 {
+		return providers, 0
+	}
+	first := func(settings *connect.ProxySettings) bool {
+		return settings == nil || warmupIsCurated(sourceOf[settings.Key()])
+	}
+	firstRoom := 0
+	for _, settings := range providers {
+		if first(settings) {
+			firstRoom++
+		}
+	}
+	firstRoom = min(firstRoom, limit)
+	otherRoom := limit - firstRoom
+	kept := make([]*connect.ProxySettings, 0, limit)
+	for _, settings := range providers {
+		room := &otherRoom
+		if first(settings) {
+			room = &firstRoom
+		}
+		if 0 < *room {
+			kept = append(kept, settings)
+			*room--
+		}
+	}
+	return kept, dropped
+}
+
 // Full slot and legacy credential-path uniqueness both precede all workers.
 // A truncated filename collision is a refusal, never a shared client identity.
 func validateProviderRegistrationSlots(providers []*connect.ProxySettings) error {
-	if len(providers) > 4096 {
+	if len(providers) > protocol.MaxProviderProgressMembers {
 		return errors.New("provider registration exceeds its 4096 member bound")
 	}
 	identities := newProviderSlotIdentities(providers)
