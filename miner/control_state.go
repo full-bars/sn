@@ -3,6 +3,7 @@ package miner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -502,7 +503,7 @@ func loadControlState() (*controlState, error) {
 	// Legacy flat map (no version field).
 	var values map[string]string
 	if err := json.Unmarshal(data, &values); err != nil {
-		return nil, fmt.Errorf("provider_state.json: %w", err)
+		return nil, fmt.Errorf("provider_state.json: %w: %w", errControlStateCorrupt, err)
 	}
 	for k, v := range values {
 		if controlKeys[k] {
@@ -514,6 +515,29 @@ func loadControlState() (*controlState, error) {
 		// than failing startup over it.
 	}
 	return s, nil
+}
+
+// errControlStateCorrupt marks a provider_state.json that was read but cannot
+// be parsed.
+var errControlStateCorrupt = errors.New("the file is damaged")
+
+// loadStartupControlState is loadControlState for the provide run. A damaged
+// file would refuse every start, so it is moved to <name>.corrupt and the run
+// starts on defaults. Every other error is returned.
+func loadStartupControlState() (*controlState, error) {
+	state, err := loadControlState()
+	if !errors.Is(err, errControlStateCorrupt) {
+		return state, err
+	}
+	path, pathErr := controlStatePath()
+	if pathErr != nil {
+		return nil, err
+	}
+	if renameErr := os.Rename(path, path+".corrupt"); renameErr != nil {
+		return nil, errors.Join(err, renameErr)
+	}
+	importantLogf("[control] WARNING: %v. Settings changed with `set` are back to their defaults. The damaged file is kept as %s\n", err, path+".corrupt")
+	return newControlState(), nil
 }
 
 // pendingControlOp is one entry in <state>/pending_overrides.json, the queue

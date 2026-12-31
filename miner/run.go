@@ -1450,7 +1450,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// is served. The control state is the miner's record of every socket-set
 	// setting; the queue urnet-tools wrote while the provider was stopped is
 	// merged once here.
-	controlState, err := loadControlState()
+	controlState, err := loadStartupControlState()
 	if err != nil {
 		output.observe(providerStartupRecoveryRequired, 0, false, err, 0, nil)
 		return startupRefusal(ctx, err)
