@@ -1,6 +1,14 @@
 #!/bin/sh
 set -e
 
+# Sourcing JWT verification helper
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ -f "$SCRIPT_DIR/jwt_verify.sh" ]; then
+  . "$SCRIPT_DIR/jwt_verify.sh"
+elif [ -f "/app/jwt_verify.sh" ]; then
+  . "/app/jwt_verify.sh"
+fi
+
 APP_DIR="/app"
 JWT_FILE="$HOME/.urnetwork/jwt"
 # A provider run at least this long counts as healthy, so the crash counter
@@ -155,10 +163,23 @@ func_do_login() {
             echo "DEBUG: PASSWORD set=$password_set length=${#PASSWORD}"
             echo "DEBUG: AUTH_EXIT_CODE=$AUTH_EXIT_CODE"
             # Preserve the output line without exposing echoed credentials.
-            case "$AUTH_OUTPUT" in
-                *"$USER_AUTH"*|*"$PASSWORD"*) echo "DEBUG: AUTH_OUTPUT=[redacted]" ;;
-                *) echo "DEBUG: AUTH_OUTPUT=$AUTH_OUTPUT" ;;
-            esac
+            # The match ignores case: the server may echo the address normalized.
+            auth_output_secret=no
+            auth_output_lower=$(printf '%s' "$AUTH_OUTPUT" | tr '[:upper:]' '[:lower:]')
+            if [ -n "$USER_AUTH" ]; then
+                user_auth_trimmed=$(printf '%s' "$USER_AUTH" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+                user_auth_lower=$(printf '%s' "$user_auth_trimmed" | tr '[:upper:]' '[:lower:]')
+                case "$auth_output_lower" in *"$user_auth_lower"*) auth_output_secret=yes ;; esac
+            fi
+            if [ -n "$PASSWORD" ]; then
+                password_lower=$(printf '%s' "$PASSWORD" | tr '[:upper:]' '[:lower:]')
+                case "$auth_output_lower" in *"$password_lower"*) auth_output_secret=yes ;; esac
+            fi
+            if [ "$auth_output_secret" = yes ]; then
+                echo "DEBUG: AUTH_OUTPUT=[redacted]"
+            else
+                echo "DEBUG: AUTH_OUTPUT=$AUTH_OUTPUT"
+            fi
         fi
         
         # Check for success message in output

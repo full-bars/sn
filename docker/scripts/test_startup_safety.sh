@@ -41,7 +41,12 @@ case "$1" in
   auth)
     mkdir -p "${JWT_FILE%/*}"
     printf '%s\n' jwt > "$JWT_FILE"
-    printf '%s\n' 'Jwt written to test file' "echoed $USER_AUTH $PASSWORD"
+    if [ "${AUTH_ECHO_MODE:-secrets}" = normalized ]; then
+      # the server may echo the address normalized and nothing else
+      printf '%s\n' 'Jwt written to test file' "echoed $(printf '%s' "$USER_AUTH" | tr '[:upper:]' '[:lower:]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    else
+      printf '%s\n' 'Jwt written to test file' "echoed $USER_AUTH $PASSWORD"
+    fi
     ;;
   *) exit 1 ;;
 esac
@@ -133,5 +138,15 @@ for mode in start_stable start_nightly pelican_panel; do
   out="$tmp/login-$mode/out"; argv="$tmp/login-$mode/argv"; curl_log="$tmp/login-$mode/curl-log"
   action=login; run; case_name="$mode DEBUG hides credentials even in auth output"; report login_safe
 done
+# The server normalizes the address it echoes, in case and in padding.
+login_normalized() { [ "$rc" -eq 0 ] && rg -qx 'DEBUG: AUTH_OUTPUT=\[redacted\]' "$out" && ! rg -Fq 'private-user-123' "$out"; }
+home="$tmp/normalized/home"; mkdir -p "$home/.urnetwork"
+out="$tmp/normalized/out"; argv="$tmp/normalized/argv"
+env PATH="$tmp/bin:$PATH" HOME="$home" TEST_APP="$tmp/app" FUNCTIONS="$tmp/functions/pelican_panel.sh" \
+  ACTION=login ARGV_LOG="$argv" DEBUG=true AUTH_ECHO_MODE=normalized \
+  USER_AUTH=' Private-User-123 ' PASSWORD='Private-Password-456' sh "$tmp/driver" > "$out" 2>&1
+rc=$?
+case_name='pelican_panel DEBUG redacts a normalized address echo'; report login_normalized
+
 printf 'Results: %s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
