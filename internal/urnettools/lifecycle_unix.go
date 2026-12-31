@@ -116,7 +116,8 @@ func removeTimerFile(p Provider, timer string, userScope bool) error {
 	} else {
 		path = "/etc/systemd/system/" + timer
 	}
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	remove := func() error { return os.Remove(path) }
+	if err := timerFileAccount(p, userScope).run(remove); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	return nil
@@ -161,6 +162,15 @@ func timerUnitContents(timer, calendar string, existing []byte) ([]byte, error) 
 	return []byte(strings.Join(out, "\n")), nil
 }
 
+// timerFileAccount is the account whose rights are used for a timer file. A
+// user timer lives in the account's home, so root must not follow a link there.
+func timerFileAccount(p Provider, userScope bool) *fileAccount {
+	if !userScope || !isRootImpl() {
+		return nil
+	}
+	return lookupFileAccount(p.User)
+}
+
 // writeTimerCalendar rewrites a timer unit's OnCalendar line and reloads. If
 // the timer file does not exist yet (fresh install — the Go tool, unlike the
 // shell installer, may be the first thing to set auto-update), it is CREATED
@@ -188,13 +198,21 @@ func writeTimerCalendarAt(path, timer string, p Provider, calendar string) error
 	if err := ensureUpdaterService(filepath.Join(filepath.Dir(path), updateUnit), updateUnit, p); err != nil {
 		return err
 	}
-	data, err := os.ReadFile(path)
+	account := unitPathAccount(path, p)
+	var data []byte
+	err := account.run(func() (err error) {
+		data, err = os.ReadFile(path)
+		return err
+	})
+	write := func(text []byte) error {
+		return account.run(func() error { return writeTimerUnitAtomic(path, string(text)) })
+	}
 	if os.IsNotExist(err) {
 		content, err := timerUnitContents(timer, calendar, nil)
 		if err != nil {
 			return err
 		}
-		if err := writeTimerUnitAtomic(path, string(content)); err != nil {
+		if err := write(content); err != nil {
 			return fmt.Errorf("create timer %s: %w", timer, err)
 		}
 		return enableTimer(p, timer)
@@ -205,17 +223,27 @@ func writeTimerCalendarAt(path, timer string, p Provider, calendar string) error
 	if err != nil {
 		return err
 	}
-	if err := writeTimerUnitAtomic(path, string(content)); err != nil {
+	if err := write(content); err != nil {
 		return err
 	}
 	return enableTimer(p, timer)
+}
+
+// unitPathAccount is timerFileAccount for a unit file known by its path.
+func unitPathAccount(path string, p Provider) *fileAccount {
+	return timerFileAccount(p, !strings.HasPrefix(path, "/etc/systemd/system/"))
 }
 
 // ensureUpdaterService writes <name>-update.service when it is missing, and
 // rewrites it when its ExecStart is not an update invocation (the shell
 // installer's `urnet-tools update -y` counts as one).
 func ensureUpdaterService(path, updateUnit string, p Provider) error {
-	existing, err := os.ReadFile(path)
+	account := unitPathAccount(path, p)
+	var existing []byte
+	err := account.run(func() (err error) {
+		existing, err = os.ReadFile(path)
+		return err
+	})
 	if err == nil && updaterServiceUpdates(string(existing)) {
 		return nil
 	} else if err != nil && !os.IsNotExist(err) {
@@ -234,10 +262,12 @@ ExecStart=%s update -y --unit %s
 `, systemdExecArg(executable), systemdExecArg(p.Unit))
 	// writeFileAtomic does not create the directory, and on a fresh
 	// ~/.config/systemd/user it is not there yet.
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("create updater service %s: %w", updateUnit, err)
-	}
-	if err := writeFileAtomic(path, []byte(service), 0o644); err != nil {
+	if err := account.run(func() error {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+		return writeFileAtomic(path, []byte(service), 0o644)
+	}); err != nil {
 		return fmt.Errorf("create updater service %s: %w", updateUnit, err)
 	}
 	return nil

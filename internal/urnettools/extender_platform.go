@@ -41,6 +41,9 @@ type SystemPlatformConfigurer struct {
 	// Lstat inspects the provider binary without following a symlink. Nil
 	// skips the check, for test doubles that name no real file.
 	Lstat func(name string) (os.FileInfo, error)
+	// ProviderBuild reports whether a file is a provider build. Nil skips the
+	// check, like Lstat.
+	ProviderBuild func(name string) bool
 	// Route selects how an unprivileged provider gets TCP 443 on Linux:
 	// "sysctl", "capability" or "skip". Empty keeps the file-capability
 	// check, with a live low ip_unprivileged_port_start also accepted.
@@ -68,12 +71,13 @@ func NewSystemPlatformConfigurer(platform string) *SystemPlatformConfigurer {
 			cmd := exec.Command(name, args...)
 			return cmd.CombinedOutput()
 		},
-		ReadFile:   os.ReadFile,
-		ReadDir:    os.ReadDir,
-		WriteFile:  os.WriteFile,
-		ListenTCP:  net.Listen,
-		LookupPath: exec.LookPath,
-		Lstat:      os.Lstat,
+		ReadFile:      os.ReadFile,
+		ReadDir:       os.ReadDir,
+		WriteFile:     os.WriteFile,
+		ListenTCP:     net.Listen,
+		LookupPath:    exec.LookPath,
+		Lstat:         os.Lstat,
+		ProviderBuild: isProviderBuild,
 		IsRoot: func() bool {
 			return os.Geteuid() == 0
 		},
@@ -142,6 +146,9 @@ func (sp *SystemPlatformConfigurer) PlanRequirement(binary, user string) ([]setu
 			if !info.Mode().IsRegular() {
 				return nil, fmt.Errorf("refusing to set cap_net_bind_service on %s: it is %s, not a regular file; point setup at the real provider binary", binary, info.Mode().Type())
 			}
+		}
+		if err := sp.checkProviderBuild(binary); err != nil {
+			return nil, err
 		}
 		if sp.ReadFile != nil {
 			if status, err := sp.ReadFile("/proc/self/status"); err == nil && bindCapabilityBlocked(status) {
@@ -327,6 +334,15 @@ func (sp *SystemPlatformConfigurer) linuxCapabilityArgs(binary string) ([]string
 	return append(args, strings.Join(fields, " ")+" cap_net_bind_service+ep", binary), nil
 }
 
+// checkProviderBuild refuses a program that is not a provider: a process can
+// call itself urnetwork and make setup find any file.
+func (sp *SystemPlatformConfigurer) checkProviderBuild(binary string) error {
+	if sp.ProviderBuild != nil && !sp.ProviderBuild(binary) {
+		return fmt.Errorf("refusing to set cap_net_bind_service on %s: it is not a URnetwork provider build", binary)
+	}
+	return nil
+}
+
 func (sp *SystemPlatformConfigurer) applyLinux(binary string) (bool, string, error) {
 	if binary == "" {
 		return false, "", fmt.Errorf("cannot apply cap_net_bind_service: no provider binary path known")
@@ -343,6 +359,9 @@ func (sp *SystemPlatformConfigurer) applyLinux(binary string) (bool, string, err
 		if !info.Mode().IsRegular() {
 			return false, "", fmt.Errorf("refusing to set cap_net_bind_service on %s: it is %s, not a regular file; point setup at the real provider binary", binary, info.Mode().Type())
 		}
+	}
+	if err := sp.checkProviderBuild(binary); err != nil {
+		return false, "", err
 	}
 	// Applying a capability outside the bounding set makes exec fail.
 	if sp.ReadFile != nil {
