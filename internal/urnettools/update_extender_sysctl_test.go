@@ -119,6 +119,7 @@ func TestInstallProviderBinarySysctlRouteInactive(t *testing.T) {
 			}
 			sets, capPresent := 0, false
 			cfg := NewSystemPlatformConfigurer("linux")
+			cfg.ProviderBuild = nil // the test files are not provider builds
 			cfg.ReadFile = procPortStartReader(tc.content, tc.readErr)
 			cfg.ExecCmd = func(name string, args ...string) ([]byte, error) {
 				data, err := os.ReadFile(dst)
