@@ -19,6 +19,7 @@ package miner
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/urnetwork/connect"
 )
@@ -40,6 +41,16 @@ type directSlot struct {
 	// onStart narrates one launch (the run's provider_started event). It runs
 	// on the controller goroutine, before the launch, once per start.
 	onStart func(uint64)
+	// othersServing reports whether the run has other slots at work. While it
+	// does, a failed direct launch is retried: ending the slot would leave
+	// direct and the extender role off until a restart. Nil or false keeps the
+	// failure ending the slot, so a direct-only run restarts.
+	othersServing func() bool
+	// onFailure narrates a failed launch that is going to be retried.
+	onFailure func(uint64, error)
+	// wait is the backoff sleep, cut short by the context, a wake, or the
+	// last other slot ending.
+	wait func(context.Context, <-chan struct{}, time.Duration)
 
 	mu      sync.Mutex
 	enabled bool
@@ -61,7 +72,7 @@ func newDirectSlot(
 	enabled bool,
 	onStart func(uint64),
 ) *directSlot {
-	return &directSlot{
+	slot := &directSlot{
 		ctx:     ctx,
 		launch:  launch,
 		index:   index,
@@ -69,6 +80,48 @@ func newDirectSlot(
 		enabled: enabled,
 		wake:    make(chan struct{}, 1),
 	}
+	slot.wait = slot.waitRetry
+	return slot
+}
+
+// directRetryBase is the first wait before a failed direct launch is started
+// again. It is longer than a normal start's slot stagger, so the proxies have
+// launched by then.
+const directRetryBase = 30 * time.Second
+
+// nextDirectRetry doubles the wait up to loopBackoffMax, and starts over after
+// a launch that lasted loopHealthyRun.
+func nextDirectRetry(previous, ranFor time.Duration) time.Duration {
+	if previous <= 0 || loopHealthyRun <= ranFor {
+		return directRetryBase
+	}
+	return min(2*previous, loopBackoffMax)
+}
+
+func (d *directSlot) waitRetry(ctx context.Context, wake <-chan struct{}, delay time.Duration) {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	// the run waits on this slot, so it must notice the others ending
+	check := time.NewTicker(time.Second)
+	defer check.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-wake:
+			return
+		case <-timer.C:
+			return
+		case <-check.C:
+			if !d.retryable() {
+				return
+			}
+		}
+	}
+}
+
+func (d *directSlot) retryable() bool {
+	return d.othersServing != nil && d.othersServing()
 }
 
 // withDirectSlot returns the run's launch list with the host's own direct slot
@@ -171,15 +224,16 @@ func (d *directSlot) enabledNow() bool {
 	return d.enabled
 }
 
-// serve is the run's direct-slot controller. It returns only when the run's
-// context ends or a launch that the operator did not stop comes back with an
-// error, so a provider failure still ends the run (and the supervisor retries)
-// exactly as it did before the handle existed.
+// serve is the run's direct-slot controller. It returns when the run's context
+// ends, or when a launch that the operator did not stop fails and no other slot
+// is at work. While other slots are at work a failed launch is retried.
 func (d *directSlot) serve() error {
+	var backoff time.Duration
 	for {
 		if !d.waitEnabled() {
 			return nil
 		}
+		started := time.Now()
 		err, operatorStop := d.launchOnce()
 		if operatorStop {
 			if err != nil && d.ctx.Err() == nil {
@@ -188,7 +242,19 @@ func (d *directSlot) serve() error {
 			continue
 		}
 		if err != nil {
-			return err
+			if d.ctx.Err() != nil || !d.retryable() {
+				return err
+			}
+			backoff = nextDirectRetry(backoff, time.Since(started))
+			tlog("[direct] native [direct] transport failed: %v; retrying in %s\n", err, backoff)
+			if d.onFailure != nil {
+				d.onFailure(d.index, err)
+			}
+			d.wait(d.ctx, d.wake, backoff)
+			if d.ctx.Err() != nil || !d.retryable() {
+				return err
+			}
+			continue
 		}
 		// The launch ended on its own. If the operator turned the slot off in
 		// the meantime, park instead of ending the run: the process has to stay

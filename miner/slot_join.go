@@ -41,6 +41,13 @@ func (j *slotJoin) add() bool {
 	return true
 }
 
+// count is how many workers are registered now.
+func (j *slotJoin) count() int {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.n
+}
+
 // done releases one worker registered with add.
 func (j *slotJoin) done() {
 	j.mu.Lock()

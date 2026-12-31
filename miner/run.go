@@ -2626,6 +2626,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// restart (direct_slot.go). It is not a proxy identity, so it is never
 	// handed to the reloader's registry below.
 	var direct *directSlot
+	var proxiesLaunched atomic.Bool
 	if directIndex, ok := directSlotIndex(providers); ok {
 		direct = newDirectSlot(
 			ctx,
@@ -2638,6 +2639,21 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 				output.observe(providerStarted, index, true, nil, 0, nil)
 			},
 		)
+		// A profiled run has a fixed membership, so one failure still ends it.
+		if workProfile == nil && contractProfile == nil {
+			direct.othersServing = func() bool {
+				// Direct launches first: until the proxy slots are launched,
+				// the configured list says whether there will be any.
+				if !proxiesLaunched.Load() {
+					return 1 < len(providers)
+				}
+				return 1 < join.count()
+			}
+			direct.onFailure = func(index uint64, err error) {
+				reportProviderSlotFailure(ctx, output, bringUp, index, err)
+				bringUp.slotStopped(index)
+			}
+		}
 	}
 
 	// The live reloader: `proxy add`/`remove`/`trim` writes the reload trigger
@@ -2902,6 +2918,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	for _, slot := range proxyLaunchSlots {
 		launchSlot(slot)
 	}
+	proxiesLaunched.Store(true)
 	// Apply reload triggers for the rest of the run, and stop whatever it
 	// started on the way out: the reloader's slots are outside the launch
 	// WaitGroup, so nothing else would end them. This starts after the launch

@@ -533,3 +533,55 @@ func TestDirectSlotRapidOffOnDoesNotOverlapSessions(t *testing.T) {
 		return fake.starts.Load() == 2
 	})
 }
+
+// A direct launch that fails while proxy slots are still serving is started
+// again, so the direct path and the extender role come back without a restart.
+func TestDirectSlotFailureIsRetriedWhileOtherSlotsServe(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	starts := 0
+	slot := newDirectSlot(ctx, func(context.Context, uint64) error {
+		starts++
+		if starts < 3 {
+			return errors.New("direct provider refused")
+		}
+		cancel()
+		return nil
+	}, 0, true, nil)
+	var waits []time.Duration
+	failures := 0
+	slot.othersServing = func() bool { return true }
+	slot.onFailure = func(uint64, error) { failures++ }
+	slot.wait = func(_ context.Context, _ <-chan struct{}, d time.Duration) { waits = append(waits, d) }
+
+	if err := slot.serve(); err != nil {
+		t.Fatalf("serve = %v", err)
+	}
+	if starts != 3 || failures != 2 {
+		t.Fatalf("starts=%d failures=%d, want 3 and 2", starts, failures)
+	}
+	if len(waits) != 2 || waits[0] != directRetryBase || waits[1] != 2*directRetryBase {
+		t.Fatalf("waits = %v, want a doubling backoff", waits)
+	}
+}
+
+// When the last other slot ends during the backoff, the failure ends the run
+// as it does for a direct-only provider.
+func TestDirectSlotRetryStopsWhenNoOtherSlotIsLeft(t *testing.T) {
+	boom := errors.New("direct provider refused")
+	starts := 0
+	others := true
+	slot := newDirectSlot(context.Background(), func(context.Context, uint64) error {
+		starts++
+		return boom
+	}, 0, true, nil)
+	slot.othersServing = func() bool { return others }
+	slot.wait = func(context.Context, <-chan struct{}, time.Duration) { others = false }
+
+	if err := slot.serve(); !errors.Is(err, boom) {
+		t.Fatalf("serve = %v, want the launch error", err)
+	}
+	if starts != 1 {
+		t.Fatalf("starts = %d, want 1", starts)
+	}
+}
