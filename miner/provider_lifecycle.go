@@ -108,6 +108,8 @@ type providerStatusServer struct {
 	server  *http.Server
 	handler *providerStatusHandler
 	done    chan error
+	// closed is closed by close, to end a wait between listen attempts.
+	closed chan struct{}
 }
 
 // Every admitted Status call is owned until it returns. Admission and the
@@ -124,6 +126,20 @@ type providerStatusHandler struct {
 type providerStatusHooks struct {
 	afterAdmit func(context.Context)
 	progress   *providerProgressOwner
+	// relisten opens the status port again after the listener failed. Nil
+	// leaves a failed listener ending the run.
+	relisten func() (net.Listener, error)
+	// retryWait waits between two attempts, until closed is closed.
+	retryWait func(closed <-chan struct{})
+}
+
+const providerStatusRetryInterval = 30 * time.Second
+
+func waitProviderStatusRetry(closed <-chan struct{}) {
+	select {
+	case <-closed:
+	case <-time.After(providerStatusRetryInterval):
+	}
 }
 
 // A late request after closure does not invoke Status or begin response I/O.
@@ -160,39 +176,73 @@ func newProviderStatusServer(port int, output *providerDiagnostics, cancel conte
 	if port <= 0 {
 		return nil, nil
 	}
-	listener, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	listen := func() (net.Listener, error) { return net.Listen("tcp", fmt.Sprintf(":%d", port)) }
+	listener, err := listen()
 	if err != nil {
 		return nil, err
 	}
-	return startProviderStatusServer(listener, output, cancel, providerStatusHooks{progress: progress}), nil
+	return startProviderStatusServer(listener, output, cancel, providerStatusHooks{progress: progress, relisten: listen}), nil
 }
 
 // The supplied listener transfers to this concrete HTTP owner. Tests can own
 // an ephemeral loopback socket without racing a close/rebind port selection.
 func startProviderStatusServer(listener net.Listener, output *providerDiagnostics, cancel context.CancelFunc, hooks ...providerStatusHooks) *providerStatusServer {
 	handler := &providerStatusHandler{status: &Status{diagnostics: output}}
+	var relisten func() (net.Listener, error)
+	retryWait := waitProviderStatusRetry
 	if len(hooks) > 0 {
 		handler.afterAdmit = hooks[0].afterAdmit
 		handler.status.progress = hooks[0].progress
+		relisten = hooks[0].relisten
+		if hooks[0].retryWait != nil {
+			retryWait = hooks[0].retryWait
+		}
 	}
 	self := &providerStatusServer{
 		server:  &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, ErrorLog: log.New(providerStatusLogWriter{diagnostics: output}, "", 0)},
 		handler: handler,
 		done:    make(chan error, 1),
+		closed:  make(chan struct{}),
 	}
 	go func() {
-		err := self.server.Serve(listener)
-		if errors.Is(err, http.ErrServerClosed) {
-			err = nil
-		}
-		if err != nil {
-			output.observe(providerStatusFailed, 0, false, err, 0, nil)
-		}
+		err := serveProviderStatus(self, listener, output, relisten, retryWait)
 		cancel()
 		self.done <- err
 	}()
 	output.observe(providerStatusStarted, 0, false, nil, 0, nil)
 	return self
+}
+
+// serveProviderStatus serves until close. With relisten, a failed listener is
+// reported and opened again: the status port is not worth the provider run.
+func serveProviderStatus(
+	self *providerStatusServer,
+	listener net.Listener,
+	output *providerDiagnostics,
+	relisten func() (net.Listener, error),
+	retryWait func(<-chan struct{}),
+) error {
+	err := self.server.Serve(listener)
+	for {
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		output.observe(providerStatusFailed, 0, false, err, 0, nil)
+		if relisten == nil {
+			return err
+		}
+		retryWait(self.closed)
+		select {
+		case <-self.closed:
+			return nil
+		default:
+		}
+		if listener, err = relisten(); err == nil {
+			// Serve closes the listener and returns ErrServerClosed if the
+			// server was closed in the meantime.
+			err = self.server.Serve(listener)
+		}
+	}
 }
 
 // Only the enclosing run calls this once, after its provider workers join.
@@ -201,6 +251,7 @@ func (self *providerStatusServer) close() error {
 		return nil
 	}
 	self.handler.stopAdmission()
+	close(self.closed)
 	err := errors.Join(self.server.Close(), <-self.done)
 	self.handler.workers.Wait()
 	return err
