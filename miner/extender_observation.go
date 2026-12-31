@@ -180,6 +180,11 @@ func providerExtenderControlLatest() *providerExtenderControlReading {
 	if since, _ := extenderBytesLifetimeUpdate(nil, time.Now()); !since.IsZero() {
 		detail.CarrierBytesSinceUnixMs = since.UnixMilli()
 	}
+	serviceBytes, serviceSince, serviceLifetime := extenderServiceBytesReadingSnapshot(time.Now())
+	detail.ServiceBytes = serviceBytesReadings(serviceBytes, serviceLifetime)
+	if !serviceSince.IsZero() {
+		detail.ServiceBytesSinceUnixMs = serviceSince.UnixMilli()
+	}
 	detail.Dns53State = determineDns53State(&extenderObservationState, &detail, globalControlState)
 	detail.Ports = buildExtenderPortReadings(&extenderObservationState, &detail, globalControlState)
 	secretCount, secretSource, privateAddrs, privateSource := privateExtenderSummary()

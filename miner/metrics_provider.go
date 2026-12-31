@@ -816,6 +816,7 @@ func writeExtenderMetrics(b *strings.Builder, observation providerExtenderObserv
 			fmt.Fprintf(b, "urnet_extender_carrier_bytes_total{carrier=%s,direction=\"out\",family=\"unknown\"} %d\n", carrier, c.EgressBytes-c.EgressBytesV4-c.EgressBytesV6)
 		}
 	}
+	writeExtenderServiceByteMetrics(b, serviceBytesForMetrics(time.Now()))
 	fmt.Fprintf(b, "# HELP urnet_extender_carrier_connections Relayed connections open now by carrier and address family.\n")
 	fmt.Fprintf(b, "# TYPE urnet_extender_carrier_connections gauge\n")
 	for _, c := range traffic {
@@ -854,6 +855,13 @@ func writeExtenderMetrics(b *strings.Builder, observation providerExtenderObserv
 				prometheusLabelValue(c.Carrier), prometheusLabelValue(stage), c.RefusalsByStage[stage])
 		}
 	}
+}
+
+// serviceBytesForMetrics reads the process wide service byte counts for the
+// scrape.
+func serviceBytesForMetrics(now time.Time) extenderServiceByteCounts {
+	live, _, _ := extenderServiceBytesReadingSnapshot(now)
+	return live
 }
 
 // extenderCarrierListening maps the control reading's port rows onto the
