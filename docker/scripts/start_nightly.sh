@@ -652,7 +652,11 @@ func_do_login() {
         # shared login loop in full-bars/urnetwork-3.23-fix provider_common.sh).
         AUTH_EXIT_CODE=0
         AUTH_OUTPUT=$("$PROVIDER_BIN" auth --user_auth="$USER_AUTH" --password="$PASSWORD" -f 2>&1) || AUTH_EXIT_CODE=$?
-        PANIC_LINE=$(echo "$AUTH_OUTPUT" | grep -E '^panic:' || true)
+        # Panic values can contain credentials. Discard them before either log.
+        if printf '%s\n' "$AUTH_OUTPUT" | grep '^panic:' >/dev/null; then
+            AUTH_OUTPUT='PANIC: [redacted]'
+            log "[ERROR] $AUTH_OUTPUT" >&2
+        fi
         
         if [ "${DEBUG:-false}" = "true" ]; then
             if [ -n "$USER_AUTH" ]; then user_auth_set=yes; else user_auth_set=no; fi
@@ -661,10 +665,23 @@ func_do_login() {
             echo "DEBUG: PASSWORD set=$password_set length=${#PASSWORD}"
             echo "DEBUG: AUTH_EXIT_CODE=$AUTH_EXIT_CODE"
             # Preserve the output line without exposing echoed credentials.
-            case "$AUTH_OUTPUT" in
-                *"$USER_AUTH"*|*"$PASSWORD"*) echo "DEBUG: AUTH_OUTPUT=[redacted]" ;;
-                *) echo "DEBUG: AUTH_OUTPUT=$AUTH_OUTPUT" ;;
-            esac
+            # The match ignores case: the server may echo the address normalized.
+            auth_output_secret=no
+            auth_output_lower=$(printf '%s' "$AUTH_OUTPUT" | tr '[:upper:]' '[:lower:]')
+            if [ -n "$USER_AUTH" ]; then
+                user_auth_trimmed=$(printf '%s' "$USER_AUTH" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+                user_auth_lower=$(printf '%s' "$user_auth_trimmed" | tr '[:upper:]' '[:lower:]')
+                case "$auth_output_lower" in *"$user_auth_lower"*) auth_output_secret=yes ;; esac
+            fi
+            if [ -n "$PASSWORD" ]; then
+                password_lower=$(printf '%s' "$PASSWORD" | tr '[:upper:]' '[:lower:]')
+                case "$auth_output_lower" in *"$password_lower"*) auth_output_secret=yes ;; esac
+            fi
+            if [ "$auth_output_secret" = yes ]; then
+                echo "DEBUG: AUTH_OUTPUT=[redacted]"
+            else
+                echo "DEBUG: AUTH_OUTPUT=$AUTH_OUTPUT"
+            fi
         fi
         
         # Check for success message in output
@@ -685,7 +702,6 @@ func_do_login() {
         else
             # Authentication failed - output exit code and auth output
             log "[ERROR] Authentication failed (exit code: $AUTH_EXIT_CODE)" >&2
-			log "[ERROR] $(echo "$PANIC_LINE" | tr '[:lower:]' '[:upper:]')" >&2
             log "[INFO] Will retry authentication in 5 minutes (300 seconds)..."
             func_sleep 300
         fi
