@@ -14,7 +14,7 @@ This page lists the top-level folders, grouped by what they are for. The sibling
 | `cmd/urnet-docker/` | Entry point of `urnet-docker`, the same kind of tool for providers that run in Docker containers. |
 | `cmd/fake-provider/` | A stand-in provider used by the CI lifecycle tests. |
 | `cmd/sp2/` | The SP-2 CRv4 conformance harness: commit-reveal v4 weight checks against a live subtensor chain, plus offline payload tooling. |
-| `internal/urnettools/` | The code behind `urnet-tools` and `urnet-docker`, including the proxy heatmap renderers and grouped-cell popup hit testing. |
+| `internal/urnettools/` | The code behind `urnet-tools` and `urnet-docker`, including the proxy heatmap renderers and grouped-cell popup hit testing. `proxy_doctor*.go` holds `proxy doctor`, its platform answers and its held-proxy tests. `extender_secrets.go` holds `extender secrets`. |
 | `internal/` (other folders) | Small shared helpers: terminal drawing (`tui`), memory size lookup (`connectx`), crash-safe file writing and paths (`durable*`), and the Windows service and custody code (`winservice`, `wincustody`). |
 | `diagnostics/` | Helpers that explain why something failed. |
 | `docker/` | Scripts for the container image. `docker/miner/` holds the entrypoint and start scripts that the `Dockerfile` copies in. `docker/scripts/` holds the update, proxy and log helpers, the stable, nightly and JWT start scripts, and their tests. |
@@ -88,6 +88,7 @@ This page stays at folder level, except here. `miner/` is one large Go package, 
 | `claim_*.go`, `sn_*.go` | The SN25 claim daemons, their credentials and observation, and the chain reads behind `provider sn-status`. |
 | `fleet_*.go` | The `provider fleet` commands, the mainnet runtime authority and fleet recovery. |
 | `client_jwt_*.go` | The saved client JWT the hot restart hands over. |
+| `fleet_auto.go` | The Top 200 auto-signing: the fleet binding check and the wallet pin check before the client key signs. Off with `--no-fleet-auto-sign` or `URNETWORK_FLEET_AUTO_SIGN=0`. |
 | `swarm_*.go` | Wallet consent posts for the swarm account. |
 | `system_audit*.go` | The startup system audit: host limits, disk and the warnings it prints. |
 | `legacy_*.go` | Import of a legacy identity, its proof and its store. |
