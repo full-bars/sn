@@ -1,7 +1,7 @@
 package miner
 
 // A slot with an identity saved by 3.23-fix may hold a client the operator
-// still owns, so it gets no replacement client without
+// still owns, so it gets no replacement client, with or without
 // --allow-client-registration. The one exception is a saved client that the
 // platform says does not exist: there is nothing left to keep, and the slot
 // registers a new one. The saved entry is backed up first. Every other answer

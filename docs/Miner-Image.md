@@ -141,7 +141,7 @@ The state directory is the same path (`/root/.urnetwork`, or
 `$URNETWORK_STATE_DIR`) but the credential files are not. 3.23-fix keeps
 `.provider.key` and `.client_jwts.json`; the sn miner keeps `.provider.jwt` and
 `.provider-<slot>.jwt` per slot. Mounting a 3.23-fix volume into this image
-has an automatic import path for those identities. The miner proves the retained key against the server before it writes the per-slot credentials. If the proof fails for a slot, the miner registers a new client for that slot. Treat a copied volume as unverified for identity reuse until you check the client ids after the first start. Rolling back to 3.23-fix on the original files keeps working, because nothing in this image writes 3.23-fix state.
+has an automatic import path for those identities. The miner proves the retained key against the server before it writes the per-slot credentials. If the proof fails for a slot, the miner registers a new client for that slot only after the platform answers that the saved client does not exist. `ALLOW_CLIENT_REGISTRATION` does not change that. Until then the slot stays held and the miner asks again. Treat a copied volume as unverified for identity reuse until you check the client ids after the first start. Rolling back to 3.23-fix on the original files keeps working, because nothing in this image writes 3.23-fix state.
 
 ## Building locally
 

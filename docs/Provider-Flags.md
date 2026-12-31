@@ -71,13 +71,17 @@ needs a human:
 
 `--allow-client-registration` is still accepted so existing units, scripts and
 images keep working. A new slot needs no flag once the state directory holds the
-provider key. The flag still matters for a first provider key, and for a slot
-with an identity saved by 3.23-fix in `.client_jwts.json`. Without the flag, that
-slot gets a new client only after the platform answers `Client does not exist.`
-for the saved one. The saved entry is first copied to
-`.client_jwts.replaced-<client id>.json`. Any other answer keeps the slot held.
-The miner asks again after 5 minutes, less often each time, up to every 6 hours,
-one request at a time.
+provider key. The flag still matters for a first provider key.
+
+A new slot with an identity saved by 3.23-fix in `.client_jwts.json` is the
+exception. It gets a new client only after the platform answers
+`Client does not exist.` for the saved one. The flag and
+`ALLOW_CLIENT_REGISTRATION` do not change that. The saved entry is first copied
+to `.client_jwts.replaced-<client id>.json`. Any other answer keeps the slot
+held. The miner asks again after 5 minutes, less often each time, up to every 6
+hours, one request at a time. An entry that is damaged or belongs to another
+network cannot be asked about, so its slot stays held. To give such a slot a new
+client, stop the miner, back up `.client_jwts.json` and remove that entry.
 
 One thing it still does, and the name does not say it: when the state directory
 holds a `.provider.key` that exists but cannot be used — the all-zero seed a

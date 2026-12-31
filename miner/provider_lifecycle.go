@@ -42,8 +42,9 @@ type providerRunSettings struct {
 	proxyUdp *proxySlotUdpSettings
 	// --allow-client-registration or ALLOW_CLIENT_REGISTRATION. Without it, a
 	// new slot still registers once the directory holds the provider key
-	// (run.go). A slot with a saved 3.23-fix identity then registers only
-	// after the platform says the saved client does not exist.
+	// (run.go). With or without it, a new slot with a saved 3.23-fix
+	// identity registers only after the platform says the saved client does
+	// not exist.
 	allowClientRegistration bool
 	// the operator's own --allow-client-registration. Device-level identity
 	// decisions (a first key, the automatic legacy import, a capture launch)

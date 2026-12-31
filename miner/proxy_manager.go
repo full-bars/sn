@@ -562,6 +562,13 @@ func (m *proxyManager) desiredWith(importLegacy, liveApply, strictURL bool) (lau
 	// start there is none, and no report is better than a wrong one: the reader
 	// then falls back to the operator file.
 	if importLegacy && desiredComplete {
+		// An old 3.23-fix saved a login under the bare proxy address. Move it to
+		// the identity key before the import and the slot gate look for it, or
+		// the slot reads as new and replaces a client it still has. Only the
+		// complete set can say which account an address belongs to.
+		if adopted, _ := loadGlobalClientJWTStore().AdoptLegacy(all); adopted > 0 {
+			tlog("[identity] moved %d saved logins from proxy address keys to identity keys\n", adopted)
+		}
 		// The decision must run first: it is what writes this start's cap, and
 		// the note reports the cap in force. Running the note first made the
 		// snapshot describe the previous start's decision.

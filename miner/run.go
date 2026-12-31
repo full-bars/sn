@@ -355,9 +355,9 @@ Options:
     -f                               Force overwrite the JWT token store file or proxy value, if exists.
                                      By default, existing values will not be overwritten.
     --api_url=<api_url>              Specify a custom API URL to use.
-	--allow-client-registration       Permit a first provider key, and a new client for a slot with a saved
-	                                 3.23-fix identity. Without it that slot gets one only after the platform
-	                                 says the saved client does not exist. Other new slots need no flag.
+	--allow-client-registration       Permit a first provider key. New slots need no flag once the key exists.
+	                                 With or without it, a new slot with a saved 3.23-fix identity gets a new
+	                                 client only after the platform says the saved client does not exist.
 	--adopt-legacy-provider-key       Assert the retained legacy provider key is original; refresh only, no new client allocation.
 	--no-legacy-import               Disable the automatic import of 3.23-fix saved provider identities from
 	                                 .client_jwts.json; no legacy file is read for import and no sn state file is
@@ -1975,20 +1975,22 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 		retained := captureLaunchRetainedIdentity(workProfile, contractProfile, slot)
 		captureRefusal := captureLaunchIdentityRefusal(workProfile, contractProfile, slot)
 		// The flag, the new-device census and a retained key allocate. A saved
-		// 3.23-fix identity can be a previously owned client, so without the
-		// flag its slot gets a new client only once the platform says the saved
-		// one does not exist (legacy_client_gone.go).
+		// 3.23-fix identity can be a client the operator still owns, so a slot
+		// with one and no login of its own gets a new client only once the
+		// platform says the saved one does not exist (legacy_client_gone.go).
+		// The flag does not change that: the container default, --auto-register
+		// and setup all set it with nobody deciding about this slot.
 		savedEntry, saved := legacySlotSaved(legacyImportStoreKey(proxySettings))
 		slotMayCreate := self.allowClientRegistration || keyOwner.SelfRegistering() ||
 			newSlotsPermitted && !saved
 		allowCreate := providerSlotCreatePermitted(slotMayCreate, false, captureRefusal)
 		mintPermitted := func(mintCtx context.Context) bool {
-			if allowCreate || !newSlotsPermitted || !saved || captureRefusal != nil {
+			if !saved || captureRefusal != nil || !allowCreate && !newSlotsPermitted {
 				return allowCreate
 			}
 			// a slot that already holds its own login is not new
 			if _, err := os.Stat(clientJwtPath); !errors.Is(err, os.ErrNotExist) {
-				return false
+				return allowCreate
 			}
 			return clientGone.confirm(mintCtx, self.apiUrl, networkJwtPath, stateDir, savedEntry, clientStrategy, slotDisplay)
 		}

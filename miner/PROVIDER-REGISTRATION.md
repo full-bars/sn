@@ -18,7 +18,9 @@ comes from the configured server and its network principal.
   on disk is recovered using the same operation; it does not authorize another
   automatic identity. Complete loss of local history cannot be distinguished
   from a new device. `--allow-client-registration` also permits explicit new
-  client creation. It keeps one job the
+  client creation. It does not replace a client saved by 3.23-fix: a new slot
+  with one registers only after the platform answers that the client does not
+  exist. It keeps one job the
   name does not describe: replacing a `.provider.key` that exists but cannot be
   used (the all-zero seed older installs carry, or a wrong-length key) with a
   fresh seed, keeping the old file as a timestamped backup. A missing key over

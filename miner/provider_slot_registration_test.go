@@ -27,10 +27,23 @@ func TestSlotRegistrationNeedsNoFlagOnceTheKeyExists(t *testing.T) {
 	stop := errors.New("synthetic handoff")
 	hooks := providerRegistrationHooks{afterAuthenticated: func(string, connect.Id, []byte) error { return stop }}
 	proxy := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.10:1080"}
-	for _, name := range []string{"plain", "adopt", "saved 3.23 identity", "saved identity the platform no longer has"} {
-		t.Run(name, func(t *testing.T) {
-			adopt, gone := name == "adopt", name == "saved identity the platform no longer has"
-			saved := gone || name == "saved 3.23 identity"
+	// flag is --allow-client-registration, or the container's auto default,
+	// which reaches the run as the same permission. It does not replace a
+	// saved identity either.
+	for _, test := range []struct {
+		name                     string
+		adopt, saved, gone, flag bool
+	}{
+		{name: "plain"},
+		{name: "plain with the flag", flag: true},
+		{name: "adopt", adopt: true},
+		{name: "saved 3.23 identity", saved: true},
+		{name: "saved identity the platform no longer has", saved: true, gone: true},
+		{name: "saved 3.23 identity with the flag", saved: true, flag: true},
+		{name: "saved identity the platform no longer has with the flag", saved: true, gone: true, flag: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			adopt, saved, gone := test.adopt, test.saved, test.gone
 			fixture := newProviderRegistrationFixture(t)
 			if err := fixture.run(t.Context(), true, hooks); !errors.Is(err, stop) {
 				t.Fatal("the first flagged start did not register", err)
@@ -42,7 +55,7 @@ func TestSlotRegistrationNeedsNoFlagOnceTheKeyExists(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			settings := fixture.settings(false, proxy)
+			settings := fixture.settings(test.flag, proxy)
 			settings.adoptLegacyProviderKey = adopt
 			settings.noLegacyImport = true
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -219,5 +232,35 @@ func TestSavedClientRequestsDoNotOverlap(t *testing.T) {
 	slots.Wait()
 	if overlapped.Load() != 0 {
 		t.Fatal("requests overlapped", overlapped.Load())
+	}
+}
+
+// An old 3.23-fix saved a proxy's login under the bare address. The start moves
+// it to the identity key, so the slot is seen as saved and keeps its client.
+func TestStartFindsTheLoginSavedUnderTheProxyAddress(t *testing.T) {
+	withTempHome(t)
+	const address = "192.0.2.10:1080"
+	file := filepath.Join(t.TempDir(), "proxies.txt")
+	if err := os.WriteFile(file, []byte(address+":u:p\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	defer withGlobalStore(t, filepath.Join(dir, legacyClientJwtStoreName))()
+	if err := loadGlobalClientJWTStore().Put(address, clientJWTEntry{ByClientJWT: "saved", ClientID: savedClientId}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := defaultProxyManagerConfig()
+	cfg.ProxyFile = file
+	launch, _, _, err := newProxyManager(cfg).desired(true)
+	if err != nil || len(launch) != 1 || launch[0].Key() == address {
+		t.Fatal("launch", len(launch), err)
+	}
+	raw, saved := legacySavedSlots(dir)(legacyImportStoreKey(launch[0]))
+	var entry clientJWTEntry
+	if !saved || json.Unmarshal(raw, &entry) != nil || entry.ClientID != savedClientId {
+		t.Fatalf("saved=%v entry=%s", saved, raw)
+	}
+	if _, saved := legacySavedSlots(dir)(address); saved {
+		t.Fatal("the login is still under the bare address")
 	}
 }
