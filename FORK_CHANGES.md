@@ -10,9 +10,15 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 **Fork Based On**: urfoundation/sn (connect v2026: H3/QUIC transport + IPv6 dual-stack)
 **Repository**: github.com/full-bars/sn
 **Binary Versioning**: `v<YYYY.M.D>-<build>-sn` for current fork releases; earlier releases used `-meso`.
-**Latest published release**: v2026.12.21-1130309720-sn (see [releases/v2026.12.21-1130309720-sn.md](releases/v2026.12.21-1130309720-sn.md))
+**Latest published release**: v2026.12.23-1132313400-sn (see [releases/v2026.12.23-1132313400-sn.md](releases/v2026.12.23-1132313400-sn.md))
 
 ---
+
+## Client IPv6 counts, Top 200 auto-signing and vitals (2026-12-30)
+
+- The provider counts client IPv6 dials through proxies as `ok`, `failed` and `rescued`. `rescued` counts dials that connected where the older per-proxy rule would have refused them. The counts show in `/metrics` as `urnet_client_ipv6_*` and in the important log as `[ipv6][client]`.
+- A chosen provider signs a Top 200 claim with its own client key, after it checks the fleet binding and the wallet pin. The fleet hotkey is never on the host. `--no-fleet-auto-sign` or `URNETWORK_FLEET_AUTO_SIGN=0` turns it off. `provider fleet leave` returns the device to the pool.
+- The miner records memory, open files, load and goroutines every 10 seconds for 24 hours. They appear in the `urnet-tools diag` bundle and in `/metrics` as `urnet_vitals_*`.
 
 ## Proxy doctor held-proxy tests (2026-12-30)
 
