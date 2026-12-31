@@ -116,9 +116,15 @@ func ensureToolOnPath() {
 		return // not an installed tool binary (for example a test binary)
 	}
 	srcDir := filepath.Dir(exe)
+	// The launchers are real files, so the link steps below leave them alone.
+	setUpRootTool(exe)
+	linkHome := userLinkHome()
+	if accountForDir(srcDir, "") != nil {
+		linkHome = "" // root's home must not link into another account's tree
+	}
 
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		dir := filepath.Join(home, ".local", "bin")
+	if linkHome != "" {
+		dir := filepath.Join(linkHome, ".local", "bin")
 		if changed, err := linkToolsIntoDir(dir, srcDir); err != nil {
 			fmt.Fprintf(os.Stderr, "note: could not link urnet-tools into %s: %v\n", dir, err)
 		} else if len(changed) > 0 {
@@ -159,4 +165,15 @@ func ensureToolOnPath() {
 	} else if changed := sudoLinkTools(sysDir, srcDir); len(changed) > 0 {
 		fmt.Printf("linked %v into %s so root and other users find them\n", changed, sysDir)
 	}
+}
+
+// userLinkHome returns the caller's home, or "" when there is none to use. Root
+// can run with the home of the account that called sudo. Links there are that
+// account's own business, and root must not follow its directories.
+func userLinkHome() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" || accountForDir(home, "") != nil {
+		return ""
+	}
+	return home
 }

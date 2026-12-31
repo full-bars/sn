@@ -205,6 +205,7 @@ func buildRootCmd() *cobra.Command {
 		newAutoStartCmd(),
 		newInstallServiceCmd(),
 		newSelfHealCmd(),
+		newRootToolCmd(),
 		newDoRestartCmd(), // HIDDEN internal entry point for the updater's escalated restart
 		newIPDetectCmd(),
 		newRenameCmd(),
