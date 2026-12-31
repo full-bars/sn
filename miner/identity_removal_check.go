@@ -108,7 +108,7 @@ func newRemovalCheck(run context.Context, apiUrl, networkJwtPath string, routeFo
 			if err != nil {
 				return false
 			}
-			result, err := api.AuthNetworkClientSyncWithContext(checkCtx, &sdk.AuthNetworkClientArgs{
+			result, err := api.AuthNetworkClientSyncWithContext(connect.WithSinglePostAttempt(checkCtx), &sdk.AuthNetworkClientArgs{
 				ClientId:          reissueId,
 				DeviceDescription: "urnetwork provider",
 			})

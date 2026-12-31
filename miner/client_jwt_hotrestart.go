@@ -257,7 +257,9 @@ func renewClientJWT(ctx context.Context, apiUrl, byJwt string, clientId connect.
 	if clientStrategy == nil {
 		clientStrategy = connect.NewClientStrategyWithDefaults(ctx)
 	}
-	api := connect.NewBringYourApi(ctx, clientStrategy, apiUrl)
+	// one write: an answered create allocates a client, so a replay after an
+	// ambiguous failure could allocate a second one
+	api := connect.NewBringYourApi(connect.WithSinglePostAttempt(ctx), clientStrategy, apiUrl)
 	api.SetByJwt(byJwt)
 
 	callback, channel := connect.NewBlockingApiCallback[*connect.AuthNetworkClientResult](ctx)
