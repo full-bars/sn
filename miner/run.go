@@ -2579,7 +2579,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	}
 
 	if self.identityRecovery != nil {
-		go self.identityRecovery.reportProgress(ctx)
+		go superviseLoop(ctx, newLoopRef("identity_recovery_progress"), func() { self.identityRecovery.reportProgress(ctx) }, nil)
 	}
 
 	// Every launch of a slot goes through here: one that stopped on a rejected

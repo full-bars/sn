@@ -294,7 +294,7 @@ func newProxySlotUdp(
 		verdict := cached.Status
 		slotUdp.openCircuit(nil, cause, &verdict)
 	}
-	go slotUdp.run()
+	goSafe("proxy-slot-udp", slotUdp.run)
 	return slotUdp
 }
 
