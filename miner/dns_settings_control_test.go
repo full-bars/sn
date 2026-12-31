@@ -329,7 +329,7 @@ func TestDnsBackupReplayStartupOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(runSrc)
-	load := strings.Index(text, "controlState, err := loadControlState()")
+	load := strings.Index(text, "controlState, err := loadStartupControlState()")
 	merge := strings.Index(text, "mergePendingOverridesAtStartup(controlState)")
 	replay := strings.Index(text, "self.replayStartupControlSettings(controlState)")
 	launch := strings.Index(text, "providerAuthenticationCallbacks{")
