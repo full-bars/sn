@@ -193,7 +193,7 @@ The record covers releases of silent clients, connect budget cuts, attempt caps,
 - `dns`: name lookups the extender makes itself.
 - `other`: handshakes, refused connections, and the QUIC and DNS overhead on the udp carriers.
 
-`carrier` is one of the counted carriers (`tcp-443`, `udp-443`, `udp-4053`, `udp-53`, webrtc), or `outbound` for the connections the extender opens itself, for example to the platform or to a gossip peer. Relayed traffic appears once on the client side and once under `outbound`, so `forward` is about twice `urnet_extender_carrier_bytes_total`. That counter keeps its meaning: client side relayed bytes only.
+`carrier` is one of the counted carriers (`tcp-443`, `udp-443`, `udp-4053`, `udp-53`, webrtc), or `outbound` for the connections the extender opens itself, for example to the platform or to a gossip peer. The gossip node's own dials (its operator link and the gossip peers it opens) count under `gossip` and `outbound`. Relayed traffic appears once on the client side and once under `outbound`, so `forward` is about twice `urnet_extender_carrier_bytes_total`. That counter keeps its meaning: client side relayed bytes only.
 
 What the counts leave out:
 
@@ -201,7 +201,6 @@ What the counts leave out:
 - The ICE, DTLS and SCTP bytes under the webrtc carrier. Only its data channel is counted. The QUIC framing of an NLayer hop over a udp carrier is not counted either; its relayed stream is.
 - TCP connections refused before a byte is read.
 - The provider's own traffic outside the extender, such as proxied client traffic and platform API calls.
-- Gossip peers this host dials: they need an sdk change to be counted, so they are not in the series yet.
 
 On the udp carriers a service gets its stream payload and `other` gets the rest of the datagrams. On `tcp-443` the TLS overhead is part of the service.
 

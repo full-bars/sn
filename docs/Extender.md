@@ -36,7 +36,7 @@ The `Traffic relayed` table leaves out the extender's own work, such as gossip a
 ```
 
 - `relayed` is client traffic. It counts both sides, from the client and to the platform, so it is about twice the `Traffic relayed` table.
-- `extender services` is everything else: gossip, feed, probes, the site served to visitors, name lookups, handshakes and refused connections. These bytes belong to no contract.
+- `extender services` is everything else: gossip, feed, probes, the site served to visitors, name lookups, handshakes and refused connections. These bytes belong to no contract. The gossip node's own outbound dials, to the operator and to other extenders, are in `gossip` under carrier `outbound`.
 - `total` is the sum of the two. It leaves out TCP, UDP and IP headers and the encryption layer under WebRTC, so an interface counter shows more.
 
 `top` shows `relayed`, `services` and `total` in its Extender box and on the Bytes page. `/metrics` exports `urnet_extender_service_bytes_total{service,carrier,direction}` and `urnet_extender_all_bytes_total{direction}` (see [Monitoring](Monitoring)), with `direction="in"` and `"out"` as on the relayed carrier series.
