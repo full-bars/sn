@@ -176,9 +176,36 @@ The record covers releases of silent clients, connect budget cuts, attempt caps,
 | `urnet_extender_carrier_requests_total` | counter | `carrier`, `outcome` | Cumulative extender requests by carrier (`tcp-443`, `udp-443`, `udp-4053`, `udp-53`) and outcome (`served`, `refused`) |
 | `urnet_extender_carrier_refused_total` | counter | `carrier`, `stage` | Cumulative extender requests refused by carrier and refusal stage |
 | `urnet_extender_carrier_bytes_total` | counter | `carrier`, `direction`, `family` | Bytes this extender relayed by carrier and address family (`v4`, `v6`) (`tcp-443`, `udp-443`, `udp-4053`, `udp-53`), cumulative since the provider started. `direction="in"` is from clients, `out` is to clients. These are relayed bytes, not earnings: the network credits contracts. |
+| `urnet_extender_service_bytes_total` | counter | `service`, `carrier`, `direction` | Every byte the extender moved, by the service that used it. See the lists below |
+| `urnet_extender_all_bytes_total` | counter | `direction` | Everything the extender moved: the sum of `urnet_extender_service_bytes_total` |
 | `urnet_extender_carrier_listening` | gauge | `carrier` | 1 while the carrier (`tcp`, `quic`, `dns`, `webrtc`) is listening or offering this host |
 | `urnet_extender_carrier_connections` | gauge | `carrier`, `family` | Connections this extender is relaying now, by carrier and address family (`v4`, `v6`). |
 | `urnet_traffic_v6_bytes_total` | counter | `kind`, `direction` | The IPv6 share of the billable (`kind="billable"`) and total (`kind="total"`) traffic, `direction="in"` or `out`. It never decreases while the provider runs: a proxy that leaves keeps its IPv6 bytes in it. It starts at zero when the provider starts. |
+
+`urnet_extender_service_bytes_total` counts live, while the bytes move. `direction="in"` is received by this host and `out` is sent by it, on every connection.
+
+`service` is one of:
+
+- `forward`: client traffic relayed to the platform.
+- `gossip` and `feed`: the extender directory.
+- `probe`: checks that the extender can be reached.
+- `proxy`: the web site served to visitors who are not clients. `splice` is a borrowed site passed through unread. `nlayer` is a relay to another extender (NLayer).
+- `dns`: name lookups the extender makes itself.
+- `other`: handshakes, refused connections, and the QUIC and DNS overhead on the udp carriers.
+
+`carrier` is one of the counted carriers (`tcp-443`, `udp-443`, `udp-4053`, `udp-53`, webrtc), or `outbound` for the connections the extender opens itself, for example to the platform or to a gossip peer. Relayed traffic appears once on the client side and once under `outbound`, so `forward` is about twice `urnet_extender_carrier_bytes_total`. That counter keeps its meaning: client side relayed bytes only.
+
+What the counts leave out:
+
+- TCP, UDP and IP headers. A network interface counter is therefore higher.
+- The ICE, DTLS and SCTP bytes under the webrtc carrier. Only its data channel is counted. The QUIC framing of an NLayer hop over a udp carrier is not counted either; its relayed stream is.
+- TCP connections refused before a byte is read.
+- The provider's own traffic outside the extender, such as proxied client traffic and platform API calls.
+- Gossip peers this host dials: they need an sdk change to be counted, so they are not in the series yet.
+
+On the udp carriers a service gets its stream payload and `other` gets the rest of the datagrams. On `tcp-443` the TLS overhead is part of the service.
+
+These counts are not earnings. The network credits contracts, and the provider cannot see which relayed bytes belong to one.
 
 The two extender carrier metrics gained the `family` label. Their series without it stopped, so a graph or alert on the old series needs `sum by (carrier, direction)` or `sum by (carrier)`.
 

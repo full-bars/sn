@@ -17,7 +17,29 @@ An extender is a provider that also listens on a port the internet can reach, so
 
 These are the bytes this extender relayed. What the network credits depends on the contracts it counts, so these figures measure relayed traffic and are not a statement of earnings. The table above counts since the provider started.
 
-The provider also saves what each carrier relayed over its lifetime, in `extender_bytes_tally.json` in its state directory. The file holds in and out bytes per carrier, with an IPv4 and an IPv6 split, and the count continues across restarts and updates. The Bytes page of `urnet-tools top` shows the lifetime totals, one row per port. Press `e` on that page to switch between the lifetime count and the count since the provider started. A counter that restarts counts on its own, so it does not hide the growth of the others. If the file cannot be read as JSON, the provider moves it aside to `extender_bytes_tally.json.corrupt` and starts a new tally.
+The provider also saves what each carrier relayed over its lifetime, in `extender_bytes_tally.json` in its state directory. The file holds in and out bytes per carrier, with an IPv4 and an IPv6 split, and the count continues across restarts and updates. It also holds the lifetime bytes of each extender service. The Bytes page of `urnet-tools top` shows the lifetime totals, one row per port. Press `e` on that page to switch between the lifetime count and the count since the provider started. A counter that restarts counts on its own, so it does not hide the growth of the others. If the file cannot be read as JSON, the provider moves it aside to `extender_bytes_tally.json.corrupt` and starts a new tally.
+
+### Everything the extender moves
+
+The `Traffic relayed` table leaves out the extender's own work, such as gossip and the directory feed. A second table counts all of it:
+
+```text
+  All extender traffic (client side plus the connections the extender opens):
+                            received       sent
+    relayed:                 3.0 MiB    3.0 MiB
+    extender services:      12.0 MiB    4.0 MiB
+      gossip:               11.0 MiB    4.0 MiB
+      handshakes, other:     1.0 MiB        0 B
+    total:                  15.0 MiB    7.0 MiB
+    lifetime total:          3.0 GiB    5.0 GiB
+    The lifetime total counts since 2026-09-21.
+```
+
+- `relayed` is client traffic. It counts both sides, from the client and to the platform, so it is about twice the `Traffic relayed` table.
+- `extender services` is everything else: gossip, feed, probes, the site served to visitors, name lookups, handshakes and refused connections. These bytes belong to no contract.
+- `total` is the sum of the two. It leaves out TCP, UDP and IP headers and the encryption layer under WebRTC, so an interface counter shows more.
+
+`top` shows `relayed`, `services` and `total` in its Extender box and on the Bytes page. `/metrics` exports `urnet_extender_service_bytes_total{service,carrier,direction}` and `urnet_extender_all_bytes_total{direction}` (see [Monitoring](Monitoring)), with `direction="in"` and `"out"` as on the relayed carrier series.
 
 ## Before you start
 
