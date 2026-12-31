@@ -129,6 +129,9 @@ type providerStatusHooks struct {
 	// relisten opens the status port again after the listener failed. Nil
 	// leaves a failed listener ending the run.
 	relisten func() (net.Listener, error)
+	// bindErr is the failure of the first bind. There is no listener then, and
+	// relisten opens the port later.
+	bindErr error
 	// retryWait waits between two attempts, until closed is closed.
 	retryWait func(closed <-chan struct{})
 }
@@ -170,18 +173,20 @@ func (self *providerStatusHandler) stopAdmission() {
 	self.closing = true
 }
 
-// A disabled status port creates no worker. A failed bind is returned before
-// starting providers, preserving the existing service-level shutdown decision.
-func newProviderStatusServer(port int, output *providerDiagnostics, cancel context.CancelFunc, progress *providerProgressOwner) (*providerStatusServer, error) {
+// A disabled status port creates no worker. A port that is busy is tried again
+// while the providers run: a hot restart candidate finds its parent on it.
+func newProviderStatusServer(port int, output *providerDiagnostics, cancel context.CancelFunc, progress *providerProgressOwner) *providerStatusServer {
 	if port <= 0 {
-		return nil, nil
+		return nil
 	}
 	listen := func() (net.Listener, error) { return net.Listen("tcp", fmt.Sprintf(":%d", port)) }
+	return openProviderStatusServer(listen, output, cancel, providerStatusHooks{progress: progress})
+}
+
+func openProviderStatusServer(listen func() (net.Listener, error), output *providerDiagnostics, cancel context.CancelFunc, hooks providerStatusHooks) *providerStatusServer {
 	listener, err := listen()
-	if err != nil {
-		return nil, err
-	}
-	return startProviderStatusServer(listener, output, cancel, providerStatusHooks{progress: progress, relisten: listen}), nil
+	hooks.relisten, hooks.bindErr = listen, err
+	return startProviderStatusServer(listener, output, cancel, hooks)
 }
 
 // The supplied listener transfers to this concrete HTTP owner. Tests can own
@@ -189,11 +194,13 @@ func newProviderStatusServer(port int, output *providerDiagnostics, cancel conte
 func startProviderStatusServer(listener net.Listener, output *providerDiagnostics, cancel context.CancelFunc, hooks ...providerStatusHooks) *providerStatusServer {
 	handler := &providerStatusHandler{status: &Status{diagnostics: output}}
 	var relisten func() (net.Listener, error)
+	var bindErr error
 	retryWait := waitProviderStatusRetry
 	if len(hooks) > 0 {
 		handler.afterAdmit = hooks[0].afterAdmit
 		handler.status.progress = hooks[0].progress
 		relisten = hooks[0].relisten
+		bindErr = hooks[0].bindErr
 		if hooks[0].retryWait != nil {
 			retryWait = hooks[0].retryWait
 		}
@@ -205,24 +212,30 @@ func startProviderStatusServer(listener net.Listener, output *providerDiagnostic
 		closed:  make(chan struct{}),
 	}
 	go func() {
-		err := serveProviderStatus(self, listener, output, relisten, retryWait)
+		err := serveProviderStatus(self, listener, bindErr, output, relisten, retryWait)
 		cancel()
 		self.done <- err
 	}()
-	output.observe(providerStatusStarted, 0, false, nil, 0, nil)
+	if bindErr == nil {
+		output.observe(providerStatusStarted, 0, false, nil, 0, nil)
+	}
 	return self
 }
 
-// serveProviderStatus serves until close. With relisten, a failed listener is
-// reported and opened again: the status port is not worth the provider run.
+// serveProviderStatus serves until close. With relisten, a failed bind or
+// listener is reported and opened again: the status port is not worth the provider run.
 func serveProviderStatus(
 	self *providerStatusServer,
 	listener net.Listener,
+	bindErr error,
 	output *providerDiagnostics,
 	relisten func() (net.Listener, error),
 	retryWait func(<-chan struct{}),
 ) error {
-	err := self.server.Serve(listener)
+	err := bindErr
+	if err == nil {
+		err = self.server.Serve(listener)
+	}
 	for {
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
@@ -238,6 +251,7 @@ func serveProviderStatus(
 		default:
 		}
 		if listener, err = relisten(); err == nil {
+			output.observe(providerStatusStarted, 0, false, nil, 0, nil)
 			// Serve closes the listener and returns ErrServerClosed if the
 			// server was closed in the meantime.
 			err = self.server.Serve(listener)

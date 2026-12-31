@@ -1445,11 +1445,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 	// The status listener has no shutdown command: its cancel runs when the
 	// server closes at the end of every run, so it must not record a requested
 	// shutdown. Only the control socket's shutdownFn is the operator's stop.
-	status, err := newProviderStatusServer(self.port, output, cancel, progress)
-	if err != nil {
-		output.observe(providerStatusFailed, 0, false, err, 0, nil)
-		return err
-	}
+	status := newProviderStatusServer(self.port, output, cancel, progress)
 	defer func() { returnErr = errors.Join(returnErr, status.close()) }()
 
 	// The control socket is the daemon surface the unmodified urnet-tools and

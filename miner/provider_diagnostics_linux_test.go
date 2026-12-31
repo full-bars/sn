@@ -10,9 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -116,16 +113,10 @@ func providerDiagnosticStdoutChild(t *testing.T) {
 	if state.Delivered != 0 || state.Dropped != 1 || state.LastSuccessAt != "" {
 		t.Fatal("full stdout fabricated token-fault diagnostic delivery")
 	}
-	occupied, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer occupied.Close()
-	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
-	defer endpoint.Close()
-	settings := providerRunSettings{apiUrl: endpoint.URL, connectUrl: "ws" + strings.TrimPrefix(endpoint.URL, "http"), port: occupied.Addr().(*net.TCPAddr).Port}
-	if err := settings.run(t.Context(), os.Stdout); !errors.Is(err, unix.EADDRINUSE) {
-		t.Fatal("provide run lost its real listener refusal")
+	// a required capture profile that is not given refuses the run
+	settings := providerRunSettings{requireWorkCapture: true}
+	if err := settings.run(t.Context(), os.Stdout); err == nil || !strings.Contains(err.Error(), "requires an absolute profile") {
+		t.Fatalf("provide run lost its real refusal: %v", err)
 	}
 	if providerDiagnosticFileFlags(t, os.Stdout) != flags {
 		t.Fatal("provider exporter changed original stdout flags")

@@ -348,16 +348,11 @@ func TestProviderDiagnosticsStatusOptionalAndBounded(t *testing.T) {
 	}
 }
 
-// Actual run admission creates output before a real listener refusal, then
+// Actual run admission creates output before a real profile refusal, then
 // joins it on the early return. Cancellation and a panicking hook also release
 // the same owner; no queued completion is inferred merely from Close.
 func TestProviderDiagnosticsRunEarlyReturnAndCancellationJoin(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	for _, kind := range []string{"listen", "canceled", "panic"} {
+	for _, kind := range []string{"refused", "canceled", "panic"} {
 		writer := &providerRefusedWriter{}
 		var created, closed *providerDiagnostics
 		var closeCause error
@@ -379,8 +374,8 @@ func TestProviderDiagnosticsRunEarlyReturnAndCancellationJoin(t *testing.T) {
 			}
 		}, afterClose: func(owner *providerDiagnostics, err error) { closed, closeCause = owner, err }})
 		settings := providerRunSettings{}
-		if kind == "listen" {
-			settings.port = listener.Addr().(*net.TCPAddr).Port
+		if kind == "refused" {
+			settings.requireWorkCapture = true
 		}
 		var recovered any
 		runErr := func() error {
@@ -391,8 +386,8 @@ func TestProviderDiagnosticsRunEarlyReturnAndCancellationJoin(t *testing.T) {
 		if created == nil || closed != created || closeCause != nil || writer.calls.Load() != 0 {
 			t.Fatal("provider run early return did not join its actual diagnostic owner")
 		}
-		if kind == "listen" && !errors.Is(runErr, syscall.EADDRINUSE) || kind == "canceled" && !errors.Is(runErr, context.Canceled) || kind == "panic" && recovered != "synthetic early hook" {
-			t.Fatal("diagnostic cleanup changed actual run termination")
+		if kind == "refused" && (runErr == nil || !strings.Contains(runErr.Error(), "requires an absolute profile")) || kind == "canceled" && !errors.Is(runErr, context.Canceled) || kind == "panic" && recovered != "synthetic early hook" {
+			t.Fatalf("diagnostic cleanup changed actual run termination: %s: %v", kind, runErr)
 		}
 	}
 }
