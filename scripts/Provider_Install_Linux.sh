@@ -2119,6 +2119,19 @@ link_tools_into_dir ()
     return 0
 }
 
+# give_root_its_own_tool SRC_BIN [RUNNER...]
+# A link from /usr/local/bin into a home makes root run a file the account can
+# change. The tool replaces the links for urnet-tools, urtop and urlogs with
+# launchers, and root gets its own copy. Releases without that command keep the
+# links.
+give_root_its_own_tool ()
+{
+    local src="$1"
+    shift
+    grep -q '__root-tool' "$src/urnet-tools" 2> /dev/null || return 0
+    "$@" "$src/urnet-tools" __root-tool || pr_err "warning: root has no copy of urnet-tools of its own and runs %s" "$src/urnet-tools"
+}
+
 # ensure_tools_on_path INSTALL_PATH
 ensure_tools_on_path ()
 {
@@ -2138,12 +2151,20 @@ ensure_tools_on_path ()
     # cannot do more).
     if [ "$(id -u)" -eq 0 ]; then
         link_tools_into_dir /usr/local/bin "$src" || pr_err "warning: could not link the tools into /usr/local/bin"
+        give_root_its_own_tool "$src"
+        # with launchers in place, root's own ~/.local/bin uses root's copy too
+        if [ -f /usr/local/bin/urnet-tools ] && [ ! -L /usr/local/bin/urnet-tools ] && [ -x "$openrc_root_tool_path" ]; then
+            link_tools_into_dir "$HOME/.local/bin" "$openrc_root_tool_dir" || true
+        fi
     elif command -v sudo > /dev/null 2>&1 && sudo -n true 2> /dev/null; then
         if link_tools_into_dir /usr/local/bin "$src" sudo -n; then
             pr_info "Linked urnet-tools, urnetwork, provider, urtop and urlogs into /usr/local/bin (works for root)"
+            give_root_its_own_tool "$src" sudo -n
         else
             pr_err "warning: could not link the tools into /usr/local/bin"
         fi
+    elif grep -q '__root-tool' "$src/urnet-tools" 2> /dev/null; then
+        pr_info "root cannot find urnet-tools yet. Run once: sudo %s/urnet-tools __root-tool" "$src"
     else
         pr_info "root cannot find urnet-tools yet. Run once: sudo ln -sfn %s/urnet-tools /usr/local/bin/urnet-tools" "$src"
     fi
@@ -2192,6 +2213,7 @@ remove_path_block ()
     awk '/# == urnetwork-provider start/ { pr=1 } pr == 0 { print } /# == urnetwork-provider end/ { pr=0 }' "$file" > "$file.new" && mv "$file.new" "$file"
 }
 
+tool_launcher_dir=/usr/local/bin
 # remove_tool_links INSTALL_PATH: remove only symlinks that point into our install.
 remove_tool_links ()
 {
@@ -2204,6 +2226,28 @@ remove_tool_links ()
             rm -f "$dir/$name" 2> /dev/null || { command -v sudo > /dev/null 2>&1 && sudo -n rm -f "$dir/$name" 2> /dev/null; } || true
         done
     done
+
+    # The launchers of this install. One of another install stays, and so does
+    # root's copy of the tool, which it starts.
+    for name in urnet-tools urtop urlogs; do
+        t="$tool_launcher_dir/$name"
+        [ -f "$t" ] && [ ! -L "$t" ] && grep -qxF "# urnet-tools launcher, written by the installer" "$t" 2> /dev/null || continue
+        if grep -qxF "bin='$src'" "$t"; then
+            rm -f "$t" 2> /dev/null || { command -v sudo > /dev/null 2>&1 && sudo -n rm -f "$t" 2> /dev/null; } || true
+        fi
+        if [ -e "$t" ]; then
+            return 0
+        fi
+    done
+
+    # The staged root tool and its dir are ours when installed; remove them
+    # on uninstall. Harmless no-op unless staging happened.
+    if [ -n "$openrc_root_tool_dir" ]; then
+        rm -f "$openrc_root_tool_dir/urnet-tools" 2> /dev/null \
+            || { command -v sudo > /dev/null 2>&1 && sudo -n rm -f "$openrc_root_tool_dir/urnet-tools" 2>/dev/null; } || true
+        rmdir "$openrc_root_tool_dir" 2>/dev/null \
+            || { command -v sudo > /dev/null 2>&1 && sudo -n rmdir "$openrc_root_tool_dir" 2>/dev/null; } || true
+    fi
 }
 
 install_systemd_units ()
@@ -2955,6 +2999,18 @@ openrc_state_symlink_refused ()
     return 0
 }
 
+# openrc_own_state_dir USER HOME DIR: make USER the owner of DIR inside HOME.
+# USER can swap DIR for a link after any check. So enter it, look where that
+# led, and change the owner of that place only.
+openrc_own_state_dir ()
+{
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    ${SUDO:-} sh -c '
+        home=$(cd -P -- "$2" && pwd -P) && cd -P -- "$3" || exit 1
+        case "$(pwd -P)" in "${home%/}"/*) chown -h "$1" . ;; *) exit 1 ;; esac
+    ' own-state "$1" "$2" "$3"
+}
+
 openrc_finalize_root_paths ()
 {
     # The install tree is root-owned whatever path it sits on, and under the
@@ -3020,19 +3076,16 @@ openrc_finalize_root_paths ()
             pr_err "Could not create state directory; run: sudo mkdir -p '%s'" "$openrc_state_target"
             return 1
         fi
-        if ! ${SUDO:-} chown "$openrc_user" "$openrc_state_target"; then
-            pr_err "Could not set state ownership; run: sudo chown '%s' '%s'" "$openrc_user" "$openrc_state_target"
-            return 1
-        fi
     else
-        if ! ${SUDO:-} mkdir -p "$openrc_home/.urnetwork"; then
+        openrc_state_target="$openrc_home/.urnetwork"
+        if ! ${SUDO:-} mkdir -p "$openrc_state_target"; then
             pr_err "Could not create state directory; run: sudo mkdir -p '%s/.urnetwork'" "$openrc_home"
             return 1
         fi
-        if ! ${SUDO:-} chown "$openrc_user" "$openrc_home/.urnetwork"; then
-            pr_err "Could not set state ownership; run: sudo chown '%s' '%s/.urnetwork'" "$openrc_user" "$openrc_home"
-            return 1
-        fi
+    fi
+    if ! openrc_own_state_dir "$openrc_user" "$openrc_home" "$openrc_state_target"; then
+        pr_err "Could not set state ownership of %s. It must be a directory inside %s" "$openrc_state_target" "$openrc_home"
+        return 1
     fi
 
     # Create the log targets in /var/log, OWNED BY THE SERVICE USER.

@@ -345,7 +345,7 @@ pr_err() { fmt="$1"; shift; printf "$fmt\\n" "$@"; }
 pr_warn() { :; }; pr_info() { :; }
 find() { :; }; chown() { :; }; chmod() { :; }; touch() { :; }; tee() { :; }
 openrc_stage_root_owned_tool() { :; }
-''' + function("openrc_state_symlink_refused") + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
+''' + 'openrc_own_state_dir() { :; }\n' + function("openrc_state_symlink_refused") + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
             result = subprocess.run(["sh", "-c", harness], env=dict(os.environ, HOME_DIR=str(home)),
                                     text=True, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
@@ -369,6 +369,37 @@ pr_info() { :; }; pr_warn() { :; }
                 result = subprocess.run(["sh", "-c", harness], env={"FAIL": failed_step}, text=True, capture_output=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("sudo " + failed_step, result.stdout)
+
+    def test_openrc_state_owner_change_stays_inside_the_home(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            for path in (home / ".urnetwork", home / "disk/state", root / "victim", root / "home2", root / "bin"):
+                path.mkdir(parents=True)
+            (home / "moved").symlink_to(home / "disk/state")
+            (home / "planted").symlink_to(root / "victim")
+            (home / "planted2").symlink_to(root / "home2")
+            (root / "homelink").symlink_to(home)
+            stub = root / "bin/chown"
+            stub.write_text('#!/bin/sh\necho "$* in $(pwd -P)"\n')
+            stub.chmod(0o755)
+            env = {"PATH": f"{root}/bin:/usr/bin:/bin"}
+
+            def own(where, state):
+                script = function("openrc_own_state_dir") + '\nopenrc_own_state_dir "$@"\n'
+                return subprocess.run(["sh", "-c", script, "sh", "alice", str(where), str(state)],
+                                      env=env, text=True, capture_output=True)
+
+            real = home.resolve()
+            for where, state, target in ((home, home / ".urnetwork", real / ".urnetwork"),
+                                         (home, home / "moved", real / "disk/state"),
+                                         (root / "homelink", root / "homelink/.urnetwork", real / ".urnetwork")):
+                result = own(where, state)
+                self.assertEqual((result.returncode, result.stdout), (0, f"-h alice . in {target}\n"), result.stderr)
+            for state in (home / "planted", home / "planted2", home, home / "missing", Path("/etc")):
+                result = own(home, state)
+                self.assertNotEqual(result.returncode, 0, state)
+                self.assertEqual(result.stdout, "", state)
 
     def test_openrc_staging_chown_failure_never_reports_success(self):
         with tempfile.TemporaryDirectory() as tmp:

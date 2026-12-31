@@ -1013,6 +1013,66 @@ test_openrc_teardown_removes_the_revive_script() {
 }
 test_openrc_teardown_removes_the_revive_script
 
+# Root gets its own tool only from a release that has the command.
+test_root_tool_command_runs_only_when_the_release_has_it() {
+    local tmpd
+    tmpd="$(mktemp -d)"
+    printf '#!/bin/sh\n# knows __root-tool\necho "$*" > "%s/called"\n' "$tmpd" > "$tmpd/urnet-tools"
+    chmod +x "$tmpd/urnet-tools"
+    give_root_its_own_tool "$tmpd"
+    assert_eq "__root-tool" "$(cat "$tmpd/called")" "the installer asks the tool to set up root's copy"
+    rm "$tmpd/called"
+    give_root_its_own_tool "$tmpd" env RUNNER=1
+    assert_eq "__root-tool" "$(cat "$tmpd/called")" "the installer can run it through sudo"
+    printf '#!/bin/sh\necho called > "%s/old"\n' "$tmpd" > "$tmpd/urnet-tools"
+    give_root_its_own_tool "$tmpd"
+    assert_eq "0" "$([ -e "$tmpd/old" ] && echo 1 || echo 0)" "an older release is not asked"
+    rm -rf "$tmpd"
+}
+test_root_tool_command_runs_only_when_the_release_has_it
+
+# Root gets its own tool only from a release that has the command.
+test_root_tool_command_runs_only_when_the_release_has_it() {
+    local tmpd
+    tmpd="$(mktemp -d)"
+    printf '#!/bin/sh\n# knows __root-tool\necho "$*" > "%s/called"\n' "$tmpd" > "$tmpd/urnet-tools"
+    chmod +x "$tmpd/urnet-tools"
+    give_root_its_own_tool "$tmpd"
+    assert_eq "__root-tool" "$(cat "$tmpd/called")" "the installer asks the tool to set up root's copy"
+    rm "$tmpd/called"
+    give_root_its_own_tool "$tmpd" env RUNNER=1
+    assert_eq "__root-tool" "$(cat "$tmpd/called")" "the installer can run it through sudo"
+    printf '#!/bin/sh\necho called > "%s/old"\n' "$tmpd" > "$tmpd/urnet-tools"
+    give_root_its_own_tool "$tmpd"
+    assert_eq "0" "$([ -e "$tmpd/old" ] && echo 1 || echo 0)" "an older release is not asked"
+    rm -rf "$tmpd"
+}
+test_root_tool_command_runs_only_when_the_release_has_it
+
+test_uninstall_removes_only_its_own_launchers() {
+    path_test_env
+    local mark="# urnet-tools launcher, written by the installer" name
+    mkdir -p "$PT_HOME/sys" "$PT_HOME/libexec"
+    for name in urnet-tools urtop; do
+        printf '#!/bin/sh\n%s\n# x\nbin='"'%s'"'\n' "$mark" "$PT_INSTALL/bin" > "$PT_HOME/sys/$name"
+    done
+    printf 'theirs\n' > "$PT_HOME/sys/urlogs"
+    touch "$PT_HOME/libexec/urnet-tools"
+    (
+        HOME="$PT_HOME"
+        tool_launcher_dir="$PT_HOME/sys"
+        openrc_root_tool_dir="$PT_HOME/libexec"
+        remove_tool_links "$PT_HOME/other"
+        [ -e "$PT_HOME/sys/urnet-tools" ] && [ -e "$PT_HOME/libexec/urnet-tools" ] && touch "$PT_HOME/kept"
+        remove_tool_links "$PT_INSTALL"
+    )
+    assert_eq "1" "$([ -e "$PT_HOME/kept" ] && echo 1 || echo 0)" "uninstalling another install keeps the launchers and root's copy"
+    assert_eq "urlogs" "$(ls "$PT_HOME/sys")" "our launchers are removed and a foreign file stays"
+    assert_eq "0" "$([ -e "$PT_HOME/libexec" ] && echo 1 || echo 0)" "root's copy goes with the last launcher"
+    rm -rf "$PT_HOME"
+}
+test_uninstall_removes_only_its_own_launchers
+
 echo "======================================"
 if [ $FAILS -eq 0 ]; then
     echo "🎉 All tests passed!"
