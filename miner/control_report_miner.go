@@ -229,6 +229,7 @@ func buildMinerSnapshot() (*nodeSnapshot, error) {
 		snap.Traffic = tr
 	}
 	snap.UniqueClients = uniqueClientSnapshot(now)
+	snap.Offline = globalOfflineNotice.report()
 	snap.Actions = operatorFeed.recent(operatorFeedSnapshot)
 	if restartState.PreviousVersion == minerControlVersion() {
 		snap.PreviousVersion = ""

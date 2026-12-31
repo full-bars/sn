@@ -446,13 +446,21 @@ func startControlSocket(ctx context.Context, state *controlState) (func(), error
 // needs (see controlSocketBinder). The hooks do not run for the first bind: the
 // caller orders that one itself.
 func startControlSocketHooked(ctx context.Context, state *controlState, hold func() func(), afterBind func()) (func(), error) {
+	cleanup, _, err := startControlSocketHookedBound(ctx, state, hold, afterBind)
+	return cleanup, err
+}
+
+// startControlSocketHookedBound also reports whether this first bind got the
+// socket (false while another process still holds the path).
+func startControlSocketHookedBound(ctx context.Context, state *controlState, hold func() func(), afterBind func()) (func(), bool, error) {
 	// Background work this socket starts follows the provider's lifetime,
 	// so a clean shutdown cancels it instead of leaving it to process exit.
 	state.setLifetimeContext(ctx)
 	b, err := newControlSocketBinder(state)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
+	bound := b.ln != nil
 	b.hold, b.afterBind = hold, afterBind
 	goSafe("control-socket-upkeep", func() { b.supervise(ctx) })
 
@@ -469,7 +477,7 @@ func startControlSocketHooked(ctx context.Context, state *controlState, hold fun
 			}
 		})
 	}
-	return cleanup, nil
+	return cleanup, bound, nil
 }
 
 // removeStaleSocket removes path if nothing is actually listening on it - a
@@ -1244,6 +1252,14 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		if !controlKeys[req.Key] {
 			return controlResponse{OK: false, Error: fmt.Sprintf("unknown control key %q", req.Key)}
 		}
+		if req.Key == connectionRegionKey {
+			// a retiring process no longer owns the settings
+			state.beginMutation()
+			defer state.endMutation()
+			if state.handoff {
+				return controlResponse{OK: false, Error: "takeover in progress"}
+			}
+		}
 		value, found := state.get(req.Key)
 		return controlResponse{OK: true, Value: value, Found: found}
 
@@ -1279,6 +1295,9 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		// otherwise overwrite this acknowledged write with an older queued op.
 		state.beginMutation()
 		defer state.endMutation()
+		if state.handoff {
+			return controlResponse{OK: false, Error: "takeover in progress, retry on the new provider"}
+		}
 		// Drain the queued backlog under the queue lock before this write, and
 		// keep the lock through the persist: a queued value is then always
 		// older than the value this command acknowledges. The drain's live
@@ -1382,6 +1401,9 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		}
 		state.beginMutation()
 		defer state.endMutation()
+		if state.handoff {
+			return controlResponse{OK: false, Error: "takeover in progress, retry on the new provider"}
+		}
 		// Same drain as "set": the queued backlog lands under this lock before
 		// the clear, so a queued value cannot be replayed over it on the next
 		// start.
@@ -1512,6 +1534,9 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			// listen-time merge.
 			state.beginMutation()
 			defer state.endMutation()
+			if state.handoff {
+				return controlResponse{OK: false, Error: "takeover in progress, retry on the new provider"}
+			}
 			// Same drain as "set": the audit switch is a mutation, and a queued
 			// value it does not drain would be replayed over it on the next
 			// start.

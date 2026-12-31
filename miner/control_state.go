@@ -474,8 +474,8 @@ func loadControlStateFrom(path string) (*controlState, error) {
 		}
 		return nil, err
 	}
-	if len(data) == 0 {
-		return s, nil
+	if len(data) == 0 || strings.TrimSpace(string(data)) == "null" {
+		return nil, fmt.Errorf("provider_state.json: %w: empty state", errControlStateCorrupt)
 	}
 
 	// Try the v2 envelope first (detected by the version field).
@@ -530,7 +530,9 @@ var errControlStateCorrupt = errors.New("the file is damaged")
 
 // loadStartupControlState is loadControlState for the provide run. A damaged
 // file would refuse every start, so it is moved to <name>.corrupt and the run
-// starts on defaults. Every other error is returned.
+// starts on defaults. The damaged file is still reported (errControlStateCorrupt)
+// so a stored connection_region fails closed instead of reading as off. Every
+// other error is returned.
 func loadStartupControlState() (*controlState, error) {
 	state, err := loadControlState()
 	if !errors.Is(err, errControlStateCorrupt) {
@@ -544,7 +546,7 @@ func loadStartupControlState() (*controlState, error) {
 		return nil, errors.Join(err, renameErr)
 	}
 	importantLogf("[control] WARNING: %v. Settings changed with `set` are back to their defaults. The damaged file is kept as %s\n", err, path+".corrupt")
-	return newControlState(), nil
+	return newControlState(), err
 }
 
 // pendingControlOp is one entry in <state>/pending_overrides.json, the queue
@@ -1670,4 +1672,18 @@ func mergePendingOverridesAtStartup(state *controlState) {
 			}
 		}
 	}
+}
+
+// prepareStartupOverrides is the startup settings path: it takes the doubt
+// before the merge consumes the queue, merges, and settles what the merge could
+// not clear. A hot swap candidate takes nothing at spawn: the parent still
+// writes the state during preflight, and the candidate reads it as shared
+// until its control socket binds on takeover.
+func prepareStartupOverrides(state *controlState, loadErr error, candidate bool) {
+	if candidate {
+		return
+	}
+	doubt := readConnectionDoubt(state, loadErr)
+	mergePendingOverridesAtStartup(state)
+	doubt.settle(state)
 }

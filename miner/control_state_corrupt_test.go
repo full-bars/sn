@@ -1,6 +1,7 @@
 package miner
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -21,8 +22,8 @@ func TestStartupControlStateSetsACorruptFileAside(t *testing.T) {
 	logs := captureImportant(t)
 
 	state, err := loadStartupControlState()
-	if err != nil || state == nil || len(state.values) != 0 {
-		t.Fatalf("state=%+v err=%v, want empty state", state, err)
+	if !errors.Is(err, errControlStateCorrupt) || state == nil || len(state.values) != 0 {
+		t.Fatalf("state=%+v err=%v, want empty state and errControlStateCorrupt", state, err)
 	}
 	if kept, err := os.ReadFile(path + ".corrupt"); err != nil || string(kept) != string(damaged) {
 		t.Fatalf("damaged file not kept: %q %v", kept, err)

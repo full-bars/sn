@@ -1,10 +1,15 @@
 package miner
 
 import (
+	"fmt"
+	"io"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 
 	"github.com/urnetwork/connect"
+
+	"github.com/urfoundation/sn/operatorlist"
 )
 
 // The connection_recovery key is the operator's permission to reach the
@@ -65,4 +70,20 @@ func knownRelays() (relays int, ok bool) {
 		return 0, false
 	}
 	return directory.UsableCount(0), true
+}
+
+// warnOperatorChildRecovery tells the operator of --all-operators that the
+// permission on the base install does not reach the operators' providers. Each
+// operator is another platform, so each needs its own yes. A region does reach
+// them, because it only restricts what they send.
+func warnOperatorChildRecovery(base string, out io.Writer) {
+	state, err := loadControlStateFrom(filepath.Join(base, "provider_state.json"))
+	if err != nil {
+		return
+	}
+	_ = replayPendingKeyFrom(state, connectionRecoveryKey, base)
+	if connectionRecoveryValue(state) == "on" {
+		fmt.Fprintf(out, "provide --all-operators: connection-recovery is on here, but it does not reach the operators' providers. To allow a relay for one operator: urnet-tools set connection-recovery on --state-dir %s\n",
+			operatorlist.DomainStateDir(base, "<domain>"))
+	}
 }

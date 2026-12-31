@@ -231,21 +231,35 @@ var (
 )
 
 func currentConnectionRegion() string {
+	code := ""
 	if followStoredRegion.Load() {
 		dir, err := controlStateDir()
 		if err != nil {
-			return unknownRegion
+			code = unknownRegion
+		} else {
+			code = storedConnectionRegion(dir)
 		}
-		return storedConnectionRegion(dir)
+	} else if applied := appliedRegion.Load(); applied != nil {
+		code = *applied
 	}
-	if applied := appliedRegion.Load(); applied != nil {
-		return *applied
+	if code == "" {
+		// An operator child has its own settings. The region set on the base
+		// install protects it too.
+		if dir, err := controlStateDir(); err == nil {
+			if base, ok := operatorParentStateDir(dir); ok {
+				code = storedConnectionRegion(base)
+			}
+		}
 	}
-	return ""
+	return code
 }
 
 func updateConnectionRegion() {
-	if followStoredRegion.Load() {
+	child := false
+	if dir, err := controlStateDir(); err == nil {
+		_, child = operatorParentStateDir(dir)
+	}
+	if child || followStoredRegion.Load() {
 		connect.SetIngressSource(currentConnectionRegion)
 		connect.IngressCountryCode()
 		return

@@ -63,15 +63,12 @@ func initTlsHelloForCommand() {
 		tlog("⚠️ [control] dns_backup setting could not be read: %s; in force: %s\n", cause, value)
 	}
 	connect.SetDohBackupEnabled(dnsBackupEnabledValue(value))
-	regionErr := replayPendingKey(state, connectionRegionKey)
-	if errors.Is(regionErr, fs.ErrNotExist) {
-		regionErr = nil
-	}
-	if stateErr != nil || regionErr != nil {
+	// not from state: an unreadable region must not count as off
+	if dir, err := controlStateDir(); err != nil {
 		connect.RequireEncryptedPlatformDNS()
 		tlog("⚠️ [control] connection_region setting could not be read; using encrypted DNS only for platform names\n")
 	} else {
-		setConnectionRegion(regionCode(connectionRegionValue(state)))
+		applyConnectionRegion(storedConnectionRegion(dir))
 	}
 }
 
