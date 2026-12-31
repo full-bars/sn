@@ -80,7 +80,7 @@ var (
 	proxyDoctorPlatformGet = func(ctx context.Context, strategy *connect.ClientStrategy, requestURL, byJwt string) ([]byte, error) {
 		return connect.HttpGetWithStrategyRaw(ctx, strategy, requestURL, byJwt)
 	}
-	proxyDoctorPlatformNewStrategy = func(ctx context.Context) *connect.ClientStrategy {
+	proxyDoctorPlatformNewStrategy = func(ctx context.Context, apiURL string) *connect.ClientStrategy {
 		// this command runs outside the provider, so the hello follows
 		// URNETWORK_TLS_HELLO and the Chrome default, as sn-status does
 		switch strings.ToLower(strings.TrimSpace(os.Getenv("URNETWORK_TLS_HELLO"))) {
@@ -90,6 +90,7 @@ var (
 			connect.SetTlsClientHelloChrome(true)
 		}
 		settings := connect.DefaultClientStrategySettings()
+		settings.SetPlatformNames(apiURL)
 		// One HTTP request per ask: the strategy otherwise races several
 		// undelivered routes and retries, which multiplies platform requests
 		// past the doctor's one-per-second and 100-in-5-minutes budget.
@@ -941,16 +942,16 @@ func (run *doctorPlatformRun) do() string {
 	run.save()
 	ctx, cancel := proxyDoctorPlatformSignalContext()
 	defer cancel()
-	if err := applyDnsBackupSetting(run.stateDir); err != nil && !run.dnsWarned {
+	if err := applyDnsSettings(run.stateDir); err != nil && !run.dnsWarned {
 		run.dnsWarned = true
-		warning := fmt.Sprintf("dns_backup setting could not be read; falling back to the default: %v", err)
+		warning := err.Error()
 		if run.report != nil {
 			run.report.Warnings = append(run.report.Warnings, warning)
 		} else {
 			fmt.Fprintf(run.progress, "warning: %s\n", warning)
 		}
 	}
-	run.strategy = proxyDoctorPlatformNewStrategy(ctx)
+	run.strategy = proxyDoctorPlatformNewStrategy(ctx, run.local.apiURL)
 
 	sent := false
 	if now := proxyDoctorPlatformNow(); mem.Network == nil || now.Sub(mem.NetworkAt) >= proxyDoctorPlatformCacheTTL {

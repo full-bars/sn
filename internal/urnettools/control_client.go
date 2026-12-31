@@ -2,6 +2,7 @@ package urnettools
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -876,6 +877,49 @@ func queuedControlKeyEffect(canonicalKey string) string {
 	return ""
 }
 
+// applyDnsSettings makes a one-shot command that builds its own connect
+// strategy follow the provider's DNS settings: the region, which must fail
+// closed when it cannot be read, and the dns_backup switch, whose read error
+// only warns.
+func applyDnsSettings(stateDir string) error {
+	backupErr := applyDnsBackupSetting(stateDir)
+	if backupErr != nil {
+		backupErr = fmt.Errorf("dns_backup setting could not be read, falling back to the default: %w", backupErr)
+	}
+	code, err := connectionRegionSetting(stateDir)
+	if base, ok := operatorParentStateDir(stateDir); ok && err == nil && code == "" {
+		// the region of the base install covers its operators, as in the provider
+		code, err = connectionRegionSetting(base)
+	}
+	// Publish only the final choice. A child without a local region may
+	// still need encrypted DNS throughout the base lookup.
+	if err == nil {
+		err = connect.SetIngressCountryCode(code)
+	}
+	if err != nil {
+		connect.RequireEncryptedPlatformDNS()
+		err = fmt.Errorf("cannot read connection_region, using encrypted DNS only: %w", err)
+	}
+	if backupErr != nil && err != nil {
+		return fmt.Errorf("%w; %w", backupErr, err)
+	}
+	return errors.Join(backupErr, err)
+}
+
+// connectionRegionSetting is the stored or queued region of one state
+// directory. An empty stored value fails closed, like the provider's
+// unknownRegion, instead of reading as off.
+func connectionRegionSetting(stateDir string) (string, error) {
+	value, _, found, err := queryControlOverride(Provider{StateDir: stateDir}, "connection_region")
+	if err != nil {
+		return "", err
+	}
+	if found && strings.TrimSpace(value) == "" {
+		return "", errors.New("empty region")
+	}
+	return connect.ParseIngressCountryCode(value)
+}
+
 // applyDnsBackupSetting makes a one-shot command that builds its own connect
 // strategy follow the provider's dns_backup setting. The connect switch is
 // process state and starts on in a fresh process, so a stored or queued off
@@ -885,25 +929,58 @@ func queuedControlKeyEffect(canonicalKey string) string {
 func applyDnsBackupSetting(stateDir string) error {
 	p := Provider{StateDir: stateDir}
 	value, _, found, err := queryControlOverride(p, "dns_backup")
-	if err == nil {
-		connect.SetDohBackupEnabled(!(found && strings.EqualFold(strings.TrimSpace(value), "off")))
-	}
-	regionVal, _, regionFound, regionErr := queryControlOverride(p, "connection_region")
-	if regionErr != nil {
-		connect.RequireEncryptedPlatformDNS()
-		if err == nil {
-			return regionErr
-		}
+	if err != nil {
 		return err
 	}
-	if regionFound {
-		if setErr := connect.SetIngressCountryCode(regionVal); setErr != nil {
-			connect.RequireEncryptedPlatformDNS()
-		}
-	} else {
-		_ = connect.SetIngressCountryCode("")
+	connect.SetDohBackupEnabled(!(found && strings.EqualFold(strings.TrimSpace(value), "off")))
+	return nil
+}
+
+// checkConnectionClaims fails a region read while a claimed batch could still
+// hold a region op or an unreadable one: during a stopped or interrupted merge
+// only the provider can match claim receipts and superseded keys, so the
+// absence of a queue entry must not read as "off".
+func checkConnectionClaims(p Provider) error {
+	h, err := openProviderStateDir(p)
+	if err != nil {
+		return err
 	}
-	return err
+	defer h.Close()
+	dir, err := h.list()
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	names, err := dir.Readdirnames(-1)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if !strings.HasPrefix(name, "pending_overrides.claimed.") {
+			continue
+		}
+		// a batch without this key says nothing about it
+		data, err := readProviderFile(p, name, maxStateFileBytes)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err != nil {
+			continue
+		}
+		var ops []pendingOp
+		if json.Unmarshal(data, &ops) != nil {
+			if bytes.Contains(data, []byte("connection_region")) || bytes.Contains(data, []byte(`\u`)) {
+				return errors.New("provider has a damaged settings claim")
+			}
+			continue
+		}
+		for _, op := range ops {
+			if op.Key == "connection_region" {
+				return errors.New("provider has an unfinished settings merge")
+			}
+		}
+	}
+	return nil
 }
 
 // queryControlOverride retrieves the current value for canonicalKey on provider p. Checks the socket first, then pending_overrides.json, then legacy files.
@@ -920,6 +997,9 @@ func queryControlOverride(p Provider, canonicalKey string) (value string, source
 	switch {
 	case dialErr == nil && resp.OK && resp.Found:
 		return resp.Value, "socket", true, nil
+	case dialErr == nil && resp.OK && canonicalKey == "connection_region":
+		// the running provider answered that no region is set
+		return "", "socket", false, nil
 	case dialErr == nil && resp.OK:
 		// The running provider has no opinion on this key.
 	case dialErr == nil && strings.HasPrefix(resp.Error, "unknown control key"):
@@ -960,6 +1040,16 @@ func queryControlOverride(p Provider, canonicalKey string) (value string, source
 		return "", "", false, err
 	}
 
+	// Follow the writer's order (queue -> claim -> persisted state).
+	// Scanning claims first could miss a queue renamed just after the scan.
+	// During a stopped or interrupted merge only the provider can match
+	// claim receipts and superseded keys. Do not infer "off" from a missing
+	// fresh queue at that point.
+	if canonicalKey == "connection_region" && !socketAnswered {
+		if err := checkConnectionClaims(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", "", false, err
+		}
+	}
 	// Then the provider's own persisted record. A value set live is written to
 	// provider_state.json BEFORE the socket replies, so it is what the next
 	// start will use even while no provider runs to answer for it. Read only,

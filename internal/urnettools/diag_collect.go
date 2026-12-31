@@ -738,7 +738,9 @@ func blankOr(s, fallback string) string {
 // has no such key, but a state directory last used by one that has keeps it.
 func diagSettingValue(key string, value string) string {
 	if key == "connection_region" {
-		if strings.EqualFold(strings.TrimSpace(value), "off") || strings.TrimSpace(value) == "" {
+		// the country is the operator's location; a bundle gets sent to
+		// others, so hide any value that is not the plain off
+		if strings.EqualFold(strings.TrimSpace(value), "off") {
 			return "off"
 		}
 		return "(set)"
