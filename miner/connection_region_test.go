@@ -18,6 +18,11 @@ func TestConnectionRegionControlKeyValidationAndApply(t *testing.T) {
 		appliedRegion.Store(nil)
 		globalConnectionRecovery.SetEnabled(false)
 	})
+	// earlier tests that run a provider can leave this process following the
+	// stored settings
+	followStoredRegion.Store(false)
+	appliedRegion.Store(nil)
+	connect.SetIngressSource(nil)
 
 	if err := validateControlValue(connectionRegionKey, ""); err == nil {
 		t.Fatal("blank connection_region must be rejected")
