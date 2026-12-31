@@ -182,6 +182,7 @@ var (
 // each (Windows only; elsewhere uninstall does not check for co-located
 // providers).
 var runningProviderProcessesFn = runningProviderProcesses
+var uninstallPIDAlive = processAliveStrict
 
 // uninstallProvider does the work after target selection and confirmation:
 // pass the path preflight, stop whatever supervises the provider, disable
@@ -239,11 +240,11 @@ func uninstallProviderPrepared(p Provider, removeBinary, removeState func(string
 		} else if isUserUnit(p.Unit) && p.User != "" {
 			args := append(systemctlUserArgs(p.User), "disable", "--now", p.Unit)
 			if out, err := exec.Command("systemctl", args...).CombinedOutput(); err != nil {
-				fmt.Fprintf(os.Stderr, "uninstall: warning: disable %s: %v (%s)\n", p.Unit, err, strings.TrimSpace(string(out)))
+				return fmt.Errorf("uninstall: could not disable %s: %w (%s)", p.Unit, err, strings.TrimSpace(string(out)))
 			}
 		} else {
 			if out, err := exec.Command("systemctl", "disable", "--now", p.Unit).CombinedOutput(); err != nil {
-				fmt.Fprintf(os.Stderr, "uninstall: warning: disable %s: %v (%s)\n", p.Unit, err, strings.TrimSpace(string(out)))
+				return fmt.Errorf("uninstall: could not disable %s: %w (%s)", p.Unit, err, strings.TrimSpace(string(out)))
 			}
 		}
 	}
@@ -251,6 +252,11 @@ func uninstallProviderPrepared(p Provider, removeBinary, removeState func(string
 	// on Windows the scheduled tasks (heavyweight review S7).
 	if err := cleanupLifecycleFn(p); err != nil {
 		return fmt.Errorf("uninstall %s: service cleanup failed: %w. The binary and state were not removed, but the provider may be stopped and its start at boot turned off. Fix the cause and run \"urnet-tools uninstall\" again", providerLabel(p), err)
+	}
+	// Unix service cleanup can return while the provider is still draining.
+	// A standalone process has no supervisor to stop it at all.
+	if runtime.GOOS != "windows" && (uninstallPIDAlive(p.PID) || controlSocketReachable(p)) {
+		return fmt.Errorf("uninstall: %s may still be running, binary and state preserved. Stop it and retry", providerLabel(p))
 	}
 	if serviceOwned {
 		removeProviderServiceFilesFn()

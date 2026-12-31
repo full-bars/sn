@@ -64,6 +64,9 @@ func TestUninstallRefusesWithAColocatedLiveProvider(t *testing.T) {
 func TestUninstallIgnoresTheServicesOwnProcesses(t *testing.T) {
 	p := uninstallFixture(t)
 	p.PID, p.Running = 4243, true
+	oldAlive := uninstallPIDAlive
+	uninstallPIDAlive = func(int) bool { return false }
+	t.Cleanup(func() { uninstallPIDAlive = oldAlive })
 	stubCleanup(t)
 	stubStopService(t, func(Provider) error { return nil })
 	stubOwnership(t, serviceOwned, func(Provider) error { t.Error("an owned provider is stopped through its service"); return nil }, func() {})
