@@ -393,7 +393,7 @@ func extenderBytesObserveProcess(now time.Time) (map[string]extender.ExtenderCar
 	p.Lock()
 	defer p.Unlock()
 	stats := extenderProcessStats(now)
-	services := extenderServiceByteCounts(extenderProcessServiceStats()).byService()
+	services := extenderLiveServiceByteCounts(extenderProcessServiceStats()).byService()
 	since, lifetime := p.updateLocked(stats, services, now)
 	return stats, since, lifetime
 }
@@ -405,10 +405,10 @@ func extenderServiceBytesReadingSnapshot(now time.Time) (extenderServiceByteCoun
 	p := &extenderBytesProcess
 	p.Lock()
 	defer p.Unlock()
-	liveRaw := extenderProcessServiceStats()
-	p.updateLocked(nil, extenderServiceByteCounts(liveRaw).byService(), now)
+	live := extenderLiveServiceByteCounts(extenderProcessServiceStats())
+	p.updateLocked(nil, live.byService(), now)
 	since, saved := p.tally.ServicesLifetime()
-	return extenderServiceByteCounts(liveRaw), since, saved
+	return live, since, saved
 }
 
 // updateLocked loads the tally the first time, folds in the stats, saves when

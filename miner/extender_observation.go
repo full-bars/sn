@@ -159,6 +159,7 @@ func resetProviderExtenderObservation() {
 	extenderObservationState = providerExtenderObservation{}
 	extenderDetailState = providerExtenderDetail{}
 	extender.ResetProcessCarrierStats()
+	extenderGossipNodeByteCounts.reset()
 }
 
 // The metrics seam reads what the listener published.
