@@ -81,7 +81,7 @@ func (m *topModel) wireRatio() (float64, bool) {
 	if !m.directionAvailable() {
 		return 0, false
 	}
-	_, _, _, _, _, interval, ok := m.directionData(false)
+	_, _, _, interval, ok := m.directionData(false)
 	if !ok || interval <= 0 {
 		return 0, false
 	}

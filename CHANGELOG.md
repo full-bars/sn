@@ -65,6 +65,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 - **Plain notes on known log lines.** The first time a known network or import error appears, the line ends with a short note in parentheses. The line itself is unchanged, and unknown errors have no note. Every 10 minutes a `[notes]` line counts them.
 - **A progress line for identity replacement.** While rejected identities are replaced, the log says how many were rejected, replaced and remain, with a rough time left.
 - **A failed slot says whether it is tried again without a restart.** `[auth] provider N failed` no longer says `retry on the next start` for a slot that the running miner tries again.
+- **urtop shows how many bytes are moved for each billable byte.** The Total traffic panel title adds `wire 1.8× billable`, both directions together over the graph window. It is left out when almost nothing billable is moving or the title does not fit.
 - **Fewer DNS lookups from the proxy UDP check.** The IPv4 address of the STUN server is kept for 60 seconds. An unanswered check looks it up again early.
 - **An unfinished STUN check gives no verdict.** When the check runs out of time, or DNS gives no current STUN address, the proxy is not marked as having no relay.
 - **Backup DoH servers.** When the default DoH servers do not answer, the provider asks backup resolvers. Each resolver asked learns the name. They are on by default, and `urnet-tools set dns-backup off` turns them off without a restart.
