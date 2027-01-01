@@ -63,16 +63,21 @@ say()  { printf '== %s\n' "$*"; }
 
 # ------------------------------------------------------- rejection matcher --
 # rejection_seen <logfile> — whether the exit-75 probe log shows the API
-# rejecting the sign-in. A bare "401" is NOT a rejection: it appears inside
-# port numbers and byte counts ("udp6 [::]:40150", "read 401 bytes"), which
-# once made a sandboxed non-rejection run look rejected. Word markers
-# ("rejected", "unauthorised/unauthorized" — the miner itself prints
-# "network_sign_in_rejected") count on their own; a 401 counts only as an
-# HTTP status token: "HTTP/1.1 401 ...", "http 401", "status: 401",
+# rejecting the sign-in. The word "rejected" alone is not enough: the miner
+# also prints it for an extender node with the wrong certificate, or for a
+# control-socket setting it refuses. It counts only in the rejection
+# diagnostics events and next to "sign-in" or "credentials". A bare "401" is
+# not a rejection either: it appears inside port numbers and byte counts
+# ("udp6 [::]:40150", "read 401 bytes"), so a 401 counts only as an HTTP
+# status token: "HTTP/1.1 401 ...", "http 401", "status: 401",
 # "status code: 401". The status token is anchored at the tail
 # ("([^0-9]|$)"): the 401 must end there, so ":40150" can never match.
 rejection_seen() {
-    grep -qiE 'rejected|unauthori[sz]ed|http/[0-9.]+[[:space:]]+401([^0-9]|$)|http[[:space:]_=-]+401([^0-9]|$)|status([[:space:]]+code)?[[:space:]]*[:=]?[[:space:]]*401([^0-9]|$)' "$1" 2>/dev/null
+    grep -qiE \
+        -e 'network_sign_in_(rejected|quarantined)|"domain":"authentication","event":"rejected"' \
+        -e 'rejected (the |its )?(network )?sign-in|sign-in (was )?rejected|credentials rejected' \
+        -e 'unauthori[sz]ed|http/[0-9.]+[[:space:]]+401([^0-9]|$)|http[[:space:]_=-]+401([^0-9]|$)|status([[:space:]]+code)?[[:space:]]*[:=]?[[:space:]]*401([^0-9]|$)' \
+        "$1" 2>/dev/null
 }
 
 # --self-test: the regression fixtures for the matcher. The ":40150" case is
@@ -111,6 +116,14 @@ match|http 401 form|request completed: http 401 returned by the api
 match|status: 401 form|status: 401
 match|status code: 401 form|unexpected status code: 401
 match|unauthorized word|401 Unauthorized: the token has expired
+nomatch|extender certificate refusal|  * [/ip4/192.0.2.1/tcp/443] extender leaf is not signed by the record key (rejected a node whose certificate did not match its listing)
+nomatch|rejected control-socket setting|[control] set key=value rejected: unknown key
+match|quarantined diagnostics event|{"schema":"urnetwork-provider-diagnostics-v1","domain":"authentication","event":"network_sign_in_quarantined"}
+match|authentication rejected event|{"schema":"urnetwork-provider-diagnostics-v1","domain":"authentication","event":"rejected","provider":0}
+match|supervisor sign-in sentence|operator example.invalid: the network sign-in was rejected or has expired
+match|platform rejected sentence|[identity] the platform rejected the network sign-in; run the auth command
+match|quarantine sentence|provider (pid 7) set its rejected network sign-in aside
+match|auth backoff sentence|credentials rejected 5 times over 10m0s
 CASES
     rm -rf "$st_dir"
     printf 'exit-75 rejection matcher self-test: %s cases, %s failed\n' "$st_cases" "$st_fail"
