@@ -268,8 +268,16 @@ refuses by default. A future release will change the default to enforcing.
 - `on` takes the miner offline while the check fails, for example behind a
   server front that ends TLS itself, or with a clock that is wrong by more
   than 10 minutes.
-- The change applies live to new connections. Open connections keep going
-  until they reconnect. Restart the miner to apply `on` to all of them at once.
+- The change applies live. Turning `on` closes the open connections that did
+  not pass the check and dials them again. A dial or request already in flight
+  finishes as it started. The other values apply to new connections.
+- A claim daemon reads the setting at start. Restart it to apply a change.
+- `urnet-tools sn status` and `urnet-tools proxy doctor` also refuse under
+  `on`. They read the stored or queued value, or `URNETWORK_PLATFORM_AUTH`
+  from their own shell, and do not see a value set only in the miner service's
+  environment.
+- The check proves who the server is. It does not look at the key exchange, so
+  it gives no post-quantum confidentiality.
 - With the check on, requests to the platform also carry a count of the check
   results.
 - `urnet-tools unset platform-auth` returns to `URNETWORK_PLATFORM_AUTH`.
