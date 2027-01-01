@@ -1923,6 +1923,7 @@ func (self providerRunSettings) run(parent context.Context, writer io.Writer) (r
 			defer func() { foldLifetimeSlotTraffic("direct:0", bw, time.Now()) }()
 		}
 		clientStrategySettings.SetPlatformNames(self.apiUrl, self.connectUrl)
+		applyApiAltUrl(clientStrategySettings, self.apiUrl)
 		if proxySettings == nil {
 			if err := applyPrivateExtendersToSettings(clientStrategySettings); err != nil {
 				return err
