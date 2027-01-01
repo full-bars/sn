@@ -138,9 +138,9 @@ type goModule struct {
 // Known API provenance closes both the SDK and adjacent transport/fork mismatch.
 func validateReleaseModule(module goModule) error {
 	pins := map[string][4]string{
-		"github.com/urnetwork/sdk":     {"github.com/full-bars/sdk", "v0.0.0-20270101114516-f537eef33b2c", "h1:kR9idc6pffnZP5oLJUrD/dik68cgAyOoWWDAt4XSa28=", "h1:R2EptzMr5EJyf6nHSMVSNYdCn6shdMv3dnO5jNJcuJA="},
-		"github.com/urnetwork/connect": {"github.com/full-bars/connect", "v0.0.0-20270101113304-21107e192bdc", "h1:M9qurUls+6d2G61x4kc7gkS4qHL6zDUGnQrJVWOjSxc=", "h1:Y1ucyrBUvGaIN5dlsgsCe7RgNP8Rxq+4q2qoQ5XcvGc="},
-		"github.com/pion/sctp":         {"github.com/full-bars/connect/sctp", "v0.0.0-20270101113304-21107e192bdc", "h1:1vbiG6r6QsldlNEjMwpLP050ZKqSFjanaegI7jzR/kI=", "h1:MSzBgr5S6RCjNunlEx/aTnQmA4V6aMwXXYuXqYBtRgc="},
+		"github.com/urnetwork/sdk":     {"github.com/full-bars/sdk", "v0.0.0-20270101133414-6ebeb6b9c9f2", "h1:MhHZA5U10hJKt8+Hrkj2FwsLtERrWKoYLgtAuTlKL5A=", "h1:e/FiQB9s5jqNWaMCYppafzvdO0ABxncFqGaCSwRciqE="},
+		"github.com/urnetwork/connect": {"github.com/full-bars/connect", "v0.0.0-20270101133244-354d36f8367f", "h1:GENTTwNrOcddMHj3xLha25jWLYXCUzwFRK6Jf8txt0Q=", "h1:Y1ucyrBUvGaIN5dlsgsCe7RgNP8Rxq+4q2qoQ5XcvGc="},
+		"github.com/pion/sctp":         {"github.com/full-bars/connect/sctp", "v0.0.0-20270101133244-354d36f8367f", "h1:3tzvbhnATXhP6cptAiVIeAphwb1LcYohOj355Zx75a8=", "h1:MSzBgr5S6RCjNunlEx/aTnQmA4V6aMwXXYuXqYBtRgc="},
 	}
 	if expected, ok := pins[module.Path]; ok {
 		if module.Replace == nil || module.Replace.Path != expected[0] || module.Replace.Version != expected[1] || module.Replace.Sum != expected[2] || module.Replace.GoModSum != expected[3] {
