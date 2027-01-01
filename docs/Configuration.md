@@ -39,6 +39,7 @@ Quick jump:
 | `UR_API_URL` | `https://api.bringyour.com` | Custom API URL, for operators running their own backend. Must be set together with `UR_CONNECT_URL`. Applied once at startup and persisted to `~/.urnetwork/network.json`, so it survives restarts if that directory is on a volume, same as the JWT. |
 | `UR_CONNECT_URL` | `wss://connect.bringyour.com` | Custom connect (WebSocket signaling) URL, for operators running their own backend. Must be set together with `UR_API_URL`. See `UR_API_URL`. |
 | `URNETWORK_TLS_HELLO` | `chrome` | Default TLS ClientHello for new connect TCP dials. Set to `go` when a network device mishandles the Chrome hello. A stored or queued `tls_hello` control value takes precedence. |
+| `URNETWORK_PLATFORM_AUTH` | `default` | Startup default for the `platform_auth` control key: `default`, `on` or `off`. A stored or queued value takes precedence. Another value counts as unset. See [Platform server check](#platform-server-check). |
 | `URNETWORK_NODE_NAME` | - | **Not implemented in this line.** Nothing in the tree reads this variable, and the miner publishes no node name, so setting it changes nothing. See [Node-Identity.md](https://github.com/full-bars/sn/wiki/Node-Identity). |
 | `HOST_HOSTNAME` | - | **Not read by this image.** Only the removed vnStat-era scripts used it. |
 | `URNETWORK_FLEET_AUTO_SIGN` | `1` (on) | Set to `0` to stop the provider from asking for and signing a Top 200 fleet binding. The same as `provide --no-fleet-auto-sign`. `provider fleet leave` returns the device to the pool. See [TOP200-ONE-TAP.md](https://github.com/full-bars/sn/blob/main/docs/TOP200-ONE-TAP.md). |
@@ -243,6 +244,34 @@ claim use it on their first connect dial. The provider persists the queue when
 it starts. The `tls hello` row in `urnet-tools status` and the
 `urnet_tls_hello_info` gauge show the running selection and Chrome profile
 version.
+
+### Platform server check
+
+The miner checks that it talks to the real platform. The check uses
+post-quantum signatures and runs beside the normal certificate check. The
+[design](https://github.com/full-bars/connect/blob/main/PLATFORM-AUTH.md) describes it.
+
+| `urnet-tools set platform-auth` | What the miner does with a failed check |
+|---|---|
+| `default` | It counts the failure and warns about it. The connection goes on. |
+| `on` | It refuses the connection. |
+| `off` | Nothing is checked or asked. |
+
+Enforcing comes later. For now the check ships permissive: it warns and never
+refuses by default. A future release will change the default to enforcing.
+
+- The checked hosts are the api and connect hosts under `bringyour.com` and
+  `ur.network`, on the direct slot and on proxy slots. Custom urls are never
+  checked.
+- `on` takes the miner offline while the check fails, for example behind a
+  server front that ends TLS itself, or with a clock that is wrong by more
+  than 10 minutes.
+- The change applies live to new connections. Open connections keep going
+  until they reconnect. Restart the miner to apply `on` to all of them at once.
+- With the check on, requests to the platform also carry a count of the check
+  results.
+- `urnet-tools unset platform-auth` returns to `URNETWORK_PLATFORM_AUTH`.
+- `urnet-tools status` shows the setting and the result.
 
 ### Secure DNS backup servers
 

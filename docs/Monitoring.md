@@ -231,6 +231,15 @@ The `tls hello` row in `urnet-tools status` reports the same selection.
 It applies to new connect TCP dials. Existing connections keep the hello
 they used, and TLS configurations that cannot use the Chrome profile use Go.
 
+## Platform server check
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `urnet_platform_auth_info` | gauge | `mode` | Value 1. `mode` is the `platform_auth` setting: `default`, `on` or `off`. |
+| `urnet_platform_auth_checks_total` | counter | `outcome` | Connections to the platform by the result of their post-quantum server check. `verified` passed. Every other outcome is a failed check, and `unavailable` means that no proof came. |
+
+The `platform auth` row in `urnet-tools status` reports the same.
+
 ## Proxy health counts
 
 `urnet_proxy_health` counts known proxies by live health. A saved `up` grade that this run has not seen is counted as `last_known_up`, not as `up`. `urnet_proxy_saved_unreached` counts the proxies that were up at startup and are not reached yet.

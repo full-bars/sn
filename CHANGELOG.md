@@ -3,6 +3,11 @@
 Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build number derives from the tagged commit's time. Releases before 2026.10.22 carried a `-meso` suffix; the `-sn` suffix marks a fork release since then (#260). Upstream (`urfoundation/sn`) publishes the same date and build shape without a suffix, so the newest entry below the unreleased list, not the tag list, is the latest release of this fork.
 
 ## [Unreleased]
+### Platform post-quantum check
+
+- **The miner checks the platform's own servers.** Each connection to `bringyour.com` or `ur.network` api and connect hosts is also checked against the pinned post-quantum roots. By default a failed check is counted and warned about (at most once per 10 minutes) and the connection goes on. `urnet-tools set platform-auth on` refuses a failed connection, and `off` skips the check. The environment variable is `URNETWORK_PLATFORM_AUTH`. `urnet-tools status` shows the setting and the result, and `/metrics` adds `urnet_platform_auth_info` and `urnet_platform_auth_checks_total`. Custom api or connect urls are never checked. The default check also sends the platform a count of the check results. See [PLATFORM-AUTH.md](https://github.com/full-bars/connect/blob/main/PLATFORM-AUTH.md).
+- **Enforcing comes later.** For now the check ships permissive: it warns and never refuses by default. A future release will change the default to enforcing.
+
 ### Extender byte counting
 
 - **Every byte the extender moves is counted.** Gossip, the directory feed, probes, the site for visitors, name lookups and handshakes were in no counter. `urnet-tools extender status` and `top` show relayed traffic, extender services and the total, and keep the lifetime figures across restarts. `/metrics` adds `urnet_extender_service_bytes_total{service,carrier,direction}` and `urnet_extender_all_bytes_total{direction}`. The existing relay counters keep their meaning.

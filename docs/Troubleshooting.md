@@ -457,6 +457,10 @@ If `status` shows a PID but no socket, look in the log for the control socket bi
 
 ---
 
+## The platform server check fails
+
+`urnet-tools status` shows `platform auth: ... FAILED` and the log has `[platform-auth] check failed`. With the `default` setting nothing is refused, and the miner works as before. With `on` the failed connections are refused. Run `urnet-tools set platform-auth default` to accept them again. The reason `unavailable` means that no proof came back, for example through a server front that ends TLS itself. The reasons `expired` and `not_yet_valid` usually mean that the host clock is wrong.
+
 ## DNS lookups fail through the direct slot
 
 **Symptom:** the log shows a framed block that starts with `Clients' DNS lookups through the direct slot fail`, `provider status` shows the same finding as a warning row, or `provider doctor` shows an `Exit DNS` row that is not ok.
