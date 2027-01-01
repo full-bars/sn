@@ -3,6 +3,10 @@
 Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build number derives from the tagged commit's time. Releases before 2026.10.22 carried a `-meso` suffix; the `-sn` suffix marks a fork release since then (#260). Upstream (`urfoundation/sn`) publishes the same date and build shape without a suffix, so the newest entry below the unreleased list, not the tag list, is the latest release of this fork.
 
 ## [Unreleased]
+### API requests
+
+- **A retried request sends its whole body.** When the miner tried an API request again on another route, the second try could carry an empty or cut body. Every try now reads its own copy.
+
 ### Platform post-quantum check
 
 - **The miner checks the platform's own servers.** Each connection to `bringyour.com` or `ur.network` api and connect hosts is also checked against the pinned post-quantum roots. By default a failed check is counted and warned about (at most once per 10 minutes) and the connection goes on. `urnet-tools set platform-auth on` refuses a failed connection, and `off` skips the check. The environment variable is `URNETWORK_PLATFORM_AUTH`. `urnet-tools status` shows the setting and the result, and `/metrics` adds `urnet_platform_auth_info` and `urnet_platform_auth_checks_total`. Custom api or connect urls are never checked. The alternative HTTP/3 path (the `alt` host) has no check, so with `on` the miner does not use it. Turning `on` also closes open connections that did not pass the check, and `urnet-tools sn-status` and `proxy doctor` refuse under `on`. The check proves who the server is and gives no post-quantum confidentiality. The default check also sends the platform a count of the check results. See [PLATFORM-AUTH.md](https://github.com/full-bars/connect/blob/main/PLATFORM-AUTH.md).
@@ -79,6 +83,7 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 - **urtop shows how many bytes are moved for each billable byte.** The Total traffic panel title adds `wire 1.8× billable`, both directions together over the graph window. It is left out when almost nothing billable is moving or the title does not fit.
 - **Fewer DNS lookups from the proxy UDP check.** The IPv4 address of the STUN server is kept for 60 seconds. An unanswered check looks it up again early.
 - **An unfinished STUN check gives no verdict.** When the check runs out of time, or DNS gives no current STUN address, the proxy is not marked as having no relay.
+- **Backup DoH servers over IPv6.** The backup list was IPv4 only, so an IPv6-only host got no backup. AliDNS, Yandex, DNS4EU and AdGuard are now also asked over IPv6.
 - **Backup DoH servers.** When the default DoH servers do not answer, the provider asks backup resolvers. Each resolver asked learns the name. They are on by default, and `urnet-tools set dns-backup off` turns them off without a restart.
 - **`/metrics` counts provider sign-in attempts by outcome.** `urnet_auth_outcomes_total` reports successes, rejections, rate limits and other errors since process start.
 - **The OpenBSD installer links `provider` into `/usr/local/bin` alongside `urnet-tools`.** `link_tool` creates `/usr/local/bin/provider -> /usr/local/libexec/urnetwork-provider/bin/urnetwork` when the binary exists, leaving any real `provider` file untouched.

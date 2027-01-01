@@ -288,6 +288,8 @@ refuses by default. A future release will change the default to enforcing.
 
 When the default DoH servers do not answer, the miner asks backup DoH
 servers. They are on by default. Each server asked learns the names.
+The backups are AliDNS, DNSPod, Yandex, DNS4EU and AdGuard. All but DNSPod
+are also asked over IPv6.
 
 Run `urnet-tools set dns-backup off` to turn the backup servers off. The
 change applies live and is saved. A restarted provider replays it before its

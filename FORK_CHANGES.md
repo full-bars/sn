@@ -14,6 +14,29 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 
 ---
 
+## Platform post-quantum server check (2026-12-31)
+
+- Connections to the platform's api and connect hosts under `bringyour.com` and `ur.network` ask for a proof signed by a server key that the pinned ML-DSA-87 roots certified, bound to the TLS exporter (the code is in the pinned connect library). It is added beside the WebPKI check.
+- The provider setting `platform_auth` is `default` (log only), `on` (refuse) or `off` (`miner/platform_auth.go`). `default` stays log only even when a later release string enables refusal in the library.
+- Keep the protocol format and the golden vectors compatible in a sync. The key-history and extender-directory signature checks are not in the pinned library.
+
+---
+
+## Connection region, relay recovery and request retries (2026-12-31)
+
+- `connection_region` (`cn`, `ir`, `kz`, `ru`, off by default) looks up the platform's names over DoH only, with no plain DNS fallback (`miner/connection_region.go`). An unreadable value never reads as off.
+- `connection_recovery` (off by default) lets sign-in and API requests use an extender relay when the direct connection fails (`miner/connection_recovery.go`). Platform transports, proxy slots and the extender activation never use it.
+- Every retry of an API request reads its own copy of the body, and a DoH lookup leaves the cache lifetime when it ends.
+
+---
+
+## Root runs its own copy of urnet-tools (2026-12-31)
+
+- `/usr/local/bin/urnet-tools`, `urtop` and `urlogs` are launchers. Root runs `/usr/local/libexec/urnetwork/urnet-tools`, and the account runs the copy in its install directory (`internal/urnettools/root_tool_unix.go`).
+- A root update writes the account's files with the account's rights. See `docs/root-safety.md`.
+
+---
+
 ## Every byte the extender moves is counted (2026-12-31)
 
 - `extender/extender_byte_count.go` in the connect fork counts bytes per service and carrier while they move, on client connections and on the connections the extender opens itself (`outbound`), in `ProcessServiceByteCounts()` for the process. The relay and carrier counters keep their meaning. Keep the two apart in a sync.
@@ -58,6 +81,13 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 
 ---
 
+## Recovery of removed clients (2026-12-27)
+
+- A running slot recovers a client removed on the platform without a restart (`miner/identity_recovery.go`). It renews the same ID first, asks twice before it replaces a saved login, and paces replacements across restarts.
+- `identity-self-heal off` disables replacement. Keep any doubt on the side of the saved login in a sync.
+
+---
+
 ## Quiet log level and backend health summary (2026-12-28)
 
 **Purpose**: Cut the log volume of a large proxy pool without losing the facts that the per-request lines carried. The `[health][backend]` warnings and the summary cover the hidden lines.
@@ -99,6 +129,12 @@ This document tracks all modifications made to the upstream `sn` (connect v2026)
 - A change made during a hot swap is reloaded and applied by the successor at takeover.
 
 **How to Identify in New Upstream**: search for `dns_backup` in `miner/`.
+
+---
+
+## Linux system service (2026-12-15)
+
+- The Linux installer can set up a system service that runs as the user and binds TCP 443 with `CAP_NET_BIND_SERVICE` (`scripts/Provider_Install_Linux.sh`, `--system`). Root path units let that user control and update it without `sudo`.
 
 ---
 
