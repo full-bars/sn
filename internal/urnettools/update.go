@@ -196,6 +196,9 @@ func cmdUpdate(args []string, force, dryRun bool) error {
 	}
 
 	providers := updateDiscoverFn()
+	if !dryRun {
+		repairSystemUpdaters(providers)
+	}
 	if reexecuted && (t.Unit != "" || t.StateDir != "") {
 		matches := 0
 		for _, p := range providers {
