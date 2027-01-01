@@ -101,7 +101,7 @@ jobs:
                     "embeds": [{
                       "title": "🚨 Upstream PR Modifies Critical Files",
                       "url": $url,
-                      "description": ("**PR:** [" + $prTitle + "](" + $url + ")\n**Author:** " + $author + "\n\n**Modified Files:**\n" + $files + "\n\n**Summary:**\n>>> " + $summary),
+                      "description": ("**PR:** [" + $prTitle + "](" + $url + ")\n**Author:** " + $author + "\n\n**Modified Files:**\n" + $files),
                       "color": $verdictColor,
                       "thumbnail": { "url": $avatar },
                       "footer": { "text": "URNetwork Upstream Monitor • Critical Files" }
@@ -250,16 +250,6 @@ jobs:
               if [ -n "$MATCHED_FILES" ]; then
                 echo "✅ MERGED: Commit $COMMIT_SHA touches:$MATCHED_FILES"
 
-                COMMIT_SHA_FULL=$(echo "$commit" | jq -r '.sha')
-                # Compact, faithful change representation: real code patches in
-                # full; generated data-table files as meaningful const deltas
-                # (the packed blobs are opaque; the API elides them anyway).
-
-                if [ -n "$COMPACT_DIFF" ]; then
-
-
-                fi
-
                 VERDICT_COLOR=65280
 
                 if [ -n "$DISCORD_WEBHOOK" ]; then
@@ -274,7 +264,7 @@ jobs:
                     "embeds": [{
                       "title": "✅ Upstream Commit to Main (Critical Files)",
                       "url": $url,
-                      "description": ("**Commit:** `" + $sha + "`\n**Author:** " + $author + "\n**Message:** " + $msg + "\n\n**Modified Files:**\n" + $files +),
+                      "description": ("**Commit:** `" + $sha + "`\n**Author:** " + $author + "\n**Message:** " + $msg + "\n\n**Modified Files:**\n" + $files),
                       "color": $verdictColor,
                       "footer": { "text": "URNetwork Upstream Monitor • Merged" }
                     }]
@@ -510,11 +500,6 @@ jobs:
 
             SAMPLE_COMMIT=$(echo "$COMPARE" | jq -r '.commits[-1].commit.message // empty' | head -1 | cut -c1-200)
 
-
-            if [ -n "$COMPACT_DIFF" ]; then
-
-
-            fi
           fi
 
           # Build title, colour, and classification note
@@ -627,12 +612,6 @@ jobs:
               if [ -n "$MATCHED_FILES" ]; then
                 echo "🛰️ SN REPO: Commit $COMMIT_SHA touches:$MATCHED_FILES"
 
-
-                if [ -n "$COMPACT_DIFF" ]; then
-
-
-                fi
-
                 VERDICT_COLOR=16753920
 
                 if [ -n "$DISCORD_WEBHOOK" ]; then
@@ -647,7 +626,7 @@ jobs:
                     "embeds": [{
                       "title": "🛰️ urfoundation/sn Committed to Provider-Relevant Files",
                       "url": $url,
-                      "description": ("**Commit:** `" + $sha + "`\n**Author:** " + $author + "\n**Message:** " + $msg + "\n\n**Modified Files:**\n" + $files +),
+                      "description": ("**Commit:** `" + $sha + "`\n**Author:** " + $author + "\n**Message:** " + $msg + "\n\n**Modified Files:**\n" + $files),
                       "color": $verdictColor,
                       "footer": { "text": "URNetwork Upstream Monitor • SN Repo" }
                     }]
