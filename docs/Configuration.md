@@ -263,6 +263,8 @@ refuses by default. A future release will change the default to enforcing.
 - The checked hosts are the api and connect hosts under `bringyour.com` and
   `ur.network`, on the direct slot and on proxy slots. Custom urls are never
   checked.
+- API requests sent over the alternative HTTP/3 path (the `alt` host) are not
+  checked, also with `on`.
 - `on` takes the miner offline while the check fails, for example behind a
   server front that ends TLS itself, or with a clock that is wrong by more
   than 10 minutes.
