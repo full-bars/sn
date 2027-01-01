@@ -175,16 +175,19 @@ func (self *platformAuthCheck) setValue(value string) {
 	self.lock.Lock()
 	self.value = value
 	self.lock.Unlock()
+	// an explicit mode, which holds whatever the sdk sets the policy's
+	// post-quantum flag to when a device registers in a network space
 	mode := connect.PlatformAuthModeLog
-	if value == platformAuthOn {
+	switch value {
+	case platformAuthOn:
 		mode = connect.PlatformAuthModeEnforce
 		if 0 < len(self.unchecked) {
 			tlog("⚠️ [platform-auth] on does not cover the custom %s url: its roots are not pinned\n", strings.Join(self.unchecked, " and "))
 		}
+	case platformAuthOff:
+		mode = connect.PlatformAuthModeOff
 	}
 	self.policy.SetMode(mode)
-	// the policy checks for a post-quantum client only
-	self.policy.SetPostQuantum(value != platformAuthOff)
 }
 
 // observe counts a connection's outcome and warns of a failed one, at most once

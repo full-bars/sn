@@ -248,3 +248,30 @@ func TestPlatformAuthGuardsPlainClientsOnlyWhenOn(t *testing.T) {
 		t.Fatal("on does not guard the client")
 	}
 }
+
+// A device that registers in an sdk network space sets the post-quantum flag of
+// the policy its strategy carries, which is this one. The setting still holds.
+func TestPlatformAuthSettingHoldsAgainstTheSdkPostQuantumFlag(t *testing.T) {
+	t.Setenv("URNETWORK_PLATFORM_AUTH", "")
+	check := installTestPlatformAuth(t, DefaultApiUrl, DefaultConnectUrl, newControlState())
+	for _, c := range []struct {
+		value   string
+		applies bool
+		refuses bool
+	}{
+		{"default", true, false},
+		{"on", true, true},
+		{"off", false, false},
+	} {
+		captureTlog(t, func() { check.setValue(c.value) })
+		for _, required := range []bool{true, false} {
+			check.policy.SetPostQuantum(required)
+			if got := check.policy.Applies("api.bringyour.com"); got != c.applies {
+				t.Errorf("%s, post quantum %t: checks = %t", c.value, required, got)
+			}
+			if got := check.policy.Refuses("api.bringyour.com"); got != c.refuses {
+				t.Errorf("%s, post quantum %t: refuses = %t", c.value, required, got)
+			}
+		}
+	}
+}
