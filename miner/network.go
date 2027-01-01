@@ -317,6 +317,28 @@ func resolveConnectUrlIn(opts docopt.Opts, dir string) (string, error) {
 	return DefaultConnectUrl, nil
 }
 
+// commandPlatformUrls is the api and connect urls a command will use, read
+// without the side effects of resolveApiUrl. A config that cannot be read
+// gives empty urls; the command reports that error itself.
+func commandPlatformUrls(opts docopt.Opts) (apiUrl string, connectUrl string) {
+	apiUrl, connectUrl = DefaultApiUrl, DefaultConnectUrl
+	if dir, err := providerStateDir(); err == nil {
+		switch cfg, ok, err := readNetworkConfig(dir); {
+		case err != nil:
+			apiUrl, connectUrl = "", ""
+		case ok:
+			apiUrl, connectUrl = cfg.ApiUrl, cfg.ConnectUrl
+		}
+	}
+	if v, err := opts.String("--api_url"); err == nil {
+		apiUrl = v
+	}
+	if v, err := opts.String("--connect_url"); err == nil {
+		connectUrl = v
+	}
+	return apiUrl, connectUrl
+}
+
 // resolveApiUrl resolves the API URL against the real provider state
 // directory. The flag is checked before the home lookup so an explicit
 // --api_url still works where the home directory cannot be resolved,

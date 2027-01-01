@@ -216,6 +216,12 @@ func validateSetValue(key, value string) error {
 		default:
 			return fmt.Errorf("%s: must be on or off (got %q)", key, value)
 		}
+	case "platform-auth", "platform_auth":
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "default", "on", "off":
+		default:
+			return fmt.Errorf("%s: must be default, on or off (got %q)", key, value)
+		}
 	case "tls-hello", "tls_hello":
 		_, err := canonicalTlsHelloValue(value)
 		return err
@@ -271,6 +277,7 @@ var setKeyHelps = []string{
 	"  smart-dialer        on|off        prefer faster transports when DPI bypass is unneeded. Applies live: one background scheduler runs the probes",
 	"  h3-datagram         on|off        offer QUIC DATAGRAM on H3 connections and receive small frames as datagrams (default: off, re-dials H3 to apply). The miner has no toggle: DATAGRAM stays on at the pinned connect default and neither a set nor a restart changes it",
 	"  h3-datagram-send    on|off        send small frames as QUIC datagrams where the server accepted the offer (default: off, applies per message). The miner has no toggle: the send lane stays on at the pinned connect default",
+	"  platform-auth       default|on|off  post-quantum check of the platform's own servers, beside the normal certificate check (default: default). default: check, count and warn, never refuse. on: refuse a connection that fails the check, which takes the miner offline while the check fails. off: no check. Custom api or connect urls are never checked. Live, no restart: open connections keep going until they reconnect. Clearing returns to URNETWORK_PLATFORM_AUTH",
 	"  tls-hello           go|chrome     TLS ClientHello for new connections (default: chrome). off means go and on means chrome. Applies live",
 	"  dns-backup          on|off        ask the backup DoH servers (AliDNS, DNSPod, Yandex, DNS4EU, AdGuard) when none of the default DoH servers responds (default: on). Never asked while a default server works. AliDNS, DNSPod and Yandex are asked only for names the provider itself needs; names the extender looks up for others use only DNS4EU and AdGuard as backups. Each server asked learns the names. Applies live and persists. One-shot commands read it when they start; claim-daemon reads it only when it starts",
 	"  h3                  off|direct|N|all  which identities run H3: none, direct identity only, the N best proxies, or all (default: all). N must be a positive integer (on == direct, 0 == off, auto == all). N caps the proxy set only: the direct identity stays eligible without consuming one of the N, so h3=N runs N proxies plus the direct identity",
@@ -292,6 +299,9 @@ var setKeyHelps = []string{
 // clear (drop the override, revert to the startup default) rather than being
 // sent to the provider as the value "off".
 //
+// platform_auth is sent as a value too: its default checks, so off must be
+// saved as off.
+//
 // For most keys the two are the same intent and the clear path is a fine
 // shortcut. The exceptions send "off" as a real value, because their off state
 // is not their default: hot_restart and ramlogs keep a concrete off behaviour,
@@ -304,7 +314,7 @@ var setKeyHelps = []string{
 // off.
 func treatsOffAsClear(canonicalKey string) bool {
 	switch canonicalKey {
-	case "extender", "extender_tcp443", "extender_udp443", "extender_udp4053", "extender_udp53", "hot_restart", "ramlogs", "proxy_self_heal", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "dns_backup", "pprof", "p2p_source_binding", "p2p_forged_source_drop", "identity_self_heal":
+	case "extender", "extender_tcp443", "extender_udp443", "extender_udp4053", "extender_udp53", "hot_restart", "ramlogs", "proxy_self_heal", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "platform_auth", "dns_backup", "pprof", "p2p_source_binding", "p2p_forged_source_drop", "identity_self_heal":
 		return false
 	}
 	return true
@@ -324,7 +334,7 @@ Set a value:  urnet-tools set <key> <value>
 Show current: urnet-tools set <key>
 Clear it:     urnet-tools set <key> off (for keys that use off to clear)
               For carrier and feature toggles, off is saved as a value.
-              Where off is a value (tls-hello, h3, baseline, oom-cap, mem-shed, dns-backup), go
+              Where off is a value (platform-auth, tls-hello, h3, baseline, oom-cap, mem-shed, dns-backup), go
               back to the startup default with: urnet-tools unset <key>
 List all:     urnet-tools set
 
@@ -735,6 +745,7 @@ func formatSets(p Provider, want string) error {
 		{"smart-dialer", "smart_dialer"},
 		{"h3", "h3"},
 		{"tls-hello", "tls_hello"},
+		{"platform-auth", "platform_auth"},
 		{"dns-backup", "dns_backup"},
 		{"connection-region", "connection_region"},
 		{"connection-recovery", "connection_recovery"},

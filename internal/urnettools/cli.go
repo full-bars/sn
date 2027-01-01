@@ -528,6 +528,9 @@ func cmdStatus(args []string) error {
 	if text := tlsHelloStatusText(p); text != "" {
 		fmt.Printf("tls hello: %s\n", text)
 	}
+	if text := platformAuthStatusText(p); text != "" {
+		fmt.Printf("platform auth: %s\n", text)
+	}
 	printHostCapability(p)
 	printLiveBlock(p)
 	printExtenderBlock(p)

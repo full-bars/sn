@@ -622,6 +622,7 @@ var controlLiveEffectKeys = map[string]bool{
 	"h1_plus":                     true,
 	"h3":                          true,
 	"tls_hello":                   true,
+	"platform_auth":               true,
 	"dns_backup":                  true,
 	"connection_region":           true,
 	"connection_recovery":         true,
@@ -909,6 +910,10 @@ func applyControlLiveDefault(key string) error {
 		return nil
 	case "tls_hello":
 		return applyControlLiveSideEffect(key, onOffLabel(connect.ResolveTlsClientHelloFingerprint("") == connect.TlsClientHelloFingerprintChrome))
+	case "platform_auth":
+		// Clearing hands the decision back to URNETWORK_PLATFORM_AUTH, or the
+		// default.
+		return applyControlLiveSideEffect(key, resolvePlatformAuth(nil))
 	case "log_level":
 		// Clearing hands the decision back to URNETWORK_LOG_LEVEL.
 		return applyControlLiveSideEffect(key, resolveLogLevel(globalControlState))
@@ -1029,6 +1034,10 @@ func validateControlValue(key, value string) error {
 	case "tls_hello":
 		if _, ok := canonicalTlsHelloValue(value); !ok {
 			return tlsHelloValueError
+		}
+	case "platform_auth":
+		if _, ok := canonicalPlatformAuthValue(value); !ok {
+			return fmt.Errorf("platform_auth: must be default, on or off (got %q)", value)
 		}
 	case "log_level":
 		if _, ok := parseLogLevel(value); !ok {
@@ -1277,6 +1286,9 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		}
 		if req.Key == "tls_hello" {
 			req.Value, _ = canonicalTlsHelloValue(req.Value)
+		}
+		if req.Key == "platform_auth" {
+			req.Value, _ = canonicalPlatformAuthValue(req.Value)
 		}
 		// Canonicalize profile aliases: v4/v8 pass validation but must be
 		// stored as turbo-v4/turbo-v8 so startup code understands them.
@@ -1919,6 +1931,17 @@ var applyControlLiveSideEffect = func(key, value string) error {
 		}
 		previous := connect.SetTlsClientHelloChrome(canonical == "on")
 		tlog("⚙️ [control] applied tls_hello=%s (was %s), new TLS connections change and open connections keep their hello\n", canonical, onOffLabel(previous))
+	case "platform_auth":
+		// read at each dial, so open connections keep going until they dial
+		// again
+		canonical, ok := canonicalPlatformAuthValue(value)
+		if !ok {
+			canonical = resolvePlatformAuth(nil)
+		}
+		if check := globalPlatformAuth.Load(); check != nil {
+			check.setValue(canonical)
+			tlog("⚙️ [control] applied platform_auth=%s (new connections; open ones keep going until they reconnect)\n", canonical)
+		}
 	case "dns_backup":
 		// The switch is process state in the pinned connect and is read on
 		// every lookup, so a set or clear applies at once with no restart.

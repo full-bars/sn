@@ -393,6 +393,9 @@ type snapshotHostResources struct {
 type nodeInternals struct {
 	TlsHello nodeTlsHello `json:"tls_hello"`
 
+	// PlatformAuth is the platform server check (platform_auth.go).
+	PlatformAuth *NodePlatformAuth `json:"platform_auth,omitempty"`
+
 	AtUnixNano int64 `json:"at_unix_nano"`
 
 	Goroutines uint64 `json:"goroutines"`

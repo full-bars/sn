@@ -17,6 +17,10 @@ import (
 type NodeInternals struct {
 	TlsHello *NodeTlsHello `json:"tls_hello,omitempty"`
 
+	// PlatformAuth is the platform server check, absent from a miner that
+	// predates it.
+	PlatformAuth *NodePlatformAuth `json:"platform_auth,omitempty"`
+
 	AtUnixNano int64 `json:"at_unix_nano"`
 
 	Goroutines uint64 `json:"goroutines"`
@@ -135,6 +139,57 @@ func tlsHelloStatusText(p Provider) string {
 		return ""
 	}
 	return fmt.Sprintf("%s (Chrome %d profile)", internals.TlsHello.Hello, internals.TlsHello.ChromeVersion)
+}
+
+// NodePlatformAuth mirrors the miner's block of the same name.
+type NodePlatformAuth struct {
+	Mode      string   `json:"mode"`
+	State     string   `json:"state"`
+	Verified  uint64   `json:"verified"`
+	Failed    uint64   `json:"failed"`
+	Reason    string   `json:"reason,omitempty"`
+	Unchecked []string `json:"unchecked,omitempty"`
+}
+
+// The platform server check of the running miner. Empty for a stopped miner or
+// one that predates the field.
+func platformAuthStatusText(p Provider) string {
+	if !p.Running {
+		return ""
+	}
+	internals, err := fetchInternals(p)
+	if err != nil || internals.PlatformAuth == nil {
+		return ""
+	}
+	return platformAuthText(*internals.PlatformAuth)
+}
+
+func platformAuthText(a NodePlatformAuth) string {
+	custom := ""
+	if 0 < len(a.Unchecked) {
+		custom = "custom " + strings.Join(a.Unchecked, " and ") + " url"
+	}
+	text := a.Mode + ": "
+	switch a.State {
+	case "off":
+		return text + "not checked"
+	case "custom_platform":
+		return text + "not checked (" + custom + ")"
+	case "verified":
+		text += fmt.Sprintf("verified (%d ok, %d failed", a.Verified, a.Failed)
+		if a.Reason != "" {
+			text += ", last: " + a.Reason
+		}
+		text += ")"
+	case "failed":
+		text += fmt.Sprintf("FAILED, %s (%d ok, %d failed)", a.Reason, a.Verified, a.Failed)
+	default:
+		text += "not checked yet"
+	}
+	if custom != "" {
+		text += ", " + custom
+	}
+	return text
 }
 
 // GoroutineGroup is the goroutines parked in one place.

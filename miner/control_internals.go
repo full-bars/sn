@@ -306,6 +306,9 @@ func (c *goroutineCollector) get(now time.Time) *goroutineGroups {
 func buildMinerInternals() (*nodeInternals, error) {
 	out := *minerNodeInternals.get(time.Now())
 	out.TlsHello = currentTlsHello()
+	if check := globalPlatformAuth.Load(); check != nil {
+		out.PlatformAuth = check.snapshot()
+	}
 	return &out, nil
 }
 

@@ -148,6 +148,7 @@ func hotkeyWalletCall(ctx context.Context, target hotkeyWalletTarget, method str
 	connect.ProtectPlatformNames(target.apiUrl)
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DialContext = connect.PlatformDialContext((&net.Dialer{Timeout: 30 * time.Second}).DialContext)
+	guardPlatformTransport(target.apiUrl, transport)
 	client := http.Client{
 		Timeout:       30 * time.Second,
 		Transport:     transport,
@@ -416,7 +417,7 @@ func (self hotkeyWalletOutcome) String() string {
 // Stores the chain at one operator, then delegates the miner's network there
 // to the chain's head unless the delegation already adopts it.
 func ensureOperatorHotkeyWallet(ctx context.Context, target hotkeyWalletTarget, hotkey *crv4.Keypair, chain []protocol.HotkeyWalletMappingConsent) (hotkeyWalletOutcome, error) {
-	operator := hotkeywallet.Operator{ApiUrl: target.apiUrl, ByJwt: target.byJwt}
+	operator := hotkeywallet.Operator{ApiUrl: target.apiUrl, ByJwt: target.byJwt, Client: guardedPlatformClient(target.apiUrl)}
 	headHash, generation, err := operator.SubmitChain(ctx, chain)
 	if err != nil {
 		return hotkeyWalletOutcome{}, fmt.Errorf("storing the chain: %w", err)

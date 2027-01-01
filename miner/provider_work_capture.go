@@ -371,6 +371,7 @@ func newProviderDeviceLocal(ctx context.Context, networkSpace *sdk.NetworkSpace,
 		if connectSettings.TlsConfig != nil {
 			transport.TLSClientConfig = connectSettings.TlsConfig.Clone()
 		}
+		guardPlatformTransport(capture.ApiUrl, transport)
 		capture.HttpClient = &http.Client{Transport: transport, Timeout: 60 * time.Second}
 	}
 	device, err := sdk.NewDeviceLocal(networkSpace, token, description, "", RequireVersion(), sdk.NewId(), settings)

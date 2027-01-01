@@ -243,6 +243,7 @@ var controlKeys = map[string]bool{
 	"smart_dialer":                true,
 	"h3":                          true,
 	"tls_hello":                   true,
+	"platform_auth":               true,
 	"dns_backup":                  true,
 	"connection_region":           true,
 	"connection_recovery":         true,

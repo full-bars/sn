@@ -306,7 +306,7 @@ func operatorAuth(ctx context.Context, opts docopt.Opts, prompts loginPrompts, o
 		if err != nil {
 			return err
 		}
-		network, err := hotkeyauth.SignIn(ctx, hotkeyauth.Settings{ApiUrl: operator.ApiUrl, Operator: operator.Domain, Hotkey: hotkey})
+		network, err := hotkeyauth.SignIn(ctx, hotkeyauth.Settings{ApiUrl: operator.ApiUrl, Operator: operator.Domain, Hotkey: hotkey, Client: guardedPlatformClient(operator.ApiUrl)})
 		if err != nil {
 			return err
 		}

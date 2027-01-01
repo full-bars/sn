@@ -603,6 +603,9 @@ func Run(args []string) {
 	}
 	restoreDegradedDuration(opts, degradedDuration)
 	initTlsHelloForCommand()
+	// every command that dials the platform checks its servers as the setting
+	// says, so this comes before the first strategy
+	initPlatformAuthForCommand(commandPlatformUrls(opts))
 	providing, _ := opts.Bool("provide")
 	authProviding, _ := opts.Bool("auth-provide")
 	if providing || authProviding {
@@ -1235,6 +1238,7 @@ func clientRegistrationEnvAllowed(value string) bool {
 // changed while the candidate was taking over.
 func (self providerRunSettings) replayStartupControlSettings(controlState *controlState) {
 	_ = applyControlLiveSideEffect("tls_hello", onOffLabel(resolveTlsHelloChrome(controlState)))
+	_ = applyControlLiveSideEffect("platform_auth", resolvePlatformAuth(controlState))
 	// The backup DoH servers are process state in the pinned connect and are
 	// on by default. The persisted value is replayed before any provider
 	// starts a lookup, so an off applies to the first lookup after a restart.

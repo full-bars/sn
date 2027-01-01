@@ -226,6 +226,8 @@ var controlKeyCanonical = map[string]string{
 	"h3-datagram-send":            "h3_datagram_send",
 	"h3_datagram_send":            "h3_datagram_send",
 	"h3":                          "h3",
+	"platform-auth":               "platform_auth",
+	"platform_auth":               "platform_auth",
 	"tls-hello":                   "tls_hello",
 	"tls_hello":                   "tls_hello",
 	"dns-backup":                  "dns_backup",
@@ -360,6 +362,12 @@ func validateControlValue(canonicalKey, value string) error {
 		case "off", "count", "drop":
 		default:
 			return fmt.Errorf("p2p-source-binding: must be off, count or drop (got %q)", value)
+		}
+	case "platform_auth":
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "default", "on", "off":
+		default:
+			return fmt.Errorf("platform-auth: must be default, on or off, got %q", value)
 		}
 	case "tls_hello":
 		_, err := canonicalTlsHelloValue(value)

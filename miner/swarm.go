@@ -328,6 +328,7 @@ func setSwarmMemberWallet(ctx context.Context, member ProviderSwarmMember, setti
 		TLSHandshakeTimeout: settings.TlsTimeout, ResponseHeaderTimeout: settings.ConnectTimeout,
 		IdleConnTimeout: settings.IdleConnTimeout, ForceAttemptHTTP2: true,
 	}
+	guardPlatformTransport(member.APIURL, transport)
 	client := &http.Client{
 		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
