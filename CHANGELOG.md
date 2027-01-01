@@ -3,6 +3,8 @@
 Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build number derives from the tagged commit's time. Releases before 2026.10.22 carried a `-meso` suffix; the `-sn` suffix marks a fork release since then (#260). Upstream (`urfoundation/sn`) publishes the same date and build shape without a suffix, so the newest entry below the unreleased list, not the tag list, is the latest release of this fork.
 
 ## [Unreleased]
+
+## [v2027.1.1-1140211150-sn] - 2027-01-01
 ### A second route to the platform api
 
 - **Api requests can go through the alt service.** The miner's slot strategies and claim reads add two routes to the space's `alt.` host: HTTP/3 on UDP 443 (`alt h3`) and the same carried in DNS packets on UDP 53 and 4053 (`alt whodis`). A route that has never worked waits for the other routes. A proxy never uses these routes, and `URNETWORK_ALT=off` turns them off. This was not tried on a blocked network.
