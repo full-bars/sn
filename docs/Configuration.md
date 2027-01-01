@@ -272,7 +272,7 @@ refuses by default. A future release will change the default to enforcing.
   not pass the check and dials them again. A dial or request already in flight
   finishes as it started. The other values apply to new connections.
 - A claim daemon reads the setting at start. Restart it to apply a change.
-- `urnet-tools sn status` and `urnet-tools proxy doctor` also refuse under
+- `urnet-tools sn-status` and `urnet-tools proxy doctor` also refuse under
   `on`. They read the stored or queued value, or `URNETWORK_PLATFORM_AUTH`
   from their own shell, and do not see a value set only in the miner service's
   environment.
