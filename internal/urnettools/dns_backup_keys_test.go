@@ -111,7 +111,7 @@ func TestFetchSnStatusHonorsDnsBackupOff(t *testing.T) {
 		connect.SetDohBackupEnabled(true)
 	})
 	seen := false
-	newSnStatusAPI = func(context.Context, string, string) snStatusAPI {
+	newSnStatusAPI = func(context.Context, string, string, string) snStatusAPI {
 		seen = true
 		if connect.DohBackupEnabled() {
 			t.Error("sn-status built its strategy with backups on while dns_backup is off")
@@ -143,7 +143,7 @@ func TestFetchSnStatusWarnsWhenDnsBackupSettingUnreadable(t *testing.T) {
 		newSnStatusAPI = origAPI
 		connect.SetDohBackupEnabled(true)
 	})
-	newSnStatusAPI = func(context.Context, string, string) snStatusAPI {
+	newSnStatusAPI = func(context.Context, string, string, string) snStatusAPI {
 		if !connect.DohBackupEnabled() {
 			t.Error("sn-status turned backups off while dns_backup could not be read")
 		}

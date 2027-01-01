@@ -43,7 +43,7 @@ func snStatusStateDir(t *testing.T) string {
 func useSnStatusMock(t *testing.T, mock *mockSnStatusAPI) {
 	t.Helper()
 	origAPI := newSnStatusAPI
-	newSnStatusAPI = func(context.Context, string, string) snStatusAPI { return mock }
+	newSnStatusAPI = func(context.Context, string, string, string) snStatusAPI { return mock }
 	t.Cleanup(func() { newSnStatusAPI = origAPI })
 }
 

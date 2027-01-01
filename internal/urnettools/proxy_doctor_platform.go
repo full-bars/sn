@@ -80,7 +80,7 @@ var (
 	proxyDoctorPlatformGet = func(ctx context.Context, strategy *connect.ClientStrategy, requestURL, byJwt string) ([]byte, error) {
 		return connect.HttpGetWithStrategyRaw(ctx, strategy, requestURL, byJwt)
 	}
-	proxyDoctorPlatformNewStrategy = func(ctx context.Context, apiURL string) *connect.ClientStrategy {
+	proxyDoctorPlatformNewStrategy = func(ctx context.Context, apiURL string, stateDir string) *connect.ClientStrategy {
 		// this command runs outside the provider, so the hello follows
 		// URNETWORK_TLS_HELLO and the Chrome default, as sn-status does
 		switch strings.ToLower(strings.TrimSpace(os.Getenv("URNETWORK_TLS_HELLO"))) {
@@ -91,6 +91,7 @@ var (
 		}
 		settings := connect.DefaultClientStrategySettings()
 		settings.SetPlatformNames(apiURL)
+		usePlatformAuth(settings, apiURL, stateDir)
 		// One HTTP request per ask: the strategy otherwise races several
 		// undelivered routes and retries, which multiplies platform requests
 		// past the doctor's one-per-second and 100-in-5-minutes budget.
@@ -951,7 +952,7 @@ func (run *doctorPlatformRun) do() string {
 			fmt.Fprintf(run.progress, "warning: %s\n", warning)
 		}
 	}
-	run.strategy = proxyDoctorPlatformNewStrategy(ctx, run.local.apiURL)
+	run.strategy = proxyDoctorPlatformNewStrategy(ctx, run.local.apiURL, run.stateDir)
 
 	sent := false
 	if now := proxyDoctorPlatformNow(); mem.Network == nil || now.Sub(mem.NetworkAt) >= proxyDoctorPlatformCacheTTL {

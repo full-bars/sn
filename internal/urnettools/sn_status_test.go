@@ -108,7 +108,7 @@ func TestFetchSnStatus_MockEndpoints(t *testing.T) {
 		},
 	}
 	origAPI := newSnStatusAPI
-	newSnStatusAPI = func(_ context.Context, _ string, _ string) snStatusAPI { return mock }
+	newSnStatusAPI = func(_ context.Context, _ string, _ string, _ string) snStatusAPI { return mock }
 	t.Cleanup(func() { newSnStatusAPI = origAPI })
 
 	info, err := FetchSnStatus(p)
@@ -217,7 +217,7 @@ func TestFetchSnStatus_EpochEdgeCasesAndErrors(t *testing.T) {
 		},
 	}
 	origAPI := newSnStatusAPI
-	newSnStatusAPI = func(_ context.Context, _ string, _ string) snStatusAPI { return mock }
+	newSnStatusAPI = func(_ context.Context, _ string, _ string, _ string) snStatusAPI { return mock }
 	t.Cleanup(func() { newSnStatusAPI = origAPI })
 
 	info, err := FetchSnStatus(p)
@@ -249,7 +249,7 @@ func TestFetchSnStatus_AllEndpointsFail(t *testing.T) {
 		claim:   nil, // error
 	}
 	origAPI := newSnStatusAPI
-	newSnStatusAPI = func(_ context.Context, _ string, _ string) snStatusAPI { return mock }
+	newSnStatusAPI = func(_ context.Context, _ string, _ string, _ string) snStatusAPI { return mock }
 	t.Cleanup(func() { newSnStatusAPI = origAPI })
 
 	info, err := FetchSnStatus(p)

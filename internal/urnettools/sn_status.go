@@ -52,8 +52,18 @@ type snStatusAPI interface {
 	SnGetWalletSyncWithContext(context.Context) (*sdk.SnGetWalletResult, error)
 }
 
+// The strategy sn status sends the miner's token on.
+func newSnStatusStrategy(apiUrl string, stateDir string) *connect.ClientStrategy {
+	settings := connect.DefaultClientStrategySettings()
+	// under a connection region the provider's names resolve over what the
+	// settings admit; a custom api url must be named here or its dial is plain
+	settings.SetPlatformNames(apiUrl)
+	usePlatformAuth(settings, apiUrl, stateDir)
+	return connect.NewClientStrategy(context.Background(), settings)
+}
+
 // newSnStatusAPI is a seam for testing; overridden in tests to inject a mock.
-var newSnStatusAPI = func(_ context.Context, apiUrl string, byJwt string) snStatusAPI {
+var newSnStatusAPI = func(_ context.Context, apiUrl string, byJwt string, stateDir string) snStatusAPI {
 	// this command runs outside the provider, so the hello follows
 	// URNETWORK_TLS_HELLO and the Chrome default
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("URNETWORK_TLS_HELLO"))) {
@@ -62,11 +72,7 @@ var newSnStatusAPI = func(_ context.Context, apiUrl string, byJwt string) snStat
 	default:
 		connect.SetTlsClientHelloChrome(true)
 	}
-	settings := connect.DefaultClientStrategySettings()
-	// under a connection region the provider's names resolve over what the
-	// settings admit; a custom api url must be named here or its dial is plain
-	settings.SetPlatformNames(apiUrl)
-	strategy := connect.NewClientStrategy(context.Background(), settings)
+	strategy := newSnStatusStrategy(apiUrl, stateDir)
 	api := &rankingAPI{
 		BringYourApi: connect.NewBringYourApi(context.Background(), strategy, apiUrl),
 		ctx:          context.Background(),
@@ -221,7 +227,7 @@ func FetchSnStatus(p Provider) (*SnStatusInfo, error) {
 	if err := applyDnsSettings(stateDir); err != nil {
 		warnings = append(warnings, err.Error())
 	}
-	api := newSnStatusAPI(context.Background(), apiUrl, byJwt)
+	api := newSnStatusAPI(context.Background(), apiUrl, byJwt, stateDir)
 
 	// 1. Fetch Network Ranking
 	rankingRes, err := api.NetworkGetRankingSync()
