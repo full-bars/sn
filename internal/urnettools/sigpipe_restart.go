@@ -75,7 +75,7 @@ func reconcileSigpipeRestart(p Provider, run sigpipeRunner, dirFor func(Provider
 		return false, fmt.Errorf("mkdir drop-in dir: %w", err)
 	}
 	if err := account.run(func() error { return replaceUnitFileIn(p.StateHome, path, []byte(sigpipeDropInContent)) }); err != nil {
-		return false, fmt.Errorf("write drop-in: %w", err)
+		return false, fmt.Errorf("write drop-in: %w", dropInDirHint(err, dir, account))
 	}
 	if err := reload(p); err != nil {
 		return true, fmt.Errorf("daemon-reload: %w", err)

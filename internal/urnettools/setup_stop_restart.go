@@ -35,11 +35,17 @@ func reconcileSetupStop(p Provider, run sigpipeRunner, dirFor func(Provider) (st
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	// filepath.Dir: the drop-in directory itself may not exist yet
+	account, err := unitFileAccount(p, filepath.Dir(dir))
+	if err != nil {
 		return err
 	}
-	if err := replaceUnitFileIn(p.StateHome, filepath.Join(dir, setupStopDropInName), []byte(setupStopDropInContent)); err != nil {
-		return fmt.Errorf("write drop-in: %w", err)
+	if err := account.run(func() error { return os.MkdirAll(dir, 0o755) }); err != nil {
+		return fmt.Errorf("mkdir drop-in dir: %w", err)
+	}
+	path := filepath.Join(dir, setupStopDropInName)
+	if err := account.run(func() error { return replaceUnitFileIn(p.StateHome, path, []byte(setupStopDropInContent)) }); err != nil {
+		return fmt.Errorf("write drop-in: %w", dropInDirHint(err, dir, account))
 	}
 	return reload(p)
 }
