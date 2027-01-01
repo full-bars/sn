@@ -423,7 +423,7 @@ func cmdSet(args []string, force, dryRun bool) error {
 	} else if ck == "connection_region" && strings.EqualFold(strings.TrimSpace(rest[1]), "off") {
 		fmt.Fprintln(os.Stderr, "Note: turning connection-region off allows plain DNS again, so your network may see platform names you look up.")
 	} else if ck == "connection_region" && strings.EqualFold(strings.TrimSpace(rest[1]), "ir") {
-		fmt.Fprintln(os.Stderr, "Warning: In tests from Iran in December 2026, the built-in encrypted DNS servers did not answer. With this region set, the provider may not find URnetwork. Leave the region off unless you have an encrypted DNS server that works from Iran. With the region off, the provider can fall back to plain DNS, which your network can read.")
+		fmt.Fprintln(os.Stderr, "Warning: In tests from Iran in December 2026, the built-in encrypted DNS servers did not answer. With this region set, the provider may not find URnetwork. Leave the region off unless you have an encrypted DNS server that works from Iran. To add one, use its IP address, for example: urnet-tools set dns-servers https://192.0.2.10/dns-query (put your server's address in place of 192.0.2.10; its certificate must cover that address). With the region off, the provider can fall back to plain DNS, which your network can read.")
 	}
 	// Gate before mutating the state dir, like the other single-target write
 	// commands (audit line to stderr even under -f; explicit yes otherwise).
