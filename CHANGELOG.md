@@ -239,6 +239,13 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 - **`provide` exits non-zero on a run error that is not a requested stop.** A failure to set up the progress or control socket exited 0, which left a service that restarts only on failure with no provider. A shutdown requested over the control socket still exits 0.
 - **A busy `--port` no longer stops the provider.** The status port is tried again every 30 seconds while the provider runs. A hot restart with `--port` set used to be refused, because the old process still held the port.
 - **Hot swap support now follows the release date.** The update check accepted only a version starting with 2026, so the first 2027 release would read as a version without hot swap and every update would fall back to a full restart. Any date-stamped release from 2026-10-20 counts.
+- **A DNS-over-HTTPS lookup no longer stays registered after it ends.** The cache kept a reference to every lookup until the miner stopped. Each lookup now removes its reference when it ends.
+- **A proxy keeps its login when one of its auth keys becomes null.** A proxy can take its login from more than one auth key. Removing one key no longer stops a healthy proxy. A removed account at the same gateway address still stops.
+- **The client removal check uses the slot's own route.** A rejected proxied slot could not confirm removal when direct was off. The check never falls back to the direct route, and it refuses the direct route while direct is off.
+- **A failed slot retry does not repeat permanent address refusals.** A whole-pool reload returned refusals from other entries, so each retry counted a failed launch and printed them again. The retry ignores refusal-only errors. Each refusal is logged once for each proxy list.
+- **A refused proxy entry is logged once.** It is not logged again on every list change.
+- **HTTP exhaustion names the real cause.** When HTTP attempts run out, the log names the connection or proxy cause. It no longer suggests identity recovery flags. Each slot used to log this line. Now one summary line comes every 5 minutes.
+- **Last-resort dial routes wait 3 seconds.** They start after the main routes, unless every main route fails first. On a network where a last-resort route already won, they start at once. A network change resets this.
 
 ## [v2026.12.23-1132313400-sn] - 2026-12-23
 
