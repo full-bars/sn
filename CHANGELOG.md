@@ -3,6 +3,19 @@
 Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build number derives from the tagged commit's time. Releases before 2026.10.22 carried a `-meso` suffix; the `-sn` suffix marks a fork release since then (#260). Upstream (`urfoundation/sn`) publishes the same date and build shape without a suffix, so the newest entry below the unreleased list, not the tag list, is the latest release of this fork.
 
 ## [Unreleased]
+### A second route to the platform api
+
+- **Api requests can go through the alt service.** The miner's slot strategies and claim reads add two routes to the space's `alt.` host: HTTP/3 on UDP 443 (`alt h3`) and the same carried in DNS packets on UDP 53 and 4053 (`alt whodis`). A route that has never worked waits for the other routes. A proxy never uses these routes, and `URNETWORK_ALT=off` turns them off. This was not tried on a blocked network.
+
+### DNS lookups
+
+- **Only a real answer is an answer** (connect pin). A DoH server that sends a sign-in page, a cut message or an answer to another question now counts as failed, and the other servers are asked. A truncated answer without a record no longer says that a name has no address.
+
+### Direct connections over UDP
+
+- A packet that the system has no room for is lost and the socket goes on. A socket that gets nothing through for 5 seconds is closed (connect pin).
+- A connected UDP socket no longer fails on its first write, and a write deadline no longer breaks a socket for good (connect pin).
+
 ### API requests
 
 - **A retried request sends its whole body.** When the miner tried an API request again on another route, the second try could carry an empty or cut body. Every try now reads its own copy.
