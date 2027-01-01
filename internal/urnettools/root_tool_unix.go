@@ -85,15 +85,8 @@ func installRootTool(srcDir string, image *os.File) error {
 	}
 	account := accountForDir(srcDir, "")
 	for _, dir := range []string{filepath.Dir(rootToolDir), rootToolDir, uninstallSystemBinDir} {
-		// The parent is checked before anything is created below it.
-		if parent := filepath.Dir(dir); !rootControlsDir(parent, account) {
-			return fmt.Errorf("accounts other than root can change %s", parent)
-		}
-		if err := os.Mkdir(dir, 0o755); err != nil && !os.IsExist(err) {
+		if err := makeRootOnlyDir(dir, account); err != nil {
 			return err
-		}
-		if !rootControlsDir(dir, account) {
-			return fmt.Errorf("accounts other than root can change %s", dir)
 		}
 	}
 	tool := filepath.Join(rootToolDir, "urnet-tools")
@@ -108,6 +101,21 @@ func installRootTool(srcDir string, image *os.File) error {
 		if err := installOpenBinary(strings.NewReader(rootLauncher(srcDir, tool)), dst); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// makeRootOnlyDir creates dir and refuses one that others than root can change.
+func makeRootOnlyDir(dir string, a *fileAccount) error {
+	// The parent is checked before anything is created below it.
+	if parent := filepath.Dir(dir); !rootControlsDir(parent, a) {
+		return fmt.Errorf("accounts other than root can change %s", parent)
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil && !os.IsExist(err) {
+		return err
+	}
+	if !rootControlsDir(dir, a) {
+		return fmt.Errorf("accounts other than root can change %s", dir)
 	}
 	return nil
 }

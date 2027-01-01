@@ -383,7 +383,7 @@ func (h *stateDirHandle) writeOwned(name string, data []byte, perm os.FileMode) 
 	full := filepath.Join(h.path, name)
 	fd, err := unix.Openat(h.fd, name, unix.O_WRONLY|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, uint32(perm.Perm()))
 	if err != nil {
-		return fmt.Errorf("write %s: %v", full, err)
+		return fmt.Errorf("write %s: %w", full, err)
 	}
 	return writeThroughFd(fd, full, data, perm, h.giveToOwner)
 }

@@ -42,7 +42,10 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 - A provider binary that leaves a child running can no longer hold the version check open.
 - Root has its own copy of `urnet-tools`. `/usr/local/bin/urnet-tools`, `urtop` and `urlogs` are launchers that start it for root, and start the account's own copy for the account. See `docs/root-safety.md`.
 - `urnet-tools extender setup` gives the port capability only to a provider build.
-- The OpenRC installer links root's `urnet-tools` to root's copy also when the install is in a home, and changes the owner of the state directory only inside the service account's home.
+- The OpenRC installer changes the owner of the state directory only inside the service account's home. It no longer warns that root has no copy of `urnet-tools`, and uninstall removes the links to root's copy.
+- Root's system update timer no longer starts a `urnet-tools` that an account can change. An older release could write such a service to `/etc/systemd/system`. The next `update` by root, which the timer itself runs, points it at a copy only root can change.
+- A root update writes the "not signed in" restart setting of a user unit with the account's rights. If an earlier update left the drop-in directory to root, the warning names it.
+- Root's `urnet-tools` and `urnet-docker` no longer count as provider builds, so a process with the provider's name cannot make an update replace them.
 - Root uninstall on Unix checks both removal paths before stopping the provider and keeps directory handles open so a changed link cannot redirect cleanup.
 - Root uninstall with `sudo` on macOS and FreeBSD accepts the state under `$HOME` of a stopped install. A symlinked `/usr/local` or `/opt` that only root can change is followed. A relative or unclean binary path is left in place with a warning and the rest is still removed.
 - Root uninstall on Unix removes a binary outside the provider's home only when it is a provider build. A process is found by its name, which any user can set.

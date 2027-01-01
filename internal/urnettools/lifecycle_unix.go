@@ -235,12 +235,17 @@ func writeTimerCalendarAt(path, timer string, p Provider, calendar string) error
 
 // unitPathAccount is timerFileAccount for a unit file known by its path.
 func unitPathAccount(path string, p Provider) *fileAccount {
-	return timerFileAccount(p, !strings.HasPrefix(path, "/etc/systemd/system/"))
+	return timerFileAccount(p, !isSystemUnitPath(path))
+}
+
+func isSystemUnitPath(path string) bool {
+	return strings.HasPrefix(path, systemUnitDir+"/")
 }
 
 // ensureUpdaterService writes <name>-update.service when it is missing, and
 // rewrites it when its ExecStart is not an update invocation (the shell
-// installer's `urnet-tools update -y` counts as one).
+// installer's `urnet-tools update -y` counts as one). A system service also
+// gets another program when an account can change the one it names.
 func ensureUpdaterService(path, updateUnit string, p Provider) error {
 	account := unitPathAccount(path, p)
 	var existing []byte
@@ -248,12 +253,31 @@ func ensureUpdaterService(path, updateUnit string, p Provider) error {
 		existing, err = os.ReadFile(path)
 		return err
 	})
+	system := isSystemUnitPath(path)
 	if err == nil && updaterServiceUpdates(string(existing)) {
+		if !system {
+			return nil
+		}
+		if _, unsafe := repointUpdater(string(existing), ""); !unsafe {
+			return nil
+		}
+		self, err := os.Executable()
+		if err != nil {
+			return fmt.Errorf("resolve updater executable: %w", err)
+		}
+		tool, err := systemUpdaterTool(self)
+		if err != nil {
+			return err
+		}
+		repaired, _ := repointUpdater(string(existing), tool)
+		if err := writeFileAtomic(path, []byte(repaired), 0o644); err != nil {
+			return fmt.Errorf("repair updater service %s: %w", updateUnit, err)
+		}
 		return nil
 	} else if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("check updater service %s: %w", updateUnit, err)
 	}
-	executable, err := updaterExecutable(p)
+	executable, err := updaterExecutable(p, system)
 	if err != nil {
 		return err
 	}
@@ -282,11 +306,15 @@ ExecStart=%s update -y --unit %s
 // copy only the operator can reach (a 0700 home, run by root with --unit)
 // would fail 203/EXEC on every tick with nothing to show for it: prefer the
 // tool installed beside the provider binary, then this binary if the user
-// can run it, and otherwise say so. The system scope keeps this binary.
-func updaterExecutable(p Provider) (string, error) {
+// can run it, and otherwise say so. A system service runs as root, see
+// systemUpdaterTool.
+func updaterExecutable(p Provider, system bool) (string, error) {
 	self, err := os.Executable()
 	if err != nil {
 		return "", fmt.Errorf("resolve updater executable: %w", err)
+	}
+	if system {
+		return systemUpdaterTool(self)
 	}
 	if !timerUserScope(p) || p.User == "" {
 		return self, nil

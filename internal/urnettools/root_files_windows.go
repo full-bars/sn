@@ -31,3 +31,5 @@ func checkRootProcess(Provider) error { return nil }
 func installAccount(p Provider, _ *fileAccount) string { return p.User }
 
 func isProviderBuild(string) bool { return true }
+
+func dropInDirHint(err error, _ string, _ *fileAccount) error { return err }

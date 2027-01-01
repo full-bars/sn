@@ -239,6 +239,22 @@ func unitFileAccount(p Provider, dir string) (*fileAccount, error) {
 	return a, nil
 }
 
+// dropInDirHint names a drop-in directory that belongs to root in an account's
+// home. An earlier root update made it, and the account's rights cannot use it.
+func dropInDirHint(err error, dir string, a *fileAccount) error {
+	if a == nil || !errors.Is(err, os.ErrPermission) {
+		return err
+	}
+	fi, serr := os.Lstat(dir)
+	if serr != nil {
+		return err
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || st.Uid != 0 {
+		return err
+	}
+	return fmt.Errorf("%w. %s belongs to root, so uid %d cannot add settings there. Check it, then as root give it back to that account", err, dir, a.uid)
+}
+
 // checkRootProcess refuses a root process that is no provider. Any account can
 // start a setuid program such as su under the name urnetwork, and that process
 // belongs to root. The running image counts too: the file on disk can be
