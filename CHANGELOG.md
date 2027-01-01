@@ -267,6 +267,11 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 - **HTTP exhaustion names the real cause.** When HTTP attempts run out, the log names the connection or proxy cause. It no longer suggests identity recovery flags. Each slot used to log this line. Now one summary line comes every 5 minutes.
 - **Last-resort dial routes wait 3 seconds.** They start after the main routes, unless every main route fails first. On a network where a last-resort route already won, they start at once. A network change resets this.
 
+### Late fixes
+
+- Keep a usable UDP socket open when a retried packet fails.
+- Return an error, not nothing, for a request whose deadline has just passed.
+
 ## [v2026.12.23-1132313400-sn] - 2026-12-23
 
 ### Added
