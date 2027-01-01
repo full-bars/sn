@@ -39,6 +39,15 @@ func newReleaseArchiveV2TestFixture(t *testing.T) releaseArchiveV2TestFixture {
 func newReleaseArchiveV2TestFixtureWithTrails(t *testing.T, trails int, configure ...func(*ReleaseConfig)) releaseArchiveV2TestFixture {
 	t.Helper()
 	startup := newReleaseStartupV2TestFixtureWithBounds(t, true, nil, configure...)
+	// Eight providers and the engine's fixed seed make each M8 trail's seven
+	// server-assigned hops exactly the other seven providers: sampleNext has no
+	// alternative draw. So the 15-trail window and the single trail after the
+	// first terminal always score the same providers, and the second closure's
+	// post-fold EMA census is deterministic instead of depending on a random
+	// draw overlapping the first closure's set.
+	for _, server := range startup.servers {
+		server.providers = server.providers[:8]
+	}
 	for index := range startup.disk.participants {
 		for range trails {
 			startup.trail(t, index)
