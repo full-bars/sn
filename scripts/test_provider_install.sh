@@ -1031,23 +1031,39 @@ test_root_tool_command_runs_only_when_the_release_has_it() {
 }
 test_root_tool_command_runs_only_when_the_release_has_it
 
-# Root gets its own tool only from a release that has the command.
-test_root_tool_command_runs_only_when_the_release_has_it() {
-    local tmpd
+# On OpenRC the installer stages root's copy itself, and __root-tool refuses.
+test_openrc_does_not_run_root_tool_command() {
+    local tmpd out
     tmpd="$(mktemp -d)"
-    printf '#!/bin/sh\n# knows __root-tool\necho "$*" > "%s/called"\n' "$tmpd" > "$tmpd/urnet-tools"
+    printf '#!/bin/sh\n# knows __root-tool\ntouch "%s/called"\nexit 1\n' "$tmpd" > "$tmpd/urnet-tools"
     chmod +x "$tmpd/urnet-tools"
-    give_root_its_own_tool "$tmpd"
-    assert_eq "__root-tool" "$(cat "$tmpd/called")" "the installer asks the tool to set up root's copy"
-    rm "$tmpd/called"
-    give_root_its_own_tool "$tmpd" env RUNNER=1
-    assert_eq "__root-tool" "$(cat "$tmpd/called")" "the installer can run it through sudo"
-    printf '#!/bin/sh\necho called > "%s/old"\n' "$tmpd" > "$tmpd/urnet-tools"
-    give_root_its_own_tool "$tmpd"
-    assert_eq "0" "$([ -e "$tmpd/old" ] && echo 1 || echo 0)" "an older release is not asked"
+    out="$(has_openrc=1; give_root_its_own_tool "$tmpd" 2>&1)"
+    assert_eq "0" "$([ -e "$tmpd/called" ] && echo 1 || echo 0)" "OpenRC does not run __root-tool"
+    assert_eq "" "$out" "OpenRC prints no warning about root's copy"
     rm -rf "$tmpd"
 }
-test_root_tool_command_runs_only_when_the_release_has_it
+test_openrc_does_not_run_root_tool_command
+
+# An update by the tool links the commands to the staged copy. Uninstall removes
+# that copy, so the links go with it.
+test_uninstall_removes_links_to_the_staged_tool() {
+    path_test_env
+    local name
+    mkdir -p "$PT_HOME/sys" "$PT_HOME/libexec"
+    touch "$PT_HOME/libexec/urnet-tools"
+    for name in urnet-tools urtop urlogs; do
+        ln -s "$PT_HOME/libexec/urnet-tools" "$PT_HOME/sys/$name"
+    done
+    (
+        HOME="$PT_HOME"
+        tool_launcher_dir="$PT_HOME/sys"
+        openrc_root_tool_dir="$PT_HOME/libexec"
+        remove_tool_links "$PT_INSTALL"
+    )
+    assert_eq "" "$(ls "$PT_HOME/sys")" "no dead link stays after root's copy is removed"
+    rm -rf "$PT_HOME"
+}
+test_uninstall_removes_links_to_the_staged_tool
 
 test_uninstall_removes_only_its_own_launchers() {
     path_test_env

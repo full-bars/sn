@@ -19,7 +19,8 @@ Root also changes a user unit, its drop-in and its timer with the rights of the
 account.
 
 In a directory that only root can change, root replaces a file only when it is a
-provider build, and the new file belongs to root. A process of root must be a
+provider build, and the new file belongs to root. `urnet-tools` and `urnet-docker`
+do not count as provider builds. A process of root must be a
 provider build as well, because any account can start a setuid program under the
 name `urnetwork`.
 
@@ -42,6 +43,16 @@ An older install gets the launchers at the next `update` with the new release. T
 first run by root still starts the old file. An install in a directory only root
 can change keeps plain links. So does a host where another account can change
 `/usr/local`, for example with some Homebrew setups.
+
+## The system update timer
+
+A provider in a system unit that you wrote, with `User=`, can have its update timer
+in `/etc/systemd/system`. That service runs as root, so it only starts a program
+that only root can change. An older release could name the `urnet-tools` in the
+account's home there. Every `update` by root repairs such a service. The old timer
+runs the account's file until the first of these updates. Only
+`urnetwork-update.service` and the `<unit>-update.service` of a found provider are
+checked, and only their `update -y` line.
 
 `/usr/local/bin/urnetwork` and `/usr/local/bin/provider` still point into the
 install directory. Do not run them as root when an ordinary account owns it.

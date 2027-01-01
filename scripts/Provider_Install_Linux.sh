@@ -2128,6 +2128,8 @@ give_root_its_own_tool ()
 {
     local src="$1"
     shift
+    # On OpenRC the installer stages root's copy itself and the command refuses.
+    [ "${has_openrc:-0}" = "1" ] && return 0
     grep -q '__root-tool' "$src/urnet-tools" 2> /dev/null || return 0
     "$@" "$src/urnet-tools" __root-tool || pr_err "warning: root has no copy of urnet-tools of its own and runs %s" "$src/urnet-tools"
 }
@@ -2243,6 +2245,14 @@ remove_tool_links ()
     # The staged root tool and its dir are ours when installed; remove them
     # on uninstall. Harmless no-op unless staging happened.
     if [ -n "$openrc_root_tool_dir" ]; then
+        # the tool links the commands to that copy, and they must not stay dead
+        for dir in "$HOME/.local/bin" "$tool_launcher_dir"; do
+            for name in urnet-tools urtop urlogs; do
+                [ -L "$dir/$name" ] || continue
+                case "$(readlink "$dir/$name")" in "$openrc_root_tool_dir"/*) ;; *) continue ;; esac
+                rm -f "$dir/$name" 2> /dev/null || { command -v sudo > /dev/null 2>&1 && sudo -n rm -f "$dir/$name" 2> /dev/null; } || true
+            done
+        done
         rm -f "$openrc_root_tool_dir/urnet-tools" 2> /dev/null \
             || { command -v sudo > /dev/null 2>&1 && sudo -n rm -f "$openrc_root_tool_dir/urnet-tools" 2>/dev/null; } || true
         rmdir "$openrc_root_tool_dir" 2>/dev/null \
