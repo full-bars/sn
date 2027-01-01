@@ -9,6 +9,8 @@ import tempfile
 import termios
 import unittest
 
+from installer_testlib import DASH, write_command
+
 INSTALLER = Path(__file__).resolve().parent / "Provider_Install_Linux.sh"
 
 
@@ -46,7 +48,7 @@ class PrivilegedSteps(unittest.TestCase):
             for args in (("-y", "optimize"), ("optimize", "-y"),
                          ("--force", "optimize"), ("optimize", "--yes")):
                 with self.subTest(args=args):
-                    result = subprocess.run(["sh", str(INSTALLER), *args],
+                    result = subprocess.run([DASH, str(INSTALLER), *args],
                                             env=env, text=True, capture_output=True)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(f"SUDO:-n {INSTALLER} -y optimize", result.stdout)
@@ -66,7 +68,7 @@ pr_info() { fmt="$1"; shift; printf "$fmt\\n" "$@"; }
             fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
 
         proc = subprocess.Popen(
-            ["sh", "-c", harness],
+            [DASH, "-c", harness],
             stdin=pipe_r,
             stdout=slave,
             stderr=slave,
@@ -120,7 +122,7 @@ urnet_install_url="https://example.invalid/Provider_Install_Linux.sh"
 pr_err() {{ fmt="$1"; shift; printf "$fmt\\n" "$@"; }}
 ''' + function("confirm_restart") + '\nconfirm_restart test\n'
                 result = subprocess.run(
-                    ["sh", "-c", harness],
+                    [DASH, "-c", harness],
                     preexec_fn=os.setsid,
                     text=True,
                     capture_output=True,
@@ -141,7 +143,7 @@ pr_info() {{ :; }}
 pr_err() {{ fmt="$1"; shift; printf "$fmt\\n" "$@"; }}
 ''' + function("do_optimize") + '\ndo_optimize\n'
                 result = subprocess.run(
-                    ["sh", "-c", harness, "/test/path/urnet-tools"],
+                    [DASH, "-c", harness, "/test/path/urnet-tools"],
                     text=True,
                     capture_output=True,
                 )
@@ -156,6 +158,9 @@ pr_err() {{ fmt="$1"; shift; printf "$fmt\\n" "$@"; }}
             (root / "bin/urnetwork.old").write_text("old_binary")
             (root / "bin/urnetwork").write_text("broken_new_binary")
             (root / "home").mkdir()
+            write_command(root / "stubs", "rc-update", "exit 0")
+            # both the first start and the rollback start fail
+            write_command(root / "stubs", "rc-service", "echo 'rc-service start failed' >&2\nexit 1")
             harness = '''
 home_dir="$2"; install_path="$1"; openrc_install_root="$1"; openrc_user=alice; openrc_initd_file="$1/init"
 openrc_units_stopped=1
@@ -165,19 +170,14 @@ openrc_restore_update_entry() { :; }
 openrc_finalize_root_paths() { return 0; }
 id() { if [ "$1" = -u ]; then printf '0\\n'; fi; return 0; }
 chmod() { return 0; }
-rc-update() { return 0; }
 ensure_extender_cap() { return 0; }
-rc-service() {
-    # Fail both initial start and rollback start
-    printf 'rc-service start failed\\n' >&2
-    return 1
-}
+PATH="$1/stubs:$PATH"
 pr_warn() { fmt="$1"; shift; printf "$fmt\\n" "$@"; }
 pr_err() { fmt="$1"; shift; printf "$fmt\\n" "$@"; }
 pr_info() { fmt="$1"; shift; printf "$fmt\\n" "$@"; }
 ''' + function("openrc_resolve_parent") + function("openrc_rollback_binary_swap") + function("install_openrc_units") + '\ninstall_openrc_units\n'
             result = subprocess.run(
-                ["sh", "-c", harness, "sh", tmp, str(root / "home")],
+                [DASH, "-c", harness, "sh", tmp, str(root / "home")],
                 text=True,
                 capture_output=True,
             )
@@ -191,7 +191,7 @@ pr_info() { fmt="$1"; shift; printf "$fmt\\n" "$@"; }
 pr_warn() { fmt="$1"; shift; printf "$fmt\\n" "$@"; }
 loginctl() { printf 'stub loginctl failure\\n' >&2; return 1; }
 ''' + function("installer_enable_linger") + '\ninstaller_enable_linger alice\n'
-        result = subprocess.run(["sh", "-c", harness], text=True, capture_output=True)
+        result = subprocess.run([DASH, "-c", harness], text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("stub loginctl failure", result.stderr)
         self.assertIn("sudo loginctl enable-linger alice", result.stdout)
@@ -214,7 +214,7 @@ pr_err() { fmt="$1"; shift; printf "$fmt\\n" "$@"; }
 pr_warn() { fmt="$1"; shift; printf "$fmt\\n" "$@"; }
 cp() { printf 'copy denied\\n' >&2; return 1; }
 ''' + function("install_downloaded_tool") + '\ninstall_downloaded_tool "$workdir/download"\nexit $?\n'
-            result = subprocess.run(["sh", "-c", harness, "sh", tmp], text=True, capture_output=True)
+            result = subprocess.run([DASH, "-c", harness, "sh", tmp], text=True, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual((root / "bin/urnet-tools.old").read_text(), "old")
             self.assertFalse(workdir.exists(), "Tool copy failure leaked the work directory")
@@ -231,7 +231,7 @@ cp() { printf 'copy denied\\n' >&2; return 1; }
                     stub.write_text("#!/bin/sh\nprintf 'query denied\\n' >&2\nexit 1\n")
                     stub.chmod(0o755)
                     harness = function("firewall_hint") + '\nfirewall_hint 443 tcp\n'
-                    result = subprocess.run(["/bin/sh", "-c", harness], env={"PATH": tmp}, text=True, capture_output=True)
+                    result = subprocess.run([DASH, "-c", harness], env={"PATH": tmp}, text=True, capture_output=True)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("query denied", result.stderr)
                     self.assertIn(expected, result.stderr)
@@ -242,7 +242,7 @@ pr_warn() { fmt="$1"; shift; printf "$fmt\\n" "$@"; }
 pr_info() { fmt="$1"; shift; printf "$fmt\\n" "$@"; }
 sysctl() { printf 'failed %s\\n' "$*" >&2; return 1; }
 ''' + function("installer_apply_sysctl_config") + '\ninstaller_apply_sysctl_config /etc/sysctl.d/99-urnetwork.conf\n'
-        result = subprocess.run(["sh", "-c", harness], text=True, capture_output=True)
+        result = subprocess.run([DASH, "-c", harness], text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("failed -p", result.stderr)
         self.assertIn("failed --system", result.stderr)
@@ -254,7 +254,7 @@ sysctl() { printf 'failed %s\\n' "$*" >&2; return 1; }
 pr_warn() { fmt="$1"; shift; printf "$fmt\\n" "$@"; }
 sysctl() { printf 'denied %s\\n' "$2" >&2; return 1; }
 ''' + function("installer_apply_immediate_sysctls") + '\ninstaller_apply_immediate_sysctls\n'
-        result = subprocess.run(["sh", "-c", harness], text=True, capture_output=True)
+        result = subprocess.run([DASH, "-c", harness], text=True, capture_output=True)
         self.assertEqual(result.returncode, 0)
         for setting in ("fs.inotify.max_user_watches=524288", "fs.inotify.max_user_instances=512", "fs.file-max=2097152"):
             self.assertIn("sudo sysctl -w " + setting, result.stdout)
@@ -277,7 +277,7 @@ pr_warn() { fmt="$1"; shift; printf "$fmt\\n" "$@"; }
 pr_err() { fmt="$1"; shift; printf "$fmt\\n" "$@"; }
 pr_info() { fmt="$1"; shift; printf "$fmt\\n" "$@"; }
 ''' + function("openrc_resolve_parent") + function("openrc_rollback_binary_swap") + function("install_openrc_units") + '\ninstall_openrc_units\n'
-                result = subprocess.run(["sh", "-c", harness, "sh", tmp, str(Path(tmp) / "home")],
+                result = subprocess.run([DASH, "-c", harness, "sh", tmp, str(Path(tmp) / "home")],
                                         env={"ROOT_ID": "0" if root_mode else "1000"},
                                         text=True, capture_output=True)
                 self.assertNotEqual(result.returncode, 0)
@@ -295,13 +295,14 @@ openrc_service_running() { return 0; }
 openrc_user_home() { printf '%s\\n' "$HOME_DIR"; }
 openrc_pause_update_entry() { :; }
 confirm_restart() { printf 'CONFIRM_CALLED\\n'; return 0; }
-rc-service() { printf 'RC_SERVICE_CALLED %s\\n' "$*"; return 0; }
 id() { if [ "$1" = "-u" ]; then printf '0\\n'; else return 0; fi; }
 operation="install"
 FORCE=1
 openrc_units_stopped=0
 ''' + function("openrc_state_symlink_refused") + function("stop_openrc_units") + '\nstop_openrc_units\n'
-        return subprocess.run(["sh", "-c", harness], env=dict(os.environ, HOME_DIR=str(home)),
+        write_command(Path(tmp) / "stubs", "rc-service", "echo \"RC_SERVICE_CALLED $*\"")
+        env = dict(os.environ, HOME_DIR=str(home), PATH="%s/stubs%s%s" % (tmp, os.pathsep, os.environ["PATH"]))
+        return subprocess.run([DASH, "-c", harness], env=env,
                               text=True, capture_output=True)
 
     def test_openrc_stop_refuses_unsafe_state_symlink_before_stopping(self):
@@ -346,7 +347,7 @@ pr_warn() { :; }; pr_info() { :; }
 find() { :; }; chown() { :; }; chmod() { :; }; touch() { :; }; tee() { :; }
 openrc_stage_root_owned_tool() { :; }
 ''' + 'openrc_own_state_dir() { :; }\n' + function("openrc_state_symlink_refused") + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
-            result = subprocess.run(["sh", "-c", harness], env=dict(os.environ, HOME_DIR=str(home)),
+            result = subprocess.run([DASH, "-c", harness], env=dict(os.environ, HOME_DIR=str(home)),
                                     text=True, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("refusing to change ownership through it", result.stdout)
@@ -366,7 +367,7 @@ mkdir() { :; }; touch() { :; }; tee() { :; }
 openrc_stage_root_owned_tool() { :; }
 pr_info() { :; }; pr_warn() { :; }
 ''' + 'openrc_own_state_dir() { :; }\n' + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
-                result = subprocess.run(["sh", "-c", harness], env={"FAIL": failed_step}, text=True, capture_output=True)
+                result = subprocess.run([DASH, "-c", harness], env={"FAIL": failed_step}, text=True, capture_output=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("sudo " + failed_step, result.stdout)
 
@@ -387,7 +388,7 @@ pr_info() { :; }; pr_warn() { :; }
 
             def own(where, state):
                 script = function("openrc_own_state_dir") + '\nopenrc_own_state_dir "$@"\n'
-                return subprocess.run(["sh", "-c", script, "sh", "alice", str(where), str(state)],
+                return subprocess.run([DASH, "-c", script, "sh", "alice", str(where), str(state)],
                                       env=env, text=True, capture_output=True)
 
             real = home.resolve()
@@ -414,7 +415,7 @@ mkdir() { :; }
 chown() { printf 'chown denied\\n' >&2; return 1; }
 cp() { printf 'unexpected copy\\n' >&2; return 1; }
 ''' + function("openrc_stage_root_owned_tool") + '\nopenrc_stage_root_owned_tool\n'
-            result = subprocess.run(["sh", "-c", harness, "sh", tmp], text=True, capture_output=True)
+            result = subprocess.run([DASH, "-c", harness, "sh", tmp], text=True, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("chown denied", result.stderr)
             self.assertNotIn("unexpected copy", result.stderr)
@@ -430,7 +431,7 @@ find() { :; }; mkdir() { :; }; chmod() { :; }; touch() { :; }; tee() { :; }
 chown() { case "$*" in *urnetwork.log*) printf 'log denied\\n' >&2; return 1 ;; esac; }
 openrc_stage_root_owned_tool() { return 1; }
 ''' + 'openrc_own_state_dir() { :; }\n' + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
-        result = subprocess.run(["sh", "-c", harness], text=True, capture_output=True)
+        result = subprocess.run([DASH, "-c", harness], text=True, capture_output=True)
         self.assertIn("log denied", result.stderr)
         self.assertIn("sudo chown 'alice' /var/log/urnetwork.log /var/log/urnetwork.err", result.stdout)
         self.assertNotIn("Staged the auto-update tool", result.stdout)
@@ -452,7 +453,7 @@ mkdir() { :; }; touch() { :; }; tee() { :; }
 openrc_stage_root_owned_tool() { :; }
 pr_info() { :; }; pr_warn() { :; }
 ''' + 'openrc_own_state_dir() { :; }\n' + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
-        result = subprocess.run(["sh", "-c", harness], text=True, capture_output=True)
+        result = subprocess.run([DASH, "-c", harness], text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Could not set install directory mode; retry: sudo chmod 0755 '/stub'", result.stdout)
         self.assertIn("chmod 0755 denied", result.stderr)
@@ -473,7 +474,7 @@ mkdir() {{ :; }}; touch() {{ :; }}; tee() {{ :; }}
 openrc_stage_root_owned_tool() {{ :; }}
 pr_info() {{ :; }}; pr_warn() {{ :; }}
 ''' + 'openrc_own_state_dir() { :; }\n' + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
-            result = subprocess.run(["sh", "-c", harness], text=True, capture_output=True)
+            result = subprocess.run([DASH, "-c", harness], text=True, capture_output=True)
             self.assertEqual(result.returncode, 0)
             calls = chmod_log.read_text().splitlines()
             self.assertIn("0755 /stub_install", calls)
@@ -494,7 +495,7 @@ tee() { :; }
 openrc_stage_root_owned_tool() { :; }
 pr_info() { :; }; pr_warn() { :; }
 ''' + 'openrc_own_state_dir() { :; }\n' + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
-        result = subprocess.run(["sh", "-c", harness], text=True, capture_output=True)
+        result = subprocess.run([DASH, "-c", harness], text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Could not create /var/log/urnetwork.log; run: sudo touch '/var/log/urnetwork.log'", result.stdout)
         self.assertIn("touch denied", result.stderr)
@@ -521,7 +522,7 @@ tee() {{ :; }}
 openrc_stage_root_owned_tool() {{ :; }}
 pr_info() {{ :; }}; pr_warn() {{ :; }}
 ''' + 'openrc_own_state_dir() { :; }\n' + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
-            result = subprocess.run(["sh", "-c", harness], text=True, capture_output=True)
+            result = subprocess.run([DASH, "-c", harness], text=True, capture_output=True)
             self.assertEqual(result.returncode, 0)
             touches = touch_log.read_text().splitlines()
             self.assertIn("/var/log/urnetwork.log", touches)
@@ -550,7 +551,7 @@ tee() { :; }
 openrc_stage_root_owned_tool() { :; }
 pr_info() { :; }; pr_warn() { :; }
 ''' + 'openrc_own_state_dir() { :; }\n' + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
-        result = subprocess.run(["sh", "-c", harness], text=True, capture_output=True)
+        result = subprocess.run([DASH, "-c", harness], text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Could not set log modes; run: sudo chmod 0644 /var/log/urnetwork.log /var/log/urnetwork.err", result.stdout)
         self.assertIn("chmod log denied", result.stderr)
@@ -560,23 +561,59 @@ pr_info() { :; }; pr_warn() { :; }
 pr_warn() { fmt="$1"; shift; printf "$fmt\\n" "$@"; }
 loginctl() { return 0; }
 ''' + function("installer_enable_linger") + '\ninstaller_enable_linger alice\n'
-        result = subprocess.run(["sh", "-c", harness], text=True, capture_output=True)
+        result = subprocess.run([DASH, "-c", harness], text=True, capture_output=True)
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout + result.stderr, "")
+
+    def _sandboxed_optimizer(self, tmp, openrc=False):
+        """do_optimize with every host path it uses moved into tmp, and the
+        environment to run it in. A harness may override a stub with a function."""
+        host = Path(tmp) / "host"
+        for directory in ("bin", "netfilter", "sysctl.d", "init.d"):
+            (host / directory).mkdir(parents=True, exist_ok=True)
+        (host / "os-release").write_text("ID=debian\\n")
+        if openrc:
+            (host / "init.d/urnetwork").touch()
+
+        pkg_log = Path(tmp) / "pkg_mgr.log"
+        for name in ("pacman", "apt-get", "dnf", "apk", "zypper"):
+            write_command(host / "bin", name, "printf '%%s %%s\\\\n' %s \"$*\" >> '%s'" % (name, pkg_log))
+        # jq is present, so the optimizer has no dependency to install
+        write_command(host / "bin", "jq", "exit 0")
+        write_command(host / "bin", "sysctl", "exit 0")
+        write_command(host / "bin", "rc-service", '[ "$2" = status ] || [ "${RC_SERVICE_OK:-1}" = "1" ]')
+
+        optimize = function("do_optimize")
+        for real, fake in (
+            ("/.dockerenv", "dockerenv"),
+            ("/proc/1/environ", "environ"),
+            ("/proc/sys/net/netfilter", "netfilter"),
+            ("/etc/os-release", "os-release"),
+            ("/etc/init.d/urnetwork", "init.d/urnetwork"),
+            ("/etc/conf.d", "conf.d"),
+            ("/etc/systemd/zram-generator.conf", "zram-generator.conf"),
+            ("/etc/default/zramswap", "zramswap"),
+            ("/tmp/.io-test-optimize", "io-test"),
+        ):
+            self.assertIn(real, optimize)
+            optimize = optimize.replace(real, str(host / fake))
+        env = {
+            "PATH": str(host / "bin") + os.pathsep + os.environ["PATH"],
+            "MODULES_LOAD_DIR": tmp + "/modules",
+            "SYSCTL_CONF": tmp + "/sysctl.conf",
+            "SYSCTL_DIRS": str(host / "sysctl.d"),
+            "SYSCTL_ADMIN_DIRS": str(host / "sysctl.d"),
+            "SYSCTL_ETC_CONF": str(host / "sysctl.conf"),
+            "OPENRC_CONF_DIR": tmp + "/conf.d",
+        }
+        return optimize, env
 
     def _run_optimize_harness(self, tmp, env_vars=None):
         if env_vars is None:
             env_vars = {}
         stub_bin = Path(tmp) / "stub_bin"
         stub_bin.mkdir(exist_ok=True)
-        pkg_log = Path(tmp) / "pkg_mgr.log"
-        for name in ("pacman", "apt-get", "dnf", "apk", "zypper"):
-            stub = stub_bin / name
-            stub.write_text(f'''#!/bin/sh
-printf '%s %s\\n' "$(basename "$0")" "$*" >> "{pkg_log}"
-exit 0
-''')
-            stub.chmod(0o755)
+        optimize, host_env = self._sandboxed_optimizer(tmp, openrc=env_vars.get("HAS_OPENRC") == "1")
 
         getent_stub = stub_bin / "getent"
         getent_stub.write_text(f'''#!/bin/sh
@@ -596,13 +633,6 @@ printf 'alice\n'
 TEST_HOME="$1"
 actual_user=alice; actual_home="$1"; SUDO_USER=alice
 has_openrc=${HAS_OPENRC:-0}; has_systemd=${HAS_SYSTEMD:-1}; is_container=0
-[ () {
-    if /usr/bin/[ "$1" = "-f" ] && /usr/bin/[ "$2" = "/etc/init.d/urnetwork" ]; then
-        /usr/bin/[ "${HAS_OPENRC:-0}" = "1" ]
-        return $?
-    fi
-    /usr/bin/[ "$@"
-}
 id() { if [ "${1:-}" = "-u" ]; then printf "0\\n"; else printf "alice\\n"; fi; }
 pr_info() { if [ $# -eq 1 ]; then printf "%s\\n" "$1"; else fmt="$1"; shift; printf "$fmt\\n" "$@"; fi; }
 pr_warn() { if [ $# -eq 1 ]; then printf "%s\\n" "$1"; else fmt="$1"; shift; printf "$fmt\\n" "$@"; fi; }
@@ -615,24 +645,16 @@ swapon() { if [ "${ZRAM_OK:-1}" = "1" ]; then printf "/dev/zram0 partition\\n"; 
 setup_zram_manual() { return 1; }
 installer_apply_sysctl_config() { if [ "${SYSCTL_OK:-1}" = "1" ]; then return 0; else return 1; fi; }
 systemctl() { return 0; }
-rc-service() { if [ "$2" = status ]; then return 0; fi; if [ "${RC_SERVICE_OK:-1}" = "1" ]; then return 0; else return 1; fi; }
 installer_enable_linger() { if [ "${LINGER_OK:-1}" = "1" ]; then return 0; else return 1; fi; }
 dd() { printf "100 MB/s\\n"; }
 sudo() { return 0; }
 chown() { return 0; }
 mkdir -p "$actual_home/.config/systemd/user/urnetwork.service.d"
-''' + function("do_optimize") + f'\ndo_optimize {opt_args}\n'
-        env = {
-            "PATH": str(stub_bin) + os.pathsep + os.environ["PATH"],
-            "HOME": tmp,
-            "TEST_HOME": tmp,
-            "MODULES_LOAD_DIR": tmp + "/modules",
-            "SYSCTL_CONF": tmp + "/sysctl.conf",
-            "PKG_MGR_LOG": str(pkg_log),
-            "OPENRC_CONF_DIR": tmp + "/conf.d",
-        }
+''' + optimize + f'\ndo_optimize {opt_args}\n'
+        env = dict(host_env, HOME=tmp, TEST_HOME=tmp,
+                   PATH=str(stub_bin) + os.pathsep + host_env["PATH"])
         env.update(env_vars)
-        return subprocess.run(["sh", "-c", harness, "sh", tmp], env=env, text=True, capture_output=True)
+        return subprocess.run([DASH, "-c", harness, "sh", tmp], env=env, text=True, capture_output=True)
 
     def test_optimizer_reports_partial_success_and_retry_on_sysctl_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -722,6 +744,7 @@ mkdir -p "$actual_home/.config/systemd/user/urnetwork.service.d"
 
     def test_optimizer_reports_failure_on_active_service_restart_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
+            optimize, host_env = self._sandboxed_optimizer(tmp)
             harness = '''
 FORCE=1
 actual_user=alice; actual_home="$1"; SUDO_USER=alice
@@ -758,13 +781,11 @@ systemctl() {
         *) return 0 ;;
     esac
 }
-''' + function("do_optimize") + '\ndo_optimize -y\n'
+''' + optimize + '\ndo_optimize -y\n'
             env = {
-                "PATH": os.environ["PATH"],
-                "MODULES_LOAD_DIR": tmp + "/modules",
-                "SYSCTL_CONF": tmp + "/sysctl.conf",
+                **host_env,
             }
-            res = subprocess.run(["sh", "-c", harness, "sh", tmp], env=env, text=True, capture_output=True)
+            res = subprocess.run([DASH, "-c", harness, "sh", tmp], env=env, text=True, capture_output=True)
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("Optimization completed with partial success", res.stdout)
             self.assertIn("Service restart (systemd)", res.stdout)
@@ -773,6 +794,7 @@ systemctl() {
 
     def test_optimizer_reports_failure_on_immediate_sysctl_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
+            optimize, host_env = self._sandboxed_optimizer(tmp)
             harness = '''
 FORCE=1
 actual_user=alice; actual_home="$1"; SUDO_USER=alice
@@ -800,13 +822,11 @@ sysctl() {
     fi
     return 0
 }
-''' + function("installer_apply_immediate_sysctls") + function("do_optimize") + '\ndo_optimize -y\n'
+''' + function("installer_apply_immediate_sysctls") + optimize + '\ndo_optimize -y\n'
             env = {
-                "PATH": os.environ["PATH"],
-                "MODULES_LOAD_DIR": tmp + "/modules",
-                "SYSCTL_CONF": tmp + "/sysctl.conf",
+                **host_env,
             }
-            res = subprocess.run(["sh", "-c", harness, "sh", tmp], env=env, text=True, capture_output=True)
+            res = subprocess.run([DASH, "-c", harness, "sh", tmp], env=env, text=True, capture_output=True)
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("Optimization completed with partial success", res.stdout)
             self.assertIn("Immediate kernel setting", res.stdout)
@@ -815,6 +835,7 @@ sysctl() {
 
     def test_optimizer_reports_failure_on_dropin_write_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
+            optimize, host_env = self._sandboxed_optimizer(tmp)
             harness = '''
 FORCE=1
 actual_user=alice; actual_home="$1"; SUDO_USER=alice
@@ -842,13 +863,11 @@ chown() {
         *) return 0 ;;
     esac
 }
-''' + function("do_optimize") + '\ndo_optimize -y\n'
+''' + optimize + '\ndo_optimize -y\n'
             env = {
-                "PATH": os.environ["PATH"],
-                "MODULES_LOAD_DIR": tmp + "/modules",
-                "SYSCTL_CONF": tmp + "/sysctl.conf",
+                **host_env,
             }
-            res = subprocess.run(["sh", "-c", harness, "sh", tmp], env=env, text=True, capture_output=True)
+            res = subprocess.run([DASH, "-c", harness, "sh", tmp], env=env, text=True, capture_output=True)
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("Optimization completed with partial success", res.stdout)
             self.assertIn("File descriptor limit", res.stdout)
@@ -863,7 +882,7 @@ getcap() { return 0; }
 sudo() { if [ "$1" = -n ]; then shift; fi; "$@"; }
 setcap() { printf 'setcap: Operation not permitted\n' >&2; return 1; }
 ''' + function("ensure_extender_cap") + '\nensure_extender_cap /opt/urnetwork/bin/urnetwork\n'
-        result = subprocess.run(["sh", "-c", harness], text=True, capture_output=True)
+        result = subprocess.run([DASH, "-c", harness], text=True, capture_output=True)
         self.assertIn("WARNING: setcap failed: setcap: Operation not permitted", result.stderr)
         self.assertIn("WARNING: extender capability missing or unverified", result.stderr)
 
@@ -876,7 +895,7 @@ pr_info() { fmt="$1"; shift; printf "$fmt\\n" "$@"; }
 find() { :; }; chown() { :; }; chmod() { :; }; touch() { :; }; tee() { :; }
 mkdir() { case "$*" in */stub/.urnetwork*) printf 'mkdir denied\n' >&2; return 1 ;; esac; }
 ''' + 'openrc_own_state_dir() { :; }\n' + function("openrc_finalize_root_paths") + '\nopenrc_finalize_root_paths\n'
-        result = subprocess.run(["sh", "-c", harness], text=True, capture_output=True)
+        result = subprocess.run([DASH, "-c", harness], text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("mkdir denied", result.stderr)
         self.assertIn("Could not create state directory", result.stdout)
@@ -890,6 +909,7 @@ mkdir() { case "$*" in */stub/.urnetwork*) printf 'mkdir denied\n' >&2; return 1
                 "# Installed by urnet-tools --system. Remove with: urnet-tools uninstall\n"
                 "[Service]\nUser=alice\n"
             )
+            optimize, host_env = self._sandboxed_optimizer(tmp)
             harness = '''
 FORCE=1
 actual_user=alice; SUDO_USER=alice
@@ -924,14 +944,12 @@ systemctl() {
     return 0
 }
 mkdir -p "$ROOT/home"
-''' + function("system_unit_ours") + function("as_root") + function("do_optimize") + '\ndo_optimize -y\n'
+''' + function("system_unit_ours") + function("as_root") + optimize + '\ndo_optimize -y\n'
             env = {
-                "PATH": os.environ["PATH"],
+                **host_env,
                 "ROOT": tmp,
-                "MODULES_LOAD_DIR": tmp + "/modules",
-                "SYSCTL_CONF": tmp + "/sysctl.conf",
             }
-            res = subprocess.run(["sh", "-c", harness, "sh", tmp], env=env, text=True, capture_output=True)
+            res = subprocess.run([DASH, "-c", harness, "sh", tmp], env=env, text=True, capture_output=True)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             dropin = sysdir / "urnetwork.service.d/override.conf"
             self.assertTrue(dropin.exists(), res.stdout + res.stderr)
