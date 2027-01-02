@@ -111,11 +111,8 @@ func TestExtenderSetupSysctlRouteAppliesOnceForSeveralProviders(t *testing.T) {
 			if setcaps != 0 {
 				t.Fatalf("the sysctl route must not run setcap, ran %d", setcaps)
 			}
-			if got := strings.Count(out.String(), "Recovery command: "+tc.wantRecovery); got != 1 {
+			if got := strings.Count(out.String(), "To undo: "+tc.wantRecovery); got != 1 {
 				t.Fatalf("want the recovery command once (%q), got %d:\n%s", tc.wantRecovery, got, out.String())
-			}
-			if strings.Count(out.String(), "applied sysctl drop-in") != 1 {
-				t.Fatalf("the route must be reported applied exactly once:\n%s", out.String())
 			}
 		})
 	}

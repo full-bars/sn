@@ -37,25 +37,11 @@ func (c setupCommand) String() string {
 	return strings.Join(words, " ")
 }
 
-// executeExtenderSetupPlan prints and confirms the complete plan before running it.
-func executeExtenderSetupPlan(out io.Writer, plan []setupCommand, yes, dryRun bool, confirm func() (bool, error), run func(setupCommand) error, recovery ...string) error {
+// executeExtenderSetupPlan prints and confirms the complete plan before running
+// it. Linux setup has its own flow (extender_setup_linux_flow.go).
+func executeExtenderSetupPlan(out io.Writer, plan []setupCommand, yes, dryRun bool, confirm func() (bool, error), run func(setupCommand) error) error {
 	if len(plan) == 0 {
 		return nil
-	}
-	for _, c := range plan {
-		if (c.name == "sysctl" && len(c.args) == 1 && c.args[0] == "--system") || (c.name == "sh" && len(c.args) == 2 && strings.Contains(c.args[1], extenderSysctlDropin)) {
-			if strings.Contains(c.String(), "ip_unprivileged_port_start=53") {
-				fmt.Fprintln(out, "Notice: net.ipv4.ip_unprivileged_port_start=53 allows any local user to bind ports 53 to 1023.")
-			} else {
-				fmt.Fprintln(out, "Notice: "+extenderSysctlKey+"=443 removes privileged-port protection for ports 443-1023 for all users on this host.")
-			}
-			undo, _ := (&SystemPlatformConfigurer{ReadFile: func(string) ([]byte, error) { return nil, os.ErrNotExist }}).sysctlRecovery()
-			if len(recovery) > 0 {
-				undo = recovery[0]
-			}
-			fmt.Fprintln(out, "Recovery command:", undo)
-			break
-		}
 	}
 	fmt.Fprintln(out, "Commands to run:")
 	for _, c := range plan {
@@ -230,12 +216,9 @@ type ExtenderSetupOptions struct {
 	ElevateFunc func(args []string) error
 	Argv        []string
 
-	// Route picks how an unprivileged Linux provider gets TCP 443: sysctl,
-	// capability or skip. Empty asks on a terminal and fails elsewhere.
-	Route                       string
-	SelectRouteFunc             func() (string, error)
-	InteractiveFunc             func() bool
-	RemoveCapabilityConfirmFunc func() (bool, error)
+	// Route is the Linux port 443 route: sysctl, capability or skip. Empty
+	// means sysctl.
+	Route string
 }
 
 // RunExtenderSetup executes the extender setup workflow in order:
@@ -316,6 +299,14 @@ func RunExtenderSetup(opts ExtenderSetupOptions) error {
 		}
 	}
 
+	if platform == "linux" {
+		return runLinuxExtenderSetup(linuxSetupRun{
+			opts: opts, out: out, errOut: errOut, checker: checker, cfg: platformCfg,
+			fwMgr: fwMgr, isRoot: isRootFn, lookPath: lookPathFn,
+			discovered: discovered, targets: targets,
+		})
+	}
+
 	// STEP 1: Check ports first
 	ports, err := checker.CheckPorts()
 	if err != nil {
@@ -366,74 +357,13 @@ func RunExtenderSetup(opts ExtenderSetupOptions) error {
 		fmt.Fprintf(errOut, "warn: %s\n", w)
 	}
 
-	// Choose the route before checking whether it is satisfied. Root
-	// providers need no low-port route.
+	// the port route is a Linux choice, made in runLinuxExtenderSetup
 	route := strings.ToLower(strings.TrimSpace(opts.Route))
-	needsRoute := opts.UDP53
-	for _, p := range targets {
-		needsRoute = needsRoute || p.User != "root"
-	}
-	if platform == "linux" && needsRoute {
-		if route == "" {
-			switch {
-			case opts.SelectRouteFunc != nil:
-				route, err = opts.SelectRouteFunc()
-				if err != nil {
-					return fmt.Errorf("route selection cancelled: %w", err)
-				}
-			case opts.NonInteractive || !stdinIsInteractive():
-				return fmt.Errorf("extender setup requires an interactive TTY to choose a route; use --route=sysctl|capability|skip")
-			default:
-				route, err = promptExtenderRoute(errOut)
-				if err != nil {
-					return err
-				}
-			}
-		}
-		switch strings.ToLower(strings.TrimSpace(route)) {
-		case "sysctl", "1":
-			route = "sysctl"
-		case "capability", "cap", "2":
-			route = "capability"
-		case "skip", "3":
-			route = "skip"
-		default:
-			return fmt.Errorf("invalid route %q (must be sysctl, capability, or skip)", route)
-		}
-		if opts.UDP53 && route != "sysctl" {
-			return fmt.Errorf("--udp53 requires --route=sysctl")
-		}
-		opts.Route = route
-		if sp, ok := platformCfg.(*SystemPlatformConfigurer); ok {
-			sp.Route = route
-			if opts.UDP53 {
-				sp.SysctlPort = 53
-			}
-		} else if opts.UDP53 {
-			return fmt.Errorf("--udp53 requires the system sysctl configurer")
-		}
-	} else {
-		route = ""
-	}
 
 	// STEP 2: Detect platform requirement and build initial plan
 	plan, fwStatus, confirmedPlatformTargets, configured, desc, err := computeExtenderSetupPlan(platform, platformCfg, fwMgr, targets, route)
 	if err != nil {
 		return err
-	}
-	// Snapshot the recovery command now: it describes the host as setup
-	// found it, before any write or sysctl apply.
-	var recovery string
-	if route == "sysctl" && len(confirmedPlatformTargets) > 0 {
-		if sp, ok := platformCfg.(*SystemPlatformConfigurer); ok {
-			recovery, err = sp.sysctlRecovery()
-			if err != nil {
-				return fmt.Errorf("planning sysctl recovery: %w", err)
-			}
-			sp.SysctlUndo = recovery
-		} else {
-			recovery, _ = (&SystemPlatformConfigurer{ReadFile: func(string) ([]byte, error) { return nil, os.ErrNotExist }}).sysctlRecovery()
-		}
 	}
 	if fwStatus.Kind == FirewallFirewalld && !fwStatus.PortsOpen && len(fwStatus.firewalldPlan) == 0 {
 		return fmt.Errorf("%s", fwStatus.Message)
@@ -458,28 +388,12 @@ func RunExtenderSetup(opts ExtenderSetupOptions) error {
 			}
 		}
 		fmt.Fprintf(out, "extender: already configured (%s)\n", desc)
-		if route == "sysctl" && !opts.DryRun {
-			if err := offerExtenderCapabilityRemoval(out, platformCfg, targets, opts); err != nil {
-				return err
-			}
-		}
 		return nil
 	}
 	if route == "skip" {
 		fmt.Fprintln(out, "extender: port 443 binding setup skipped")
 	}
 
-	if opts.UDP53 && len(confirmedPlatformTargets) > 0 {
-		sp := platformCfg.(*SystemPlatformConfigurer)
-		if sp.ReadFile == nil {
-			return fmt.Errorf("cannot read current ip_unprivileged_port_start")
-		}
-		current, err := sp.ReadFile(extenderSysctlPortStartPath)
-		if err != nil {
-			return fmt.Errorf("cannot read current ip_unprivileged_port_start: %w", err)
-		}
-		fmt.Fprintf(out, "UDP 53 opt-in: net.ipv4.ip_unprivileged_port_start changes from %s to 53. The value is persisted in %s and applied live. Any local user can bind ports 53 to 1023.\n", strings.TrimSpace(string(current)), extenderSysctlDropin)
-	}
 	// STEP 3: Explain which ports and why
 	fmt.Fprintln(out, "Extender ports: tcp 443 (required: TLS carrier), udp 443 (optional: QUIC carrier), udp 4053 (optional: DNS carrier)")
 
@@ -487,7 +401,7 @@ func RunExtenderSetup(opts ExtenderSetupOptions) error {
 	if !isRootFn() {
 		// Not root
 		if len(plan) > 0 {
-			_ = executeExtenderSetupPlan(out, plan, false, true, nil, func(setupCommand) error { return nil }, recovery)
+			_ = executeExtenderSetupPlan(out, plan, false, true, nil, func(setupCommand) error { return nil })
 		}
 		if opts.DryRun {
 			fmt.Fprintf(out, "[dry-run] would apply platform requirement on %s\n", platform)
@@ -538,7 +452,7 @@ func RunExtenderSetup(opts ExtenderSetupOptions) error {
 	// STEP 5: Dry-run or print-and-ask confirmation gate before mutating anything
 	if opts.DryRun {
 		if len(plan) > 0 {
-			_ = executeExtenderSetupPlan(out, plan, false, true, nil, func(setupCommand) error { return nil }, recovery)
+			_ = executeExtenderSetupPlan(out, plan, false, true, nil, func(setupCommand) error { return nil })
 		}
 		fmt.Fprintf(out, "[dry-run] would apply platform requirement on %s\n", platform)
 		fmt.Fprintf(out, "[dry-run] would configure firewall (%s)\n", fwStatus.Kind)
@@ -546,26 +460,22 @@ func RunExtenderSetup(opts ExtenderSetupOptions) error {
 	}
 
 	if len(plan) > 0 {
-		yes := opts.Yes || (opts.Force && !opts.UDP53)
+		yes := opts.Yes || opts.Force
 		confirmFn := opts.ConfirmFunc
 		if confirmFn == nil {
 			confirmFn = func() (bool, error) {
 				if opts.NonInteractive || !stdinIsInteractive() {
 					return false, fmt.Errorf("stdin is not a terminal; pass --yes (or -y) to confirm non-interactive setup")
 				}
-				prompt := "Execute these commands? [y/N]: "
-				if opts.UDP53 {
-					prompt = "Type yes to execute these commands: "
-				}
-				ans, err := confirmStdinRead(prompt)
+				ans, err := confirmStdinRead("Execute these commands? [y/N]: ")
 				if err != nil {
 					return false, err
 				}
 				trimmed := strings.ToLower(strings.TrimSpace(ans))
-				return trimmed == "yes" || (!opts.UDP53 && trimmed == "y"), nil
+				return trimmed == "yes" || trimmed == "y", nil
 			}
 		}
-		if err := executeExtenderSetupPlan(out, plan, yes, false, confirmFn, func(setupCommand) error { return nil }, recovery); err != nil {
+		if err := executeExtenderSetupPlan(out, plan, yes, false, confirmFn, func(setupCommand) error { return nil }); err != nil {
 			return err
 		}
 
@@ -582,30 +492,13 @@ func RunExtenderSetup(opts ExtenderSetupOptions) error {
 	}
 
 	// STEP 6: Apply platform requirement and firewall rules
-	sysctlApplied := false
 	for _, p := range confirmedPlatformTargets {
-		// The sysctl route is host-wide: one write covers every provider. A
-		// second apply would back up the drop-in setup itself just wrote.
-		if route == "sysctl" && sysctlApplied {
-			continue
-		}
-		user := p.User
-		if opts.UDP53 && user == "root" {
-			user = "non-root"
-		}
-		applied, applyDesc, err := platformCfg.ApplyRequirement(p.Binary, user)
+		applied, applyDesc, err := platformCfg.ApplyRequirement(p.Binary, p.User)
 		if err != nil {
 			return fmt.Errorf("applying platform requirement: %w", err)
 		}
 		if applied {
 			fmt.Fprintf(out, "extender: %s\n", applyDesc)
-			sysctlApplied = sysctlApplied || route == "sysctl"
-		}
-	}
-
-	if route == "sysctl" {
-		if err := offerExtenderCapabilityRemoval(out, platformCfg, targets, opts); err != nil {
-			return err
 		}
 	}
 
@@ -802,106 +695,6 @@ func elevateExtenderSetup(args []string, target string) error {
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("elevated extender setup failed: %w", err)
-	}
-	return nil
-}
-
-func promptExtenderRoute(w io.Writer) (string, error) {
-	fmt.Fprintln(w, `Port 443 binding setup (Linux):
-An unprivileged provider cannot bind TCP 443 without configuration.
-
-Available routes:
-  1) sysctl (recommended for single-purpose hosts)
-     Configures `+extenderSysctlKey+`=443 via `+extenderSysctlDropin+`
-     Trade-off: allows any local user on this host to bind ports 443 and above.
-     Survives provider updates and preserves process dumpability (/proc/<pid>/exe readable).
-  2) capability
-     Sets cap_net_bind_service=+ep on the provider binary.
-     Restricted to this binary, but must be re-applied after each update and makes the
-     process non-dumpable (/proc/<pid>/exe unreadable by unprivileged processes).
-  3) skip
-     Do not configure port binding now.`)
-	ans, err := confirmStdinRead("Select route [1=sysctl (recommended), 2=capability, 3=skip]: ")
-	if err != nil {
-		return "", fmt.Errorf("extender setup cancelled; no route selected: %w", err)
-	}
-	trimmed := strings.ToLower(strings.TrimSpace(ans))
-	switch trimmed {
-	case "1", "sysctl", "s":
-		return "sysctl", nil
-	case "2", "capability", "c", "cap":
-		return "capability", nil
-	case "3", "skip":
-		return "skip", nil
-	default:
-		return "", fmt.Errorf("extender setup cancelled; invalid route %q", trimmed)
-	}
-}
-
-// offerExtenderCapabilityRemoval runs after the sysctl route is in place. A
-// provider that still has the file capability is non-dumpable, which the
-// updater cannot read; setup says so and offers the removal.
-func offerExtenderCapabilityRemoval(out io.Writer, cfg PlatformConfigurer, targets []Provider, opts ExtenderSetupOptions) error {
-	sp, ok := cfg.(*SystemPlatformConfigurer)
-	if !ok || sp.ExecCmd == nil {
-		return nil
-	}
-	seen := map[string]bool{}
-	for _, p := range targets {
-		if p.Binary == "" || seen[p.Binary] {
-			continue
-		}
-		seen[p.Binary] = true
-		caps, err := sp.ExecCmd("getcap", p.Binary)
-		if err != nil {
-			fmt.Fprintf(out, "warn: cannot inspect file capabilities on %s: %v\n", p.Binary, err)
-			continue
-		}
-		if !linuxHasBindCapability(p.Binary, string(caps)) {
-			continue
-		}
-		cmd := setupCommand{name: "sudo", args: []string{"setcap", "-r", p.Binary}}.String()
-		fmt.Fprintf(out, "warn: %s still carries a file capability. A provider started with it is non-dumpable and may be unreadable to the updater. Restart or hand off the provider after removing the capability; the running process will not change.\n", p.Binary)
-		if strings.TrimSpace(string(caps)) != p.Binary+" cap_net_bind_service=ep" {
-			fmt.Fprintf(out, "warn: %s has other or unrecognized file capabilities (%s); %s would remove ALL of them. No automatic removal; inspect with getcap -n %s and manage capabilities manually.\n", p.Binary, strings.TrimSpace(string(caps)), cmd, setupShellWord(p.Binary))
-			continue
-		}
-		fmt.Fprintf(out, "Remove the bind capability with: %s\n", cmd)
-		interactive := stdinIsInteractive()
-		if opts.InteractiveFunc != nil {
-			interactive = opts.InteractiveFunc()
-		}
-		if opts.NonInteractive || !interactive || opts.DryRun || (opts.IsRoot != nil && !opts.IsRoot()) {
-			continue
-		}
-		confirm := opts.RemoveCapabilityConfirmFunc
-		if confirm == nil {
-			confirm = func() (bool, error) {
-				a, e := confirmStdinRead("Remove all file capabilities now? [y/N] ")
-				return strings.EqualFold(strings.TrimSpace(a), "y") || strings.EqualFold(strings.TrimSpace(a), "yes"), e
-			}
-		}
-		yes, err := confirm()
-		if err != nil {
-			return fmt.Errorf("sysctl applied; capability removal confirmation failed: %w; run %s", err, cmd)
-		}
-		if !yes {
-			continue
-		}
-		if sp.Lstat != nil {
-			info, err := sp.Lstat(p.Binary)
-			if err != nil || !info.Mode().IsRegular() {
-				return fmt.Errorf("sysctl applied; refusing capability removal on non-regular binary %s; inspect it and run %s", p.Binary, cmd)
-			}
-		}
-		current, err := sp.ExecCmd("getcap", p.Binary)
-		if err != nil || strings.TrimSpace(string(current)) != p.Binary+" cap_net_bind_service=ep" {
-			return fmt.Errorf("sysctl applied; file capabilities changed or cannot be read on %s; inspect with getcap -n %s before removing anything", p.Binary, setupShellWord(p.Binary))
-		}
-		if result, err := sp.ExecCmd("setcap", "-r", p.Binary); err != nil {
-			return fmt.Errorf("sysctl applied; %s failed: %s: %w", cmd, strings.TrimSpace(string(result)), err)
-		}
-		fmt.Fprintf(out, "extender: removed file capabilities from %s; restart the provider to make the change effective\n", p.Binary)
 	}
 	return nil
 }

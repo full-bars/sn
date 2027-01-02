@@ -419,7 +419,7 @@ elevated extender setup target changed after discovery; refusing to configure an
 
 Nothing was changed. Root can see miners that an unprivileged user cannot, for example another user's unit. List them with `sudo urnet-tools providers --all`, then run setup again with an explicit `--unit` or `--state-dir`. When setup cannot name one miner uniquely, it prints `cannot safely elevate extender setup` and the same inventory command instead.
 
-Without a terminal, setup stops and asks for `--route=sysctl`, `--route=capability` or `--route=skip`, even with `--yes`. See [Extender](https://github.com/full-bars/sn/wiki/Extender#choose-a-route-for-tcp-443-on-linux).
+Without a terminal, setup changes nothing unless you pass `--yes` or `--force`, and prints the command to run. See [Extender](https://github.com/full-bars/sn/wiki/Extender#choose-a-route-for-tcp-443-on-linux).
 
 ### Confirming a settings change
 

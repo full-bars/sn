@@ -11,7 +11,7 @@ This direct provider listens for clients and relays their traffic. It is a publi
 service, not a source of earnings.
 
   urnet-tools extender status   show the live role status
-  urnet-tools extender setup    configure host privileges and firewall access
+  urnet-tools extender setup    let the miner use its ports and open the firewall
 
 PORTS
   TCP 443   required for activation. Another process holding it prevents the

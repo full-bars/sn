@@ -154,12 +154,11 @@ func TestExtenderSetup_UDPBusyOnly(t *testing.T) {
 		t.Fatalf("expected success with UDP busy, got err: %v", err)
 	}
 
-	stderrStr := stderr.String()
-	if !strings.Contains(stderrStr, "warn:") || !strings.Contains(stderrStr, "UDP 443") {
-		t.Errorf("stderr = %q; expected warning for UDP 443", stderrStr)
+	if !strings.Contains(stdout.String(), "udp 443   NOT working, used by") {
+		t.Errorf("stdout = %q; expected UDP 443 to be reported", stdout.String())
 	}
-	if !strings.Contains(stderrStr, "UDP 4053") {
-		t.Errorf("stderr = %q; expected warning for UDP 4053", stderrStr)
+	if !strings.Contains(stdout.String(), "udp 4053  NOT working, used by") {
+		t.Errorf("stdout = %q; expected UDP 4053 to be reported", stdout.String())
 	}
 
 	if !platformCfg.applyCalled {
@@ -272,9 +271,8 @@ func TestExtenderSetup_NonRootOrDeclinedSudo(t *testing.T) {
 		t.Fatal("expected non-zero exit/error for unprivileged non-interactive setup, got nil")
 	}
 
-	stderrStr := stderr.String()
-	if !strings.Contains(stderrStr, "sudo") || !strings.Contains(stderrStr, "extender setup") {
-		t.Errorf("stderr = %q; expected to print exact command with sudo", stderrStr)
+	if !strings.Contains(err.Error(), "sudo") || !strings.Contains(err.Error(), "extender setup") {
+		t.Errorf("error = %q; expected the exact command with sudo", err)
 	}
 
 	if platformCfg.applyCalled {

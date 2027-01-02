@@ -71,8 +71,8 @@ func TestExtenderSetupUnknownFirewallStillVerifiesBind(t *testing.T) {
 	if !cfg.verifyCalled {
 		t.Fatalf("bind verification skipped: %q", output.String())
 	}
-	if !strings.Contains(errOut.String(), "no active firewall service detected") {
-		t.Fatalf("expected an advisory on stderr: %q", errOut.String())
+	if !strings.Contains(output.String(), "firewall  none found") {
+		t.Fatalf("expected the firewall advice: %q", output.String())
 	}
 }
 
@@ -100,7 +100,7 @@ func TestExtenderSetupUnverifiableFirewallFinishesWithWarning(t *testing.T) {
 		t.Fatalf("setup must finish: %v", err)
 	}
 	out := output.String()
-	if !cfg.verifyCalled || !strings.Contains(out, "nft add rule") || !strings.Contains(out, "firewall NOT verified") {
+	if !cfg.verifyCalled || !strings.Contains(out, "nft add rule") || !strings.Contains(out, "NOT verified") {
 		t.Fatalf("output=%q verify=%v", out, cfg.verifyCalled)
 	}
 }
