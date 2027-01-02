@@ -122,6 +122,17 @@ Exclusion uses `proxy remove --match=<pattern>`. Matching removes proxies and pe
 
 ---
 
+## When the service fails
+
+On Linux with systemd, `start`, `restart`, `update` and `status` add two lines when the provider service is failing. `top` puts the same two lines in its events panel.
+
+```
+why: The provider file can't run on this machine (203/EXEC).
+next: run the installer again to download a fresh copy.
+```
+
+The reason comes from what `systemctl show` reports and from the exit code of `systemctl`. The provider log is not read. A result with no plain wording is shown as systemd reports it, with the command that reads the log. OpenRC, FreeBSD, OpenBSD, macOS and Windows show the same output as before.
+
 ## Docker top
 
 `urnet-docker top [container]` opens the dashboard in the selected running container. It needs an interactive terminal and an image that includes the Go dashboard. The image keeps the existing shell tool for other Docker commands. Update and recreate an older image if the dashboard executable is missing.

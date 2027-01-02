@@ -505,6 +505,12 @@ func cmdStatus(args []string) error {
 		// needs one provider to be named.
 		if !jsonMode && !hasExplicitTarget(t) && len(providers) > 1 {
 			printProviderSummary(providers)
+			for _, each := range providers {
+				if f, ok := serviceFailureOf(each); ok {
+					fmt.Printf("\n%s\n", providerLabel(each))
+					f.print()
+				}
+			}
 			return nil
 		}
 		return err
@@ -525,6 +531,7 @@ func cmdStatus(args []string) error {
 	if err := renderStatusBase(p); err != nil {
 		return err
 	}
+	printServiceFailure(p)
 	if text := tlsHelloStatusText(p); text != "" {
 		fmt.Printf("tls hello: %s\n", text)
 	}

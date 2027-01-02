@@ -9,6 +9,10 @@ Releases of this fork are tagged `v<YYYY.M.D>-<build>-sn`, where the build numbe
 - **`urnet-tools extender setup` is easier.** On Linux there is no menu now. Setup shows what it will change, asks once (`Continue? [Y/n]`) and prints what works. It uses the sysctl setting, which lets other local users open ports 443 and above, and prints the undo command. It removes the file capability of an earlier setup in the same step. `--route=capability` and `--route=skip` still work. `-y` and `-f` ask nothing.
 - **Setup no longer fails on the port of your own miner.** A miner that took TCP 443 during setup is reported as working. Another program on a port is named, with what to do.
 
+### Service errors
+
+- **A failed service says why.** On Linux with systemd, `urnet-tools start`, `restart`, `update` and `status` now add a plain reason and one next step when the provider service fails, for example when the provider file can't run or the system ran out of memory. The same two lines appear in the events panel of `top`. Other systems show the same output as before.
+
 ### Updates
 
 - **`urnet-tools` reaches the new provider right after an update.** After a zero-downtime handoff on Linux, the old provider process stays for up to 30 seconds. An update run in that window could signal the old process, report that the handoff was not confirmed, and leave the previous version running. The tool now picks the process that owns the control socket. If an older `urnet-tools` shows this, or reports `2 providers found` for one unit, wait 30 seconds and run the command again.

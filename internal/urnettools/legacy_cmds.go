@@ -193,9 +193,11 @@ func cmdStart(args []string, force, dryRun bool) error {
 	fmt.Printf("starting %s...\n", providerLabel(p))
 	if err := unitCommand(p, "start"); err != nil {
 		fmt.Printf("FAILED to start %s: %v\n", providerLabel(p), err)
+		printControlFailure(p, err)
 		return err
 	}
 	fmt.Printf("started %s\n", providerLabel(p))
+	printServiceFailure(p)
 	return nil
 }
 
@@ -218,11 +220,14 @@ func startInstalledDefaultAfterDiscoveryTimeout(args []string, dryRun bool, sele
 		return true, nil
 	}
 	fmt.Println("starting urnetwork.service (systemd discovery timed out)...")
+	unit := Provider{Unit: "urnetwork.service", User: currentUserName()}
 	if err := startDefaultUserUnitFn(); err != nil {
 		fmt.Printf("FAILED to start urnetwork.service: %v\n", err)
+		printControlFailure(unit, err)
 		return true, err
 	}
 	fmt.Println("started urnetwork.service")
+	printServiceFailure(unit)
 	return true, nil
 }
 
@@ -459,9 +464,11 @@ func cmdRestart(args []string, force, dryRun bool) error {
 	fmt.Printf("restarting %s...\n", providerLabel(p))
 	if err := unitCommand(p, "restart"); err != nil {
 		fmt.Printf("FAILED to restart %s: %v\n", providerLabel(p), err)
+		printControlFailure(p, err)
 		return err
 	}
 	fmt.Printf("restarted %s\n", providerLabel(p))
+	printServiceFailure(p)
 	return nil
 }
 
