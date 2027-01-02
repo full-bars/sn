@@ -107,7 +107,7 @@ func runLinuxExtenderSetup(r linuxSetupRun) error {
 			printSetupCommands(r, plan)
 			return nil
 		}
-		if !plan.changes() && !holderHidden {
+		if !plan.changes() && !holderHidden && !plan.fwStatus.Unreadable {
 			return finishLinuxSetup(r, plan)
 		}
 		return elevateLinuxSetup(r)
@@ -174,7 +174,8 @@ func buildLinuxSetupPlan(r linuxSetupRun, route string) (linuxSetupPlan, error) 
 	}
 
 	plan.fwStatus = r.fwMgr.Detect()
-	if plan.fwStatus.Kind == FirewallFirewalld && !plan.fwStatus.PortsOpen && len(plan.fwStatus.firewalldPlan) == 0 {
+	// without root the elevated run reads the rules and gives the verdict
+	if r.isRoot() && plan.fwStatus.Kind == FirewallFirewalld && !plan.fwStatus.PortsOpen && len(plan.fwStatus.firewalldPlan) == 0 {
 		return plan, fmt.Errorf("%s", plan.fwStatus.Message)
 	}
 	commands, _, err = planSetupCommands("linux", r.cfg, nil, plan.fwStatus, route)
@@ -300,6 +301,9 @@ func printSetupSummary(r linuxSetupRun, plan linuxSetupPlan) {
 		if r.opts.DryRun && !r.isRoot() {
 			fmt.Fprintln(out, "    The firewall cannot be read without root, so some of these may be open already.")
 		}
+	}
+	if r.opts.DryRun && !r.isRoot() && plan.fwStatus.Unreadable {
+		fmt.Fprintln(out, "The firewall cannot be read without root, so its rules are not checked.")
 	}
 	for _, note := range plan.notes {
 		fmt.Fprintln(out, note)
